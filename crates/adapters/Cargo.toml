@@ -7,3 +7,8 @@ edition.workspace = true
 proofview-core = { path = "../core" }
 smol = "2.0.2"
 tempfile = "3.27.0"
+
+# Std-only harness: see benches/README.md.
+[[bench]]
+name = "contracts"
+harness = false
