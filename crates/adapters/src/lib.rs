@@ -5,4 +5,5 @@ pub mod lean;
 pub mod link;
 mod runner;
 pub mod rust;
+pub mod sha256;
 pub mod verify;
