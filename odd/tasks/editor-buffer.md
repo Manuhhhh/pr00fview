@@ -19,7 +19,7 @@ Branch feat/editor-buffer, base d98390f. Parent: odd/tasks/proofview-mvp.md T6. 
 
 - [x] T6d (S6, S5): Separate draft, persisted snapshot and verification state · worker · Risk: item 4 (save/verification concurrency) · commits cd51e8b (state), 2ac58c4 (workspace regression), a66bd91 (empty workspace discard notice)
 
-- [ ] T6e (S7): Restrict writes to Rust targets within the workspace; preserve explicit Rust file mode · worker · Risk: item 2 (write boundary) · commit pending
+- [x] T6e (S7): Restrict writes to Rust targets within the workspace; preserve explicit Rust file mode · worker · Risk: item 2 (write boundary) · commit d37f0ed
 
 ## Log
 - L1: "Dale" — build T6 split as buffer + undo first, then the view, then save and re-check (proposed in the previous turn after measuring gpui 0.2.2 input primitives).
@@ -32,3 +32,4 @@ Branch feat/editor-buffer, base d98390f. Parent: odd/tasks/proofview-mvp.md T6. 
 - L8: "Revisa el WIP" → "Dale" → "Modelo de estado del editor (recomendado)". Only editor state; no changes to filesystem write policy or external write race.
 - L9: T6d slice: cd51e8b through 2ac58c4, separate from T6a–c. Independent disposable-file probe: verify A, save B, save A, reopen, verify manually. Reopen returned Proved on cd51e8b; 2ac58c4 kept Stale until manual verification. Quality: 223 passed; real Lean fixture skipped.
 - L10: "Mergea a master y pushea" → "Corregir antes de publicar (recomendado)". Fix before publishing: discovery followed a linked src directory outside the workspace and explicit mode accepted proof.lean for writing.
+- L11: d37f0ed (T6e slice) passed 9 save tests and three independent disposable probes including both refusals with byte-identical files. Concurrent directory replacement remains outside this check.
