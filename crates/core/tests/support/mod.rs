@@ -11,13 +11,15 @@ use std::{
 use proofview_core::{
     domain::{
         freshness::Snapshot,
+        highlight::{LineSpans, Span},
         symbols::{RustFn, Theorem},
         verdict::Diagnostics,
     },
     ports::{
         analysis::{FunctionScanner, TheoremScanner},
         check::{CheckBackend, EvidenceReader},
-        files::FileReader,
+        files::{FileLister, FileReader},
+        highlight::Highlighter,
     },
 };
 
@@ -155,4 +157,65 @@ pub fn exited(exit: i32, stdout: &str) -> Result<Diagnostics, String> {
         stderr: String::new(),
         error: None,
     })
+}
+
+/// Lists the in-memory files below a directory, as the real adapter lists a directory tree.
+impl FileLister for MemFiles {
+    fn list(&self, dir: &Path, extension: &str, recursive: bool) -> io::Result<Vec<PathBuf>> {
+        let mut found: Vec<PathBuf> = self
+            .files
+            .keys()
+            .filter(|p| p.extension().is_some_and(|e| e == extension))
+            .filter(|p| match p.strip_prefix(dir) {
+                Ok(rest) => recursive || rest.components().count() == 1,
+                Err(_) => false,
+            })
+            .cloned()
+            .collect();
+        found.sort();
+        if found.is_empty() && !self.files.keys().any(|p| p.starts_with(dir)) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+        }
+        Ok(found)
+    }
+}
+
+/// Colors every non-empty line as one span whose color is its extension's code
+/// (`rs` = 1, anything else = 2) and records each request.
+#[derive(Default)]
+pub struct FakeHighlighter {
+    pub calls: RefCell<Vec<(String, String)>>,
+}
+
+impl Highlighter for FakeHighlighter {
+    fn highlight(&self, extension: &str, text: &str) -> Vec<LineSpans> {
+        self.calls
+            .borrow_mut()
+            .push((extension.to_string(), text.to_string()));
+        let color = if extension == "rs" { 1 } else { 2 };
+        text.lines()
+            .map(|line| {
+                if line.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Span {
+                        start: 0,
+                        end: line.len(),
+                        color: Some(color),
+                        bold: false,
+                        italic: false,
+                    }]
+                }
+            })
+            .collect()
+    }
+}
+
+/// Highlights nothing: one empty span list per line.
+pub struct NoColor;
+
+impl Highlighter for NoColor {
+    fn highlight(&self, _: &str, text: &str) -> Vec<LineSpans> {
+        text.lines().map(|_| Vec::new()).collect()
+    }
 }

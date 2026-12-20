@@ -19,7 +19,7 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - [x] T0 Scaffold workspace + spike GPUI read-only (S1,S2,S7) · inline · 3c05baa
 - [x] T1 verify-core: escáneres Rust/Lean + enlace por nombre calificado (S2,S5) · inline · 3c05baa
 - [x] T2 Módulo `verify`: subproceso async de extract.sh + lean, estado Proved/HasSorry/Failed/Stale (S2,S5,S8) · worker · 535febe · revisión sin bloqueantes (ack no vigente)
-- [ ] T3 Hash por función + caché en disco para drift (S2)
+- [x] T3 Hash por función + caché en disco para drift (S2) · worker · 290b869, bfb21c3 · ver t3-drift-cache.md
 - [ ] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6)
 - [ ] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4)
 - [ ] T6 Edición + re-chequeo incremental al guardar (S1,S4)
@@ -35,3 +35,5 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - L7: Corte T2 535febe (683 líneas). 24 pruebas + 1 real aislada y verificación independiente OK. Sin timeout. RDD high/high_risk pendiente: review-dd0ad4d84dddc493.
 - L8: review-dd0ad4d84dddc493 (535febe, 4 lentes) terminó sin hallazgos bloqueantes. El acknowledge-approved devolvió not-current porque HEAD avanzó; la autoridad no se quemó. Avisos para trabajo aparte: Run.verdicts público salta Stale (R2); prueba real de check.sh solo bajo #[ignore] (R3-001); sin cancelación ni timeout de check (R3-002, R4-001); .aeneas compartido en ejecuciones concurrentes (R3-003); snapshot fallido se confunde con spec vacío (R3-004).
 - L9: Avisos R3-002/R4-001 y R3-004 de T2: `check_with`/`check_blocking_with` con timeout opcional que mata el grupo de procesos (sin timeout por defecto; soltar el future no detiene el check), y pruebas que fijan que un snapshot fallido devuelve cero veredictos con `diagnostics.error`. Quedan abiertos R2 (Run.verdicts público), R3-001 y R3-003.
+- L10: Selector de workspace: `proofview [<carpeta>]` descubre `src/**/*.rs` y `verification/*.lean`, lista los archivos en un panel lateral y permite cambiar con "Abrir…". El modo de tres argumentos se conserva. Sin documento propio (tarea chica).
+- L11: Extensiones de coloreado (Rust/Lean) en `odd/tasks/syntax-highlight.md`. Siguiente: T4 (estados reales de verificación en la UI).

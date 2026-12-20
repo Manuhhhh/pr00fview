@@ -9,9 +9,71 @@ Lean (Aeneas) theorems that state its contract.
 
 Dependencies point inward: `app` → `core`, `adapters`; `adapters` → `core`; `core` → nothing. Check with `cargo tree -p proofview-core`.
 
-Run the spike against the liquid-sim fixture:
+Open a workspace and let Proofview find the files:
+
+    cargo run -p proofview                # asks for a folder
+    cargo run -p proofview -- ../bevy     # opens that folder directly
+
+A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
+in `verification/*.lean`. Every Rust file is listed in a side panel; the Aeneas module is
+the file name (`mod.rs` uses its directory name) and each file is linked against all the
+Lean specs. Use **Abrir…** in the toolbar to switch workspace.
+
+Or review one pair of files against an explicit module:
 
     cargo run -p proofview -- ../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index
+
+## Review window
+
+Use `1` for Rust, `2` for both panes or `3` for Lean. The combined view stacks
+the panes in narrow windows. Click a Rust function declaration or a function
+heading in the contracts pane to reveal its counterpart. The up and down
+arrow keys move through functions in source order.
+
+The margin and footer describe functions. A filled circle means a name match,
+an open circle means no contract was found, and `!` means at least one linked
+proof contains `sorry`. These groups are mutually exclusive. The window does
+not run Lean or assess whether a contract is sufficient.
+
+Press `c` to turn syntax colors on or off. Off is the monochrome look; the rest of
+the window is always monochrome.
+
+## Extensions
+
+Extensions color the Rust source and the Lean theorem statements. The format is a
+folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
+level, loaded with [`syntect`](https://crates.io/crates/syntect) (pure-Rust regex
+backend, no C dependency). JSON `.tmLanguage.json` grammars are not supported.
+
+    proofview --install extensions/lean4
+
+copies the folder into the extensions directory, prints where it went and exits with 0.
+It exits with 1 and an error on stderr when the folder has no `.sublime-syntax` or
+`.tmTheme` file, when the destination already exists, when the folder is a symlink or
+when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
+copied. To remove or update an extension, delete its folder.
+
+The extensions directory is `$PROOFVIEW_EXTENSIONS` if set, else
+`$XDG_CONFIG_HOME/proofview/extensions`, else `~/.config/proofview/extensions`. Every
+immediate subfolder is one extension, and the installed set is read the first time a
+file is reviewed after the app starts.
+
+- The language comes from the file extension (`rs`, `lean`). Rust has a built-in grammar;
+  an installed grammar for the same extension replaces it. Lean has none, so Lean stays
+  uncolored until an extension such as `extensions/lean4` is installed.
+- Colors come from the last `.tmTheme` found (sorted by path), else from the built-in
+  `base16-eighties.dark`. Only foreground color, bold and italic are used; backgrounds
+  are ignored.
+- A missing grammar, a broken file or a theme error never fails a review: that text stays
+  uncolored and a broken extension is reported once on stderr.
+- `extensions/lean4` holds the Lean 4 grammar from [sharkdp/bat](https://github.com/sharkdp/bat)
+  (MIT or Apache-2.0; see its `NOTICE.md`). Grammars are data and are never executed.
+
+## Development builds
+
+The workspace sets `[profile.dev.package."*"] opt-level = 3`, so dependencies are
+optimized in dev builds. `syntect` loads grammars and matches regular expressions, which
+is expensive unoptimized; your own crates keep fast, debuggable builds.
 
 ## Contract verification (`verify`)
 

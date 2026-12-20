@@ -1,0 +1,186 @@
+//! Shared drawing primitives for the review window.
+use std::ops::Range;
+
+use gpui::{
+    Div, FontStyle, FontWeight, HighlightStyle, PathBuilder, canvas, div, point, prelude::*, px,
+    rgb,
+};
+use proofview_core::{application::review::LineMark, domain::highlight::LineSpans};
+
+pub const PAGE: u32 = 0x090909;
+pub const PANEL: u32 = 0x101010;
+pub const LINE: u32 = 0x2a2a2a;
+pub const SELECTED: u32 = 0x222222;
+pub const TEXT: u32 = 0xd4d4d4;
+pub const WHITE: u32 = 0xf6f6f6;
+pub const MUTED: u32 = 0x999999;
+
+pub fn row() -> Div {
+    div().flex().items_center()
+}
+
+pub fn separator() -> Div {
+    div().w(px(1.)).h(px(16.)).bg(rgb(LINE)).flex_none()
+}
+
+pub fn marker(mark: LineMark) -> Div {
+    let dot = div().flex_none().size(px(8.)).rounded_full();
+    match mark {
+        LineMark::Linked => dot.bg(rgb(WHITE)),
+        LineMark::NoContract => dot.border_1().border_color(rgb(MUTED)),
+        LineMark::HasSorry => row()
+            .justify_center()
+            .w(px(8.))
+            .text_color(rgb(WHITE))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("!"),
+        LineMark::NotAFunction => dot,
+    }
+}
+
+pub fn status(mark: LineMark) -> &'static str {
+    match mark {
+        LineMark::Linked => "Vinculada",
+        LineMark::NoContract => "Sin contrato",
+        LineMark::HasSorry => "Con sorry",
+        LineMark::NotAFunction => "",
+    }
+}
+
+pub enum Icon {
+    Logo,
+    Source,
+    Theorem,
+    Previous,
+    Next,
+}
+
+pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
+    // Each stroke uses a 16 px grid. The logo pairs two facing pages.
+    let lines: &[&[(i8, i8)]] = match icon {
+        Icon::Logo => &[
+            &[(1, 2), (6, 2), (6, 14), (1, 14), (1, 2)],
+            &[(10, 2), (15, 2), (15, 10), (10, 10), (10, 2)],
+        ],
+        Icon::Source => &[
+            &[(5, 4), (1, 8), (5, 12)],
+            &[(11, 4), (15, 8), (11, 12)],
+            &[(10, 1), (6, 15)],
+        ],
+        Icon::Theorem => &[&[(3, 1), (3, 15)], &[(3, 8), (14, 8)]],
+        Icon::Previous => &[&[(4, 10), (8, 6), (12, 10)]],
+        Icon::Next => &[&[(4, 6), (8, 10), (12, 6)]],
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut path = if matches!(icon, Icon::Logo) {
+                PathBuilder::fill()
+            } else {
+                PathBuilder::stroke(px(1.5))
+            };
+            let at = |(x, y): (i8, i8)| bounds.origin + point(px(x as f32), px(y as f32));
+            for line in lines {
+                path.move_to(at(line[0]));
+                for &p in &line[1..] {
+                    path.line_to(at(p));
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}
+
+/// GPUI highlights for one line. Only color, bold and italic are used.
+pub type Highlights = Vec<(Range<usize>, HighlightStyle)>;
+
+pub fn line_highlights(spans: &LineSpans) -> Highlights {
+    spans
+        .iter()
+        .map(|s| {
+            let style = HighlightStyle {
+                color: s.color.map(|c| rgb(c).into()),
+                font_weight: s.bold.then_some(FontWeight::BOLD),
+                font_style: s.italic.then_some(FontStyle::Italic),
+                ..Default::default()
+            };
+            (s.start..s.end, style)
+        })
+        .collect()
+}
+
+/// GPUI highlights for a multi-line `text`, with offsets into the whole text.
+pub fn text_highlights(text: &str, lines: &[LineSpans]) -> Highlights {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for (piece, spans) in text.split_inclusive('\n').zip(lines) {
+        out.extend(
+            line_highlights(spans)
+                .into_iter()
+                .map(|(r, style)| (r.start + at..r.end + at, style)),
+        );
+        at += piece.len();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofview_core::domain::highlight::Span;
+
+    fn span(start: usize, end: usize, color: Option<u32>, bold: bool, italic: bool) -> Span {
+        Span {
+            start,
+            end,
+            color,
+            bold,
+            italic,
+        }
+    }
+
+    #[test]
+    fn spans_become_color_bold_and_italic_only() {
+        let got = line_highlights(&vec![
+            span(0, 2, Some(0xff0000), true, false),
+            span(3, 5, None, false, true),
+        ]);
+        assert_eq!(got[0].0, 0..2);
+        assert_eq!(got[0].1.color, Some(rgb(0xff0000).into()));
+        assert_eq!(got[0].1.font_weight, Some(FontWeight::BOLD));
+        assert_eq!(got[0].1.font_style, None);
+        assert_eq!(got[0].1.background_color, None);
+        assert_eq!(got[1].0, 3..5);
+        assert_eq!(got[1].1.color, None);
+        assert_eq!(got[1].1.font_weight, None);
+        assert_eq!(got[1].1.font_style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn multi_line_offsets_count_the_terminators() {
+        let text = "ab\r\ncd\n\nef";
+        let lines = vec![
+            vec![span(0, 2, Some(1), false, false)],
+            vec![span(1, 2, Some(2), false, false)],
+            vec![],
+            vec![span(0, 1, Some(3), false, false)],
+        ];
+        let ranges: Vec<_> = text_highlights(text, &lines)
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        assert_eq!(ranges, vec![0..2, 5..6, 8..9]);
+        assert_eq!(&text[5..6], "d");
+        assert_eq!(&text[8..9], "e");
+    }
+
+    #[test]
+    fn no_spans_means_no_highlights() {
+        assert!(line_highlights(&Vec::new()).is_empty());
+        assert!(text_highlights("a\nb", &[]).is_empty());
+    }
+}
