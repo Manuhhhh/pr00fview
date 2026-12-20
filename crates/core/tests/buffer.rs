@@ -1,0 +1,155 @@
+//! The editing buffer is pure: text, selection and history, checked through its public API.
+use proofview_core::domain::buffer::Buffer;
+
+fn at(text: &str, cursor: usize) -> Buffer {
+    let mut b = Buffer::new(text);
+    b.set_cursor(cursor);
+    b
+}
+
+#[test]
+fn insert_puts_text_at_the_cursor_and_moves_after_it() {
+    let mut b = at("ac", 1);
+    b.insert("b");
+    assert_eq!(b.text(), "abc");
+    assert_eq!(b.cursor(), 2);
+}
+
+#[test]
+fn insert_replaces_the_selection() {
+    let mut b = Buffer::new("hello world");
+    b.select(0..5);
+    b.insert("bye");
+    assert_eq!(b.text(), "bye world");
+    assert_eq!(b.selection(), 3..3);
+}
+
+#[test]
+fn backspace_removes_one_char_or_the_selection() {
+    let mut b = at("héllo", 3); // after the two-byte 'é'
+    b.delete_backward();
+    assert_eq!(b.text(), "hllo");
+    assert_eq!(b.cursor(), 1);
+    b.select(0..2);
+    b.delete_backward();
+    assert_eq!(b.text(), "lo");
+    assert_eq!(b.cursor(), 0);
+}
+
+#[test]
+fn backspace_at_start_and_delete_at_end_change_nothing() {
+    let mut b = at("ab", 0);
+    b.delete_backward();
+    let mut e = at("ab", 2);
+    e.delete_forward();
+    assert_eq!((b.text(), e.text()), ("ab", "ab"));
+    assert!(!b.undo() && !e.undo(), "a no-op edit leaves no history");
+}
+
+#[test]
+fn horizontal_moves_respect_utf8_boundaries_and_ends() {
+    let mut b = at("aé", 0);
+    b.move_right(false);
+    b.move_right(false);
+    assert_eq!(b.cursor(), 3);
+    b.move_right(false);
+    assert_eq!(b.cursor(), 3);
+    b.move_left(false);
+    assert_eq!(b.cursor(), 1);
+    b.move_left(false);
+    b.move_left(false);
+    assert_eq!(b.cursor(), 0);
+}
+
+#[test]
+fn extending_a_move_keeps_the_anchor() {
+    let mut b = at("abcd", 1);
+    b.move_right(true);
+    b.move_right(true);
+    assert_eq!(b.selection(), 1..3);
+    b.move_left(false); // collapsing without extend goes to the start of the selection
+    assert_eq!(b.selection(), 1..1);
+}
+
+#[test]
+fn vertical_moves_keep_the_column_across_short_lines() {
+    let mut b = at("abcd\nx\nefgh", 3);
+    b.move_down(false);
+    assert_eq!(b.cursor(), 6, "short line clamps to its end");
+    b.move_down(false);
+    assert_eq!(b.cursor(), 10, "column 3 is remembered, not 1");
+    b.move_up(false);
+    b.move_up(false);
+    assert_eq!(b.cursor(), 3);
+    b.move_up(false);
+    assert_eq!(b.cursor(), 0, "up on the first line goes to the start");
+}
+
+#[test]
+fn line_and_column_are_zero_based_in_chars() {
+    let b = at("é\nab", 5);
+    assert_eq!(b.line_col(), (1, 2));
+    assert_eq!(b.line_count(), 2);
+}
+
+#[test]
+fn undo_and_redo_restore_text_and_selection() {
+    let mut b = at("ab", 2);
+    b.insert("c");
+    b.insert("d");
+    assert!(b.undo());
+    assert_eq!((b.text(), b.cursor()), ("abc", 3));
+    assert!(b.undo());
+    assert_eq!((b.text(), b.cursor()), ("ab", 2));
+    assert!(!b.undo());
+    assert!(b.redo());
+    assert_eq!(b.text(), "abc");
+    assert!(b.redo());
+    assert_eq!(b.text(), "abcd");
+    assert!(!b.redo());
+}
+
+#[test]
+fn a_new_edit_discards_the_redo_history() {
+    let mut b = at("a", 1);
+    b.insert("b");
+    b.undo();
+    b.insert("c");
+    assert!(!b.redo());
+    assert_eq!(b.text(), "ac");
+}
+
+#[test]
+fn undoing_a_replaced_selection_brings_back_the_selected_text() {
+    let mut b = Buffer::new("hello world");
+    b.select(0..5);
+    b.insert("bye");
+    b.undo();
+    assert_eq!(b.text(), "hello world");
+    assert_eq!(b.selection(), 0..5);
+}
+
+#[test]
+fn modified_tracks_the_saved_text() {
+    let mut b = Buffer::new("a");
+    assert!(!b.modified());
+    b.set_cursor(1);
+    b.insert("b");
+    assert!(b.modified());
+    b.undo();
+    assert!(!b.modified(), "back to the saved text");
+    b.insert("b");
+    b.mark_saved();
+    assert!(!b.modified());
+}
+
+#[test]
+fn offsets_past_the_end_or_inside_a_char_are_clamped() {
+    let mut b = Buffer::new("é");
+    b.set_cursor(99);
+    assert_eq!(b.cursor(), 2);
+    b.set_cursor(1);
+    assert_eq!(b.cursor(), 0, "inside a char snaps back to its start");
+    b.select(0..99);
+    assert_eq!(b.selection(), 0..2);
+}
