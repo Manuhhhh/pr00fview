@@ -1,4 +1,5 @@
 //! Rules over symbols, contracts and evidence. Pure: no I/O, no processes.
+pub mod drift;
 pub mod freshness;
 pub mod link;
 pub mod symbols;
