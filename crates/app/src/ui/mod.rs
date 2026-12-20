@@ -1,5 +1,7 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
 mod editor;
+#[cfg(all(test, target_os = "linux"))]
+mod editor_regressions;
 mod panes;
 mod style;
 
@@ -159,6 +161,8 @@ struct ReviewView {
     /// Key `c`: the colors of the installed theme, or the plain monochrome look.
     colors: bool,
     evidence: Evidence,
+    /// Saved, invalidated evidence for other roots, retained until they are rechecked.
+    invalidated_evidence: HashMap<PathBuf, Evidence>,
     /// Review and visible evidence for the current frame.
     states: ReviewStates,
     activity: Activity,
@@ -364,12 +368,20 @@ impl ReviewView {
                 }
                 match found {
                     Ok(targets) => {
+                        // Restore after parking the old evidence so even reopening this
+                        // same root cannot clear its pending manual recheck.
+                        let evidence = std::mem::take(&mut this.evidence);
+                        if evidence.needs_run
+                            && let Some(previous) = this.root.take()
+                        {
+                            this.invalidated_evidence.insert(previous, evidence);
+                        }
+                        this.evidence = this.invalidated_evidence.remove(&root).unwrap_or_default();
                         this.root = Some(root);
                         this.targets = targets;
                         this.missing = missing;
                         this.workspace += 1;
                         this.verdict_epoch += 1;
-                        this.evidence = Evidence::default();
                         this.analysed.clear();
                         this.notice = None;
                         this.current = None;
@@ -1093,6 +1105,7 @@ pub fn run(mode: Mode, services: Services) {
                             statement_styles: Vec::new(),
                             colors: true,
                             evidence: Evidence::default(),
+                            invalidated_evidence: HashMap::new(),
                             states: ReviewStates::default(),
                             activity: Activity::Idle,
                             review_outdated: false,
