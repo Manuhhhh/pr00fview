@@ -1,4 +1,5 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
+mod editor;
 mod panes;
 mod style;
 
@@ -10,10 +11,11 @@ use std::{
 };
 
 use crate::cli::Mode;
+use editor::Editor;
 use gpui::{
-    App, Application, Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
-    PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use proofview_core::{
     application::{
@@ -99,6 +101,45 @@ struct ReviewView {
     code: ScrollHandle,
     contracts: ScrollHandle,
     focus: FocusHandle,
+    /// Draft of the open Rust file, kept while the user leaves edit mode. Never written to disk.
+    editor: Option<Draft>,
+    /// Key `e`: the editor replaces the source pane and takes every key.
+    editing: bool,
+    /// The review window must take the keyboard back on the next frame.
+    refocus: bool,
+}
+
+/// The editor of one Rust file, with the path it was opened from.
+struct Draft {
+    rust: PathBuf,
+    editor: Entity<Editor>,
+}
+
+/// While editing, `Escape` is the only key the review handles; the rest is typing.
+fn handled_while_editing(key: &str) -> bool {
+    key == "escape"
+}
+
+/// Text next to the source heading: line count, plus `modificado` for an edited draft.
+fn source_detail(lines: usize, modified: bool) -> String {
+    let count = if lines == 1 {
+        "1 línea".to_string()
+    } else {
+        format!("{lines} líneas")
+    };
+    if modified {
+        format!("{count} · modificado")
+    } else {
+        count
+    }
+}
+
+/// Shown when loading another file or workspace throws an edited draft away.
+fn discarded_notice(rust: &Path) -> String {
+    format!(
+        "Se descartaron los cambios sin guardar de {}",
+        rust.display()
+    )
 }
 
 fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
@@ -220,6 +261,10 @@ impl ReviewView {
                         this.run = None;
                         this.analysed.clear();
                         this.notice = None;
+                        // With nothing to open next, the draft of the old file goes now.
+                        if this.targets.is_empty() {
+                            this.drop_draft(cx);
+                        }
                         this.open_target(0, cx);
                     }
                     Err(e) => {
@@ -284,6 +329,7 @@ impl ReviewView {
                         this.current = Some(index);
                         this.selected = 0;
                         this.notice = None;
+                        this.drop_draft(cx);
                         this.code.scroll_to_top_of_item(0);
                         this.contracts.scroll_to_top_of_item(0);
                     }
@@ -297,6 +343,21 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Forgets the draft of the file being left. An edited one is reported in `notice`;
+    /// nothing was written to disk.
+    fn drop_draft(&mut self, cx: &App) {
+        let Some(draft) = self.editor.take() else {
+            return;
+        };
+        if self.editing {
+            self.refocus = true;
+        }
+        self.editing = false;
+        if draft.editor.read(cx).modified() {
+            self.notice = Some(discarded_notice(&draft.rust));
+        }
     }
 
     /// Key `v` and the toolbar button. Never automatic. Ignored while a run is going.
@@ -378,8 +439,48 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Key `e`: the draft of the open Rust file, created from its source the first time.
+    fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
+        if self.editor.is_none() {
+            let text = self.review.source.clone();
+            let rust = self.target().map(|t| t.rust.clone()).unwrap_or_default();
+            let editor = cx.new(|cx| Editor::new(text, cx));
+            self.editor = Some(Draft { rust, editor });
+        }
+        if let Some(draft) = &self.editor {
+            window.focus(&draft.editor.focus_handle(cx));
+        }
+        // The source pane is hidden in the Lean-only view.
+        if self.view == View::Lean {
+            self.view = View::Both;
+        }
+        self.editing = true;
+        cx.notify();
+    }
+
+    /// `Escape`: back to the review, keeping the draft.
+    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = false;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if self.editing {
+            if handled_while_editing(key) {
+                self.stop_editing(window, cx);
+            }
+            return;
+        }
         if event.keystroke.modifiers.modified() {
+            return;
+        }
+        if key == "e" {
+            self.start_editing(window, cx);
             return;
         }
         let step = match event.keystroke.key.as_str() {
@@ -559,6 +660,10 @@ impl ReviewView {
                     .truncate()
                     .child(self.verification_line()),
             )
+            .when_some(
+                self.notice.clone().filter(|_| self.current.is_some()),
+                |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
+            )
             .when(wide && self.run.is_some(), |el| {
                 el.child(div().flex_none().child(SUFFICIENCY_NOTE))
             })
@@ -704,6 +809,9 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus);
+        }
         let width = window.viewport_size().width;
         let stacked = width < px(880.);
         div()
@@ -747,6 +855,7 @@ impl Render for ReviewView {
 /// Opens the review window and blocks until it closes.
 pub fn run(mode: Mode, services: Services) {
     Application::new().run(move |cx: &mut App| {
+        editor::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(760.)), cx);
         let fonts = cx.text_system().all_font_names();
         let mono = [
@@ -800,6 +909,9 @@ pub fn run(mode: Mode, services: Services) {
                             selected: 0,
                             view: View::Both,
                             focus,
+                            editor: None,
+                            editing: false,
+                            refocus: false,
                             code: ScrollHandle::new(),
                             contracts: ScrollHandle::new(),
                         }
@@ -898,5 +1010,41 @@ mod tests {
     fn the_v_key_is_the_only_trigger_besides_the_button() {
         assert!(is_verify_key("v"));
         assert!(!is_verify_key("V1"));
+    }
+
+    #[test]
+    fn only_escape_is_handled_while_editing() {
+        assert!(handled_while_editing("escape"));
+        for key in ["c", "v", "e", "1", "2", "3", "up", "down", "enter"] {
+            assert!(!handled_while_editing(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_source_detail_counts_lines_and_flags_a_modified_draft() {
+        assert_eq!(source_detail(1, false), "1 línea");
+        assert_eq!(source_detail(12, false), "12 líneas");
+        assert_eq!(source_detail(12, true), "12 líneas · modificado");
+        assert_eq!(source_detail(1, true), "1 línea · modificado");
+    }
+
+    #[test]
+    fn a_discarded_draft_names_its_file() {
+        assert_eq!(
+            discarded_notice(Path::new("src/a.rs")),
+            "Se descartaron los cambios sin guardar de src/a.rs"
+        );
+    }
+
+    #[test]
+    fn outside_edit_mode_the_global_keys_keep_their_meaning() {
+        // The keys `on_key` routes when not editing are exactly these; `e` is the new one.
+        assert!(is_verify_key("v"));
+        assert!(
+            !handled_while_editing("v"),
+            "v only verifies outside edit mode"
+        );
+        assert_eq!(neighbor(0, 3, 1), Some(1));
+        assert_eq!(neighbor(1, 3, -1), Some(0));
     }
 }

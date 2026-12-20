@@ -38,6 +38,15 @@ not run Lean or assess whether a contract is sufficient.
 Press `c` to turn syntax colors on or off. Off is the monochrome look; the rest of
 the window is always monochrome.
 
+Press `e` to edit the open Rust file in place of the source pane. While editing,
+every key types or moves the cursor (`c`, `v`, `1`–`3` and the arrows included) except
+`Esc`, which leaves edit mode and keeps the draft; `e` returns to it. Undo is `Ctrl+Z`,
+redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows `modificado` while the draft differs
+from the file. Opening another file or workspace discards the draft and says so in the
+footer. Limits: plain text while editing (no syntax colors), no line wrapping, no line
+numbers, and **edits are not saved**: nothing is written to disk, and the verdicts are
+not re-checked, until saving lands in a later change.
+
 ## Extensions
 
 Extensions color the Rust source and the Lean theorem statements. The format is a

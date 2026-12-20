@@ -1,5 +1,5 @@
 //! The source and contract panes share the same selected function index.
-use super::{ReviewView, View, style::*};
+use super::{ReviewView, View, source_detail, style::*};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, prelude::*, px, relative, rgb,
 };
@@ -51,7 +51,38 @@ impl ReviewView {
             )
     }
 
+    /// The source pane, or the editable draft in its place.
     pub(super) fn source(&self, cx: &mut Context<Self>) -> Div {
+        match self.editor.as_ref().filter(|_| self.editing) {
+            Some(draft) => self.draft_pane(draft, cx),
+            None => self.read_only_source(cx),
+        }
+    }
+
+    fn draft_pane(&self, draft: &super::Draft, cx: &mut Context<Self>) -> Div {
+        let editor = draft.editor.read(cx);
+        let detail = source_detail(editor.line_count(), editor.modified());
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .child(self.heading(Icon::Source, &self.rust_label(), detail))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .py(px(16.))
+                    .px(px(20.))
+                    .font_family(self.mono)
+                    .line_height(px(23.))
+                    .child(draft.editor.clone()),
+            )
+    }
+
+    fn read_only_source(&self, cx: &mut Context<Self>) -> Div {
         let count = self.lines.len();
         let gutter = px(18. + count.to_string().len().max(2) as f32 * 8.);
         let mut functions = self.review.linked.iter().enumerate().peekable();
@@ -107,15 +138,18 @@ impl ReviewView {
             .min_h_0()
             .min_w_0()
             .flex_1()
-            .child(self.heading(
-                Icon::Source,
-                &self.rust_label(),
-                if count == 1 {
-                    "1 línea".into()
-                } else {
-                    format!("{count} líneas")
-                },
-            ))
+            .child(
+                self.heading(
+                    Icon::Source,
+                    &self.rust_label(),
+                    source_detail(
+                        count,
+                        self.editor
+                            .as_ref()
+                            .is_some_and(|d| d.editor.read(cx).modified()),
+                    ),
+                ),
+            )
             .child(
                 div()
                     .id("code")
