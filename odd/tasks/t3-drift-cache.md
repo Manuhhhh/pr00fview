@@ -1,0 +1,21 @@
+# T3: hash por función y caché en disco para drift
+Rama feat/t3-drift-cache (base 413b9aa). Sin publicar ni mezclar ramas. Origen: T3 de odd/tasks/proofview-mvp.md.
+
+## Specs
+- S1: "Hash por función + caché en disco para drift (S2)" (T3 de proofview-mvp.md).
+- S2: Decisión: "Drift por función + caché por snapshot". El hash por función solo atribuye QUÉ función cambió. Nunca se reutiliza un veredicto por mirar una sola función (docs/adr/0002: "Hashing only a function misses changes in its callees and imported proofs").
+- S3: Decisión: "Archivos en .proofview/cache, sin deps nuevas". Un archivo por clave, formato versionado, escritura atómica (temp + rename). Un archivo corrupto, truncado o de otra versión es un miss. `proofview-core` sigue sin dependencias; el hash y el disco viven en `crates/adapters`.
+- S4: Decisión: "Huella de manifiestos de versión; sin huella, miss". La toolchain compartida `.aeneas` entra en la clave. Si no se puede calcular la huella, no se cachea. Un cambio de toolchain exige una nueva ejecución.
+- S5: Clave canónica y versionada (formato `v1`): SHA-256 sobre el contenido de todas las entradas del snapshot (ruta, longitud y bytes), la huella de la toolchain y la versión de política de confianza. Entrada desconocida = miss.
+- S6: Solo se escribe en caché una ejecución completa: sin `diagnostics.error` y con `exit_code == Some(0)`. Nunca se reutiliza un fallo de proceso, timeout ni snapshot fallido. Un acierto devuelve exactamente los veredictos y diagnósticos originales y su frescura se sigue juzgando contra las entradas actuales.
+- S7: Lo que falte, contradiga o esté mal formado nunca se convierte en `Proved` (AGENTS.md).
+- S8: Alcance de la huella de toolchain: `bin/aeneas`, `bin/charon`, `bin/charon-driver`, `bin/rust-toolchain` (contenido) y los nombres de las entradas de primer nivel de `.aeneas`. No cubre las bibliotecas de Lean ni mathlib; se documenta como supuesto de confianza y se limpia la caché borrando `.proofview/cache`.
+
+## Tasks
+- [ ] T1 SHA-256 sin dependencias en adapters, con vectores NIST, y hash por función con extensión (S2,S5) · worker · Risk: none
+- [ ] T2 Drift por función: dominio puro que compara huellas previas y actuales (S2) · worker · Risk: none
+- [ ] T3 Caché en disco y huella de toolchain, integrada en `check` (S3-S8) · worker · Risk: item 1 (escribe datos en el proyecto), 3 (API pública nueva)
+
+## Log
+- L1: "Vamos con t3"
+- L2: Respuestas a las decisiones de diseño: "Drift por función + caché por snapshot (Recomendado)", "Archivos en .proofview/cache, sin deps nuevas (Recomendado)", "Huella de manifiestos de versión; sin huella, miss (Recom.)".
