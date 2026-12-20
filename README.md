@@ -42,10 +42,18 @@ Press `e` to edit the open Rust file in place of the source pane. While editing,
 every key types or moves the cursor (`c`, `v`, `1`–`3` and the arrows included) except
 `Esc`, which leaves edit mode and keeps the draft; `e` returns to it. Undo is `Ctrl+Z`,
 redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows `modificado` while the draft differs
-from the file. Opening another file or workspace discards the draft and says so in the
-footer. Limits: plain text while editing (no syntax colors), no line wrapping, no line
-numbers, and **edits are not saved**: nothing is written to disk, and the verdicts are
-not re-checked, until saving lands in a later change.
+from the file. Opening another file or workspace discards an unsaved draft and says so in
+the footer.
+
+`Ctrl+S` (`Cmd+S` on macOS) saves the draft over the open Rust file; the footer says
+`Guardado` and `modificado` goes away. The window never writes a Lean file. The save is
+atomic (temp file in the same directory, synced, then renamed; permissions kept), and it
+is **refused**, with the reason in the footer and the draft untouched, when the file on
+disk no longer holds the text the editor opened (it changed outside), cannot be read, is
+a symlink, or cannot be written. After a save the review is reloaded from disk, so every
+verdict of an earlier run shows as stale (`~`). Saving never starts a verification: press
+`v` to re-run it. Limits: plain text while editing (no syntax colors), no line wrapping and
+no line numbers.
 
 ## Extensions
 

@@ -14,12 +14,13 @@ use crate::cli::Mode;
 use editor::Editor;
 use gpui::{
     App, Application, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    KeyDownEvent, Modifiers, PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use proofview_core::{
     application::{
         review::Review,
+        save::SaveError,
         standing::{ReviewStates, RunSummary, SUFFICIENCY_NOTE, review_states, run_line},
         workspace::Target,
     },
@@ -41,6 +42,9 @@ pub struct Services {
     pub verify: Verify,
     /// Verdicts of the last run in this root as observed now; `None` when there is no run.
     pub refresh: Refresh,
+    /// Writes the edited text over a Rust file if the disk still holds the opened text.
+    /// Blocking; never called on the GPUI thread.
+    pub save: Save,
 }
 
 /// What a finished run reports, with the verdicts already judged against the inputs now.
@@ -52,6 +56,9 @@ pub struct Verification {
 pub type Availability = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 pub type Verify = Arc<dyn Fn(&Path) -> Verification + Send + Sync>;
 pub type Refresh = Arc<dyn Fn(&Path) -> Option<Vec<Verdict>> + Send + Sync>;
+
+/// `(path, text the editor opened, edited text)`.
+pub type Save = Arc<dyn Fn(&Path, &str, &str) -> Result<(), SaveError> + Send + Sync>;
 
 pub type Discover = Arc<dyn Fn(&Path) -> io::Result<Vec<Target>> + Send + Sync>;
 pub type Load = Arc<dyn Fn(&Target) -> io::Result<Review> + Send + Sync>;
@@ -101,12 +108,14 @@ struct ReviewView {
     code: ScrollHandle,
     contracts: ScrollHandle,
     focus: FocusHandle,
-    /// Draft of the open Rust file, kept while the user leaves edit mode. Never written to disk.
+    /// Draft of the open Rust file, kept while the user leaves edit mode. Written only by `save`.
     editor: Option<Draft>,
     /// Key `e`: the editor replaces the source pane and takes every key.
     editing: bool,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
+    /// A save is in flight: opening another file or workspace waits.
+    saving: bool,
 }
 
 /// The editor of one Rust file, with the path it was opened from.
@@ -118,6 +127,26 @@ struct Draft {
 /// While editing, `Escape` is the only key the review handles; the rest is typing.
 fn handled_while_editing(key: &str) -> bool {
     key == "escape"
+}
+
+/// `Ctrl+S` or `Cmd+S`, with no other modifier.
+fn is_save_key(key: &str, modifiers: &Modifiers) -> bool {
+    key == "s" && (modifiers.control || modifiers.platform) && !modifiers.shift && !modifiers.alt
+}
+
+const SAVED_NOTICE: &str = "Guardado";
+
+/// Footer text when a save was refused or failed; the draft is untouched.
+fn save_failed_notice(rust: &Path, error: &SaveError) -> String {
+    format!("No se pudo guardar {}: {error}", rust.display())
+}
+
+/// Footer text when the file was written but the review could not be read back.
+fn reload_failed_notice(rust: &Path, error: &io::Error) -> String {
+    format!(
+        "Guardado, pero no se pudo recargar {}: {error}",
+        rust.display()
+    )
 }
 
 /// Text next to the source heading: line count, plus `modificado` for an edited draft.
@@ -235,6 +264,9 @@ impl ReviewView {
     }
 
     fn open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         self.epoch += 1;
         let epoch = self.epoch;
         let discover = self.services.discover.clone();
@@ -282,6 +314,9 @@ impl ReviewView {
         let Some(target) = self.targets.get(index).cloned() else {
             return;
         };
+        if self.saving {
+            return;
+        }
         self.epoch += 1;
         let epoch = self.epoch;
         let load = self.services.load.clone();
@@ -308,24 +343,7 @@ impl ReviewView {
                         {
                             this.verdicts = verdicts;
                         }
-                        this.states = review_states(&review, &this.verdicts);
-                        this.analysed.insert(index, review.clone());
-                        this.lines = review.source.lines().map(SharedString::new).collect();
-                        this.line_styles =
-                            review.source_spans.iter().map(line_highlights).collect();
-                        this.statement_styles = review
-                            .linked
-                            .iter()
-                            .zip(&review.statement_spans)
-                            .map(|(l, spans)| {
-                                l.contracts
-                                    .iter()
-                                    .zip(spans)
-                                    .map(|(c, lines)| text_highlights(&c.statement, lines))
-                                    .collect()
-                            })
-                            .collect();
-                        this.review = review;
+                        this.show_review(index, review);
                         this.current = Some(index);
                         this.selected = 0;
                         this.notice = None;
@@ -343,6 +361,105 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Makes `review` the one on screen for target `index`; verdicts are judged against it.
+    fn show_review(&mut self, index: usize, review: Review) {
+        self.states = review_states(&review, &self.verdicts);
+        self.analysed.insert(index, review.clone());
+        self.lines = review.source.lines().map(SharedString::new).collect();
+        self.line_styles = review.source_spans.iter().map(line_highlights).collect();
+        self.statement_styles = review
+            .linked
+            .iter()
+            .zip(&review.statement_spans)
+            .map(|(l, spans)| {
+                l.contracts
+                    .iter()
+                    .zip(spans)
+                    .map(|(c, lines)| text_highlights(&c.statement, lines))
+                    .collect()
+            })
+            .collect();
+        self.review = review;
+    }
+
+    /// Ctrl+S / Cmd+S while editing: writes the draft over the open Rust file, then reloads
+    /// the review from disk so every verdict is judged stale. Never starts a run.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let (Some(index), Some(draft)) = (self.current, &self.editor) else {
+            return;
+        };
+        if self.saving || self.targets.get(index).is_none_or(|t| t.rust != draft.rust) {
+            return;
+        }
+        let rust = draft.rust.clone();
+        let edited = draft.editor.read(cx).text();
+        let opened = self.review.source.clone();
+        let target = self.targets[index].clone();
+        self.saving = true;
+        self.epoch += 1;
+        let epoch = self.epoch;
+        let (save, load, refresh) = (
+            self.services.save.clone(),
+            self.services.load.clone(),
+            self.services.refresh.clone(),
+        );
+        let root = self.root.clone();
+        let verdict_epoch = self.verdict_epoch;
+        let task = cx.background_executor().spawn(async move {
+            let written = save(&rust, &opened, &edited);
+            // Only a written file is read back; the refusal leaves everything as it was.
+            let reloaded = written.is_ok().then(|| {
+                let review = load(&target);
+                let verdicts = root.as_deref().and_then(|root| refresh(root));
+                (review, verdicts)
+            });
+            (rust, edited, written, reloaded)
+        });
+        cx.spawn(async move |this, cx| {
+            let (rust, edited, written, reloaded) = task.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match (written, reloaded) {
+                    (Err(e), _) => this.notice = Some(save_failed_notice(&rust, &e)),
+                    // Another file was opened meanwhile: the written one is not on screen.
+                    (Ok(()), _) if this.epoch != epoch => {
+                        this.notice = Some(SAVED_NOTICE.into());
+                    }
+                    (Ok(()), Some((Ok(review), fresh))) => {
+                        if this.verdict_epoch == verdict_epoch
+                            && let Some(verdicts) = fresh
+                        {
+                            this.verdicts = verdicts;
+                        }
+                        this.show_review(index, review);
+                        this.mark_draft_saved(&edited, cx);
+                        this.notice = Some(SAVED_NOTICE.into());
+                    }
+                    (Ok(()), Some((Err(e), _))) => {
+                        this.mark_draft_saved(&edited, cx);
+                        this.notice = Some(reload_failed_notice(&rust, &e));
+                    }
+                    (Ok(()), None) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Clears `modificado` only if the draft still holds what was written; keys typed
+    /// while the save ran stay unsaved.
+    fn mark_draft_saved(&mut self, written: &str, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.editor {
+            draft.editor.update(cx, |editor, cx| {
+                if editor.text() == written {
+                    editor.mark_saved(cx);
+                }
+            });
+        }
     }
 
     /// Forgets the draft of the file being left. An edited one is reported in `notice`;
@@ -471,7 +588,9 @@ impl ReviewView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if self.editing {
-            if handled_while_editing(key) {
+            if is_save_key(key, &event.keystroke.modifiers) {
+                self.save(cx);
+            } else if handled_while_editing(key) {
                 self.stop_editing(window, cx);
             }
             return;
@@ -912,6 +1031,7 @@ pub fn run(mode: Mode, services: Services) {
                             editor: None,
                             editing: false,
                             refocus: false,
+                            saving: false,
                             code: ScrollHandle::new(),
                             contracts: ScrollHandle::new(),
                         }
@@ -1026,6 +1146,46 @@ mod tests {
         assert_eq!(source_detail(12, false), "12 líneas");
         assert_eq!(source_detail(12, true), "12 líneas · modificado");
         assert_eq!(source_detail(1, true), "1 línea · modificado");
+    }
+
+    #[test]
+    fn ctrl_s_and_cmd_s_save_and_nothing_else_does() {
+        let with = |control, platform, shift, alt| Modifiers {
+            control,
+            platform,
+            shift,
+            alt,
+            ..Default::default()
+        };
+        assert!(is_save_key("s", &with(true, false, false, false)));
+        assert!(is_save_key("s", &with(false, true, false, false)));
+        assert!(
+            !is_save_key("s", &with(false, false, false, false)),
+            "typing s"
+        );
+        assert!(!is_save_key("s", &with(true, false, true, false)));
+        assert!(!is_save_key("s", &with(true, false, false, true)));
+        assert!(!is_save_key("v", &with(true, false, false, false)));
+    }
+
+    #[test]
+    fn save_notices_carry_the_reason_and_the_file() {
+        assert_eq!(SAVED_NOTICE, "Guardado");
+        assert_eq!(
+            save_failed_notice(Path::new("src/a.rs"), &SaveError::ChangedOnDisk),
+            "No se pudo guardar src/a.rs: El archivo cambió en disco desde que se abrió; no se guardó"
+        );
+        assert_eq!(
+            save_failed_notice(
+                Path::new("src/a.rs"),
+                &SaveError::Write(io::Error::other("disk full"))
+            ),
+            "No se pudo guardar src/a.rs: disk full"
+        );
+        assert_eq!(
+            reload_failed_notice(Path::new("src/a.rs"), &io::Error::other("gone")),
+            "Guardado, pero no se pudo recargar src/a.rs: gone"
+        );
     }
 
     #[test]

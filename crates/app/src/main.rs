@@ -12,6 +12,7 @@ use std::{
 
 use proofview_core::application::{
     review::load_review,
+    save::save_file,
     standing::{CacheNote, RunSummary, missing_input},
     workspace::discover,
 };
@@ -84,6 +85,7 @@ fn main() {
                 _ => None,
             }
         }),
+        save: Arc::new(|path, opened, edited| save_file(&FsFiles, path, opened, edited)),
     };
     ui::run(mode, services);
 }
