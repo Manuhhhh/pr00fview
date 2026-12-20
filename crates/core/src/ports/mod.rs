@@ -1,0 +1,4 @@
+//! Ports: what the application needs from the outside world. Adapters implement them.
+pub mod analysis;
+pub mod check;
+pub mod files;

@@ -3,8 +3,11 @@
 GPUI app for human review of AI-written Rust: shows each function next to the
 Lean (Aeneas) theorems that state its contract.
 
-- `crates/verify-core`: UI-free parsing and fn↔theorem linking (tested).
-- `crates/app`: GPUI spike (read-only code view + contract panel).
+- `crates/core` (`proofview-core`): dependency-free domain rules, ports and use cases, tested with fakes.
+- `crates/adapters` (package `verify-core`): Rust and Lean scanners, the Aeneas/Lean check runner and the filesystem.
+- `crates/app` (`proofview`): composition root, CLI, and the GPUI review window in `src/ui/`.
+
+Dependencies point inward: `app` → `core`, `adapters`; `adapters` → `core`; `core` → nothing. Check with `cargo tree -p proofview-core`.
 
 Run the spike against the liquid-sim fixture:
 
@@ -16,7 +19,7 @@ Run the spike against the liquid-sim fixture:
 
 ### Quick path
 
-1. `cargo test -p verify-core`: offline suite with a fake checkout (no Lean needed).
+1. `cargo test -p proofview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
 2. `PROOFVIEW_FIXTURE_ROOT=../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`.
 
 ### Status per theorem

@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+proofview-core = { path = "../core" }
 smol = "2.0.2"
 tempfile = "3.27.0"

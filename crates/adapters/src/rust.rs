@@ -1,10 +1,16 @@
 //! Minimal Rust function scanner (spike; replace with tree-sitter later).
+use proofview_core::ports::analysis::FunctionScanner;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RustFn {
-    pub name: String,
-    /// 1-based line of the `fn` keyword.
-    pub line: usize,
+pub use proofview_core::domain::symbols::RustFn;
+
+/// Rust analysis for the function-scanner port.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RustScanner;
+
+impl FunctionScanner for RustScanner {
+    fn functions(&self, rust_source: &str) -> Vec<RustFn> {
+        parse_functions(rust_source)
+    }
 }
 
 /// Lists functions outside `#[cfg(test)]` modules. Brace counting ignores

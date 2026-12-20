@@ -1,0 +1,8 @@
+//! Concrete adapters for proofview-core: Rust and Lean analysis, the Aeneas/Lean
+//! runner, and the filesystem. Depends on proofview-core; nothing depends on it except the app.
+pub mod files;
+pub mod lean;
+pub mod link;
+mod runner;
+pub mod rust;
+pub mod verify;

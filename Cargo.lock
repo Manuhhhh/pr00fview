@@ -3932,8 +3932,13 @@ name = "proofview"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "proofview-core",
  "verify-core",
 ]
+
+[[package]]
+name = "proofview-core"
+version = "0.1.0"
 
 [[package]]
 name = "psm"
@@ -5902,6 +5907,7 @@ dependencies = [
 name = "verify-core"
 version = "0.1.0"
 dependencies = [
+ "proofview-core",
  "smol",
  "tempfile",
 ]
