@@ -14,9 +14,10 @@ Rama feat/t3-drift-cache (base 413b9aa). Sin publicar ni mezclar ramas. Origen: 
 ## Tasks
 - [x] T1 SHA-256 sin dependencias en adapters, con vectores NIST, y hash por función con extensión (S2,S5) · worker · commit `feat(adapters)` · Risk: none
 - [x] T2 Drift por función: dominio puro que compara huellas previas y actuales (S2) · worker · commit `feat(core)` · Risk: none
-- [ ] T3 Caché en disco y huella de toolchain, integrada en `check` (S3-S8) · worker · Risk: item 1 (escribe datos en el proyecto), 3 (API pública nueva)
+- [x] T3 Caché en disco y huella de toolchain, integrada en `check` (S3-S8) · worker · 290b869 + fix de verificación · Risk: item 1 (escribe datos en el proyecto), 3 (API pública nueva)
 
 ## Log
 - L1: "Vamos con t3"
 - L2: Respuestas a las decisiones de diseño: "Drift por función + caché por snapshot (Recomendado)", "Archivos en .proofview/cache, sin deps nuevas (Recomendado)", "Huella de manifiestos de versión; sin huella, miss (Recom.)".
 - L3: T1+T2 por worker, quality.sh OK (exit 0), Cargo.lock sin cambios. Duplicados por nombre: la n-ésima aparición es la identidad. Riesgo conocido: el escáner de extensión es un lexer ligero, no un parser.
+- L4: T3 por worker (290b869, quality OK). Verificador independiente (Risk: item 1): S2-S6 y S8 PASS, S7 FAIL: un acierto no comparaba los teoremas guardados con los de la spec (entrada falsificada con checksum válido: `zzz` Proved, lista vacía o duplicado). Corregido: el acierto exige nombres iguales y en orden a los de la spec, si no es miss y se sobrescribe. Aviso 2 corregido: la lectura tampoco sigue symlinks en `.proofview`. Ambas guardas tienen una prueba que falla al quitarlas. Aviso 3 (toolchain modificada durante la corrida) queda documentado en el README, sin cambio.

@@ -17,7 +17,7 @@ pub use proofview_core::domain::verdict::{Diagnostics, Status, Verdict};
 use proofview_core::{
     application::verify::{CheckPorts, ContractSpec, check_contracts},
     domain::freshness::{Freshness, Snapshot},
-    ports::files::FileReader,
+    ports::{analysis::TheoremScanner, files::FileReader},
 };
 
 use crate::{
@@ -157,7 +157,7 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 /// verdicts. A hit returns the stored verdicts and diagnostics, and its freshness is
 /// judged against the inputs read for this call, so [`Run::verdicts_at`] still reports
 /// `Stale` once an input changes. An entry that is truncated, corrupt, of another version,
-/// stored under another key, or whose verdicts contradict the grading rule is a miss and
+/// stored under another key, whose verdicts contradict the grading rule, or whose theorem names differ from the spec is a miss and
 /// is overwritten. A cache that cannot be read or written never fails the run.
 ///
 /// Clear the cache by deleting `<project>/.proofview/cache`. Anyone who can write there can
@@ -185,7 +185,16 @@ fn check_cached_with(files: &dyn FileReader, project: &Path, timeout: Option<Dur
     };
     let key = cache::cache_key(&fingerprint, &snapshot);
     // An absent or unusable entry is a miss; the fresh run below overwrites it.
-    if let Ok(Some(stored)) = cache::load(project, &key) {
+    // A stored result must grade exactly the theorems the keyed spec declares, in order.
+    // Otherwise it is a forged or damaged entry and counts as a miss.
+    let declared = declared_theorems(&snapshot);
+    if let Ok(Some(stored)) = cache::load(project, &key)
+        && stored
+            .verdicts
+            .iter()
+            .map(|v| &v.theorem)
+            .eq(declared.iter())
+    {
         return Run {
             verdicts: stored.verdicts,
             diagnostics: stored.diagnostics,
@@ -200,6 +209,22 @@ fn check_cached_with(files: &dyn FileReader, project: &Path, timeout: Option<Dur
         run.cache = CacheOutcome::Disabled(reason);
     }
     run
+}
+
+/// Theorem names of the Lean spec in `snapshot`, as the real check would grade them.
+fn declared_theorems(snapshot: &Snapshot) -> Vec<String> {
+    snapshot
+        .iter()
+        .find(|(rel, _)| rel == LEAN_SPEC)
+        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .map(|text| {
+            LeanScanner
+                .theorems(text)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -284,5 +309,119 @@ mod tests {
         // Same first read, so the same key: a hit, whatever later reads would return.
         let again = check_cached_with(&reader(), root, None);
         assert_eq!(again.cache, CacheOutcome::Hit);
+    }
+
+    /// A project whose single check run appends to a counter outside the checkout.
+    fn counted_project(lean: &str) -> (TempDir, TempDir, PathBuf) {
+        let out = TempDir::new().unwrap();
+        let counter = out.path().join("runs");
+        let dir = project_counting_to(lean, &counter);
+        (dir, out, counter)
+    }
+
+    /// Two projects built with the same `counter` have identical inputs, hence identical keys.
+    fn project_counting_to(lean: &str, counter: &Path) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        put(root, RUST_SOURCE, "pub fn f() {}\n");
+        put(root, LEAN_SPEC, lean);
+        put(root, EXTRACT_SCRIPT, "#!/usr/bin/env bash\n");
+        put(
+            root,
+            CHECK_SCRIPT,
+            &format!(
+                "#!/usr/bin/env bash\necho x >> '{}'\n\
+                 echo \"'t.a' does not depend on any axioms\"\n",
+                counter.display()
+            ),
+        );
+        for bin in ["aeneas", "charon", "charon-driver", "rust-toolchain"] {
+            put(root, &format!(".aeneas/bin/{bin}"), bin);
+        }
+        dir
+    }
+
+    fn runs(counter: &Path) -> usize {
+        fs::read_to_string(counter).map_or(0, |s| s.lines().count())
+    }
+
+    fn verdict(name: &str, status: Status) -> Verdict {
+        Verdict {
+            theorem: name.into(),
+            status,
+            detail: String::new(),
+            axioms: Vec::new(),
+        }
+    }
+
+    /// Replaces the stored entry with `verdicts`, correctly keyed and checksummed.
+    fn forge(root: &Path, verdicts: &[Verdict]) {
+        let files = ProjectFiles::new(root);
+        let snapshot: Snapshot = INPUTS
+            .iter()
+            .map(|r| (r.to_string(), files.read(Path::new(r)).unwrap()))
+            .collect();
+        let key = cache::cache_key(&cache::toolchain_fingerprint(root).unwrap(), &snapshot);
+        let diagnostics = Diagnostics {
+            exit_code: Some(0),
+            ..Diagnostics::default()
+        };
+        let bytes = cache::encode(&key, verdicts, &diagnostics).unwrap();
+        fs::write(root.join(format!(".proofview/cache/{key}.v1")), bytes).unwrap();
+    }
+
+    #[test]
+    fn entry_with_theorems_the_spec_does_not_declare_is_a_miss() {
+        const LEAN: &str = "theorem t.a : True := trivial\n";
+        for forged in [
+            vec![verdict("zzz", Status::Proved)],
+            vec![],
+            vec![
+                verdict("t.a", Status::Proved),
+                verdict("t.a", Status::Failed),
+            ],
+            vec![
+                verdict("t.a", Status::Proved),
+                verdict("zzz", Status::Proved),
+            ],
+        ] {
+            let (dir, _out, counter) = counted_project(LEAN);
+            let root = dir.path();
+            assert_eq!(check_blocking_cached(root, None).cache, CacheOutcome::Miss);
+            forge(root, &forged);
+            let run = check_blocking_cached(root, None);
+            assert_eq!(run.cache, CacheOutcome::Miss, "{forged:?}");
+            assert_eq!(runs(&counter), 2, "{forged:?}");
+            let names: Vec<_> = run.verdicts.iter().map(|v| v.theorem.as_str()).collect();
+            assert_eq!(names, ["t.a"]);
+            // The forged entry was healed: the next call is a genuine hit.
+            assert_eq!(check_blocking_cached(root, None).cache, CacheOutcome::Hit);
+        }
+    }
+
+    #[test]
+    fn symlinked_cache_directory_is_never_read() {
+        const LEAN: &str = "theorem t.a : True := trivial\n";
+        let out = TempDir::new().unwrap();
+        let counter = out.path().join("runs");
+        let donor = project_counting_to(LEAN, &counter);
+        assert_eq!(
+            check_blocking_cached(donor.path(), None).cache,
+            CacheOutcome::Miss
+        );
+        let dir = project_counting_to(LEAN, &counter);
+        std::os::unix::fs::symlink(
+            donor.path().join(".proofview"),
+            dir.path().join(".proofview"),
+        )
+        .unwrap();
+        let run = check_blocking_cached(dir.path(), None);
+        // One run by the donor, one by this project: nothing was served from the donor.
+        assert_eq!(runs(&counter), 2, "{:?}", run.cache);
+        assert!(
+            matches!(run.cache, CacheOutcome::Disabled(_)),
+            "{:?}",
+            run.cache
+        );
     }
 }

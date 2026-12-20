@@ -354,6 +354,7 @@ fn dir(project: &Path) -> PathBuf {
 
 /// `Ok(None)`: no entry. `Err`: an entry exists but cannot be used (a miss to be healed).
 pub(crate) fn load(project: &Path, key: &str) -> Result<Option<Stored>, String> {
+    refuse_symlinked_dirs(project).map_err(|e| format!("cache not read: {e}"))?;
     let path = dir(project).join(format!("{key}.v1"));
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
@@ -369,16 +370,23 @@ pub(crate) fn load(project: &Path, key: &str) -> Result<Option<Stored>, String> 
         .map_err(|e| format!("cache entry rejected: {e}"))
 }
 
+/// Neither reads nor writes follow a symlinked `.proofview` or `cache`: another checkout's
+/// entries must never be served as this project's.
+fn refuse_symlinked_dirs(project: &Path) -> Result<(), String> {
+    for part in [project.join(".proofview"), dir(project)] {
+        if fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a symlink", part.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Writes `bytes` atomically (temp file in the same directory, then rename). Refuses to
 /// follow a symlinked `.proofview` or `cache`.
 pub(crate) fn store(project: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("cache not written: {e}");
     let dir = dir(project);
-    for part in [project.join(".proofview"), dir.clone()] {
-        if fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(fail(&format!("{} is a symlink", part.display())));
-        }
-    }
+    refuse_symlinked_dirs(project).map_err(|e| fail(&e))?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
