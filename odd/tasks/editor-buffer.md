@@ -11,7 +11,7 @@ Branch feat/editor-buffer, base d98390f. Parent: odd/tasks/proofview-mvp.md T6. 
 ## Tasks
 - [x] T6a (S1, S4): `domain::buffer`: multi-line text buffer with cursor/selection, insert, delete, line/column movement, undo/redo; pure tests, RED first · inline · Risk: none · commit feat(core) buffer
 - [x] T6b (S1, S5): gpui editable view over the buffer: `EntityInputHandler`, clipboard, keys, scroll, highlight spans · worker · Risk: none · commit 1edd4a3 feat(app) (no highlight spans while editing: plain text)
-- [ ] T6c (S2, S5): save through a files port and re-run `check`; verdict shows stale until the new run · worker · Risk: item 1 (writes user files)
+- [x] T6c (S2, S5): save through a files port; the review reloads so verdicts show stale until the user re-runs with `v` (L7) · worker · Risk: item 1 (writes user files) · commits ac29ba5 feat(core,adapters), d336f4d feat(app)
 
 ## Log
 - L1: "Dale" — build T6 split as buffer + undo first, then the view, then save and re-check (proposed in the previous turn after measuring gpui 0.2.2 input primitives).
