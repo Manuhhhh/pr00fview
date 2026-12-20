@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/verify-core", "crates/app"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[patch.crates-io]
+# xattr 0.2.3 references libc::ENOATTR, which recent libc no longer exposes on Linux.
+xattr = { path = "vendor/xattr" }

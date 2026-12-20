@@ -1,0 +1,8 @@
+[package]
+name = "proofview"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gpui = "0.2.2"
+verify-core = { path = "../verify-core" }
