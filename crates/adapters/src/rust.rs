@@ -32,10 +32,10 @@ pub fn parse_functions(src: &str) -> Vec<RustFn> {
             pending_cfg_test = false;
         }
 
-        if skip_until_depth.is_none() {
-            if let Some(name) = fn_name(trimmed) {
-                out.push(RustFn { name, line: i + 1 });
-            }
+        if skip_until_depth.is_none()
+            && let Some(name) = fn_name(trimmed)
+        {
+            out.push(RustFn { name, line: i + 1 });
         }
 
         depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;

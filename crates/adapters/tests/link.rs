@@ -14,7 +14,10 @@ fn finds_public_functions_with_line_numbers() {
 #[test]
 fn ignores_functions_inside_cfg_test_modules() {
     let src = "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    fn helper() {}\n}\n";
-    let names: Vec<_> = rust::parse_functions(src).into_iter().map(|f| f.name).collect();
+    let names: Vec<_> = rust::parse_functions(src)
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
     assert_eq!(names, ["a"]);
 }
 
@@ -25,7 +28,10 @@ fn parses_theorem_name_statement_and_line() {
     assert_eq!(ths[0].name, "grid_index.cell_index_bounds");
     assert_eq!(ths[0].line, 7);
     assert!(ths[0].statement.contains("cell_index x y cols"));
-    assert!(!ths[0].statement.contains("unfold"), "proof must not leak into statement");
+    assert!(
+        !ths[0].statement.contains("unfold"),
+        "proof must not leak into statement"
+    );
     assert!(!ths[0].has_sorry);
 }
 

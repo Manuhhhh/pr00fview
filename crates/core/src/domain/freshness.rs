@@ -32,10 +32,10 @@ impl Freshness {
 }
 
 /// First snapshotted input whose observed bytes differ. A missing input counts as differing.
-pub fn first_change<'a>(
-    snapshot: &'a Snapshot,
+pub fn first_change(
+    snapshot: &Snapshot,
     observe: impl Fn(&str) -> Option<Vec<u8>>,
-) -> Option<&'a str> {
+) -> Option<&str> {
     snapshot
         .iter()
         .find(|(rel, bytes)| observe(rel).as_ref() != Some(bytes))
