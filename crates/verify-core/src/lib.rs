@@ -2,3 +2,4 @@
 pub mod lean;
 pub mod link;
 pub mod rust;
+pub mod verify;

@@ -11,10 +11,14 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - S6: Decisión: función estrella del MVP = "Contratos junto al código".
 - S7: Decisión: repo nuevo separado, liquid-sim como fixture.
 
+- S8: "Definir el modelo e implementar T2". Para liquid-sim, verificar explícitamente una instantánea de entradas confiables en un directorio aislado, sin bloquear al consumidor ni reutilizar artefactos anteriores. Usar check.sh (extract.sh → compilación de GridIndex → Lean sobre GridBounds).
+  - Por teorema identificado, Proved requiere éxito y evidencia de Lean (#print axioms) sin sorryAx ni axiomas ajenos a propext, Classical.choice y Quot.sound. HasSorry incluye dependencias con sorryAx. Failed ante error de proceso, evidencia ausente o no admitida; conservar diagnósticos. Stale si las entradas ya no coinciden al consultar el resultado.
+  - Alcance: Rust, contrato y scripts del fixture; se confía en herramientas y bibliotecas fijadas. No garantiza suficiencia del contrato ni equivalencia semántica del enlace de T1. Cambios de dependencias externas requieren nueva ejecución. Sin caché ni UI en T2.
+
 ## Tasks
 - [x] T0 Scaffold workspace + spike GPUI read-only (S1,S2,S7) · inline · 3c05baa
 - [x] T1 verify-core: escáneres Rust/Lean + enlace por nombre calificado (S2,S5) · inline · 3c05baa
-- [ ] T2 Módulo `verify`: subproceso async de extract.sh + lean, estado Proved/HasSorry/Failed/Stale (S2)
+- [ ] T2 Módulo `verify`: subproceso async de extract.sh + lean, estado Proved/HasSorry/Failed/Stale (S2,S5,S8) · worker · en curso
 - [ ] T3 Hash por función + caché en disco para drift (S2)
 - [ ] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6)
 - [ ] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4)
@@ -27,3 +31,4 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - L3: Respuestas: edición = "Reusar crates de Zed (editor/text)"; lenguajes = "Solo Rust (vía Aeneas)"; MVP = "Contratos junto al código"; proyecto = "Repo nuevo separado".
 - L4: "Dale" (crear repo ~/Projects/proofview con esqueleto + spike).
 - L5: "El resto esta redactado en odd?" (se creó este documento retroactivamente).
+- L6: "Dale" → "Definir el modelo e implementar T2". Solo T2. Estimación: ~350 líneas, ask-on-risk. Risk: item 4 (ejecución asíncrona y cambios de entradas).

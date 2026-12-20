@@ -5901,6 +5901,10 @@ dependencies = [
 [[package]]
 name = "verify-core"
 version = "0.1.0"
+dependencies = [
+ "smol",
+ "tempfile",
+]
 
 [[package]]
 name = "version_check"
