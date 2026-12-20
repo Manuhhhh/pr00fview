@@ -38,10 +38,23 @@ Run the spike against the liquid-sim fixture:
 - Only the staged `GridBounds.lean` gets appended `#print axioms` lines. The checkout is not modified.
 - Staging and process start are serialized inside the process, which avoids `ETXTBSY` between concurrent runs.
 
+### Opt-in result cache
+
+`verify::check_blocking_cached(project, timeout)` and async `verify::check_cached(project, timeout)` behave like `check_blocking_with` / `check_with`, but reuse a stored whole-run result when nothing it depends on changed. The existing functions never read or write the cache. `Run::cache_outcome()` reports `Hit`, `Miss` or `Disabled(reason)` (an uncached run reports `Disabled("cache not requested")`).
+
+- **Location:** `<project>/.proofview/cache/<key>.v1`, one file per key, written to a temp file in the same directory and renamed into place. The directories are created on demand with mode 0700 and are never followed through a symlink. Add `.proofview/` to the project's ignore file.
+- **Key:** SHA-256 over a versioned, length-prefixed encoding of a trust-policy version, the toolchain fingerprint, and the path and bytes of the four inputs in order. The key is computed from exactly the bytes the check runs on.
+- **Toolchain fingerprint:** the content of `.aeneas/bin/{aeneas,charon,charon-driver,rust-toolchain}` plus the sorted names of the top-level entries of `.aeneas`. If any of those files cannot be read the cache is `Disabled` for that run: nothing is read or written and the check runs.
+- **What is stored:** only complete runs (no `diagnostics.error`, exit code 0): verdicts and diagnostics. Timeouts, process failures, signals, snapshot failures and `Stale` verdicts are never stored.
+- **A hit** returns the stored verdicts and diagnostics without running `check.sh`; freshness is judged against the current inputs, so `verdicts_at` still turns `Stale` when an input changes later.
+- **Damaged entries** (truncated, bad checksum, other version or key, unknown status, axioms outside the grammar, or a verdict that contradicts the grading rule, e.g. `Proved` with `sorryAx`) are a miss and are overwritten. A cache that cannot be read or written never fails the run.
+- **Not covered (trust assumption):** the Lean libraries and mathlib under `.aeneas` are not hashed, so changing them without changing the files above or the top-level names is not detected. The fingerprint is taken before the check starts; the toolchain is shared and not snapshotted. The checksum detects damage, not forgery: whoever can write `.proofview/cache` is trusted like the checkout.
+- **Clear the cache** by deleting `.proofview/cache`.
+
 ### Limits
 
 - Checks the declared contract against the pinned toolchain. It does not check that the contract is sufficient or that the T1 link is semantically correct.
-- Changes to the toolchain in `.aeneas` are not detected. Re-run after them.
+- Uncached runs do not detect changes to the toolchain in `.aeneas`; re-run after them. Cached runs detect changes to the files listed above only.
 - Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
 - No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
 - Unix only (the staging uses a symlink).

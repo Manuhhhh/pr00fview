@@ -16,11 +16,12 @@ use std::{
 pub use proofview_core::domain::verdict::{Diagnostics, Status, Verdict};
 use proofview_core::{
     application::verify::{CheckPorts, ContractSpec, check_contracts},
-    domain::freshness::Freshness,
+    domain::freshness::{Freshness, Snapshot},
     ports::files::FileReader,
 };
 
 use crate::{
+    cache,
     files::ProjectFiles,
     lean::{LeanEvidence, LeanScanner},
     runner::AeneasRunner,
@@ -41,9 +42,28 @@ pub struct Run {
     pub verdicts: Vec<Verdict>,
     pub diagnostics: Diagnostics,
     freshness: Freshness,
+    cache: CacheOutcome,
+}
+
+/// How a run used the on-disk cache (see [`check_blocking_cached`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheOutcome {
+    /// The stored result was returned; `check.sh` did not run.
+    Hit,
+    /// No usable entry; the check ran and a complete result was stored.
+    Miss,
+    /// The cache was not used, with the reason: not requested, no toolchain
+    /// fingerprint, or an entry that could not be written. The check ran for real.
+    Disabled(String),
 }
 
 impl Run {
+    /// How this run used the cache. [`check`], [`check_with`] and the `check_blocking*`
+    /// functions without `_cached` report `Disabled("cache not requested")`.
+    pub fn cache_outcome(&self) -> &CacheOutcome {
+        &self.cache
+    }
+
     /// Verdicts as observed now. Every verdict becomes `Stale` when any snapshotted
     /// input is missing or differs from `project`.
     pub fn verdicts_at(&self, project: &Path) -> Vec<Verdict> {
@@ -77,12 +97,25 @@ pub fn check_blocking(project: &Path) -> Run {
 /// `verdicts` is empty and `diagnostics.error` names the cause. Check the error before
 /// reading an empty list as "no theorems".
 pub fn check_blocking_with(project: &Path, timeout: Option<Duration>) -> Run {
-    let files = ProjectFiles::new(project);
+    run_check(
+        &ProjectFiles::new(project),
+        project,
+        timeout,
+        CacheOutcome::Disabled("cache not requested".into()),
+    )
+}
+
+fn run_check(
+    files: &dyn FileReader,
+    project: &Path,
+    timeout: Option<Duration>,
+    cache: CacheOutcome,
+) -> Run {
     let scanner = LeanScanner;
     let backend = AeneasRunner::new(project).with_timeout(timeout);
     let evidence = LeanEvidence;
     let ports = CheckPorts {
-        files: &files,
+        files,
         scanner: &scanner,
         backend: &backend,
         evidence: &evidence,
@@ -98,5 +131,158 @@ pub fn check_blocking_with(project: &Path, timeout: Option<Duration>) -> Run {
         verdicts,
         diagnostics,
         freshness,
+        cache,
+    }
+}
+
+/// Like [`check_with`], but reuses a stored result when nothing it depends on changed.
+/// See [`check_blocking_cached`].
+pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
+    smol::unblock(move || check_blocking_cached(&project, timeout)).await
+}
+
+/// Like [`check_blocking_with`], with an opt-in on-disk cache of whole runs.
+///
+/// An entry lives in `<project>/.proofview/cache/<key>.v1` (one file per key, written
+/// atomically, directory mode 0700) and is reused only when the key matches. The key is
+/// SHA-256 over a versioned, length-prefixed encoding of: a trust-policy version, the
+/// toolchain fingerprint, and the path and bytes of the four inputs. The fingerprint
+/// covers `.aeneas/bin/{aeneas,charon,charon-driver,rust-toolchain}` and the names of the
+/// top-level entries of `.aeneas`; it does **not** cover the Lean libraries or mathlib.
+/// If the fingerprint cannot be computed the cache is [`CacheOutcome::Disabled`] and
+/// nothing is read or written.
+///
+/// Only complete runs are stored: no `diagnostics.error` and exit code 0. Timeouts,
+/// process failures, signals and snapshot failures are never stored, nor are `Stale`
+/// verdicts. A hit returns the stored verdicts and diagnostics, and its freshness is
+/// judged against the inputs read for this call, so [`Run::verdicts_at`] still reports
+/// `Stale` once an input changes. An entry that is truncated, corrupt, of another version,
+/// stored under another key, or whose verdicts contradict the grading rule is a miss and
+/// is overwritten. A cache that cannot be read or written never fails the run.
+///
+/// Clear the cache by deleting `<project>/.proofview/cache`. Anyone who can write there can
+/// forge a result: the directory is trusted like the checkout itself.
+pub fn check_blocking_cached(project: &Path, timeout: Option<Duration>) -> Run {
+    let files = ProjectFiles::new(project);
+    check_cached_with(&files, project, timeout)
+}
+
+fn check_cached_with(files: &dyn FileReader, project: &Path, timeout: Option<Duration>) -> Run {
+    let fingerprint = match cache::toolchain_fingerprint(project) {
+        Ok(f) => f,
+        Err(reason) => return run_check(files, project, timeout, CacheOutcome::Disabled(reason)),
+    };
+    // Every read below goes through `memo`, so the key, the hit and the check itself all
+    // see the same bytes even if the files change on disk meanwhile.
+    let memo = cache::MemoFiles::new(files);
+    let snapshot: Result<Snapshot, _> = INPUTS
+        .iter()
+        .map(|&rel| memo.read(Path::new(rel)).map(|b| (rel.to_string(), b)))
+        .collect();
+    let Ok(snapshot) = snapshot else {
+        let reason = "inputs unreadable; nothing to key".to_string();
+        return run_check(&memo, project, timeout, CacheOutcome::Disabled(reason));
+    };
+    let key = cache::cache_key(&fingerprint, &snapshot);
+    // An absent or unusable entry is a miss; the fresh run below overwrites it.
+    if let Ok(Some(stored)) = cache::load(project, &key) {
+        return Run {
+            verdicts: stored.verdicts,
+            diagnostics: stored.diagnostics,
+            freshness: Freshness::new(snapshot),
+            cache: CacheOutcome::Hit,
+        };
+    }
+    let mut run = run_check(&memo, project, timeout, CacheOutcome::Miss);
+    if let Some(bytes) = cache::encode(&key, &run.verdicts, &run.diagnostics)
+        && let Err(reason) = cache::store(project, &key, &bytes)
+    {
+        run.cache = CacheOutcome::Disabled(reason);
+    }
+    run
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, fs, io, sync::Mutex};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Serves the real bytes on the first read of a path and altered bytes afterwards.
+    struct Flipping {
+        inner: ProjectFiles,
+        reads: Mutex<HashMap<PathBuf, usize>>,
+    }
+
+    impl FileReader for Flipping {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            let mut bytes = self.inner.read(path)?;
+            let mut reads = self.reads.lock().unwrap();
+            let n = reads.entry(path.to_path_buf()).or_insert(0);
+            *n += 1;
+            if *n > 1 {
+                bytes.extend_from_slice(b"\n-- altered by a later read\n");
+            }
+            Ok(bytes)
+        }
+    }
+
+    fn put(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn key_check_and_freshness_use_the_bytes_of_one_read() {
+        const LEAN: &str = "theorem t.a : True := trivial\n";
+        let dir = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let root = dir.path();
+        let staged = out.path().join("staged-spec");
+        put(root, RUST_SOURCE, "pub fn f() {}\n");
+        put(root, LEAN_SPEC, LEAN);
+        put(root, EXTRACT_SCRIPT, "#!/usr/bin/env bash\n");
+        put(
+            root,
+            CHECK_SCRIPT,
+            &format!(
+                "#!/usr/bin/env bash\ncp verification/GridBounds.lean '{}'\n\
+                 echo \"'t.a' does not depend on any axioms\"\n",
+                staged.display()
+            ),
+        );
+        for bin in ["aeneas", "charon", "charon-driver", "rust-toolchain"] {
+            put(root, &format!(".aeneas/bin/{bin}"), bin);
+        }
+        let reader = || Flipping {
+            inner: ProjectFiles::new(root),
+            reads: Mutex::new(HashMap::new()),
+        };
+
+        let run = check_cached_with(&reader(), root, None);
+        assert_eq!(run.cache, CacheOutcome::Miss);
+        assert_eq!(run.verdicts[0].status, Status::Proved);
+
+        // Bytes of the first read: what the key, the staged check and freshness must share.
+        let first: Snapshot = INPUTS
+            .iter()
+            .map(|r| (r.to_string(), fs::read(root.join(r)).unwrap()))
+            .collect();
+        let staged_spec = fs::read_to_string(&staged).unwrap();
+        assert!(staged_spec.starts_with(LEAN), "{staged_spec:?}");
+        assert!(!staged_spec.contains("altered"), "{staged_spec:?}");
+        let key = cache::cache_key(&cache::toolchain_fingerprint(root).unwrap(), &first);
+        assert!(root.join(format!(".proofview/cache/{key}.v1")).is_file());
+        let current = run.freshness.verdicts_against(&run.verdicts, |rel| {
+            first.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
+        });
+        assert_eq!(current, run.verdicts, "freshness must match the first read");
+
+        // Same first read, so the same key: a hit, whatever later reads would return.
+        let again = check_cached_with(&reader(), root, None);
+        assert_eq!(again.cache, CacheOutcome::Hit);
     }
 }

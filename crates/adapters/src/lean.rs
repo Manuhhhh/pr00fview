@@ -98,7 +98,7 @@ fn exact_evidence(line: &str, name: &str) -> Option<Vec<String>> {
     axioms.iter().all(|a| is_axiom_name(a)).then_some(axioms)
 }
 
-fn is_axiom_name(name: &str) -> bool {
+pub(crate) fn is_axiom_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
