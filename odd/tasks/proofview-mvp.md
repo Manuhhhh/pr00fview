@@ -38,3 +38,4 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - L10: Selector de workspace: `proofview [<carpeta>]` descubre `src/**/*.rs` y `verification/*.lean`, lista los archivos en un panel lateral y permite cambiar con "Abrir…". El modo de tres argumentos se conserva. Sin documento propio (tarea chica).
 - L11: Extensiones de coloreado (Rust/Lean) en `odd/tasks/syntax-highlight.md`. Siguiente: T4 (estados reales de verificación en la UI).
 - L12: T5 spike: `editor`, `text`, `rope`, `language` de Zed son GPL-3.0-or-later; `editor` depende de ~100 crates internos. Propuesta (ADR 0004, draft): editor mínimo sobre gpui para T6. Pendiente del dueño confirmar postura sin GPL; compilación en frío de Zed no medida.
+- L13: Primitivos de gpui 0.2.2 medidos (ADR 0004): IME, portapapeles y acciones existen; el ejemplo input.rs es de una línea; no hay undo ni edición multilínea. T6 se divide antes de empezar: buffer+undo detrás de un puerto, luego la vista.

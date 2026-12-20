@@ -45,7 +45,18 @@ Reasons:
 - If the owner later accepts GPL-3.0, this decision can be reopened with a measured cold-build comparison.
 - No new dependency or license change is introduced by this ADR.
 
+## gpui 0.2.2 input primitives (read from the crate source)
+
+| Need | gpui provides | T6 must build |
+|---|---|---|
+| IME and text entry | `EntityInputHandler`/`ElementInputHandler`: `selected_text_range`, `marked_text_range`, `replace_text_in_range`, `bounds_for_range` (`src/input.rs`) | Buffer behind those callbacks |
+| Clipboard | `ClipboardItem`, `cx.write_to_clipboard` | Copy/cut/paste actions |
+| Keys | `actions!` and key dispatch | Keymap |
+| Single-line field | `examples/input.rs` (746 lines): move, select, backspace, delete, home/end, marked text | Multi-line: vertical movement, line wrap, scrolling |
+| Undo/redo | Not found in the crate (only unrelated hits) | Own history |
+
+Sizing consequence: T6 is a real editor task (multi-line buffer, undo, scrolling, syntax spans), not a small field. Split it before starting: buffer and undo in core or adapters behind a port, then the gpui view.
+
 ## Open
 
 - Decider: confirm the no-GPL stance.
-- Measure `gpui` text-input primitives against T6 needs before sizing T6.
