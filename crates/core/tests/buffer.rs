@@ -165,7 +165,11 @@ fn home_and_end_go_to_the_ends_of_the_current_line_and_can_extend() {
     assert_eq!(b.selection(), 3..6);
     let mut last = at("ab\nc", 4);
     last.move_end(false);
-    assert_eq!(last.cursor(), 4, "the last line ends at the end of the text");
+    assert_eq!(
+        last.cursor(),
+        4,
+        "the last line ends at the end of the text"
+    );
 }
 
 #[test]
@@ -183,7 +187,11 @@ fn select_to_moves_the_head_and_keeps_the_anchor() {
     b.select_to(5);
     assert_eq!(b.selection(), 2..5);
     b.select_to(0);
-    assert_eq!(b.selection(), 0..2, "dragging past the anchor flips the selection");
+    assert_eq!(
+        b.selection(),
+        0..2,
+        "dragging past the anchor flips the selection"
+    );
     b.select_to(99);
     assert_eq!(b.selection(), 2..6);
 }
