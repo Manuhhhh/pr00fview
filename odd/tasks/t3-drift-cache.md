@@ -12,10 +12,11 @@ Rama feat/t3-drift-cache (base 413b9aa). Sin publicar ni mezclar ramas. Origen: 
 - S8: Alcance de la huella de toolchain: `bin/aeneas`, `bin/charon`, `bin/charon-driver`, `bin/rust-toolchain` (contenido) y los nombres de las entradas de primer nivel de `.aeneas`. No cubre las bibliotecas de Lean ni mathlib; se documenta como supuesto de confianza y se limpia la caché borrando `.proofview/cache`.
 
 ## Tasks
-- [ ] T1 SHA-256 sin dependencias en adapters, con vectores NIST, y hash por función con extensión (S2,S5) · worker · Risk: none
-- [ ] T2 Drift por función: dominio puro que compara huellas previas y actuales (S2) · worker · Risk: none
+- [x] T1 SHA-256 sin dependencias en adapters, con vectores NIST, y hash por función con extensión (S2,S5) · worker · commit `feat(adapters)` · Risk: none
+- [x] T2 Drift por función: dominio puro que compara huellas previas y actuales (S2) · worker · commit `feat(core)` · Risk: none
 - [ ] T3 Caché en disco y huella de toolchain, integrada en `check` (S3-S8) · worker · Risk: item 1 (escribe datos en el proyecto), 3 (API pública nueva)
 
 ## Log
 - L1: "Vamos con t3"
 - L2: Respuestas a las decisiones de diseño: "Drift por función + caché por snapshot (Recomendado)", "Archivos en .proofview/cache, sin deps nuevas (Recomendado)", "Huella de manifiestos de versión; sin huella, miss (Recom.)".
+- L3: T1+T2 por worker, quality.sh OK (exit 0), Cargo.lock sin cambios. Duplicados por nombre: la n-ésima aparición es la identidad. Riesgo conocido: el escáner de extensión es un lexer ligero, no un parser.
