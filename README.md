@@ -42,18 +42,24 @@ Press `e` to edit the open Rust file in place of the source pane. While editing,
 every key types or moves the cursor (`c`, `v`, `1`–`3` and the arrows included) except
 `Esc`, which leaves edit mode and keeps the draft; `e` returns to it. Undo is `Ctrl+Z`,
 redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows `modificado` while the draft differs
-from the file. Opening another file or workspace discards an unsaved draft and says so in
-the footer.
+from the text opened or last saved. Opening another file or workspace discards an unsaved
+draft and says so in the footer.
 
-`Ctrl+S` (`Cmd+S` on macOS) saves the draft over the open Rust file; the footer says
-`Guardado` and `modificado` goes away. The window never writes a Lean file. The save is
-atomic (temp file in the same directory, synced, then renamed; permissions kept), and it
-is **refused**, with the reason in the footer and the draft untouched, when the file on
-disk no longer holds the text the editor opened (it changed outside), cannot be read, is
-a symlink, or cannot be written. After a save the review is reloaded from disk, so every
-verdict of an earlier run shows as stale (`~`). Saving never starts a verification: press
-`v` to re-run it. Limits: plain text while editing (no syntax colors), no line wrapping and
-no line numbers.
+`Ctrl+S` (`Cmd+S` on macOS) saves a snapshot of the draft to the open Rust file, never to
+Lean. A successful write updates the next save's baseline even if you keep typing or undo
+while it runs. The footer says `Guardado` if that snapshot can also be reloaded. If the
+reload fails or returns different text, the footer says why and the previous review stays
+on screen as stale. Reopen the file to load the current disk contents.
+
+The save is atomic (temp file in the same directory, synced, then renamed; permissions
+kept). It is **refused**, with a reason in the footer and the draft untouched, if the disk
+text differs from the baseline, cannot be read, is a symlink, or cannot be written.
+
+A dirty draft makes run verdicts stale (`~`); a run checks disk, not the draft. After a save,
+press `v` or **Verificar** to check again. Saving never starts a run. A save and a run cannot
+overlap: requests made while the other operation is in progress are ignored, not queued.
+
+Editing limits: plain text (no syntax colors), no line wrapping and no line numbers.
 
 ## Extensions
 
@@ -104,7 +110,7 @@ It is available only when the workspace root holds `src/sim/grid_index.rs`, `ver
 | `✓` | Probada | Proved in the last run, inputs unchanged. |
 | `!` | Con sorry | `sorryAx` in the run, or a `sorry` the scanner found (kept even before any run). |
 | `✕` | Fallida | Failed; the first line of its detail is shown. |
-| `~` | Desactualizada | An input changed since the run; verdicts are re-evaluated with `Run::verdicts_at` on every file open and when a run ends. |
+| `~` | Desactualizada | An input changed or the editor's draft or review does not match the run. On file open and run completion, `Run::verdicts_at` checks the inputs on disk. |
 | `○` | Sin contrato | No linked theorem. |
 
 A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. Each file in the side panel shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` counters once the file has been analysed: the open file at once, the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.

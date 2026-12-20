@@ -144,6 +144,58 @@ fn modified_tracks_the_saved_text() {
 }
 
 #[test]
+fn matching_saved_bytes_are_clean_even_on_a_different_undo_branch() {
+    let mut b = at("a", 1);
+    b.insert("b");
+    b.mark_saved();
+    assert!(b.undo());
+    assert!(b.modified());
+    b.insert("c");
+    assert_eq!(b.text(), "ac");
+    assert!(b.modified(), "the same history depth is not the same text");
+    b.select(1..2);
+    b.insert("b");
+    assert_eq!(b.text(), "ab");
+    assert!(
+        !b.modified(),
+        "returning to saved bytes makes the draft clean"
+    );
+    assert!(b.undo());
+    assert!(b.modified());
+    assert!(b.redo());
+    assert!(!b.modified());
+}
+
+#[test]
+fn save_completion_records_written_bytes_even_after_undo_or_more_typing() {
+    let mut b = at("a", 1);
+    b.insert("b");
+    let written = b.text().to_owned();
+    assert!(b.undo());
+    assert_eq!((b.text(), b.persisted(), b.modified()), ("a", "a", false));
+
+    b.mark_persisted(written);
+    assert_eq!((b.text(), b.persisted(), b.modified()), ("a", "ab", true));
+    assert_eq!(b.cursor(), 1);
+    assert!(b.redo());
+    assert_eq!((b.text(), b.persisted(), b.modified()), ("ab", "ab", false));
+
+    b.insert("c");
+    let written = b.text().to_owned();
+    b.insert("d");
+    b.mark_persisted(written);
+    assert_eq!(
+        (b.text(), b.persisted(), b.modified()),
+        ("abcd", "abc", true)
+    );
+    assert!(b.undo());
+    assert_eq!(
+        (b.text(), b.persisted(), b.modified()),
+        ("abc", "abc", false)
+    );
+}
+
+#[test]
 fn offsets_past_the_end_or_inside_a_char_are_clamped() {
     let mut b = Buffer::new("é");
     b.set_cursor(99);

@@ -23,20 +23,21 @@ pub struct Buffer {
     goal_column: Option<usize>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
-    /// Undo depth of the saved text; `None` when the saved text is no longer reachable.
-    saved_depth: Option<usize>,
+    /// Text opened from disk or most recently written, independent of undo history.
+    persisted: String,
 }
 
 impl Buffer {
     pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
         Self {
-            text: text.into(),
+            persisted: text.clone(),
+            text,
             anchor: 0,
             head: 0,
             goal_column: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            saved_depth: Some(0),
         }
     }
 
@@ -64,13 +65,23 @@ impl Buffer {
         (line, before[start..].chars().count())
     }
 
-    /// True when the text differs from what was last marked saved.
+    /// True when the draft differs from the persisted snapshot.
     pub fn modified(&self) -> bool {
-        self.saved_depth != Some(self.undo.len())
+        self.text != self.persisted
+    }
+
+    /// The baseline for the next compare-before-write.
+    pub fn persisted(&self) -> &str {
+        &self.persisted
+    }
+
+    /// Records the bytes actually written, leaving the draft and its history untouched.
+    pub fn mark_persisted(&mut self, written: String) {
+        self.persisted = written;
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved_depth = Some(self.undo.len());
+        self.mark_persisted(self.text.clone());
     }
 
     pub fn set_cursor(&mut self, offset: usize) {
@@ -210,10 +221,6 @@ impl Buffer {
         let cursor = range.start + inserted.len();
         (self.anchor, self.head) = (cursor, cursor);
         self.goal_column = None;
-        // The saved text lives in the history being cut off: it can no longer be restored.
-        if self.saved_depth.is_some_and(|d| d > self.undo.len()) {
-            self.saved_depth = None;
-        }
         self.redo.clear();
         self.undo.push(Edit {
             at: range.start,

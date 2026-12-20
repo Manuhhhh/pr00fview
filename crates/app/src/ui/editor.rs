@@ -115,14 +115,16 @@ impl Editor {
         self.buffer.modified()
     }
 
-    /// The text being edited.
-    pub fn text(&self) -> String {
-        self.buffer.text().to_string()
+    pub fn text(&self) -> &str {
+        self.buffer.text()
     }
 
-    /// The draft now equals the file on disk: it is no longer `modified`.
-    pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
-        self.buffer.mark_saved();
+    pub fn persisted(&self) -> &str {
+        self.buffer.persisted()
+    }
+
+    pub fn mark_persisted(&mut self, written: String, cx: &mut Context<Self>) {
+        self.buffer.mark_persisted(written);
         cx.notify();
     }
 

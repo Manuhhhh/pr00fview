@@ -4,6 +4,7 @@ mod panes;
 mod style;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io,
     path::{Path, PathBuf},
@@ -26,7 +27,7 @@ use proofview_core::{
     },
     domain::{
         standing::{Coverage, FunctionState, Standing, Tally},
-        verdict::Verdict,
+        verdict::{Status, Verdict},
     },
 };
 use style::*;
@@ -42,7 +43,7 @@ pub struct Services {
     pub verify: Verify,
     /// Verdicts of the last run in this root as observed now; `None` when there is no run.
     pub refresh: Refresh,
-    /// Writes the edited text over a Rust file if the disk still holds the opened text.
+    /// Writes the edited text over a Rust file if the disk still holds the persisted baseline.
     /// Blocking; never called on the GPUI thread.
     pub save: Save,
 }
@@ -57,7 +58,7 @@ pub type Availability = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 pub type Verify = Arc<dyn Fn(&Path) -> Verification + Send + Sync>;
 pub type Refresh = Arc<dyn Fn(&Path) -> Option<Vec<Verdict>> + Send + Sync>;
 
-/// `(path, text the editor opened, edited text)`.
+/// `(path, persisted baseline, edited text)`.
 pub type Save = Arc<dyn Fn(&Path, &str, &str) -> Result<(), SaveError> + Send + Sync>;
 
 pub type Discover = Arc<dyn Fn(&Path) -> io::Result<Vec<Target>> + Send + Sync>;
@@ -68,6 +69,75 @@ enum View {
     Rust,
     Both,
     Lean,
+}
+
+/// Save and verification are mutually exclusive, including save read-back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Idle,
+    Saving,
+    Verifying,
+}
+
+impl Activity {
+    fn start(&mut self, next: Self) -> bool {
+        if *self != Self::Idle {
+            return false;
+        }
+        *self = next;
+        true
+    }
+}
+
+#[derive(Default)]
+struct Evidence {
+    verdicts: Vec<Verdict>,
+    run: Option<RunSummary>,
+    needs_run: bool,
+}
+
+impl Evidence {
+    fn refresh(&mut self, verdicts: Vec<Verdict>) {
+        if !self.needs_run {
+            self.verdicts = verdicts;
+        }
+    }
+
+    fn invalidate_after_save(&mut self) {
+        self.needs_run = true;
+    }
+
+    fn record_run(&mut self, done: Verification) {
+        self.verdicts = done.verdicts;
+        self.run = Some(done.summary);
+        self.needs_run = false;
+    }
+
+    /// Mask the standing without changing the stored verdict, axioms or diagnostics.
+    fn visible(
+        &self,
+        activity: Activity,
+        dirty: bool,
+        review_outdated: bool,
+    ) -> Cow<'_, [Verdict]> {
+        let reason = if dirty {
+            "Hay cambios sin guardar"
+        } else if review_outdated {
+            "La revisión no está actualizada"
+        } else if activity == Activity::Saving || self.needs_run {
+            "El guardado requiere volver a verificar"
+        } else {
+            return Cow::Borrowed(&self.verdicts);
+        };
+        let mut visible = self.verdicts.clone();
+        for verdict in &mut visible {
+            verdict.status = Status::Stale;
+            if verdict.detail.is_empty() {
+                verdict.detail = reason.into();
+            }
+        }
+        Cow::Owned(visible)
+    }
 }
 
 struct ReviewView {
@@ -88,12 +158,12 @@ struct ReviewView {
     statement_styles: Vec<Vec<Highlights>>,
     /// Key `c`: the colors of the installed theme, or the plain monochrome look.
     colors: bool,
-    /// Verdicts as they stand now. Empty until a run finishes.
-    verdicts: Vec<Verdict>,
-    /// `review` and `verdicts` put together.
+    evidence: Evidence,
+    /// Review and visible evidence for the current frame.
     states: ReviewStates,
-    run: Option<RunSummary>,
-    running: bool,
+    activity: Activity,
+    /// A reload or compare-before-write could not confirm the displayed review.
+    review_outdated: bool,
     /// First missing verification input of the open workspace.
     missing: Option<String>,
     /// Bumped when a workspace opens: a run or analysis of another one is dropped.
@@ -114,14 +184,13 @@ struct ReviewView {
     editing: bool,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
-    /// A save is in flight: opening another file or workspace waits.
-    saving: bool,
 }
 
 /// The editor of one Rust file, with the path it was opened from.
 struct Draft {
     rust: PathBuf,
     editor: Entity<Editor>,
+    _observation: gpui::Subscription,
 }
 
 /// While editing, `Escape` is the only key the review handles; the rest is typing.
@@ -147,6 +216,17 @@ fn reload_failed_notice(rust: &Path, error: &io::Error) -> String {
         "Guardado, pero no se pudo recargar {}: {error}",
         rust.display()
     )
+}
+
+/// A read-back is not authoritative if another writer replaced the saved text.
+fn confirmed_reload(reloaded: io::Result<Review>, written: &str) -> io::Result<Review> {
+    let review = reloaded?;
+    if review.source != written {
+        return Err(io::Error::other(
+            "el contenido leído no coincide con lo guardado",
+        ));
+    }
+    Ok(review)
 }
 
 /// Text next to the source heading: line count, plus `modificado` for an edited draft.
@@ -175,9 +255,9 @@ fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
     index.checked_add_signed(step).filter(|&i| i < count)
 }
 
-/// A run starts only in a workspace with every input, and never while another one runs.
-fn may_start(has_root: bool, missing: Option<&str>, running: bool) -> bool {
-    has_root && missing.is_none() && !running
+/// A run starts only with all its inputs, when neither a save nor a run is in progress.
+fn may_start(has_root: bool, missing: Option<&str>, activity: Activity) -> bool {
+    has_root && missing.is_none() && activity == Activity::Idle
 }
 
 /// Why verification is not offered, if it is not.
@@ -264,7 +344,7 @@ impl ReviewView {
     }
 
     fn open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.activity == Activity::Saving {
             return;
         }
         self.epoch += 1;
@@ -289,15 +369,18 @@ impl ReviewView {
                         this.missing = missing;
                         this.workspace += 1;
                         this.verdict_epoch += 1;
-                        this.verdicts.clear();
-                        this.run = None;
+                        this.evidence = Evidence::default();
                         this.analysed.clear();
                         this.notice = None;
+                        this.current = None;
+                        this.review = empty_review();
+                        this.review_outdated = false;
                         // With nothing to open next, the draft of the old file goes now.
                         if this.targets.is_empty() {
                             this.drop_draft(cx);
                         }
                         this.open_target(0, cx);
+                        cx.notify();
                     }
                     Err(e) => {
                         this.notice = Some(format!("No se pudo abrir {}: {e}", root.display()));
@@ -314,7 +397,7 @@ impl ReviewView {
         let Some(target) = self.targets.get(index).cloned() else {
             return;
         };
-        if self.saving {
+        if self.activity == Activity::Saving {
             return;
         }
         self.epoch += 1;
@@ -341,7 +424,7 @@ impl ReviewView {
                         if this.verdict_epoch == verdict_epoch
                             && let Some(verdicts) = fresh
                         {
-                            this.verdicts = verdicts;
+                            this.evidence.refresh(verdicts);
                         }
                         this.show_review(index, review);
                         this.current = Some(index);
@@ -365,7 +448,7 @@ impl ReviewView {
 
     /// Makes `review` the one on screen for target `index`; verdicts are judged against it.
     fn show_review(&mut self, index: usize, review: Review) {
-        self.states = review_states(&review, &self.verdicts);
+        self.review_outdated = false;
         self.analysed.insert(index, review.clone());
         self.lines = review.source.lines().map(SharedString::new).collect();
         self.line_styles = review.source_spans.iter().map(line_highlights).collect();
@@ -384,82 +467,62 @@ impl ReviewView {
         self.review = review;
     }
 
-    /// Ctrl+S / Cmd+S while editing: writes the draft over the open Rust file, then reloads
-    /// the review from disk so every verdict is judged stale. Never starts a run.
+    /// Capture the compare-before-write baseline and the text to write.
+    /// A successful write invalidates the last run even if it cannot be read back.
     fn save(&mut self, cx: &mut Context<Self>) {
         let (Some(index), Some(draft)) = (self.current, &self.editor) else {
             return;
         };
-        if self.saving || self.targets.get(index).is_none_or(|t| t.rust != draft.rust) {
+        if self.targets.get(index).is_none_or(|t| t.rust != draft.rust)
+            || !self.activity.start(Activity::Saving)
+        {
             return;
         }
-        let rust = draft.rust.clone();
-        let edited = draft.editor.read(cx).text();
-        let opened = self.review.source.clone();
+        let editor = draft.editor.clone();
+        let edited = editor.read(cx).text().to_owned();
+        let persisted = editor.read(cx).persisted().to_owned();
         let target = self.targets[index].clone();
-        self.saving = true;
+        let rust = target.rust.clone();
+        // Invalidate pending opens. New opens wait until write and read-back finish.
         self.epoch += 1;
-        let epoch = self.epoch;
-        let (save, load, refresh) = (
-            self.services.save.clone(),
-            self.services.load.clone(),
-            self.services.refresh.clone(),
-        );
-        let root = self.root.clone();
-        let verdict_epoch = self.verdict_epoch;
+        cx.notify();
+        let (save, load) = (self.services.save.clone(), self.services.load.clone());
         let task = cx.background_executor().spawn(async move {
-            let written = save(&rust, &opened, &edited);
-            // Only a written file is read back; the refusal leaves everything as it was.
-            let reloaded = written.is_ok().then(|| {
-                let review = load(&target);
-                let verdicts = root.as_deref().and_then(|root| refresh(root));
-                (review, verdicts)
-            });
-            (rust, edited, written, reloaded)
+            let result = save(&target.rust, &persisted, &edited)
+                .map(|()| confirmed_reload(load(&target), &edited));
+            (edited, result)
         });
         cx.spawn(async move |this, cx| {
-            let (rust, edited, written, reloaded) = task.await;
+            let (written, result) = task.await;
             this.update(cx, |this, cx| {
-                this.saving = false;
-                match (written, reloaded) {
-                    (Err(e), _) => this.notice = Some(save_failed_notice(&rust, &e)),
-                    // Another file was opened meanwhile: the written one is not on screen.
-                    (Ok(()), _) if this.epoch != epoch => {
-                        this.notice = Some(SAVED_NOTICE.into());
-                    }
-                    (Ok(()), Some((Ok(review), fresh))) => {
-                        if this.verdict_epoch == verdict_epoch
-                            && let Some(verdicts) = fresh
-                        {
-                            this.verdicts = verdicts;
+                this.activity = Activity::Idle;
+                match result {
+                    Err(e) => {
+                        if matches!(e, SaveError::ChangedOnDisk | SaveError::Unreadable(_)) {
+                            this.review_outdated = true;
                         }
-                        this.show_review(index, review);
-                        this.mark_draft_saved(&edited, cx);
-                        this.notice = Some(SAVED_NOTICE.into());
+                        this.notice = Some(save_failed_notice(&rust, &e));
                     }
-                    (Ok(()), Some((Err(e), _))) => {
-                        this.mark_draft_saved(&edited, cx);
-                        this.notice = Some(reload_failed_notice(&rust, &e));
+                    Ok(reloaded) => {
+                        editor.update(cx, |editor, cx| editor.mark_persisted(written, cx));
+                        this.evidence.invalidate_after_save();
+                        this.notice = Some(match reloaded {
+                            Ok(review) => {
+                                this.show_review(index, review);
+                                SAVED_NOTICE.into()
+                            }
+                            Err(e) => {
+                                this.review_outdated = true;
+                                reload_failed_notice(&rust, &e)
+                            }
+                        });
                     }
-                    (Ok(()), None) => {}
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
-    }
-
-    /// Clears `modificado` only if the draft still holds what was written; keys typed
-    /// while the save ran stay unsaved.
-    fn mark_draft_saved(&mut self, written: &str, cx: &mut Context<Self>) {
-        if let Some(draft) = &self.editor {
-            draft.editor.update(cx, |editor, cx| {
-                if editor.text() == written {
-                    editor.mark_saved(cx);
-                }
-            });
-        }
     }
 
     /// Forgets the draft of the file being left. An edited one is reported in `notice`;
@@ -477,14 +540,16 @@ impl ReviewView {
         }
     }
 
-    /// Key `v` and the toolbar button. Never automatic. Ignored while a run is going.
+    /// Key `v` and the toolbar button. Never automatic, and never overlaps a save.
     fn start_verify(&mut self, cx: &mut Context<Self>) {
-        let root = self.root.clone();
-        if !may_start(root.is_some(), self.missing.as_deref(), self.running) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if !may_start(true, self.missing.as_deref(), self.activity)
+            || !self.activity.start(Activity::Verifying)
+        {
             return;
         }
-        let Some(root) = root else { return };
-        self.running = true;
         cx.notify();
         let workspace = self.workspace;
         let verify = self.services.verify.clone();
@@ -492,12 +557,10 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
-                this.running = false;
+                this.activity = Activity::Idle;
                 if this.workspace == workspace {
-                    this.verdicts = done.verdicts;
-                    this.run = Some(done.summary);
+                    this.evidence.record_run(done);
                     this.verdict_epoch += 1;
-                    this.states = review_states(&this.review, &this.verdicts);
                     this.analyse_unopened(cx);
                 }
                 cx.notify();
@@ -565,7 +628,12 @@ impl ReviewView {
             let text = self.review.source.clone();
             let rust = self.target().map(|t| t.rust.clone()).unwrap_or_default();
             let editor = cx.new(|cx| Editor::new(text, cx));
-            self.editor = Some(Draft { rust, editor });
+            let observation = cx.observe(&editor, |_, _, cx| cx.notify());
+            self.editor = Some(Draft {
+                rust,
+                editor,
+                _observation: observation,
+            });
         }
         if let Some(draft) = &self.editor {
             window.focus(&draft.editor.focus_handle(cx));
@@ -709,8 +777,8 @@ impl ReviewView {
     }
 
     fn verify_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = may_start(self.root.is_some(), self.missing.as_deref(), self.running);
-        let label = if self.running {
+        let enabled = may_start(self.root.is_some(), self.missing.as_deref(), self.activity);
+        let label = if self.activity == Activity::Verifying {
             "Verificando…"
         } else {
             "Verificar (v)"
@@ -734,15 +802,15 @@ impl ReviewView {
     }
 
     /// One line for the footer: the run outcome or why there is none.
-    fn verification_line(&self) -> String {
-        if self.running {
+    fn verification_line(&self, verdicts: &[Verdict]) -> String {
+        if self.activity == Activity::Verifying {
             return "Verificando…".into();
         }
         let off = unavailable(self.root.is_some(), self.missing.as_deref());
-        match (&self.run, off) {
+        match (&self.evidence.run, off) {
             (None, Some(off)) => off,
             (run, off) => {
-                let line = run_line(run.as_ref(), &Tally::of(&self.verdicts));
+                let line = run_line(run.as_ref(), &Tally::of(verdicts));
                 match off {
                     Some(off) => format!("{line} · {off}"),
                     None => line,
@@ -751,7 +819,7 @@ impl ReviewView {
         }
     }
 
-    fn footer(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    fn footer(&self, wide: bool, verdicts: &[Verdict], cx: &mut Context<Self>) -> Div {
         let count = self.review.linked.len();
         let nav = [(-1, Icon::Previous), (1, Icon::Next)];
         row()
@@ -777,13 +845,13 @@ impl ReviewView {
                     .min_w_0()
                     .flex_shrink()
                     .truncate()
-                    .child(self.verification_line()),
+                    .child(self.verification_line(verdicts)),
             )
             .when_some(
                 self.notice.clone().filter(|_| self.current.is_some()),
                 |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
             )
-            .when(wide && self.run.is_some(), |el| {
+            .when(wide && self.evidence.run.is_some(), |el| {
                 el.child(div().flex_none().child(SUFFICIENCY_NOTE))
             })
             .child(separator())
@@ -851,13 +919,13 @@ impl ReviewView {
     }
 
     /// Counters for a file row; `None` while the file has not been analysed.
-    fn row_coverage(&self, index: usize) -> Option<Coverage> {
+    fn row_coverage(&self, index: usize, verdicts: &[Verdict]) -> Option<Coverage> {
         self.analysed
             .get(&index)
-            .map(|review| review_states(review, &self.verdicts).coverage())
+            .map(|review| review_states(review, verdicts).coverage())
     }
 
-    fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn file_list(&self, verdicts: &[Verdict], cx: &mut Context<Self>) -> impl IntoElement {
         let root = self.root.clone().unwrap_or_default();
         div()
             .id("files")
@@ -894,7 +962,7 @@ impl ReviewView {
                             .text_color(rgb(MUTED))
                             .child(shown.display().to_string()),
                     )
-                    .when_some(self.row_coverage(index), |el, c| {
+                    .when_some(self.row_coverage(index, verdicts), |el, c| {
                         el.child(
                             div()
                                 .truncate()
@@ -933,6 +1001,14 @@ impl Render for ReviewView {
         }
         let width = window.viewport_size().width;
         let stacked = width < px(880.);
+        let dirty = self
+            .editor
+            .as_ref()
+            .is_some_and(|draft| draft.editor.read(cx).modified());
+        let verdicts = self
+            .evidence
+            .visible(self.activity, dirty, self.review_outdated);
+        self.states = review_states(&self.review, &verdicts);
         div()
             .id("review")
             .size_full()
@@ -951,7 +1027,7 @@ impl Render for ReviewView {
                     .flex_1()
                     .min_h_0()
                     .when(width >= px(720.) && self.targets.len() > 1, |el| {
-                        el.child(self.file_list(cx))
+                        el.child(self.file_list(&verdicts, cx))
                     })
                     .child(match self.current {
                         Some(_) => div()
@@ -967,7 +1043,7 @@ impl Render for ReviewView {
                         None => self.empty_state(),
                     }),
             )
-            .child(self.footer(width >= px(720.), cx))
+            .child(self.footer(width >= px(720.), &verdicts, cx))
     }
 }
 
@@ -1016,10 +1092,10 @@ pub fn run(mode: Mode, services: Services) {
                             line_styles: Vec::new(),
                             statement_styles: Vec::new(),
                             colors: true,
-                            verdicts: Vec::new(),
+                            evidence: Evidence::default(),
                             states: ReviewStates::default(),
-                            run: None,
-                            running: false,
+                            activity: Activity::Idle,
+                            review_outdated: false,
                             missing: None,
                             workspace: 0,
                             verdict_epoch: 0,
@@ -1031,7 +1107,6 @@ pub fn run(mode: Mode, services: Services) {
                             editor: None,
                             editing: false,
                             refocus: false,
-                            saving: false,
                             code: ScrollHandle::new(),
                             contracts: ScrollHandle::new(),
                         }
@@ -1060,6 +1135,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saving_and_verification_exclude_one_another_until_completion() {
+        let mut activity = Activity::Idle;
+        assert!(activity.start(Activity::Saving));
+        assert!(!activity.start(Activity::Verifying));
+        assert!(!activity.start(Activity::Saving));
+        assert_eq!(activity, Activity::Saving);
+        activity = Activity::Idle;
+        assert!(activity.start(Activity::Verifying));
+        assert!(!activity.start(Activity::Saving));
+        assert!(!activity.start(Activity::Verifying));
+        assert_eq!(activity, Activity::Verifying);
+    }
+
+    #[test]
+    fn a_conflicting_or_failed_reload_cannot_replace_the_written_review() {
+        let review = |text: &str| Review {
+            source: text.into(),
+            ..empty_review()
+        };
+        assert_eq!(confirmed_reload(Ok(review("B")), "B").unwrap().source, "B");
+        let message = |result| match confirmed_reload(result, "B") {
+            Ok(_) => panic!("expected the reload to be rejected"),
+            Err(error) => reload_failed_notice(Path::new("src/a.rs"), &error),
+        };
+        assert_eq!(
+            message(Ok(review("C"))),
+            "Guardado, pero no se pudo recargar src/a.rs: el contenido leído no coincide con lo guardado"
+        );
+        assert_eq!(
+            message(Err(io::Error::other("disk unavailable"))),
+            "Guardado, pero no se pudo recargar src/a.rs: disk unavailable"
+        );
+    }
+
+    #[test]
+    fn dirty_drafts_and_completed_saves_mask_run_evidence_without_losing_diagnostics() {
+        use proofview_core::application::standing::CacheNote;
+
+        let summary = RunSummary {
+            finished_at: 60,
+            cache: CacheNote::Miss,
+            error: Some("tool diagnostic".into()),
+        };
+        let original = vec![
+            Verdict {
+                theorem: "good".into(),
+                status: Status::Proved,
+                detail: String::new(),
+                axioms: vec!["propext".into()],
+            },
+            Verdict {
+                theorem: "bad".into(),
+                status: Status::Failed,
+                detail: "theorem diagnostic\nsecond line".into(),
+                axioms: Vec::new(),
+            },
+        ];
+        let run = || Verification {
+            verdicts: original.clone(),
+            summary: summary.clone(),
+        };
+        let mut evidence = Evidence::default();
+        evidence.record_run(run());
+        let visible = evidence.visible(Activity::Idle, true, false);
+        assert!(
+            visible
+                .iter()
+                .all(|verdict| verdict.status == Status::Stale)
+        );
+        assert_eq!(Tally::of(&visible).stale, 2);
+        assert_eq!(Tally::of(&visible).proved, 0);
+        assert_eq!(visible[0].axioms, original[0].axioms);
+        assert_eq!(visible[1].detail, original[1].detail);
+        assert_eq!(evidence.run.as_ref(), Some(&summary));
+        assert_eq!(
+            evidence.visible(Activity::Idle, false, false).as_ref(),
+            original
+        );
+
+        assert_eq!(
+            evidence.visible(Activity::Saving, false, false)[0].status,
+            Status::Stale
+        );
+        evidence.invalidate_after_save();
+        evidence.refresh(vec![original[0].clone()]);
+        let visible = evidence.visible(Activity::Idle, false, false);
+        assert_eq!(Tally::of(&visible).stale, 2);
+        assert_eq!(visible[1].detail, original[1].detail);
+        evidence.record_run(run());
+        assert_eq!(
+            evidence.visible(Activity::Idle, false, true)[0].status,
+            Status::Stale
+        );
+        assert_eq!(
+            evidence.visible(Activity::Idle, true, false)[0].status,
+            Status::Stale
+        );
+        assert_eq!(
+            evidence.visible(Activity::Idle, false, false).as_ref(),
+            original
+        );
+    }
+
+    #[test]
     fn navigation_stops_at_either_end_and_handles_empty_reviews() {
         assert_eq!(neighbor(0, 0, 1), None);
         assert_eq!(neighbor(0, 1, -1), None);
@@ -1071,10 +1250,11 @@ mod tests {
 
     #[test]
     fn a_run_starts_only_with_a_workspace_and_all_inputs_and_none_running() {
-        assert!(may_start(true, None, false));
-        assert!(!may_start(true, None, true), "a second request is ignored");
-        assert!(!may_start(true, Some("x"), false), "missing input");
-        assert!(!may_start(false, None, false), "single-file mode");
+        assert!(may_start(true, None, Activity::Idle));
+        assert!(!may_start(true, None, Activity::Verifying));
+        assert!(!may_start(true, None, Activity::Saving));
+        assert!(!may_start(true, Some("x"), Activity::Idle));
+        assert!(!may_start(false, None, Activity::Idle));
     }
 
     #[test]

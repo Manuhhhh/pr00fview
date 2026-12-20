@@ -8,10 +8,14 @@ Branch feat/editor-buffer, base d98390f. Parent: odd/tasks/proofview-mvp.md T6. 
 - S4: Core stays dependency-free (AGENTS.md). The buffer is pure domain: no I/O, no gpui.
 - S5: Edits never change a displayed verdict silently: after an edit the current verdict is stale until re-checked (existing freshness rule).
 
+- S6: "Modelo de estado del editor (recomendado)" — "Separar borrador, versión persistida y verificada; corregir undo, recarga y verificación concurrente con pruebas."
+
 ## Tasks
 - [x] T6a (S1, S4): `domain::buffer`: multi-line text buffer with cursor/selection, insert, delete, line/column movement, undo/redo; pure tests, RED first · inline · Risk: none · commit feat(core) buffer
 - [x] T6b (S1, S5): gpui editable view over the buffer: `EntityInputHandler`, clipboard, keys, scroll, highlight spans · worker · Risk: none · commit 1edd4a3 feat(app) (no highlight spans while editing: plain text)
 - [x] T6c (S2, S5): save through a files port; the review reloads so verdicts show stale until the user re-runs with `v` (L7) · worker · Risk: item 1 (writes user files) · commits ac29ba5 feat(core,adapters), d336f4d feat(app)
+
+- [ ] T6d (S6, S5): Separate draft, persisted snapshot and verification state · worker · Risk: item 4 (save/verification concurrency) · commit pending
 
 ## Log
 - L1: "Dale" — build T6 split as buffer + undo first, then the view, then save and re-check (proposed in the previous turn after measuring gpui 0.2.2 input primitives).
@@ -21,3 +25,4 @@ Branch feat/editor-buffer, base d98390f. Parent: odd/tasks/proofview-mvp.md T6. 
 - L5: T6b done in 1edd4a3. Covers S1 (edit in the window) and S5 only in the sense that nothing is written and verdicts are untouched; staleness after a save is T6c. Visual check done with gentle-screen (typing, Backspace, Enter, arrows, shift-selection, ctrl-z, Esc/e, scroll). The footer shows `notice` when a draft is discarded. `ci/quality.sh` stops at `cargo fmt --check` on crates/core/tests/buffer.rs (T6a, outside T6b surface).
 - L6: Slice boundaries on feat/editor-buffer (no push): core buffer 9e9cc2d+902ef66+57c2162 (~480 lines incl. tests), app editor view 1edd4a3+f9fcb90 (~800 lines, mostly editor.rs). Deliver as two chained slices (core, then app) if published. Unverified in T6b: mouse selection, clipboard, IME, redo keys, auto-scroll while typing.
 - L7: "dale" — T6c decisions (user approved the proposal): saving refuses when the file on disk differs from what the editor opened (report, never overwrite); write is atomic (temp file in the same directory, fsync, rename), keeps permissions, refuses a symlink target and any path outside the open workspace's Rust files; after a successful save the review reloads from disk, so every verdict turns Stale through the existing freshness rule, and the user re-runs with `v` (verification stays manual, never automatic). Key: ctrl-s (cmd-s) while editing; footer notice "Guardado" / the refusal reason; `modificado` clears. Core: port `FileWriter`, use case `save_file(files, path, opened, edited)` with `SaveError::{ChangedOnDisk, Unreadable, Write}`; adapter implements the atomic write. Risk: item 1 (writes user files) — independent verification required.
+- L8: "Revisa el WIP" → "Dale" → "Modelo de estado del editor (recomendado)". Only editor state; no changes to filesystem write policy or external write race.
