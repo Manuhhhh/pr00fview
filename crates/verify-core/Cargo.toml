@@ -1,6 +1,0 @@
-[package]
-name = "verify-core"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]

@@ -1,111 +1,136 @@
-//! Spike: read-only Rust source with a contract margin and a theorem panel.
-use gpui::{
-    App, Application, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
-};
-use verify_core::{lean, link, link::Linked, rust};
+//! Composition root: parses the command line, wires the adapters into the use cases,
+//! and opens the window. Holds no logic of its own.
+mod cli;
+mod ui;
 
-struct Review {
-    source: String,
-    linked: Vec<Linked>,
+use std::{
+    path::PathBuf,
+    process,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use proofview_core::application::{
+    review::load_review,
+    standing::{CacheNote, RunSummary, missing_input},
+    workspace::discover,
+};
+use verify_core::{
+    files::FsFiles,
+    highlight::{SyntectHighlighter, extensions_dir, install},
+    lean::LeanScanner,
+    rust::RustScanner,
+    verify::{
+        CHECK_SCRIPT, CacheOutcome, EXTRACT_SCRIPT, LEAN_SPEC, RUST_SOURCE, Run,
+        check_blocking_cached,
+    },
+};
+
+/// A run that takes longer is killed and every theorem fails.
+const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// What `verify` reads: its four inputs and the trusted toolchain.
+const REQUIRED: [&str; 5] = [
+    RUST_SOURCE,
+    LEAN_SPEC,
+    CHECK_SCRIPT,
+    EXTRACT_SCRIPT,
+    ".aeneas",
+];
+
+/// The last run, with the workspace root it ran in.
+type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
+
+fn main() {
+    let Some(mode) = cli::parse(std::env::args().skip(1)) else {
+        eprintln!("{}", cli::USAGE);
+        process::exit(2);
+    };
+    if let cli::Mode::Install(folder) = &mode {
+        process::exit(install_extension(folder));
+    }
+    // Grammars load on the first review, on the background executor, not here.
+    let colors = Arc::new(SyntectHighlighter::new(extensions_dir()));
+    let last: LastRun = Arc::default();
+    let (verify_last, refresh_last) = (last.clone(), last);
+    let services = ui::Services {
+        discover: Arc::new(|root| discover(&FsFiles, root)),
+        load: Arc::new(move |target| {
+            load_review(&FsFiles, &RustScanner, &LeanScanner, &*colors, target)
+        }),
+        availability: Arc::new(|root| missing_input(&REQUIRED, |rel| root.join(rel).exists())),
+        verify: Arc::new(move |root| {
+            let run = check_blocking_cached(root, Some(RUN_TIMEOUT));
+            let summary = RunSummary {
+                finished_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                cache: match run.cache_outcome() {
+                    CacheOutcome::Hit => CacheNote::Hit,
+                    CacheOutcome::Miss => CacheNote::Miss,
+                    CacheOutcome::Disabled(why) => CacheNote::Disabled(why.clone()),
+                },
+                error: run.diagnostics.error.clone(),
+            };
+            let verdicts = run.verdicts_at(root);
+            *verify_last.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((root.to_path_buf(), run));
+            ui::Verification { verdicts, summary }
+        }),
+        refresh: Arc::new(move |root| {
+            let last = refresh_last.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*last {
+                Some((ran_in, run)) if ran_in == root => Some(run.verdicts_at(root)),
+                _ => None,
+            }
+        }),
+    };
+    ui::run(mode, services);
 }
 
-impl Review {
-    fn load(rust_path: &str, lean_path: &str, module: &str) -> std::io::Result<Self> {
-        let source = std::fs::read_to_string(rust_path)?;
-        let theorems = lean::parse_theorems(&std::fs::read_to_string(lean_path)?);
-        let linked = link::link(module, &rust::parse_functions(&source), &theorems);
-        Ok(Self { source, linked })
-    }
-
-    fn marker(&self, line: usize) -> &'static str {
-        match self.linked.iter().find(|l| l.function.line == line) {
-            None => " ",
-            Some(l) if l.contracts.is_empty() => "⬜",
-            Some(l) if l.contracts.iter().any(|c| c.has_sorry) => "⚠",
-            // Proof checking by Lean arrives in phase 1; this only reflects linking.
-            Some(_) => "●",
+/// `proofview --install <folder>`: the exit code, with errors on stderr.
+fn install_extension(folder: &std::path::Path) -> i32 {
+    let Some(dir) = extensions_dir() else {
+        eprintln!("proofview: cannot find the extensions directory; set PROOFVIEW_EXTENSIONS");
+        return 1;
+    };
+    match install(folder, &dir) {
+        Ok(installed) => {
+            println!("Installed {}", installed.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("proofview: cannot install {}: {e}", folder.display());
+            1
         }
     }
 }
 
-impl Render for Review {
-    fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let code = self.source.lines().enumerate().map(|(i, text)| {
-            div()
-                .flex()
-                .gap_3()
-                .child(div().w(px(24.)).text_color(rgb(0x6c7086)).child(format!("{}", i + 1)))
-                .child(div().w(px(20.)).child(self.marker(i + 1)))
-                .child(SharedString::from(text.to_string()))
-        });
-        let panel = self.linked.iter().map(|l| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pb_3()
-                .child(div().text_color(rgb(0x89b4fa)).child(format!("fn {}", l.function.name)))
-                .children(if l.contracts.is_empty() {
-                    vec![div().text_color(rgb(0xf9e2af)).child("sin contrato")]
-                } else {
-                    l.contracts
-                        .iter()
-                        .map(|c| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_color(rgb(0xa6e3a1)).child(c.name.clone()))
-                                .child(div().text_color(rgb(0xbac2de)).child(c.statement.clone()))
-                        })
-                        .collect()
-                })
-        });
-        div()
-            .size_full()
-            .flex()
-            .bg(rgb(0x1e1e2e))
-            .text_color(rgb(0xcdd6f4))
-            .font_family("DejaVu Sans Mono")
-            .text_size(px(14.))
-            .child(div().id("code").flex_1().p_4().overflow_y_scroll().children(code))
-            .child(
-                div()
-                    .id("contracts")
-                    .w(px(480.))
-                    .p_4()
-                    .bg(rgb(0x181825))
-                    .overflow_y_scroll()
-                    .child(div().pb_3().text_color(rgb(0x6c7086)).child("CONTRATOS"))
-                    .children(panel),
-            )
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [rust_path, lean_path, module] = args.as_slice() else {
-        eprintln!("usage: proofview <file.rs> <file.lean> <aeneas-module>");
-        std::process::exit(2);
-    };
-    let review = Review::load(rust_path, lean_path, module).unwrap_or_else(|e| {
-        eprintln!("cannot load inputs: {e}");
-        std::process::exit(1);
-    });
-    Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("proofview".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| review),
-        )
-        .expect("failed to open window");
-        cx.activate(true);
-    });
+    #[test]
+    fn verification_needs_the_four_inputs_and_the_toolchain() {
+        assert_eq!(
+            REQUIRED,
+            [
+                "src/sim/grid_index.rs",
+                "verification/GridBounds.lean",
+                "verification/check.sh",
+                "verification/extract.sh",
+                ".aeneas"
+            ]
+        );
+    }
+
+    #[test]
+    fn availability_names_the_first_missing_item_in_a_disposable_root() {
+        let root = std::env::temp_dir().join(format!("proofview-avail-{}", process::id()));
+        std::fs::create_dir_all(root.join("src/sim")).unwrap();
+        std::fs::write(root.join(RUST_SOURCE), "").unwrap();
+        let missing = missing_input(&REQUIRED, |rel| root.join(rel).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(missing.as_deref(), Some(LEAN_SPEC));
+    }
 }

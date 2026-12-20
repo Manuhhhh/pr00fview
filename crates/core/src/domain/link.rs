@@ -1,8 +1,5 @@
 //! Links Rust functions to the Lean theorems that mention them.
-use crate::{
-    lean::{Theorem, contains_word},
-    rust::RustFn,
-};
+use super::symbols::{RustFn, Theorem, contains_word};
 
 #[derive(Debug, Clone)]
 pub struct Linked {

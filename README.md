@@ -3,9 +3,145 @@
 GPUI app for human review of AI-written Rust: shows each function next to the
 Lean (Aeneas) theorems that state its contract.
 
-- `crates/verify-core`: UI-free parsing and fn↔theorem linking (tested).
-- `crates/app`: GPUI spike (read-only code view + contract panel).
+- `crates/core` (`proofview-core`): dependency-free domain rules, ports and use cases, tested with fakes.
+- `crates/adapters` (package `verify-core`): Rust and Lean scanners, the Aeneas/Lean check runner and the filesystem.
+- `crates/app` (`proofview`): composition root, CLI, and the GPUI review window in `src/ui/`.
 
-Run the spike against the liquid-sim fixture:
+Dependencies point inward: `app` → `core`, `adapters`; `adapters` → `core`; `core` → nothing. Check with `cargo tree -p proofview-core`.
+
+Open a workspace and let Proofview find the files:
+
+    cargo run -p proofview                # asks for a folder
+    cargo run -p proofview -- ../bevy     # opens that folder directly
+
+A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
+in `verification/*.lean`. Every Rust file is listed in a side panel; the Aeneas module is
+the file name (`mod.rs` uses its directory name) and each file is linked against all the
+Lean specs. Use **Abrir…** in the toolbar to switch workspace.
+
+Or review one pair of files against an explicit module:
 
     cargo run -p proofview -- ../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index
+
+## Review window
+
+Use `1` for Rust, `2` for both panes or `3` for Lean. The combined view stacks
+the panes in narrow windows. Click a Rust function declaration or a function
+heading in the contracts pane to reveal its counterpart. The up and down
+arrow keys move through functions in source order.
+
+The margin and footer describe functions. A filled circle means a name match,
+an open circle means no contract was found, and `!` means at least one linked
+proof contains `sorry`. These groups are mutually exclusive. The window does
+not run Lean or assess whether a contract is sufficient.
+
+Press `c` to turn syntax colors on or off. Off is the monochrome look; the rest of
+the window is always monochrome.
+
+## Extensions
+
+Extensions color the Rust source and the Lean theorem statements. The format is a
+folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
+level, loaded with [`syntect`](https://crates.io/crates/syntect) (pure-Rust regex
+backend, no C dependency). JSON `.tmLanguage.json` grammars are not supported.
+
+    proofview --install extensions/lean4
+
+copies the folder into the extensions directory, prints where it went and exits with 0.
+It exits with 1 and an error on stderr when the folder has no `.sublime-syntax` or
+`.tmTheme` file, when the destination already exists, when the folder is a symlink or
+when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
+copied. To remove or update an extension, delete its folder.
+
+The extensions directory is `$PROOFVIEW_EXTENSIONS` if set, else
+`$XDG_CONFIG_HOME/proofview/extensions`, else `~/.config/proofview/extensions`. Every
+immediate subfolder is one extension, and the installed set is read the first time a
+file is reviewed after the app starts.
+
+- The language comes from the file extension (`rs`, `lean`). Rust has a built-in grammar;
+  an installed grammar for the same extension replaces it. Lean has none, so Lean stays
+  uncolored until an extension such as `extensions/lean4` is installed.
+- Colors come from the last `.tmTheme` found (sorted by path), else from the built-in
+  `base16-eighties.dark`. Only foreground color, bold and italic are used; backgrounds
+  are ignored.
+- A missing grammar, a broken file or a theme error never fails a review: that text stays
+  uncolored and a broken extension is reported once on stderr.
+- `extensions/lean4` holds the Lean 4 grammar from [sharkdp/bat](https://github.com/sharkdp/bat)
+  (MIT or Apache-2.0; see its `NOTICE.md`). Grammars are data and are never executed.
+
+## Development builds
+
+The workspace sets `[profile.dev.package."*"] opt-level = 3`, so dependencies are
+optimized in dev builds. `syntect` loads grammars and matches regular expressions, which
+is expensive unoptimized; your own crates keep fast, debuggable builds.
+
+## Verification states
+
+The review window never verifies on its own. Press `v` or the **Verificar** button; opening a workspace or a file only re-reads the last run. A run happens on the background executor with a 15-minute timeout, uses the opt-in result cache (`check_blocking_cached`) and ignores a second request while it is running.
+
+It is available only when the workspace root holds `src/sim/grid_index.rs`, `verification/GridBounds.lean`, `verification/check.sh`, `verification/extract.sh` and `.aeneas`. Otherwise the button is disabled and the footer says `Verificación no disponible: falta <item>`. Single-file mode has no workspace and is unavailable.
+
+| Glyph | Label | Meaning |
+|-------|-------|---------|
+| `?` | Sin verificar | No run has judged this theorem. |
+| `✓` | Probada | Proved in the last run, inputs unchanged. |
+| `!` | Con sorry | `sorryAx` in the run, or a `sorry` the scanner found (kept even before any run). |
+| `✕` | Fallida | Failed; the first line of its detail is shown. |
+| `~` | Desactualizada | An input changed since the run; verdicts are re-evaluated with `Run::verdicts_at` on every file open and when a run ends. |
+| `○` | Sin contrato | No linked theorem. |
+
+A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. Each file in the side panel shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` counters once the file has been analysed: the open file at once, the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.
+
+The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
+
+## Contract verification (`verify`)
+
+`verify::check` runs the liquid-sim Aeneas/Lean check on a snapshot of its inputs and grades every theorem in `GridBounds.lean`.
+
+### Quick path
+
+1. `cargo test -p proofview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
+2. `PROOFVIEW_FIXTURE_ROOT=$PWD/../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`. Use an absolute path: `cargo test` runs from `crates/adapters`, so a relative `../bevy` points to the wrong folder.
+
+### Status per theorem
+
+| Status | Meaning |
+|--------|---------|
+| Proved | `check.sh` succeeded and `#print axioms` lists only `propext`, `Classical.choice`, `Quot.sound` (or none). |
+| HasSorry | `sorryAx` appears among the transitive axioms. |
+| Failed | `check.sh` failed or was killed, no evidence was printed, evidence is ambiguous (several lines for one theorem) or not Lean's exact whole-line format, a foreign axiom appeared, or the name is not a simple Lean identifier. Diagnostics are kept. |
+| Stale | A snapshotted input is missing or differs from the checkout at query time (`Run::verdicts_at`). |
+
+### How a run is isolated
+
+- Inputs are read once into memory: `src/sim/grid_index.rs`, `verification/{check,extract}.sh`, `verification/GridBounds.lean`.
+- They are staged in a fresh `proofview-verify-*` temp directory with `.aeneas` symlinked to the trusted toolchain. The directory is removed after the run.
+- Only the staged `GridBounds.lean` gets appended `#print axioms` lines. The checkout is not modified.
+- Staging and process start are serialized inside the process, which avoids `ETXTBSY` between concurrent runs.
+
+### Opt-in result cache
+
+`verify::check_blocking_cached(project, timeout)` and async `verify::check_cached(project, timeout)` behave like `check_blocking_with` / `check_with`, but reuse a stored whole-run result when nothing it depends on changed. The existing functions never read or write the cache. `Run::cache_outcome()` reports `Hit`, `Miss` or `Disabled(reason)` (an uncached run reports `Disabled("cache not requested")`).
+
+- **Location:** `<project>/.proofview/cache/<key>.v1`, one file per key, written to a temp file in the same directory and renamed into place. The directories are created on demand with mode 0700 and are never followed through a symlink, neither to read nor to write (a symlinked `.proofview` disables the cache for that run). Add `.proofview/` to the project's ignore file.
+- **Key:** SHA-256 over a versioned, length-prefixed encoding of a trust-policy version, the toolchain fingerprint, and the path and bytes of the four inputs in order. The key is computed from exactly the bytes the check runs on.
+- **Toolchain fingerprint:** the content of `.aeneas/bin/{aeneas,charon,charon-driver,rust-toolchain}` plus the sorted names of the top-level entries of `.aeneas`. If any of those files cannot be read the cache is `Disabled` for that run: nothing is read or written and the check runs.
+- **What is stored:** only complete runs (no `diagnostics.error`, exit code 0): verdicts and diagnostics. Timeouts, process failures, signals, snapshot failures and `Stale` verdicts are never stored.
+- **A hit** returns the stored verdicts and diagnostics without running `check.sh`; freshness is judged against the current inputs, so `verdicts_at` still turns `Stale` when an input changes later.
+- **Damaged entries** (truncated, bad checksum, other version or key, unknown status, axioms outside the grammar, a verdict that contradicts the grading rule, e.g. `Proved` with `sorryAx`, or stored theorem names that differ from the spec's theorems in order) are a miss and are overwritten. A cache that cannot be read or written never fails the run.
+- **Not covered (trust assumption):** the Lean libraries and mathlib under `.aeneas` are not hashed, so changing them without changing the files above or the top-level names is not detected. The fingerprint is taken before the check starts; the toolchain is shared and not snapshotted. The checksum detects damage, not forgery: whoever can write `.proofview/cache` is trusted like the checkout.
+- **Clear the cache** by deleting `.proofview/cache`.
+
+### Limits
+
+- Checks the declared contract against the pinned toolchain. It does not check that the contract is sufficient or that the T1 link is semantically correct.
+- Uncached runs do not detect changes to the toolchain in `.aeneas`; re-run after them. Cached runs detect changes to the files listed above only.
+- Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
+- No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
+- Unix only (the staging uses a symlink).
+
+### Checklist for reviewers
+
+- [ ] `Proved` appears only with the admitted axioms.
+- [ ] Editing any of the four inputs turns the verdict into `Stale`.
+- [ ] The fixture test passes with `PROOFVIEW_FIXTURE_ROOT` set.

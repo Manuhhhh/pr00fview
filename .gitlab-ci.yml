@@ -1,0 +1,49 @@
+# Quality gates. Details, limits and the local equivalent: ci/README.md.
+#
+# Pipelines run for merge request events and for pushes to the default branch only.
+# A push to a branch that has an open MR therefore starts one pipeline (the MR one).
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - when: never
+
+quality:
+  stage: test
+  image: rust:1.99.1
+  interruptible: true
+  timeout: 1h
+  # Explicit, so the job never falls back to implicit defaults (e.g. except: merge_requests).
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - when: never
+  variables:
+    # Keep the cargo registry inside the project dir so it can be cached.
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-home"
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo-home/registry/
+      - .cargo-home/git/
+  before_script:
+    # Linux native dev packages for GPUI and its -sys dependencies (see ci/README.md).
+    - apt-get update -qq
+    - >-
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends
+      pkg-config build-essential
+      libfreetype-dev libfontconfig-dev
+      libxkbcommon-dev libxkbcommon-x11-dev
+      libwayland-dev
+      libx11-dev libx11-xcb-dev libxcb1-dev
+    # Guarantees rustfmt and clippy on minimal images; a no-op when already installed.
+    - rustup component add rustfmt clippy
+    - rustc --version
+    - cargo --version
+    - cargo fmt --version
+    - cargo clippy --version
+  script:
+    - bash ci/quality.sh

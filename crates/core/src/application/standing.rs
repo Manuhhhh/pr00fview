@@ -1,0 +1,109 @@
+//! Use case: put the verdicts of a run next to a loaded review, and word the outcome.
+use crate::domain::{
+    standing::{
+        ContractState, Coverage, FunctionState, Standing, Tally, contract_state, first_line,
+    },
+    verdict::Verdict,
+};
+
+use super::review::Review;
+
+/// Short reminder shown beside every run outcome (PRODUCT.md): a proof is not a review.
+pub const SUFFICIENCY_NOTE: &str = "Probada no significa que el contrato sea suficiente";
+
+/// States for one review: `contracts[function][contract]` and one state per function.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewStates {
+    pub contracts: Vec<Vec<ContractState>>,
+    pub functions: Vec<FunctionState>,
+}
+
+impl ReviewStates {
+    pub fn coverage(&self) -> Coverage {
+        Coverage::of(&self.functions)
+    }
+}
+
+/// Matches verdicts to theorems by exact name. Two verdicts for one name contradict each
+/// other, so that theorem fails instead of picking one.
+pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
+    let contracts: Vec<Vec<ContractState>> = review
+        .linked
+        .iter()
+        .map(|linked| {
+            linked
+                .contracts
+                .iter()
+                .map(|theorem| {
+                    let mut named = verdicts.iter().filter(|v| v.theorem == theorem.name);
+                    match (named.next(), named.next()) {
+                        (_, Some(_)) => ContractState {
+                            standing: Standing::Failed,
+                            detail: "several verdicts for this theorem".into(),
+                        },
+                        (found, None) => contract_state(theorem, found),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let functions = contracts
+        .iter()
+        .map(|c| FunctionState::worst_of(c))
+        .collect();
+    ReviewStates {
+        contracts,
+        functions,
+    }
+}
+
+/// The first of `required` that `exists` rejects: what keeps a verification from starting.
+pub fn missing_input(required: &[&str], exists: impl Fn(&str) -> bool) -> Option<String> {
+    required
+        .iter()
+        .find(|path| !exists(path))
+        .map(|path| (*path).to_string())
+}
+
+/// How a run used the result cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheNote {
+    Hit,
+    Miss,
+    Disabled(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    /// Seconds since the Unix epoch.
+    pub finished_at: u64,
+    pub cache: CacheNote,
+    /// Run-level failure: snapshot, staging, timeout or process start.
+    pub error: Option<String>,
+}
+
+/// One line about the last run. `tally` counts the verdicts as they stand now.
+pub fn run_line(summary: Option<&RunSummary>, tally: &Tally) -> String {
+    let Some(run) = summary else {
+        return "Sin verificar: ninguna ejecución todavía".into();
+    };
+    let secs = run.finished_at % 86_400;
+    let cache = match &run.cache {
+        CacheNote::Hit => "Hit".to_string(),
+        CacheNote::Miss => "Miss".to_string(),
+        CacheNote::Disabled(why) => format!("desactivada ({why})"),
+    };
+    let mut line = format!(
+        "Verificado {:02}:{:02} UTC · caché: {cache} · {} probadas, {} con sorry, {} fallidas, {} desactualizadas",
+        secs / 3600,
+        secs % 3600 / 60,
+        tally.proved,
+        tally.sorry,
+        tally.failed,
+        tally.stale,
+    );
+    if let Some(error) = &run.error {
+        line.push_str(&format!(" · error: {}", first_line(error)));
+    }
+    line
+}
