@@ -21,7 +21,7 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - [x] T2 Módulo `verify`: subproceso async de extract.sh + lean, estado Proved/HasSorry/Failed/Stale (S2,S5,S8) · worker · 535febe · revisión sin bloqueantes (ack no vigente)
 - [x] T3 Hash por función + caché en disco para drift (S2) · worker · 290b869, bfb21c3 · ver t3-drift-cache.md
 - [x] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6) · worker · ver verification-ui.md
-- [ ] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4)
+- [x] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4) · inline · docs/adr/0004-editing-surface.md · recomienda editor mínimo; tiempo de build NO medido
 - [ ] T6 Edición + re-chequeo incremental al guardar (S1,S4)
 - [ ] T7 Post-MVP: diff semántico, teoremas debilitados, ingesta de agentes, checklist (S3)
 
@@ -37,3 +37,4 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - L9: Avisos R3-002/R4-001 y R3-004 de T2: `check_with`/`check_blocking_with` con timeout opcional que mata el grupo de procesos (sin timeout por defecto; soltar el future no detiene el check), y pruebas que fijan que un snapshot fallido devuelve cero veredictos con `diagnostics.error`. Quedan abiertos R2 (Run.verdicts público), R3-001 y R3-003.
 - L10: Selector de workspace: `proofview [<carpeta>]` descubre `src/**/*.rs` y `verification/*.lean`, lista los archivos en un panel lateral y permite cambiar con "Abrir…". El modo de tres argumentos se conserva. Sin documento propio (tarea chica).
 - L11: Extensiones de coloreado (Rust/Lean) en `odd/tasks/syntax-highlight.md`. Siguiente: T4 (estados reales de verificación en la UI).
+- L12: T5 spike: `editor`, `text`, `rope`, `language` de Zed son GPL-3.0-or-later; `editor` depende de ~100 crates internos. Propuesta (ADR 0004, draft): editor mínimo sobre gpui para T6. Pendiente del dueño confirmar postura sin GPL; compilación en frío de Zed no medida.
