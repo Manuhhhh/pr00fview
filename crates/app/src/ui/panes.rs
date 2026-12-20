@@ -3,7 +3,10 @@ use super::{ReviewView, View, style::*};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, prelude::*, px, relative, rgb,
 };
-use proofview_core::{application::review::LineMark, domain::symbols::Theorem};
+use proofview_core::domain::{
+    standing::{ContractState, FunctionState},
+    symbols::Theorem,
+};
 use std::path::Path;
 
 fn filename(path: &str) -> &str {
@@ -58,7 +61,7 @@ impl ReviewView {
                 .next_if(|(_, l)| l.function.line == line)
                 .map(|(i, _)| i);
             let active = index == Some(self.selected);
-            let mark = index.map_or(LineMark::NotAFunction, |i| self.marks[i]);
+            let mark = index.and_then(|i| self.states.functions.get(i).copied());
             div()
                 .id(("line", i))
                 .flex()
@@ -89,7 +92,7 @@ impl ReviewView {
                         .justify_center()
                         .w(px(32.))
                         .h(px(23.))
-                        .child(marker(mark)),
+                        .children(mark.map(marker)),
                 )
                 .child(
                     div()
@@ -138,7 +141,12 @@ impl ReviewView {
                 .enumerate()
                 .map(|(index, linked)| {
                     let active = index == self.selected;
-                    let mark = self.marks[index];
+                    let mark = self
+                        .states
+                        .functions
+                        .get(index)
+                        .copied()
+                        .unwrap_or(FunctionState::NoContract);
                     div()
                         .border_b_1()
                         .border_color(rgb(LINE))
@@ -175,11 +183,17 @@ impl ReviewView {
                                         .gap(px(8.))
                                         .text_size(px(12.))
                                         .child(marker(mark))
-                                        .child(status(mark)),
+                                        .child(function_label(mark)),
                                 ),
                         )
                         .children(linked.contracts.iter().enumerate().map(|(i, contract)| {
-                            self.theorem(contract, index, i, linked.contracts.len())
+                            let state = self
+                                .states
+                                .contracts
+                                .get(index)
+                                .and_then(|c| c.get(i))
+                                .cloned();
+                            self.theorem(contract, state, index, i)
                         }))
                 });
         div()
@@ -216,7 +230,13 @@ impl ReviewView {
             )
     }
 
-    fn theorem(&self, contract: &Theorem, function: usize, index: usize, count: usize) -> Div {
+    fn theorem(
+        &self,
+        contract: &Theorem,
+        state: Option<ContractState>,
+        function: usize,
+        index: usize,
+    ) -> Div {
         let name = div()
             .flex_1()
             .min_w_0()
@@ -227,7 +247,15 @@ impl ReviewView {
         let label = row()
             .gap(px(10.))
             .child(name)
-            .when(count > 1 && contract.has_sorry, |el| el.child("sorry"))
+            .when_some(state.as_ref(), |el, state| {
+                el.child(
+                    row()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .child(standing_marker(state.standing))
+                        .child(standing_label(state.standing)),
+                )
+            })
             .child(
                 div()
                     .text_size(px(12.))
@@ -243,6 +271,14 @@ impl ReviewView {
             .gap(px(8.))
             .when(index > 0, |el| el.border_t_1().border_color(rgb(LINE)))
             .child(label)
+            .when_some(state.filter(|s| !s.detail.is_empty()), |el, state| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(state.detail),
+                )
+            })
             .child(
                 div().font_family(self.mono).line_height(px(22.)).child(
                     self.colored(

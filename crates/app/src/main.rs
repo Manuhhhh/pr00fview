@@ -3,15 +3,43 @@
 mod cli;
 mod ui;
 
-use std::{process, sync::Arc};
+use std::{
+    path::PathBuf,
+    process,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use proofview_core::application::{review::load_review, workspace::discover};
+use proofview_core::application::{
+    review::load_review,
+    standing::{CacheNote, RunSummary, missing_input},
+    workspace::discover,
+};
 use verify_core::{
     files::FsFiles,
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
     rust::RustScanner,
+    verify::{
+        CHECK_SCRIPT, CacheOutcome, EXTRACT_SCRIPT, LEAN_SPEC, RUST_SOURCE, Run,
+        check_blocking_cached,
+    },
 };
+
+/// A run that takes longer is killed and every theorem fails.
+const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// What `verify` reads: its four inputs and the trusted toolchain.
+const REQUIRED: [&str; 5] = [
+    RUST_SOURCE,
+    LEAN_SPEC,
+    CHECK_SCRIPT,
+    EXTRACT_SCRIPT,
+    ".aeneas",
+];
+
+/// The last run, with the workspace root it ran in.
+type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
 
 fn main() {
     let Some(mode) = cli::parse(std::env::args().skip(1)) else {
@@ -23,10 +51,38 @@ fn main() {
     }
     // Grammars load on the first review, on the background executor, not here.
     let colors = Arc::new(SyntectHighlighter::new(extensions_dir()));
+    let last: LastRun = Arc::default();
+    let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
         discover: Arc::new(|root| discover(&FsFiles, root)),
         load: Arc::new(move |target| {
             load_review(&FsFiles, &RustScanner, &LeanScanner, &*colors, target)
+        }),
+        availability: Arc::new(|root| missing_input(&REQUIRED, |rel| root.join(rel).exists())),
+        verify: Arc::new(move |root| {
+            let run = check_blocking_cached(root, Some(RUN_TIMEOUT));
+            let summary = RunSummary {
+                finished_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                cache: match run.cache_outcome() {
+                    CacheOutcome::Hit => CacheNote::Hit,
+                    CacheOutcome::Miss => CacheNote::Miss,
+                    CacheOutcome::Disabled(why) => CacheNote::Disabled(why.clone()),
+                },
+                error: run.diagnostics.error.clone(),
+            };
+            let verdicts = run.verdicts_at(root);
+            *verify_last.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((root.to_path_buf(), run));
+            ui::Verification { verdicts, summary }
+        }),
+        refresh: Arc::new(move |root| {
+            let last = refresh_last.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*last {
+                Some((ran_in, run)) if ran_in == root => Some(run.verdicts_at(root)),
+                _ => None,
+            }
         }),
     };
     ui::run(mode, services);
@@ -47,5 +103,34 @@ fn install_extension(folder: &std::path::Path) -> i32 {
             eprintln!("proofview: cannot install {}: {e}", folder.display());
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_needs_the_four_inputs_and_the_toolchain() {
+        assert_eq!(
+            REQUIRED,
+            [
+                "src/sim/grid_index.rs",
+                "verification/GridBounds.lean",
+                "verification/check.sh",
+                "verification/extract.sh",
+                ".aeneas"
+            ]
+        );
+    }
+
+    #[test]
+    fn availability_names_the_first_missing_item_in_a_disposable_root() {
+        let root = std::env::temp_dir().join(format!("proofview-avail-{}", process::id()));
+        std::fs::create_dir_all(root.join("src/sim")).unwrap();
+        std::fs::write(root.join(RUST_SOURCE), "").unwrap();
+        let missing = missing_input(&REQUIRED, |rel| root.join(rel).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(missing.as_deref(), Some(LEAN_SPEC));
     }
 }

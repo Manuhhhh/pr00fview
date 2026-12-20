@@ -20,7 +20,7 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - [x] T1 verify-core: escáneres Rust/Lean + enlace por nombre calificado (S2,S5) · inline · 3c05baa
 - [x] T2 Módulo `verify`: subproceso async de extract.sh + lean, estado Proved/HasSorry/Failed/Stale (S2,S5,S8) · worker · 535febe · revisión sin bloqueantes (ack no vigente)
 - [x] T3 Hash por función + caché en disco para drift (S2) · worker · 290b869, bfb21c3 · ver t3-drift-cache.md
-- [ ] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6)
+- [x] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6) · worker · ver verification-ui.md
 - [ ] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4)
 - [ ] T6 Edición + re-chequeo incremental al guardar (S1,S4)
 - [ ] T7 Post-MVP: diff semántico, teoremas debilitados, ingesta de agentes, checklist (S3)

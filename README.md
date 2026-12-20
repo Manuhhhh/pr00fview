@@ -75,6 +75,25 @@ The workspace sets `[profile.dev.package."*"] opt-level = 3`, so dependencies ar
 optimized in dev builds. `syntect` loads grammars and matches regular expressions, which
 is expensive unoptimized; your own crates keep fast, debuggable builds.
 
+## Verification states
+
+The review window never verifies on its own. Press `v` or the **Verificar** button; opening a workspace or a file only re-reads the last run. A run happens on the background executor with a 15-minute timeout, uses the opt-in result cache (`check_blocking_cached`) and ignores a second request while it is running.
+
+It is available only when the workspace root holds `src/sim/grid_index.rs`, `verification/GridBounds.lean`, `verification/check.sh`, `verification/extract.sh` and `.aeneas`. Otherwise the button is disabled and the footer says `Verificación no disponible: falta <item>`. Single-file mode has no workspace and is unavailable.
+
+| Glyph | Label | Meaning |
+|-------|-------|---------|
+| `?` | Sin verificar | No run has judged this theorem. |
+| `✓` | Probada | Proved in the last run, inputs unchanged. |
+| `!` | Con sorry | `sorryAx` in the run, or a `sorry` the scanner found (kept even before any run). |
+| `✕` | Fallida | Failed; the first line of its detail is shown. |
+| `~` | Desactualizada | An input changed since the run; verdicts are re-evaluated with `Run::verdicts_at` on every file open and when a run ends. |
+| `○` | Sin contrato | No linked theorem. |
+
+A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. Each file in the side panel shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` counters once the file has been analysed: the open file at once, the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.
+
+The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
+
 ## Contract verification (`verify`)
 
 `verify::check` runs the liquid-sim Aeneas/Lean check on a snapshot of its inputs and grades every theorem in `GridBounds.lean`.
@@ -82,7 +101,7 @@ is expensive unoptimized; your own crates keep fast, debuggable builds.
 ### Quick path
 
 1. `cargo test -p proofview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
-2. `PROOFVIEW_FIXTURE_ROOT=../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`.
+2. `PROOFVIEW_FIXTURE_ROOT=$PWD/../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`. Use an absolute path: `cargo test` runs from `crates/adapters`, so a relative `../bevy` points to the wrong folder.
 
 ### Status per theorem
 

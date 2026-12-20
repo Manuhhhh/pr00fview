@@ -3,6 +3,7 @@ mod panes;
 mod style;
 
 use std::{
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,9 +15,16 @@ use gpui::{
     PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
-use proofview_core::application::{
-    review::{LineMark, Review},
-    workspace::Target,
+use proofview_core::{
+    application::{
+        review::Review,
+        standing::{ReviewStates, RunSummary, SUFFICIENCY_NOTE, review_states, run_line},
+        workspace::Target,
+    },
+    domain::{
+        standing::{Coverage, FunctionState, Standing, Tally},
+        verdict::Verdict,
+    },
 };
 use style::*;
 
@@ -25,7 +33,23 @@ use style::*;
 pub struct Services {
     pub discover: Discover,
     pub load: Load,
+    /// The first required item missing from a workspace root, if any.
+    pub availability: Availability,
+    /// Runs the verification. Blocking; never called on the GPUI thread.
+    pub verify: Verify,
+    /// Verdicts of the last run in this root as observed now; `None` when there is no run.
+    pub refresh: Refresh,
 }
+
+/// What a finished run reports, with the verdicts already judged against the inputs now.
+pub struct Verification {
+    pub verdicts: Vec<Verdict>,
+    pub summary: RunSummary,
+}
+
+pub type Availability = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+pub type Verify = Arc<dyn Fn(&Path) -> Verification + Send + Sync>;
+pub type Refresh = Arc<dyn Fn(&Path) -> Option<Vec<Verdict>> + Send + Sync>;
 
 pub type Discover = Arc<dyn Fn(&Path) -> io::Result<Vec<Target>> + Send + Sync>;
 pub type Load = Arc<dyn Fn(&Target) -> io::Result<Review> + Send + Sync>;
@@ -55,9 +79,20 @@ struct ReviewView {
     statement_styles: Vec<Vec<Highlights>>,
     /// Key `c`: the colors of the installed theme, or the plain monochrome look.
     colors: bool,
-    marks: Vec<LineMark>,
-    /// Functions per mark for the footer: linked, without contract, with `sorry`.
-    counts: [usize; 3],
+    /// Verdicts as they stand now. Empty until a run finishes.
+    verdicts: Vec<Verdict>,
+    /// `review` and `verdicts` put together.
+    states: ReviewStates,
+    run: Option<RunSummary>,
+    running: bool,
+    /// First missing verification input of the open workspace.
+    missing: Option<String>,
+    /// Bumped when a workspace opens: a run or analysis of another one is dropped.
+    workspace: u64,
+    /// Bumped when a run finishes: an older refresh cannot replace its verdicts.
+    verdict_epoch: u64,
+    /// Reviews already loaded, by target index, for the counters in the file list.
+    analysed: HashMap<usize, Review>,
     mono: &'static str,
     view: View,
     selected: usize,
@@ -68,6 +103,40 @@ struct ReviewView {
 
 fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
     index.checked_add_signed(step).filter(|&i| i < count)
+}
+
+/// A run starts only in a workspace with every input, and never while another one runs.
+fn may_start(has_root: bool, missing: Option<&str>, running: bool) -> bool {
+    has_root && missing.is_none() && !running
+}
+
+/// Why verification is not offered, if it is not.
+fn unavailable(has_root: bool, missing: Option<&str>) -> Option<String> {
+    match (has_root, missing) {
+        (false, _) => Some("Verificación no disponible: sin workspace".into()),
+        (true, Some(item)) => Some(format!("Verificación no disponible: falta {item}")),
+        (true, None) => None,
+    }
+}
+
+/// `✓2 !1 ✕0 ?3 ○4`: proved, sorry, failed, stale or unverified, without contract.
+fn coverage_text(c: &Coverage) -> String {
+    format!(
+        "{}{} {}{} {}{} {}{} ○{}",
+        glyph_text(Standing::Proved),
+        c.proved,
+        glyph_text(Standing::HasSorry),
+        c.sorry,
+        glyph_text(Standing::Failed),
+        c.failed,
+        glyph_text(Standing::Unverified),
+        c.pending,
+        c.uncovered
+    )
+}
+
+fn is_verify_key(key: &str) -> bool {
+    key == "v"
 }
 
 fn empty_review() -> Review {
@@ -129,11 +198,13 @@ impl ReviewView {
         let epoch = self.epoch;
         let discover = self.services.discover.clone();
         let searched = root.clone();
-        let found = cx
-            .background_executor()
-            .spawn(async move { discover(&searched) });
+        let availability = self.services.availability.clone();
+        let found = cx.background_executor().spawn(async move {
+            let found = discover(&searched);
+            (found, availability(&searched))
+        });
         cx.spawn(async move |this, cx| {
-            let found = found.await;
+            let (found, missing) = found.await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
                     return;
@@ -142,6 +213,12 @@ impl ReviewView {
                     Ok(targets) => {
                         this.root = Some(root);
                         this.targets = targets;
+                        this.missing = missing;
+                        this.workspace += 1;
+                        this.verdict_epoch += 1;
+                        this.verdicts.clear();
+                        this.run = None;
+                        this.analysed.clear();
                         this.notice = None;
                         this.open_target(0, cx);
                     }
@@ -164,24 +241,30 @@ impl ReviewView {
         let epoch = self.epoch;
         let load = self.services.load.clone();
         let loading = target.clone();
-        let loaded = cx
-            .background_executor()
-            .spawn(async move { load(&loading) });
+        let refresh = self.services.refresh.clone();
+        let root = self.root.clone();
+        let verdict_epoch = self.verdict_epoch;
+        let loaded = cx.background_executor().spawn(async move {
+            let review = load(&loading);
+            // Every open re-judges the last run against the inputs on disk now.
+            let verdicts = root.as_deref().and_then(|root| refresh(root));
+            (review, verdicts)
+        });
         cx.spawn(async move |this, cx| {
-            let loaded = loaded.await;
+            let (loaded, fresh) = loaded.await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
                     return;
                 }
                 match loaded {
                     Ok(review) => {
-                        this.marks = review
-                            .linked
-                            .iter()
-                            .map(|l| review.mark(l.function.line))
-                            .collect();
-                        this.counts = [LineMark::Linked, LineMark::NoContract, LineMark::HasSorry]
-                            .map(|mark| this.marks.iter().filter(|&&m| m == mark).count());
+                        if this.verdict_epoch == verdict_epoch
+                            && let Some(verdicts) = fresh
+                        {
+                            this.verdicts = verdicts;
+                        }
+                        this.states = review_states(&review, &this.verdicts);
+                        this.analysed.insert(index, review.clone());
                         this.lines = review.source.lines().map(SharedString::new).collect();
                         this.line_styles =
                             review.source_spans.iter().map(line_highlights).collect();
@@ -216,6 +299,72 @@ impl ReviewView {
         .detach();
     }
 
+    /// Key `v` and the toolbar button. Never automatic. Ignored while a run is going.
+    fn start_verify(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        if !may_start(root.is_some(), self.missing.as_deref(), self.running) {
+            return;
+        }
+        let Some(root) = root else { return };
+        self.running = true;
+        cx.notify();
+        let workspace = self.workspace;
+        let verify = self.services.verify.clone();
+        let task = cx.background_executor().spawn(async move { verify(&root) });
+        cx.spawn(async move |this, cx| {
+            let done = task.await;
+            this.update(cx, |this, cx| {
+                this.running = false;
+                if this.workspace == workspace {
+                    this.verdicts = done.verdicts;
+                    this.run = Some(done.summary);
+                    this.verdict_epoch += 1;
+                    this.states = review_states(&this.review, &this.verdicts);
+                    this.analyse_unopened(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// After a run: load, off the UI thread, the files not analysed yet, so the file list
+    /// can count their functions. Nothing is loaded at open time.
+    fn analyse_unopened(&mut self, cx: &mut Context<Self>) {
+        let pending: Vec<(usize, Target)> = self
+            .targets
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(i, _)| !self.analysed.contains_key(i))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let workspace = self.workspace;
+        let load = self.services.load.clone();
+        let loaded = cx.background_executor().spawn(async move {
+            pending
+                .into_iter()
+                .filter_map(|(i, target)| load(&target).ok().map(|review| (i, review)))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let loaded = loaded.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    for (i, review) in loaded {
+                        this.analysed.entry(i).or_insert(review);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn select(&mut self, index: usize, reveal: View, cx: &mut Context<Self>) {
         self.selected = index;
         // Keep the row under the pointer still. Keyboard navigation reveals both sides.
@@ -236,6 +385,10 @@ impl ReviewView {
         let step = match event.keystroke.key.as_str() {
             "up" => -1,
             "down" => 1,
+            key if is_verify_key(key) => {
+                self.start_verify(cx);
+                return;
+            }
             "c" => {
                 self.colors = !self.colors;
                 cx.notify();
@@ -304,6 +457,7 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, _, cx| this.pick_workspace(cx)))
                     .child("Abrir…"),
             )
+            .child(self.verify_button(cx))
             .child(
                 row()
                     .flex_none()
@@ -334,6 +488,49 @@ impl ReviewView {
             )
     }
 
+    fn verify_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_start(self.root.is_some(), self.missing.as_deref(), self.running);
+        let label = if self.running {
+            "Verificando…"
+        } else {
+            "Verificar (v)"
+        };
+        div()
+            .id("verify")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.start_verify(cx)))
+            })
+            .child(label)
+    }
+
+    /// One line for the footer: the run outcome or why there is none.
+    fn verification_line(&self) -> String {
+        if self.running {
+            return "Verificando…".into();
+        }
+        let off = unavailable(self.root.is_some(), self.missing.as_deref());
+        match (&self.run, off) {
+            (None, Some(off)) => off,
+            (run, off) => {
+                let line = run_line(run.as_ref(), &Tally::of(&self.verdicts));
+                match off {
+                    Some(off) => format!("{line} · {off}"),
+                    None => line,
+                }
+            }
+        }
+    }
+
     fn footer(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let count = self.review.linked.len();
         let nav = [(-1, Icon::Previous), (1, Icon::Next)];
@@ -347,26 +544,24 @@ impl ReviewView {
             .text_color(rgb(MUTED))
             .text_size(px(12.))
             .when(wide && count > 0, |el| {
-                el.children(
-                    [LineMark::Linked, LineMark::NoContract, LineMark::HasSorry]
-                        .into_iter()
-                        .zip(self.counts)
-                        .map(|(mark, n)| {
-                            let label = match mark {
-                                LineMark::Linked if n == 1 => "vinculada",
-                                LineMark::Linked => "vinculadas",
-                                LineMark::NoContract => "sin contrato",
-                                _ => "con sorry",
-                            };
-                            row()
-                                .gap(px(7.))
-                                .child(marker(mark))
-                                .child(format!("{n} {label}"))
-                        }),
-                )
+                el.children(self.function_counts().map(|(state, n, label)| {
+                    row()
+                        .gap(px(7.))
+                        .child(marker(state))
+                        .child(format!("{n} {label}"))
+                }))
                 .child(separator())
             })
-            .child("Pruebas sin verificar")
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_shrink()
+                    .truncate()
+                    .child(self.verification_line()),
+            )
+            .when(wide && self.run.is_some(), |el| {
+                el.child(div().flex_none().child(SUFFICIENCY_NOTE))
+            })
             .child(separator())
             .child(if self.colors {
                 "Color (c)"
@@ -403,6 +598,41 @@ impl ReviewView {
 }
 
 impl ReviewView {
+    /// Functions of the open file by state, in footer order.
+    fn function_counts(&self) -> [(FunctionState, usize, &'static str); 5] {
+        let c = Coverage::of(&self.states.functions);
+        [
+            (
+                FunctionState::Contracts(Standing::Proved),
+                c.proved,
+                "probadas",
+            ),
+            (
+                FunctionState::Contracts(Standing::HasSorry),
+                c.sorry,
+                "con sorry",
+            ),
+            (
+                FunctionState::Contracts(Standing::Failed),
+                c.failed,
+                "fallidas",
+            ),
+            (
+                FunctionState::Contracts(Standing::Unverified),
+                c.pending,
+                "pendientes",
+            ),
+            (FunctionState::NoContract, c.uncovered, "sin contrato"),
+        ]
+    }
+
+    /// Counters for a file row; `None` while the file has not been analysed.
+    fn row_coverage(&self, index: usize) -> Option<Coverage> {
+        self.analysed
+            .get(&index)
+            .map(|review| review_states(review, &self.verdicts).coverage())
+    }
+
     fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let root = self.root.clone().unwrap_or_default();
         div()
@@ -440,6 +670,16 @@ impl ReviewView {
                             .text_color(rgb(MUTED))
                             .child(shown.display().to_string()),
                     )
+                    .when_some(self.row_coverage(index), |el, c| {
+                        el.child(
+                            div()
+                                .truncate()
+                                .font_family(self.mono)
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED))
+                                .child(coverage_text(&c)),
+                        )
+                    })
             }))
     }
 
@@ -525,6 +765,7 @@ pub fn run(mode: Mode, services: Services) {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(380.), px(360.))),
+                    app_id: Some("proofview".into()),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Proofview".into()),
                         ..Default::default()
@@ -547,8 +788,14 @@ pub fn run(mode: Mode, services: Services) {
                             line_styles: Vec::new(),
                             statement_styles: Vec::new(),
                             colors: true,
-                            marks: Vec::new(),
-                            counts: [0; 3],
+                            verdicts: Vec::new(),
+                            states: ReviewStates::default(),
+                            run: None,
+                            running: false,
+                            missing: None,
+                            workspace: 0,
+                            verdict_epoch: 0,
+                            analysed: HashMap::new(),
                             mono,
                             selected: 0,
                             view: View::Both,
@@ -591,9 +838,65 @@ mod tests {
     }
 
     #[test]
-    fn margin_distinguishes_links_from_checks() {
-        assert_eq!(status(LineMark::NoContract), "Sin contrato");
-        assert_eq!(status(LineMark::HasSorry), "Con sorry");
-        assert_eq!(status(LineMark::Linked), "Vinculada");
+    fn a_run_starts_only_with_a_workspace_and_all_inputs_and_none_running() {
+        assert!(may_start(true, None, false));
+        assert!(!may_start(true, None, true), "a second request is ignored");
+        assert!(!may_start(true, Some("x"), false), "missing input");
+        assert!(!may_start(false, None, false), "single-file mode");
+    }
+
+    #[test]
+    fn unavailability_names_the_cause() {
+        assert_eq!(unavailable(true, None), None);
+        assert_eq!(
+            unavailable(true, Some("verification/check.sh")).as_deref(),
+            Some("Verificación no disponible: falta verification/check.sh")
+        );
+        assert_eq!(
+            unavailable(false, None).as_deref(),
+            Some("Verificación no disponible: sin workspace")
+        );
+    }
+
+    #[test]
+    fn every_state_has_its_own_glyph_and_label() {
+        let states = [
+            FunctionState::NoContract,
+            FunctionState::Contracts(Standing::Unverified),
+            FunctionState::Contracts(Standing::Proved),
+            FunctionState::Contracts(Standing::HasSorry),
+            FunctionState::Contracts(Standing::Failed),
+            FunctionState::Contracts(Standing::Stale),
+        ];
+        let labels: Vec<_> = states.iter().map(|s| function_label(*s)).collect();
+        assert_eq!(
+            labels,
+            [
+                "Sin contrato",
+                "Sin verificar",
+                "Probada",
+                "Con sorry",
+                "Fallida",
+                "Desactualizada"
+            ]
+        );
+        let glyphs: Vec<_> = states[1..]
+            .iter()
+            .map(|s| match s {
+                FunctionState::Contracts(c) => glyph_text(*c),
+                FunctionState::NoContract => unreachable!(),
+            })
+            .collect();
+        let mut unique = glyphs.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), glyphs.len(), "{glyphs:?}");
+        assert!(glyphs.iter().all(|g| !g.is_empty()));
+    }
+
+    #[test]
+    fn the_v_key_is_the_only_trigger_besides_the_button() {
+        assert!(is_verify_key("v"));
+        assert!(!is_verify_key("V1"));
     }
 }

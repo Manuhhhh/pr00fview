@@ -3,5 +3,6 @@ pub mod drift;
 pub mod freshness;
 pub mod highlight;
 pub mod link;
+pub mod standing;
 pub mod symbols;
 pub mod verdict;

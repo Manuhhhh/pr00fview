@@ -5,7 +5,10 @@ use gpui::{
     Div, FontStyle, FontWeight, HighlightStyle, PathBuilder, canvas, div, point, prelude::*, px,
     rgb,
 };
-use proofview_core::{application::review::LineMark, domain::highlight::LineSpans};
+use proofview_core::domain::{
+    highlight::LineSpans,
+    standing::{FunctionState, Standing},
+};
 
 pub const PAGE: u32 = 0x090909;
 pub const PANEL: u32 = 0x101010;
@@ -23,27 +26,56 @@ pub fn separator() -> Div {
     div().w(px(1.)).h(px(16.)).bg(rgb(LINE)).flex_none()
 }
 
-pub fn marker(mark: LineMark) -> Div {
-    let dot = div().flex_none().size(px(8.)).rounded_full();
-    match mark {
-        LineMark::Linked => dot.bg(rgb(WHITE)),
-        LineMark::NoContract => dot.border_1().border_color(rgb(MUTED)),
-        LineMark::HasSorry => row()
-            .justify_center()
-            .w(px(8.))
-            .text_color(rgb(WHITE))
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("!"),
-        LineMark::NotAFunction => dot,
+/// Text glyph of a theorem state. Shape, not color, tells the states apart.
+pub fn glyph_text(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Proved => "✓",
+        Standing::HasSorry => "!",
+        Standing::Failed => "✕",
+        Standing::Stale => "~",
+        Standing::Unverified => "?",
     }
 }
 
-pub fn status(mark: LineMark) -> &'static str {
-    match mark {
-        LineMark::Linked => "Vinculada",
-        LineMark::NoContract => "Sin contrato",
-        LineMark::HasSorry => "Con sorry",
-        LineMark::NotAFunction => "",
+pub fn standing_label(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Proved => "Probada",
+        Standing::HasSorry => "Con sorry",
+        Standing::Failed => "Fallida",
+        Standing::Stale => "Desactualizada",
+        Standing::Unverified => "Sin verificar",
+    }
+}
+
+pub fn function_label(state: FunctionState) -> &'static str {
+    match state {
+        FunctionState::NoContract => "Sin contrato",
+        FunctionState::Contracts(standing) => standing_label(standing),
+    }
+}
+
+pub fn standing_marker(standing: Standing) -> Div {
+    row()
+        .flex_none()
+        .justify_center()
+        .w(px(12.))
+        .text_color(rgb(WHITE))
+        .font_weight(FontWeight::BOLD)
+        .child(glyph_text(standing))
+}
+
+/// Margin and list marker: a hollow ring when nothing is linked, a glyph otherwise.
+pub fn marker(state: FunctionState) -> Div {
+    match state {
+        FunctionState::NoContract => row().flex_none().justify_center().w(px(12.)).child(
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(MUTED)),
+        ),
+        FunctionState::Contracts(standing) => standing_marker(standing),
     }
 }
 
