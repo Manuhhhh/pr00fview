@@ -153,3 +153,37 @@ fn offsets_past_the_end_or_inside_a_char_are_clamped() {
     b.select(0..99);
     assert_eq!(b.selection(), 0..2);
 }
+
+#[test]
+fn home_and_end_go_to_the_ends_of_the_current_line_and_can_extend() {
+    let mut b = at("ab\ncde\nf", 5);
+    b.move_home(false);
+    assert_eq!(b.cursor(), 3);
+    b.move_end(false);
+    assert_eq!(b.cursor(), 6);
+    b.move_home(true);
+    assert_eq!(b.selection(), 3..6);
+    let mut last = at("ab\nc", 4);
+    last.move_end(false);
+    assert_eq!(last.cursor(), 4, "the last line ends at the end of the text");
+}
+
+#[test]
+fn select_all_covers_the_whole_text() {
+    let mut b = at("a\nb", 1);
+    b.select_all();
+    assert_eq!(b.selection(), 0..3);
+    b.insert("x");
+    assert_eq!(b.text(), "x");
+}
+
+#[test]
+fn select_to_moves_the_head_and_keeps_the_anchor() {
+    let mut b = at("abcdef", 2);
+    b.select_to(5);
+    assert_eq!(b.selection(), 2..5);
+    b.select_to(0);
+    assert_eq!(b.selection(), 0..2, "dragging past the anchor flips the selection");
+    b.select_to(99);
+    assert_eq!(b.selection(), 2..6);
+}

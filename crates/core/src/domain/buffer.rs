@@ -152,6 +152,28 @@ impl Buffer {
         self.goal_column = Some(column);
     }
 
+    pub fn move_home(&mut self, extend: bool) {
+        let start = self.text[..self.head].rfind('\n').map_or(0, |i| i + 1);
+        self.move_to(start, extend, true);
+    }
+
+    pub fn move_end(&mut self, extend: bool) {
+        let end = self.text[self.head..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.head + i);
+        self.move_to(end, extend, true);
+    }
+
+    /// Moves the head to `offset` and keeps the anchor: the drag of a mouse selection.
+    pub fn select_to(&mut self, offset: usize) {
+        self.head = self.clamp(offset);
+        self.goal_column = None;
+    }
+
+    pub fn select_all(&mut self) {
+        self.select(0..self.text.len());
+    }
+
     /// Reverts the last edit. False when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
         let Some(edit) = self.undo.pop() else {
