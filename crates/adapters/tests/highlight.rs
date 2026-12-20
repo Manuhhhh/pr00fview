@@ -1,0 +1,282 @@
+//! Highlighting and extension installation through the public adapter API, on disposable folders.
+use std::{fs, os::unix::fs::symlink, path::Path};
+
+use proofview_core::{domain::highlight::Span, ports::highlight::Highlighter};
+use tempfile::TempDir;
+use verify_core::highlight::{MAX_FILE_BYTES, SyntectHighlighter, extensions_dir_from, install};
+
+fn grammar(extension: &str, keyword: &str) -> String {
+    format!(
+        "%YAML 1.2\n---\nname: Tiny {extension}\nfile_extensions: [{extension}]\nscope: source.tiny\ncontexts:\n  main:\n    - match: '\\b(?:{keyword})\\b'\n      scope: keyword.control.tiny\n    - match: '--.*$'\n      scope: comment.line.tiny\n"
+    )
+}
+
+fn theme(keyword: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>name</key><string>Tiny</string>
+<key>settings</key><array>
+<dict><key>settings</key><dict>
+<key>foreground</key><string>#101010</string>
+<key>background</key><string>#FFFFFF</string></dict></dict>
+<dict><key>scope</key><string>keyword.control</string><key>settings</key><dict>
+<key>foreground</key><string>{keyword}</string><key>fontStyle</key><string>bold</string></dict></dict>
+<dict><key>scope</key><string>comment</string><key>settings</key><dict>
+<key>foreground</key><string>#00FF00</string><key>fontStyle</key><string>italic</string></dict></dict>
+</array></dict></plist>"#
+    )
+}
+
+fn put(dir: &Path, name: &str, text: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(name), text).unwrap();
+}
+
+fn span(start: usize, end: usize, color: u32, bold: bool, italic: bool) -> Span {
+    Span {
+        start,
+        end,
+        color: Some(color),
+        bold,
+        italic,
+    }
+}
+
+#[test]
+fn without_extensions_rust_is_colored_and_lean_is_not() {
+    let colors = SyntectHighlighter::new(None);
+    let rust = colors.highlight("rs", "fn main() {}\n// done\n");
+    assert_eq!(rust.len(), 2);
+    assert!(rust[0].iter().any(|s| s.color.is_some()));
+    assert!(
+        rust.iter()
+            .flatten()
+            .all(|s| s.start < s.end && s.end <= 12)
+    );
+    assert_eq!(
+        colors.highlight("lean", "theorem a\n\nb"),
+        vec![vec![], vec![], vec![]]
+    );
+    assert!(colors.problems().is_empty());
+}
+
+#[test]
+fn a_missing_extensions_directory_is_not_a_problem() {
+    let tmp = TempDir::new().unwrap();
+    let colors = SyntectHighlighter::new(Some(tmp.path().join("absent")));
+    assert!(colors.problems().is_empty());
+    assert!(!colors.highlight("rs", "fn a() {}")[0].is_empty());
+}
+
+#[test]
+fn an_installed_grammar_and_theme_color_lean_with_exact_spans() {
+    let tmp = TempDir::new().unwrap();
+    let ext = tmp.path().join("lean4");
+    put(&ext, "Lean.sublime-syntax", &grammar("lean", "theorem"));
+    put(&ext, "Tiny.tmTheme", &theme("#FF0000"));
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    let lines = colors.highlight("lean", "theorem x -- hi\r\nnone\n");
+    assert!(colors.problems().is_empty(), "{:?}", colors.problems());
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0][0], span(0, 7, 0xFF0000, true, false));
+    assert_eq!(
+        *lines[0].last().unwrap(),
+        span(10, 15, 0x00FF00, false, true)
+    );
+    // The terminator is never part of a span, and the theme's own foreground is kept.
+    assert!(lines[0].iter().all(|s| s.end <= 15));
+    assert_eq!(lines[1], vec![span(0, 4, 0x101010, false, false)]);
+}
+
+#[test]
+fn an_installed_extension_wins_over_the_built_in_grammar() {
+    let tmp = TempDir::new().unwrap();
+    put(
+        &tmp.path().join("mine"),
+        "Rust.sublime-syntax",
+        &grammar("rs", "fn"),
+    );
+    put(&tmp.path().join("mine"), "Tiny.tmTheme", &theme("#FF0000"));
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    assert_eq!(
+        colors.highlight("rs", "fn a")[0][0],
+        span(0, 2, 0xFF0000, true, false)
+    );
+}
+
+#[test]
+fn the_last_theme_by_path_wins() {
+    let tmp = TempDir::new().unwrap();
+    let ext = tmp.path().join("pair");
+    put(&ext, "Lean.sublime-syntax", &grammar("lean", "theorem"));
+    put(&ext, "a.tmTheme", &theme("#111111"));
+    put(&ext, "b.tmTheme", &theme("#222222"));
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    assert_eq!(
+        colors.highlight("lean", "theorem")[0][0].color,
+        Some(0x222222)
+    );
+}
+
+#[test]
+fn broken_files_are_reported_and_never_break_the_rest() {
+    let tmp = TempDir::new().unwrap();
+    put(
+        &tmp.path().join("a-broken"),
+        "Bad.sublime-syntax",
+        "not: [a grammar",
+    );
+    put(&tmp.path().join("a-broken"), "Bad.tmTheme", "<plist>");
+    put(
+        &tmp.path().join("b-good"),
+        "Lean.sublime-syntax",
+        &grammar("lean", "theorem"),
+    );
+    let big = tmp.path().join("c-big");
+    put(&big, "Big.sublime-syntax", &grammar("big", "x"));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(big.join("Big.sublime-syntax"))
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    assert_eq!(colors.problems().len(), 3, "{:?}", colors.problems());
+    assert!(colors.problems()[0].contains("Bad.sublime-syntax"));
+    assert!(colors.problems()[1].contains("Bad.tmTheme"));
+    assert!(colors.problems()[2].contains("Big.sublime-syntax"));
+    assert!(!colors.highlight("lean", "theorem")[0].is_empty());
+    assert_eq!(colors.highlight("big", "x"), vec![vec![]]);
+    assert!(!colors.highlight("rs", "fn a() {}")[0].is_empty());
+}
+
+#[test]
+fn the_extensions_directory_follows_the_environment_order() {
+    let p = |s: &str| Some(s.into());
+    assert_eq!(extensions_dir_from(p("/x"), p("/c"), p("/h")), p("/x"));
+    assert_eq!(
+        extensions_dir_from(None, p("/c"), p("/h")),
+        p("/c/proofview/extensions")
+    );
+    assert_eq!(
+        extensions_dir_from(None, None, p("/h")),
+        p("/h/.config/proofview/extensions")
+    );
+    assert_eq!(extensions_dir_from(None, None, None), None);
+}
+
+fn source_folder(tmp: &Path) -> std::path::PathBuf {
+    let src = tmp.join("src").join("lean4");
+    put(&src, "Lean.sublime-syntax", &grammar("lean", "theorem"));
+    put(&src, "LICENSE", "MIT");
+    put(&src.join("sub"), "notes.txt", "n");
+    src
+}
+
+#[test]
+fn install_copies_regular_files_and_reports_the_destination() {
+    let tmp = TempDir::new().unwrap();
+    let src = source_folder(tmp.path());
+    symlink("/etc/hostname", src.join("link")).unwrap();
+    let ext = tmp.path().join("ext");
+    let dest = install(&src, &ext).unwrap();
+    assert_eq!(dest, ext.join("lean4"));
+    assert_eq!(fs::read_to_string(dest.join("LICENSE")).unwrap(), "MIT");
+    assert!(dest.join("sub/notes.txt").is_file());
+    assert!(dest.join("Lean.sublime-syntax").is_file());
+    assert!(!dest.join("link").exists() && fs::symlink_metadata(dest.join("link")).is_err());
+    let colors = SyntectHighlighter::new(Some(ext));
+    assert!(!colors.highlight("lean", "theorem")[0].is_empty());
+}
+
+#[test]
+fn install_refuses_an_existing_destination_without_touching_it() {
+    let tmp = TempDir::new().unwrap();
+    let src = source_folder(tmp.path());
+    let ext = tmp.path().join("ext");
+    put(&ext.join("lean4"), "keep.txt", "old");
+    let err = install(&src, &ext).unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert_eq!(fs::read_dir(ext.join("lean4")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(ext.join("lean4/keep.txt")).unwrap(),
+        "old"
+    );
+}
+
+#[test]
+fn install_refuses_a_folder_without_grammar_or_theme() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("plain");
+    put(&src, "readme.txt", "x");
+    put(&src.join("deep"), "Late.sublime-syntax", "x");
+    let ext = tmp.path().join("ext");
+    let err = install(&src, &ext).unwrap_err();
+    assert!(err.to_string().contains("no .sublime-syntax"), "{err}");
+    assert!(!ext.join("plain").exists());
+}
+
+#[test]
+fn install_refuses_symlinked_sources_oversized_files_and_missing_folders() {
+    let tmp = TempDir::new().unwrap();
+    let src = source_folder(tmp.path());
+    let ext = tmp.path().join("ext");
+    let link = tmp.path().join("linked");
+    symlink(&src, &link).unwrap();
+    assert!(
+        install(&link, &ext)
+            .unwrap_err()
+            .to_string()
+            .contains("symlink")
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(src.join("LICENSE"))
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    assert!(
+        install(&src, &ext)
+            .unwrap_err()
+            .to_string()
+            .contains("larger than")
+    );
+    assert!(!ext.join("lean4").exists());
+    assert_eq!(
+        install(&tmp.path().join("gone"), &ext).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    let file = tmp.path().join("file");
+    fs::write(&file, "x").unwrap();
+    assert!(
+        install(&file, &ext)
+            .unwrap_err()
+            .to_string()
+            .contains("not a folder")
+    );
+}
+
+#[test]
+fn install_accepts_a_single_theme_folder() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("dark");
+    put(&src, "Dark.tmTheme", &theme("#333333"));
+    let dest = install(&src, &tmp.path().join("ext")).unwrap();
+    assert!(dest.join("Dark.tmTheme").is_file());
+}
+
+#[test]
+fn the_bundled_lean4_example_extension_loads_and_colors_a_theorem() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tmp = TempDir::new().unwrap();
+    let dest = install(&repo.join("extensions/lean4"), tmp.path()).unwrap();
+    assert!(dest.join("NOTICE.md").is_file() && dest.join("LICENSE-MIT").is_file());
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    let lines = colors.highlight("lean", "theorem a.b : x = 1 := by\n  sorry -- later\n");
+    assert!(colors.problems().is_empty(), "{:?}", colors.problems());
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0][0].start, 0);
+    assert_eq!(lines[0][0].end, 7);
+    assert!(lines[1].iter().any(|s| s.color.is_some()));
+}

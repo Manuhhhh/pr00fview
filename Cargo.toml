@@ -9,3 +9,6 @@ edition = "2024"
 [patch.crates-io]
 # xattr 0.2.3 references libc::ENOATTR, which recent libc no longer exposes on Linux.
 xattr = { path = "vendor/xattr" }
+
+[profile.dev.package."*"]
+opt-level = 3

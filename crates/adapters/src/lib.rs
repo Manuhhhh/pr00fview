@@ -2,6 +2,7 @@
 //! runner, and the filesystem. Depends on proofview-core; nothing depends on it except the app.
 mod cache;
 pub mod files;
+pub mod highlight;
 pub mod lean;
 pub mod link;
 mod runner;
