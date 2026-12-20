@@ -860,7 +860,7 @@ impl ReviewView {
                     .child(self.verification_line(verdicts)),
             )
             .when_some(
-                self.notice.clone().filter(|_| self.current.is_some()),
+                self.notice.clone(), // Empty workspaces can also discard a draft.
                 |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
             )
             .when(wide && self.evidence.run.is_some(), |el| {
