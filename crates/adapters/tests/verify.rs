@@ -1,4 +1,9 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use tempfile::TempDir;
 use verify_core::verify::{self, Status};
@@ -264,6 +269,65 @@ fn missing_trusted_aeneas_fails_without_running_check() {
     assert!(run.diagnostics.error.is_some(), "{:?}", run.diagnostics);
     assert_eq!(run.diagnostics.exit_code, None);
     assert_eq!(run.verdicts[0].status, Status::Failed);
+}
+
+#[test]
+fn unreadable_input_reports_an_error_and_no_verdicts() {
+    let fx = passing(&depends(STANDARD));
+    fs::remove_file(fx.root().join(verify::CHECK_SCRIPT)).unwrap();
+    let run = verify::check_blocking(fx.root());
+    assert!(run.verdicts.is_empty(), "{:?}", run.verdicts);
+    let error = run.diagnostics.error.expect("snapshot failure is reported");
+    assert!(
+        error.contains("cannot read verification/check.sh"),
+        "{error}"
+    );
+    assert_eq!(run.diagnostics.exit_code, None);
+}
+
+#[test]
+fn non_utf8_spec_reports_an_error_and_no_verdicts() {
+    let fx = passing(&depends(STANDARD));
+    fs::write(fx.root().join(verify::LEAN_SPEC), [0xff, 0xfe]).unwrap();
+    let run = verify::check_blocking(fx.root());
+    assert!(run.verdicts.is_empty(), "{:?}", run.verdicts);
+    let error = run.diagnostics.error.expect("snapshot failure is reported");
+    assert!(error.contains("is not UTF-8"), "{error}");
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[test]
+fn hung_check_times_out_fails_every_theorem_and_kills_its_children() {
+    let pids = TempDir::new().unwrap();
+    let pidfile = pids.path().join("grandchild.pid");
+    let fx = Fixture::with(
+        LEAN,
+        &format!("sleep 60 &\necho $! > '{}'\nwait\n", pidfile.display()),
+    );
+    let started = Instant::now();
+    let run = verify::check_blocking_with(fx.root(), Some(Duration::from_millis(500)));
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(run.verdicts[0].status, Status::Failed);
+    let error = run.diagnostics.error.expect("timeout is reported");
+    assert!(error.contains("timed out after"), "{error}");
+    let pid = fs::read_to_string(&pidfile).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!alive(pid.trim()), "grandchild {pid} survived the timeout");
+}
+
+#[test]
+fn generous_timeout_does_not_change_a_passing_run() {
+    let fx = passing(&depends(STANDARD));
+    let run = verify::check_blocking_with(fx.root(), Some(Duration::from_secs(60)));
+    assert_eq!(run.diagnostics.error, None, "{:?}", run.diagnostics);
+    assert_eq!(run.verdicts[0].status, Status::Proved);
 }
 
 #[test]

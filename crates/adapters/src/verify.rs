@@ -8,7 +8,10 @@
 //! `verification/check.sh` there. Earlier runs and the project's `target/`
 //! directory are never visible to it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub use proofview_core::domain::verdict::{Diagnostics, Status, Verdict};
 use proofview_core::{
@@ -52,15 +55,31 @@ impl Run {
 
 /// Runs the check off the calling thread, so the consumer never blocks.
 pub async fn check(project: PathBuf) -> Run {
-    smol::unblock(move || check_blocking(&project)).await
+    check_with(project, None).await
+}
+
+/// Like [`check`], but kills the check and its child processes after `timeout`.
+/// A timed-out run fails every theorem and reports it in `diagnostics.error`.
+/// Dropping the future does not stop a running check; only the timeout does.
+pub async fn check_with(project: PathBuf, timeout: Option<Duration>) -> Run {
+    smol::unblock(move || check_blocking_with(&project, timeout)).await
 }
 
 /// Snapshots `project`, runs `check.sh` in a fresh staging directory, and grades
 /// every theorem named in the Lean spec.
 pub fn check_blocking(project: &Path) -> Run {
+    check_blocking_with(project, None)
+}
+
+/// Like [`check_blocking`], with an optional time limit on the check script.
+///
+/// When the snapshot cannot be taken (an unreadable input or a spec that is not UTF-8),
+/// `verdicts` is empty and `diagnostics.error` names the cause. Check the error before
+/// reading an empty list as "no theorems".
+pub fn check_blocking_with(project: &Path, timeout: Option<Duration>) -> Run {
     let files = ProjectFiles::new(project);
     let scanner = LeanScanner;
-    let backend = AeneasRunner::new(project);
+    let backend = AeneasRunner::new(project).with_timeout(timeout);
     let evidence = LeanEvidence;
     let ports = CheckPorts {
         files: &files,

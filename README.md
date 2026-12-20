@@ -43,7 +43,7 @@ Run the spike against the liquid-sim fixture:
 - Checks the declared contract against the pinned toolchain. It does not check that the contract is sufficient or that the T1 link is semantically correct.
 - Changes to the toolchain in `.aeneas` are not detected. Re-run after them.
 - Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
-- No timeout is applied. A hung check holds its worker thread, not the caller.
+- No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
 - Unix only (the staging uses a symlink).
 
 ### Checklist for reviewers

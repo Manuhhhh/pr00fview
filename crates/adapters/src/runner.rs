@@ -4,11 +4,16 @@
 
 use std::{
     fs,
-    io::{self, Write},
-    os::unix::fs::{PermissionsExt, symlink},
+    io::{self, Read, Write},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{Mutex, PoisonError},
+    thread,
+    time::{Duration, Instant},
 };
 
 use proofview_core::{
@@ -28,23 +33,37 @@ static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug, Clone)]
 pub struct AeneasRunner {
     project: PathBuf,
+    timeout: Option<Duration>,
 }
 
 impl AeneasRunner {
     pub fn new(project: impl Into<PathBuf>) -> Self {
         Self {
             project: project.into(),
+            timeout: None,
         }
+    }
+
+    /// Kills the check, and every process it started, once it has run for `timeout`.
+    /// Without it a hung check runs until it ends on its own.
+    pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
 impl CheckBackend for AeneasRunner {
     fn check(&self, snapshot: &Snapshot, names: &[String]) -> Result<Diagnostics, String> {
-        run_staged(&self.project, snapshot, names)
+        run_staged(&self.project, snapshot, names, self.timeout)
     }
 }
 
-fn run_staged(project: &Path, inputs: &Snapshot, names: &[String]) -> Result<Diagnostics, String> {
+fn run_staged(
+    project: &Path,
+    inputs: &Snapshot,
+    names: &[String],
+    timeout: Option<Duration>,
+) -> Result<Diagnostics, String> {
     let aeneas = fs::canonicalize(project.join(".aeneas"))
         .map_err(|e| format!("trusted .aeneas unavailable: {e}"))?;
     if !aeneas.is_dir() {
@@ -53,17 +72,72 @@ fn run_staged(project: &Path, inputs: &Snapshot, names: &[String]) -> Result<Dia
             aeneas.display()
         ));
     }
-    let (staging, child) = start_check(inputs, names, &aeneas)?;
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("waiting for {CHECK_SCRIPT} failed: {e}"))?;
+    let (staging, mut child) = start_check(inputs, names, &aeneas)?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status =
+        wait(&mut child, timeout).map_err(|e| format!("waiting for {CHECK_SCRIPT} failed: {e}"))?;
+    let Some(status) = status else {
+        // The pipes may still be held open by a process that escaped the group, so the
+        // readers are left to finish on their own rather than joined.
+        drop(staging);
+        let secs = timeout.map_or(0.0, |t| t.as_secs_f64());
+        return Err(format!(
+            "{CHECK_SCRIPT} timed out after {secs}s and was killed"
+        ));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
     drop(staging);
     Ok(Diagnostics {
-        exit_code: output.status.code(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        exit_code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
         error: None,
     })
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
+}
+
+/// Waits for the child. `None` means the deadline passed and its whole process group was killed.
+fn wait(child: &mut Child, timeout: Option<Duration>) -> io::Result<Option<ExitStatus>> {
+    let Some(timeout) = timeout else {
+        return child.wait().map(Some);
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            kill_group(child);
+            child.wait()?;
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The child leads its own process group (see `start_check`), so one signal reaches
+/// Lake, Lean and anything else the script started.
+fn kill_group(child: &mut Child) {
+    let group = format!("-{}", child.id());
+    let signalled = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !signalled {
+        let _ = child.kill();
+    }
 }
 
 /// Stages the snapshot and spawns the check. The staging directory must outlive
@@ -77,6 +151,7 @@ fn start_check(
     let staging = stage(inputs, names, aeneas).map_err(|e| format!("staging failed: {e}"))?;
     let child = Command::new(staging.path().join(CHECK_SCRIPT))
         .current_dir(staging.path())
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
