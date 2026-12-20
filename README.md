@@ -51,9 +51,14 @@ while it runs. The footer says `Guardado` if that snapshot can also be reloaded.
 reload fails or returns different text, the footer says why and the previous review stays
 on screen as stale. Reopen the file to load the current disk contents.
 
+Only existing regular `.rs` files can be saved; symlink files are refused. In workspace
+mode, the destination directory must resolve inside the open workspace, so a linked `src`
+cannot send a save outside it. Explicit file mode still saves a regular `.rs` file without
+a workspace; these rules do not restrict read-only review.
+
 The save is atomic (temp file in the same directory, synced, then renamed; permissions
-kept). It is **refused**, with a reason in the footer and the draft untouched, if the disk
-text differs from the baseline, cannot be read, is a symlink, or cannot be written.
+kept). If a save is refused, the footer gives the reason and the draft is kept. This also
+happens if the disk text differs from the baseline or the file cannot be read or written.
 
 A dirty draft makes run verdicts stale (`~`); a run checks disk, not the draft. After a save,
 press `v` or **Verificar** to check again. Saving never starts a run. A save and a run cannot

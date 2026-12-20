@@ -60,8 +60,10 @@ pub type Availability = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 pub type Verify = Arc<dyn Fn(&Path) -> Verification + Send + Sync>;
 pub type Refresh = Arc<dyn Fn(&Path) -> Option<Vec<Verdict>> + Send + Sync>;
 
-/// `(path, persisted baseline, edited text)`.
-pub type Save = Arc<dyn Fn(&Path, &str, &str) -> Result<(), SaveError> + Send + Sync>;
+/// `(open workspace root, path, persisted baseline, edited text)`.
+/// The root is absent only in explicit file mode.
+pub type Save =
+    Arc<dyn Fn(Option<&Path>, &Path, &str, &str) -> Result<(), SaveError> + Send + Sync>;
 
 pub type Discover = Arc<dyn Fn(&Path) -> io::Result<Vec<Target>> + Send + Sync>;
 pub type Load = Arc<dyn Fn(&Target) -> io::Result<Review> + Send + Sync>;
@@ -498,9 +500,10 @@ impl ReviewView {
         // Invalidate pending opens. New opens wait until write and read-back finish.
         self.epoch += 1;
         cx.notify();
+        let root = self.root.clone();
         let (save, load) = (self.services.save.clone(), self.services.load.clone());
         let task = cx.background_executor().spawn(async move {
-            let result = save(&target.rust, &persisted, &edited)
+            let result = save(root.as_deref(), &target.rust, &persisted, &edited)
                 .map(|()| confirmed_reload(load(&target), &edited));
             (edited, result)
         });

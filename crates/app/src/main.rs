@@ -12,12 +12,11 @@ use std::{
 
 use proofview_core::application::{
     review::load_review,
-    save::save_file,
     standing::{CacheNote, RunSummary, missing_input},
     workspace::discover,
 };
 use verify_core::{
-    files::FsFiles,
+    files::{FsFiles, save_rust_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
     rust::RustScanner,
@@ -85,7 +84,7 @@ fn main() {
                 _ => None,
             }
         }),
-        save: Arc::new(|path, opened, edited| save_file(&FsFiles, path, opened, edited)),
+        save: Arc::new(save_rust_file),
     };
     ui::run(mode, services);
 }

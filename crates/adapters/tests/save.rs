@@ -5,8 +5,11 @@ use std::{
     path::Path,
 };
 
-use proofview_core::ports::files::FileWriter;
-use verify_core::files::FsFiles;
+use proofview_core::{
+    application::{save::SaveError, workspace::discover},
+    ports::files::{FileReader, FileWriter},
+};
+use verify_core::files::{FsFiles, save_rust_file};
 
 fn names(dir: &Path) -> Vec<String> {
     let mut found: Vec<_> = fs::read_dir(dir)
@@ -15,6 +18,73 @@ fn names(dir: &Path) -> Vec<String> {
         .collect();
     found.sort();
     found
+}
+
+#[test]
+fn a_discovered_file_in_a_linked_src_outside_the_workspace_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    let outside = dir.path().join("workspace-other");
+    let src = root.join("src");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("a.rs"), "old").unwrap();
+    symlink(&outside, &src).unwrap();
+    let targets = discover(&FsFiles, &root).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].rust, src.join("a.rs"));
+
+    let result = save_rust_file(Some(&root), &targets[0].rust, "old", "new");
+    assert_eq!(fs::read(outside.join("a.rs")).unwrap(), b"old");
+    assert_eq!(fs::read_link(&src).unwrap(), outside);
+    assert_eq!(names(&outside), ["a.rs"]);
+    assert_eq!(names(&root), ["src"]);
+    let SaveError::Write(err) = result.unwrap_err() else {
+        panic!("expected a write refusal");
+    };
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "refusing to save outside the workspace: {}",
+            targets[0].rust.display()
+        )
+    );
+}
+
+#[test]
+fn an_explicit_lean_file_can_still_be_read_but_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("proof.lean");
+    fs::write(&file, "old").unwrap();
+    assert_eq!(FsFiles.read(&file).unwrap(), b"old");
+
+    let result = save_rust_file(None, &file, "old", "new");
+    assert_eq!(fs::read(&file).unwrap(), b"old");
+    assert_eq!(names(dir.path()), ["proof.lean"]);
+    let SaveError::Write(err) = result.unwrap_err() else {
+        panic!("expected a write refusal");
+    };
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        err.to_string(),
+        format!("refusing to save a non-Rust file: {}", file.display())
+    );
+}
+
+#[test]
+fn a_normal_rust_file_can_be_saved_in_workspace_and_explicit_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let file = src.join("a.rs");
+    fs::write(&file, "old").unwrap();
+
+    save_rust_file(Some(dir.path()), &file, "old", "workspace edit").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"workspace edit");
+    save_rust_file(None, &file, "workspace edit", "explicit edit").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"explicit edit");
+    assert_eq!(names(&src), ["a.rs"]);
 }
 
 #[test]
@@ -47,7 +117,7 @@ fn a_symlink_target_is_refused_and_its_destination_untouched() {
     let link = dir.path().join("link.rs");
     fs::write(&real, "precious").unwrap();
     symlink(&real, &link).unwrap();
-    let err = FsFiles.write(&link, b"overwritten").unwrap_err();
+    let err = save_rust_file(Some(dir.path()), &link, "precious", "overwritten").unwrap_err();
     assert!(err.to_string().contains("symlink"), "{err}");
     assert_eq!(fs::read(&real).unwrap(), b"precious");
     assert!(

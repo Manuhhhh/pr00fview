@@ -5,7 +5,51 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::ports::files::{FileLister, FileReader, FileWriter};
+use proofview_core::{
+    application::save::{SaveError, save_file},
+    ports::files::{FileLister, FileReader, FileWriter},
+};
+
+/// Editor save: require a Rust file, and in workspace mode keep the resolved
+/// parent inside the independently selected workspace root. Explicit file mode
+/// has no workspace root but still applies the file restrictions.
+pub fn save_rust_file(
+    workspace: Option<&Path>,
+    path: &Path,
+    opened: &str,
+    edited: &str,
+) -> Result<(), SaveError> {
+    let Some(name) = path
+        .file_name()
+        .filter(|_| path.extension().is_some_and(|ext| ext == "rs"))
+    else {
+        return Err(SaveError::Write(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to save a non-Rust file: {}", path.display()),
+        )));
+    };
+    let meta = fs::symlink_metadata(path).map_err(SaveError::Unreadable)?;
+    require_regular_file(path, &meta).map_err(SaveError::Write)?;
+
+    if let Some(root) = workspace {
+        let root = root.canonicalize().map_err(SaveError::Write)?;
+        let parent = containing_dir(path)
+            .canonicalize()
+            .map_err(SaveError::Unreadable)?;
+        if !parent.starts_with(&root) {
+            return Err(SaveError::Write(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("refusing to save outside the workspace: {}", path.display()),
+            )));
+        }
+        // Use the checked parent for both the comparison and the atomic replacement.
+        // Do not resolve the leaf: the atomic writer checks it again before replacing it.
+        let resolved = parent.join(name);
+        save_file(&FsFiles, &resolved, opened, edited)
+    } else {
+        save_file(&FsFiles, path, opened, edited)
+    }
+}
 
 /// Reads paths exactly as given, such as CLI inputs.
 #[derive(Debug, Clone, Copy, Default)]
@@ -24,22 +68,10 @@ impl FileReader for FsFiles {
 impl FileWriter for FsFiles {
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let meta = fs::symlink_metadata(path)?;
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("refusing to write through a symlink: {}", path.display()),
-            ));
-        }
-        if !meta.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("not a regular file: {}", path.display()),
-            ));
-        }
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+        require_regular_file(path, &meta)?;
         let mut temp = tempfile::Builder::new()
             .prefix(".proofview-save-")
-            .tempfile_in(dir.unwrap_or_else(|| Path::new(".")))?;
+            .tempfile_in(containing_dir(path))?;
         temp.write_all(bytes)?;
         temp.as_file().set_permissions(meta.permissions())?;
         temp.as_file().sync_all()?;
@@ -47,6 +79,28 @@ impl FileWriter for FsFiles {
         temp.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
+}
+
+fn require_regular_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to write through a symlink: {}", path.display()),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn containing_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 impl FileLister for FsFiles {

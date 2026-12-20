@@ -58,7 +58,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 // The original run matches disk bytes A again after saving B then A.
                 move |opened| (opened == root).then(|| vec![cached.clone()])
             }),
-            save: Arc::new(|_, _, _| Ok(())),
+            save: Arc::new(|_, _, _, _| Ok(())),
         });
         let view = cx.new(|cx| {
             let mut evidence = Evidence::default();
