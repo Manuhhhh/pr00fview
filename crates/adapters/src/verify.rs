@@ -71,7 +71,8 @@ pub fn check_blocking(project: &Path) -> Run {
     let spec = ContractSpec {
         inputs: &INPUTS,
         lean_spec: LEAN_SPEC,
-        check_script: CHECK_SCRIPT,
+        // Failure details have always named the bare script, not its path.
+        check_script: "check.sh",
     };
     let (verdicts, diagnostics, freshness) = check_contracts(&ports, &spec).into_parts();
     Run {

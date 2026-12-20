@@ -175,6 +175,18 @@ fn nonzero_exit_fails_every_theorem_and_keeps_stderr() {
         run.diagnostics
     );
     assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].detail, "check.sh exited with 1");
+}
+
+#[test]
+fn killed_check_reports_the_signal_message() {
+    let fx = Fixture::with(LEAN, "kill -9 $$\n");
+    let run = verify::check_blocking(fx.root());
+    assert_eq!(run.diagnostics.exit_code, None);
+    assert_eq!(
+        run.verdicts[0].detail,
+        "check.sh was terminated by a signal"
+    );
 }
 
 #[test]
