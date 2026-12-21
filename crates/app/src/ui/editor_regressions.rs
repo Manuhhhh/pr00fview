@@ -1,4 +1,6 @@
 use super::*;
+#[path = "execution/tests.rs"]
+mod execution;
 use proofview_core::{
     application::standing::CacheNote,
     domain::{
@@ -79,6 +81,7 @@ fn test_view(
         gathered: Default::default(),
         gather_epoch: 0,
         ext: Default::default(),
+        execution: Default::default(),
         nav: Navigator::new(cx),
         saving_language: false,
         readings: Vec::new(),
@@ -129,6 +132,7 @@ fn services_with(
     undo: UndoStatements,
 ) -> Services {
     Services {
+        execution: None,
         providers: Arc::default(),
         load_prefs: Arc::new(|_| Default::default()),
         save_prefs: Arc::new(|_, _, _, _| Ok(())),
@@ -389,6 +393,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             })
         });
         let services = Arc::new(Services {
+            execution: None,
             providers: Arc::default(),
             load_prefs: Arc::new(|_| Default::default()),
             save_prefs: Arc::new(|_, _, _, _| Ok(())),
@@ -441,6 +446,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 gathered: Default::default(),
                 gather_epoch: 0,
                 ext: Default::default(),
+                execution: Default::default(),
                 nav: Navigator::new(cx),
                 saving_language: false,
                 readings: Vec::new(),

@@ -144,6 +144,33 @@ overlap: requests made while the other operation is in progress are ignored, not
 
 The editor does not wrap long lines.
 
+## TypeScript tests and models
+
+Open a TypeScript file and use **Settings → Extensions** to enable or disable
+Vitest and TLA-ts for this project. Browsing declarations does not run project
+code. Save your edits before running a test file or checking a model.
+
+**Confirm a run only if you trust the project and its dependencies.** Proofview
+uses the package's `node_modules/.bin/vitest` or `node_modules/.bin/tla`.
+It does not install missing tools. The process has your system permissions;
+a temporary directory is not a sandbox. Cancellation cannot undo side effects.
+TLA-ts runs against a private temporary copy of the sources. Proofview keeps
+the diagnostics if the tool reports inconsistent state counts and leaves the
+model and its properties unchecked.
+
+Read the file or model summary separately from the rows. Duplicate test names
+can leave results unassigned. A counterexample applies to the reported
+invariant, not every property. A successful model check is not a proof that
+the model matches the implementation. Use **Show diagnostics** to expand
+long tool output alongside the counterexample steps.
+
+Modified drafts, changed inputs and
+unknown dependencies prevent treating previous results as current.
+For both tools, Proofview can track Node only when the launcher names a
+native Node executable inside the workspace by absolute path. Shell wrappers
+and `#!/usr/bin/env node` still run after confirmation, but their results
+are marked stale.
+
 ## Extensions
 
 Extensions color the Rust source and the Lean theorem statements. The format is a

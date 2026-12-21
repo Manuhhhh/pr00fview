@@ -3,6 +3,7 @@ mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
+mod execution;
 mod extensions;
 pub use extensions::Prefs;
 mod navigation;
@@ -77,6 +78,8 @@ pub struct Services {
     pub highlight: Highlight,
     /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
     pub statements: StatementServices,
+    /// Optional explicit runner for non-proof extensions, called only off-thread.
+    pub execution: Option<Arc<dyn proofview_core::ports::execution::Execution>>,
     /// Review extensions that feed the panel. Shared with the background gather.
     pub providers: Arc<Vec<Box<dyn proofview_core::ports::extension::Provider>>>,
     /// Stored extension preferences of a project, and the reasons part of them was ignored.
@@ -163,12 +166,13 @@ enum View {
     Lean,
 }
 
-/// Save and verification are mutually exclusive, including save read-back.
+/// Save, Lean verification and provider execution never overlap, including read-back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Idle,
     Saving,
     Verifying,
+    Executing,
 }
 
 impl Activity {
@@ -581,6 +585,7 @@ struct ReviewView {
     gathered: proofview_core::application::panel::Gathered,
     gather_epoch: u64,
     ext: extensions::Extensions,
+    execution: execution::State,
     saving_language: bool,
     readings: Readings,
     nav: Navigator,
@@ -628,7 +633,7 @@ struct ReviewView {
     focus: FocusHandle,
     /// Draft of the open file: the source pane is always its editor. Written only by `save`.
     editor: Option<Draft>,
-    /// An action that would throw the draft away, waiting for the modal's answer.
+    /// A draft discard or a trusted run waiting for the modal's answer.
     discard: Option<Pending>,
     /// Bumped by every text change so only the last debounced recolor runs.
     highlight_epoch: u64,
@@ -664,7 +669,7 @@ enum Jump {
     Definition(proofview_core::domain::symbols::Theorem),
 }
 
-/// What the discard modal is asking about.
+/// What the confirmation modal is asking about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Pending {
     /// «Descartar» in the toolbar.
@@ -675,12 +680,15 @@ enum Pending {
     OpenText(PathBuf, Option<usize>),
     /// Opening this workspace would drop the draft.
     OpenWorkspace(PathBuf),
+    /// Trust is granted to a single run, never persisted.
+    Run(execution::Trust),
 }
 
 impl Pending {
     fn title(&self) -> &'static str {
         match self {
             Self::Discard => tr("¿Descartar los cambios?", "Discard changes?"),
+            Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
@@ -690,6 +698,7 @@ impl Pending {
 
     fn body(&self, file: &str) -> String {
         match self {
+            Self::Run(trust) => trust.prompt(),
             Self::Discard => localize!(
                 "Se perderán los cambios sin guardar de {file}.",
                 "Unsaved changes to {file} will be lost."
@@ -709,6 +718,7 @@ impl Pending {
     fn confirm_label(&self) -> &'static str {
         match self {
             Self::Discard => tr("Descartar", "Discard"),
+            Self::Run(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
@@ -1119,7 +1129,7 @@ impl ReviewView {
         }
     }
 
-    /// Opens the discard modal. The window takes the keyboard back so `Escape` cancels it.
+    /// Opens the confirmation modal and takes the keyboard back so `Escape` cancels it.
     fn ask(&mut self, pending: Pending, cx: &mut Context<Self>) {
         self.discard = Some(pending);
         self.refocus = true;
@@ -1158,6 +1168,7 @@ impl ReviewView {
             Pending::OpenTarget(index) => self.open_target(index, cx),
             Pending::GoTo(index, jump) => self.open_at(index, Some(jump), cx),
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
+            Pending::Run(trust) => self.confirm_execution(trust, cx),
         }
         cx.notify();
     }
@@ -1168,6 +1179,7 @@ impl ReviewView {
         }
         self.confirm_clear = false;
         self.epoch += 1;
+        self.execution_opening(cx);
         let epoch = self.epoch;
         let discover = self.services.discover.clone();
         let searched = root.clone();
@@ -1184,6 +1196,8 @@ impl ReviewView {
                 }
                 match found {
                     Ok(targets) => {
+                        let changed_root = this.root.as_ref() != Some(&root);
+                        this.execution_opened(changed_root);
                         // Restore after parking the old evidence so even reopening this
                         // same root cannot clear its pending manual recheck.
                         let evidence = std::mem::take(&mut this.evidence);
@@ -1215,6 +1229,8 @@ impl ReviewView {
                         cx.notify();
                     }
                     Err(e) => {
+                        this.execution_opened(false);
+                        this.refresh_execution(cx);
                         this.notice = Some(localize!(
                             "No se pudo abrir {}: {e}",
                             "Could not open {}: {e}",
@@ -1251,6 +1267,7 @@ impl ReviewView {
             return;
         }
         self.epoch += 1;
+        self.execution_opening(cx);
         let epoch = self.epoch;
         let load = self.document_loader(index, &path, true);
         let refresh = self.services.refresh.clone();
@@ -1268,12 +1285,14 @@ impl ReviewView {
                 if this.epoch != epoch {
                     return;
                 }
+                this.execution_opened(false);
                 match loaded {
                     Ok((review, readings)) => {
                         // Resolve against the new review before replacing a draft. The
                         // definition may have moved or disappeared since the click.
                         let definition = if let Some(Jump::Definition(theorem)) = &jump {
                             let Some(found) = catalog::definition(&review, theorem) else {
+                                this.refresh_execution(cx);
                                 return;
                             };
                             Some(found)
@@ -1319,6 +1338,7 @@ impl ReviewView {
                         }
                     }
                     Err(e) => {
+                        this.refresh_execution(cx);
                         this.notice = Some(localize!(
                             "No se pudo leer {}: {e}",
                             "Could not read {}: {e}",
@@ -1760,6 +1780,7 @@ impl ReviewView {
         let load = self.document_loader(index, &path, false);
         // Invalidate pending opens. New opens wait until write and read-back finish.
         self.epoch += 1;
+        self.invalidate_execution();
         cx.notify();
         let root = self.root.clone();
         let save = self.services.save.clone();
@@ -1775,6 +1796,7 @@ impl ReviewView {
             let (written, result) = task.await;
             this.update(cx, |this, cx| {
                 this.activity = Activity::Idle;
+                this.refresh_execution(cx);
                 match result {
                     Err(e) => {
                         if matches!(e, SaveError::ChangedOnDisk | SaveError::Unreadable(_)) {
@@ -2725,9 +2747,14 @@ pub fn run(mode: Mode, services: Services) {
                         focus.focus(window);
                         let intercept = cx.listener(ReviewView::intercept);
                         cx.intercept_keystrokes(intercept).detach();
-                        cx.observe_window_activation(window, |v, _, cx| {
+                        cx.observe_window_activation(window, |v, window, cx| {
                             v.release_space(cx);
                             v.layout.drag = None;
+                            if window.is_window_active() {
+                                v.invalidate_execution();
+                                v.refresh_execution(cx);
+                                cx.notify();
+                            }
                         })
                         .detach();
                         ReviewView {
@@ -2735,6 +2762,7 @@ pub fn run(mode: Mode, services: Services) {
                             gathered: Default::default(),
                             gather_epoch: 0,
                             ext: Default::default(),
+                            execution: Default::default(),
                             nav: Navigator::new(cx),
                             saving_language: false,
                             readings: Vec::new(),

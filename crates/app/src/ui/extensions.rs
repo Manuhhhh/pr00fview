@@ -150,6 +150,8 @@ impl ReviewView {
     /// A choice changed: ask the providers again (an older answer is dropped by the epoch)
     /// and store it. The gathered tabs go at once, so an `Off` shows no stale tab.
     fn extension_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.cancel_execution(Some(id));
+        self.invalidate_execution();
         self.gathered = Default::default();
         self.load_panel(cx);
         self.persist_extension(id, cx);
@@ -220,7 +222,7 @@ impl ReviewView {
         .detach();
     }
 
-    fn small_button(&self, id: SharedString, label: &'static str) -> Stateful<Div> {
+    pub(super) fn small_button(&self, id: SharedString, label: &'static str) -> Stateful<Div> {
         div()
             .id(id)
             .px(px(10.))

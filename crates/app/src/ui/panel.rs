@@ -7,7 +7,7 @@ use proofview_core::{
     domain::panel::{Category, Declaration, Relation, Scope},
     ports::{extension::Inventory, files::FileReader},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Reads workspace-relative files through the injected service: the UI never reads files.
 struct ServiceReader {
@@ -126,6 +126,7 @@ impl ReviewView {
 
     pub(super) fn choose_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.panel.set_scope(scope);
+        self.refresh_execution(cx);
         cx.notify();
     }
 
@@ -172,8 +173,12 @@ impl ReviewView {
 
     /// Only the panel changes: the editor, cursor and draft stay as they are.
     pub(super) fn choose_tab(&mut self, category: Category, cx: &mut Context<Self>) {
+        if self.current_category() != Some(category) {
+            self.cancel_execution(None);
+        }
         self.panel.choose(category);
         self.sync_search(cx);
+        self.refresh_execution(cx);
         cx.notify();
     }
 
@@ -309,6 +314,7 @@ impl ReviewView {
             .border_b_1()
             .border_color(rgb(LINE))
             .child(self.search_box(Field::Theorems, tr("Buscar", "Search"), cx))
+            .children(self.execution_cancel_button(cx))
             .child(
                 row()
                     .flex_none()
@@ -349,10 +355,21 @@ impl ReviewView {
         let searching = !self.panel.query(category).trim().is_empty();
         let failure = notice_line(&self.gathered, true).filter(|_| empty);
         let notice = notice_line(&self.gathered, !empty);
+        let mut files = HashSet::new();
         let items: Vec<_> = rows
             .iter()
             .enumerate()
-            .map(|(i, d)| self.provider_row(category, i, i == chosen, d, cx))
+            .map(|(i, d)| {
+                let file = execution::file_identity(&d.identity);
+                let heading = files
+                    .insert(file.clone())
+                    .then(|| self.execution_file(category, file, i, cx))
+                    .flatten();
+                div()
+                    .children(heading)
+                    .child(self.provider_row(category, i, i == chosen, d, cx))
+                    .children(self.execution_row(&d.identity, cx))
+            })
             .collect();
         div()
             .flex_1()
@@ -524,6 +541,7 @@ impl ReviewView {
                 v.ext.detections = detections.into_iter().collect();
                 v.ext.tools = tools;
                 v.gathered = gathered;
+                v.refresh_execution(cx);
                 v.sync_search(cx);
                 cx.notify();
             })

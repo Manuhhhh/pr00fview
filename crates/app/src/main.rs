@@ -80,12 +80,18 @@ impl Highlighter for TopOnly<'_> {
 type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
 
 fn main() {
-    let Some(mode) = cli::parse(std::env::args().skip(1)) else {
+    let Some(mut mode) = cli::parse(std::env::args().skip(1)) else {
         eprintln!("{}", cli::USAGE);
         process::exit(2);
     };
     if let cli::Mode::Install(folder) = &mode {
         process::exit(install_extension(folder));
+    }
+    // The execution port takes an absolute workspace, including for a CLI-opened project.
+    if let cli::Mode::Workspace(Some(root)) = &mut mode
+        && let Ok(absolute) = std::path::absolute(&*root)
+    {
+        *root = absolute;
     }
     // Grammars load on the first review, on the background executor, not here.
     let colors = Arc::new(SyntectHighlighter::new(extensions_dir()));
@@ -99,6 +105,7 @@ fn main() {
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
+        execution: Some(Arc::new(verify_core::execution::LocalExecution)),
         providers: Arc::new(vec![
             Box::new(verify_core::vitest::Vitest),
             Box::new(verify_core::tla::TlaTs),
