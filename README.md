@@ -9,10 +9,27 @@ Lean (Aeneas) theorems that state its contract.
 
 Dependencies point inward: `app` → `core`, `adapters`; `adapters` → `core`; `core` → nothing. Check with `cargo tree -p proofview-core`.
 
+## Local development
+
+Use GNU Make from the workspace root. Local builds use [Flint](https://github.com/Ataraxy-Labs/flint) by default.
+
+    make                     # build and run (same as make run)
+    make build               # compile without opening the app
+    make check               # check the workspace
+    make test                # run workspace tests
+    make run COMPILER=cargo  # use Cargo for this invocation
+    make help                # list all commands
+
+`COMPILER=cargo` also works with `build`, `check`, `test` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, `make lint`, `make release` and `make ci` always use standard Cargo.
+
+`./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
+
+Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. The launcher never replaces `cargo`: use standard Cargo for release builds, reference benchmarks and the final `bash ci/quality.sh` check, just like CI.
+
 Open a workspace and let Proofview find the files:
 
-    cargo run -p proofview                # asks for a folder
-    cargo run -p proofview -- ../bevy     # opens that folder directly
+    make                         # asks for a folder
+    make run ARGS="../bevy"      # opens that folder directly
 
 A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
 in `verification/*.lean`. For each review target the Aeneas module is
@@ -26,7 +43,9 @@ disabled; browsing, highlighting and saving still work.
 
 Or review one pair of files against an explicit module:
 
-    cargo run -p proofview -- ../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index
+    make run ARGS="../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index"
+
+`ARGS` splits on whitespace. For paths containing spaces, use `./flint run --locked -p proofview -- "../my workspace"`.
 
 ## Workspace navigation
 
@@ -130,7 +149,7 @@ The editor does not wrap long lines.
 Extensions color the Rust source and the Lean theorem statements. The format is a
 folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
 level, loaded with [`syntect`](https://crates.io/crates/syntect) (Oniguruma regex
-backend, requires a C compiler to build). JSON `.tmLanguage.json` grammars are not supported.
+backend: it is about 4x faster than the pure-Rust one and needs a C compiler to build). JSON `.tmLanguage.json` grammars are not supported.
 
     proofview --install extensions/lean4
 
@@ -220,7 +239,7 @@ The comparison lives in `proofview-core` (`domain::statement`, `application::sta
 
 ### Quick path
 
-1. `cargo test -p proofview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
+1. `./flint test --locked -p proofview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
 2. `PROOFVIEW_FIXTURE_ROOT=$PWD/../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`. Use an absolute path: `cargo test` runs from `crates/adapters`, so a relative `../bevy` points to the wrong folder.
 
 ### Status per theorem

@@ -2,6 +2,13 @@
 
 Proofview helps people compare Rust code with Lean contracts. Preserve the distinction between **finding a contract**, **checking its proof** and **reviewing whether it is sufficient**.
 
+## Default local compiler: Flint
+
+- Use GNU Make from the workspace root as the primary interface for developers and agents. `make check`, `make build`, `make test` and `make run` use `./flint` by default. Bare `make` opens the GUI; use `make build` for headless work. See `make help` for all targets.
+- Use `COMPILER=cargo` only for an explicit override. `make fmt`, `make lint`, `make release` and `make ci` always use Cargo. After changing the Makefile, run `bash ci/test-make.sh`.
+- The launcher uses the project-local installation or Flint on `PATH`. See [Local development](README.md#local-development) for setup. If Flint is unavailable or fails, report it explicitly; a Cargo pass is not a Flint pass. Do not change global toolchains or install tools without authorization.
+- Keep standard Cargo for GitLab CI, `bash ci/quality.sh`, release builds and reference benchmarks. Never replace the final Cargo gate with Flint.
+
 ## Choose the right layer
 
 | Change | Location | Boundary |
@@ -23,8 +30,8 @@ Use the existing Cargo workspace and inherited version. Prefer a module over a n
 ## Validate a change
 
 1. Read the affected public API and tests. Reproduce behavior changes with a focused failing test; use preservation checks for refactors.
-2. Run the relevant suite, e.g. `cargo test --locked -p proofview-core` or `cargo test --locked -p verify-core`. Test domain rules with fakes and adapter behavior through public entry points.
-3. Before handoff, run `bash ci/quality.sh` from the workspace root. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
+2. Run `make test` or a focused suite, e.g. `./flint test --locked -p proofview-core` or `./flint test --locked -p verify-core`. Test domain rules with fakes and adapter behavior through public entry points.
+3. Before handoff, run `make ci` (calls `bash ci/quality.sh`) from the workspace root. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
 4. For performance claims, run `cargo bench --locked -p verify-core --bench contracts` before and after on the same machine. Record the toolchain, workload and results; do not compare a debug run with a release run.
 
 The normal suite skips the real Lean fixture. Only run the [opt-in integration check](README.md#contract-verification-verify) with a trusted, explicitly authorized checkout. Report skipped checks and their reasons separately from passing tests.

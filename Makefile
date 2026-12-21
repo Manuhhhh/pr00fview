@@ -1,0 +1,55 @@
+.DEFAULT_GOAL := run
+.PHONY: run build check test fmt lint release ci clean help
+
+COMPILER ?= flint
+ifeq ($(COMPILER),flint)
+runner := ./flint
+else ifeq ($(COMPILER),cargo)
+runner := cargo
+else
+$(error COMPILER must be flint or cargo)
+endif
+
+# Pass words as data, not shell code. Disable filename expansion for run arguments.
+override export ARGS := $(value ARGS)
+run:
+	@set -f; exec $(runner) run --locked -p proofview -- $$ARGS
+
+build:
+	$(runner) build --locked -p proofview
+
+check:
+	$(runner) check --locked --workspace
+
+test:
+	$(runner) test --locked --workspace
+
+fmt:
+	cargo fmt --all
+
+lint:
+	cargo clippy --workspace --all-targets --locked -- -D warnings
+
+release:
+	cargo build --locked --release -p proofview
+
+ci:
+	bash ci/quality.sh
+
+# Other experiments and benchmark reports may live under target/.
+clean:
+	$(runner) clean -p proofview -p proofview-core -p verify-core
+
+help:
+	@printf '%s\n' \
+	  'make [run]  Build and open Proofview (default); e.g. make run ARGS="../bevy"' \
+	  'make build  Compile Proofview without launching it' \
+	  'make check  Check the workspace' \
+	  'make test   Run workspace tests' \
+	  'make clean  Remove only workspace package artifacts' \
+	  'make fmt    Format the workspace with Cargo' \
+	  'make lint   Run Cargo Clippy with warnings as errors' \
+	  'make release  Build the release binary with Cargo' \
+	  'make ci     Run the standard Cargo quality gate' \
+	  'make help   Show these commands' \
+	  'Use COMPILER=cargo instead of Flint for run, build, check, test or clean.'
