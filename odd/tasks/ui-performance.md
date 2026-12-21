@@ -10,7 +10,7 @@ Implementación en curso en la rama `perf/ui-performance`. Medir primero; el ord
 - [x] T2 (S1, S2) Separar las notificaciones del editor y de la vista principal · inline · 768866c
 - [~] T3 (S1, S2) Reutilizar estados, cobertura, contadores y evidencia visible · inline · 768866c (solo fila activa; faltan caché por archivo y evidencia visible)
 - [ ] T4 (S1, S2) Virtualizar el visor Rust y los grupos Lean · inline · commit pendiente
-- [ ] T5 (S1, S2) Limitar la preparación y el dibujo del editor a las líneas visibles · inline · commit pendiente
+- [~] T5 (S1, S2) Limitar la preparación y el dibujo del editor a las líneas visibles · inline · ver L7 (sin verificación visual; sin caché propia de líneas)
 - [x] T6 (S1, S2) Indexar veredictos por nombre exacto · inline · b7cb9c7
 - [~] T7 (S1, S2) Evitar recorridos repetidos del buffer · inline · c838d28 (Buffer hecho; faltan conversiones UTF-16 del editor)
 - [ ] T8 (S1, S2) Reducir copias y memoria retenida por archivo · inline · commit pendiente
@@ -83,3 +83,4 @@ Comparar asignaciones y memoria retenida al abrir varios archivos, analizar el w
 - L4: «Arranquemos con la implementacion de @odd/tasks/ui-performance.md». Se implementó en este orden: T1 (parcial), T6, T7, T2, T3 (parcial). T4, T5, T8 siguen pendientes.
 - L5: Mediciones (`cargo bench --locked -p proofview-core --bench ui_model`, rustc 1.99.1, misma máquina, release). `review_states` con 512 contratos: 614 µs → 33 µs (128: 33,5 → 7,7 µs). `Buffer` con 10.000 líneas, cursor al final: `line_count` 75 µs → 1 ns, `line_col` 72 µs → 19 ns, `modified` 2,9 µs → 1 ns, `move_up`+`move_down` 385 µs → 76 ns. Son tiempos de CPU del modelo puro; no miden GPUI. T2 y la parte activa de T3 se validan con un test de eventos y la suite, sin medir cuadros todavía.
 - L6: Límite de rebanada (~400 líneas) alcanzado tras T2/T3; el siguiente trabajo (T4, T5) es de GPUI y conviene en otra rebanada.
+- L7: T5: `EditorElement::prepaint` prepara solo las filas del viewport (`content_mask`) más 4 de margen (`visible_rows`, con test); `Laid` guarda `first_row` y clic, IME y selección usan filas absolutas. `Buffer` expone `line_range` y `line_of`. NO verificado: no se pudo abrir la ventana con la herramienta de pantalla; falta probar a mano desplazamiento, clic tras scroll, selección fuera de pantalla, IME y última línea vacía. No se añadió caché de líneas: GPUI ya cachea el layout de texto; medir antes de duplicarlo. Tampoco hay contador de `shape_line` (T1 sigue parcial).

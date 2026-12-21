@@ -256,8 +256,18 @@ impl Buffer {
         self.modified = self.text != self.persisted;
     }
 
+    /// Byte range of `line` without its newline. `line` must be below `line_count()`.
+    pub fn line_range(&self, line: usize) -> Range<usize> {
+        let start = self.line_starts[line];
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map_or(self.text.len(), |next| next - 1);
+        start..end
+    }
+
     /// Zero-based line containing `offset`.
-    fn line_of(&self, offset: usize) -> usize {
+    pub fn line_of(&self, offset: usize) -> usize {
         self.line_starts.partition_point(|&s| s <= offset) - 1
     }
 

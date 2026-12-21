@@ -312,3 +312,16 @@ fn modified_tracks_the_persisted_text_not_the_edit_history() {
     b.mark_persisted("other".into());
     assert!(b.modified());
 }
+
+#[test]
+fn line_range_excludes_the_newline_and_line_of_inverts_it() {
+    let mut b = Buffer::new("ab\n\nçd");
+    b.insert("é\n");
+    let text = b.text().to_string();
+    for (line, expected) in text.split('\n').enumerate() {
+        let range = b.line_range(line);
+        assert_eq!(&text[range.clone()], expected);
+        assert_eq!(b.line_of(range.start), line);
+        assert_eq!(b.line_of(range.end), line);
+    }
+}
