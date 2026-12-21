@@ -1,0 +1,42 @@
+%YAML 1.2
+---
+name: Proofview Lean
+file_extensions: [lean]
+scope: source.proofview-lean
+contexts:
+  main:
+    - match: '--.*$'
+      scope: comment.line.lean
+    - include: block
+    - match: '"'
+      push:
+        - meta_scope: string.quoted.double.lean
+        - match: '\\.'
+          scope: constant.character.escape.lean
+        - match: '"'
+          pop: true
+    - match: '\b(theorem|lemma|def|abbrev|axiom|structure|inductive|class)\s+([\w.\x27]+)'
+      captures:
+        1: keyword.control.lean
+        2: entity.name.function.lean
+    - match: '\b(import|open|namespace|section|end|variable|instance|example|by|have|show|from|let|in|fun|match|with|if|then|else|do|return|where|exact|intro|apply|rw|simp|rfl|cases|induction|unfold|omega)\b'
+      scope: keyword.control.lean
+    - match: '\b(sorry|admit)\b'
+      scope: variable.other.lean
+    - match: '\b(True|False|true|false|[0-9]+)\b'
+      scope: constant.numeric.lean
+    - match: '\b[A-Z][\w\x27]*\b'
+      scope: entity.name.class.lean
+    - match: '\b[\w\x27]+(?:\.[\w\x27]+)+(?=\s+[\w(])'
+      scope: entity.name.function.lean
+    - match: '\.[\w\x27]+'
+      scope: variable.other.lean
+    - match: '[:=<>+*/%\-≤≥≠∧∨¬→↔∀∃⦃⦄∈∉λ⇒]+'
+      scope: keyword.control.lean
+  block:
+    - match: '/-'
+      push:
+        - meta_scope: comment.block.lean
+        - match: '-/'
+          pop: true
+        - include: block

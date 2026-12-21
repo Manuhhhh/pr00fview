@@ -164,3 +164,48 @@ fn a_failed_write_leaves_the_original_and_no_temp_file() {
     assert_eq!(fs::read(&file).unwrap(), b"original");
     assert_eq!(names(dir.path()), ["a.rs"]);
 }
+
+#[test]
+fn a_workspace_without_src_skips_hidden_and_target_directories_on_disk() {
+    let root = tempfile::tempdir().unwrap();
+    for rel in ["crates/a/src/lib.rs", "target/debug/gen.rs", ".git/hook.rs"] {
+        let file = root.path().join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    let targets = discover(&FsFiles, root.path()).unwrap();
+    let rust: Vec<_> = targets.into_iter().map(|t| t.rust).collect();
+    assert_eq!(rust, vec![root.path().join("crates/a/src/lib.rs")]);
+}
+
+#[test]
+fn workspace_text_saves_compare_before_writing_and_stay_inside_root() {
+    use verify_core::files::save_workspace_file;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir(&root).unwrap();
+    for name in [
+        "Proof.lean",
+        "Cargo.toml",
+        "index.js",
+        "types.ts",
+        "code.c",
+        "LICENSE",
+    ] {
+        let path = root.join(name);
+        fs::write(&path, "original").unwrap();
+        save_workspace_file(&root, &path, "original", "edited").unwrap();
+        assert!(matches!(
+            save_workspace_file(&root, &path, "original", "new"),
+            Err(SaveError::ChangedOnDisk)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edited");
+    }
+    let outside = dir.path().join("other.toml");
+    fs::write(&outside, "outside").unwrap();
+    symlink(&outside, root.join("link.toml")).unwrap();
+    for path in [&outside, &root.join("link.toml")] {
+        assert!(save_workspace_file(&root, path, "outside", "changed").is_err());
+    }
+    assert_eq!(fs::read_to_string(outside).unwrap(), "outside");
+}

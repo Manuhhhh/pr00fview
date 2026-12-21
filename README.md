@@ -15,13 +15,71 @@ Open a workspace and let Proofview find the files:
     cargo run -p proofview -- ../bevy     # opens that folder directly
 
 A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
-in `verification/*.lean`. Every Rust file is listed in a side panel; the Aeneas module is
+in `verification/*.lean`. For each review target the Aeneas module is
 the file name (`mod.rs` uses its directory name) and each file is linked against all the
 Lean specs. Use **Abrir…** in the toolbar to switch workspace.
+
+Aeneas is optional. A folder with no Rust files in `src/` (for example a Cargo workspace of
+`crates/*/src`) opens as a plain code editor: every `.rs` file below it is listed, except in
+hidden and `target` directories. Without the verification inputs only **Verificar** is
+disabled; browsing, highlighting and saving still work.
 
 Or review one pair of files against an explicit module:
 
     cargo run -p proofview -- ../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index
+
+## Workspace navigation
+
+The three icons on the left toggle **Explorador**, **Cambios de Git** and **Buscar**.
+Drag the vertical dividers to resize the sidebar and the theorem pane. Double-click
+a divider to restore its default width. The panes stack when space is tight.
+
+- Expand folders and filter files by name or path. Git workspaces include tracked and
+  unignored files plus the discovered Rust and Lean review inputs. Outside Git the tree skips hidden
+  directories, `target` and `node_modules`. File icons identify common extensions.
+  A failed check colors the filename red. Otherwise a `sorry` colors it yellow.
+  The five counters sit beside the filename in the editor header.
+- Hold **Space** and press **E** with no source selection to open the file picker.
+  **Esc** clears a selection. Type partial paths such as `src/gidx` or separate
+  fragments such as `sim grid`. Matches appear in bold blue in the relative path.
+  Use the arrows and **Enter** to open, or **Esc** to cancel. Search fields accept
+  normal spaces. A single space in the editor is inserted on release.
+- **Buscar** searches saved text case-insensitively. Select a result to open its line.
+  Results are limited to 300 matching lines and skip binary files and files over 2 MiB.
+- **Cambios de Git** compares saved files with HEAD, including staged and unstaged
+  changes, and lists untracked files. Select a file for its patch and use **Abrir archivo**
+  to edit it. **Actualizar** refreshes the list. Git must be installed. External diff
+  commands and text conversion are disabled. The diff is unavailable when Git has
+  clean or process filters configured, to avoid executing them.
+- **Solo este archivo** starts on. For Rust it shows linked contracts, for Lean the
+  declarations in that file. Switch it off to browse theorems and lemmas detected
+  in all indexed Lean files, including unlinked declarations. Use **Abrir archivo** to
+  open the saved declaration at its source line. Review and acceptance controls
+  belong to the linked Rust view.
+- **Buscar teoremas** filters names and statements in either scope. It combines
+  with **Todos** or **Pendientes** in a linked review. **Esc** clears the search.
+- Open **Configuración** with the gear at the bottom of the activity bar. The
+  **Idioma** switch changes the interface and summaries between Spanish (default)
+  and English immediately. The preference is saved in
+  `$XDG_CONFIG_HOME/proofview/language` or `~/.config/proofview/language`.
+- Lean statements are always visible. Click a theorem name or its statement
+  to show **Resumen** underneath and jump to the linked Rust definition.
+  The project list follows a unique link across files. Unlinked or ambiguous
+  declarations keep the current editor in place. A jump from Lean-only mode
+  opens both panes. The preview stays on the
+  last theorem clicked, including on repeat clicks. This applies in both
+  the file and project views. Summaries group parameters, requirements,
+  return value and guarantees. The reader recognizes implicit type parameters
+  and function arguments. For a claim such as `∃ r, f x = ok r ∧ P r`,
+  it shows `ok r` as the return value and `P r` as a guarantee.
+  Only unconditional result equalities are shown as return formulas. For
+  zero-based row-major indexing, the formula and bounds also identify the
+  row, column and dimensions. Other parameters retain their names and types.
+  The summary colors parameters, quantified variables and results consistently
+  across their occurrences in either language. Press `c` to toggle colors.
+  In arithmetic the summary abbreviates scalar values like `x.val` to `x`.
+  The original Lean stays visible. This partial syntax reader does no elaboration
+  and has no effect on linking, acceptance or proof status.
 
 ## Review window
 
@@ -30,31 +88,32 @@ the panes in narrow windows. Click a Rust function declaration or a function
 heading in the contracts pane to reveal its counterpart. The up and down
 arrow keys move through functions in source order.
 
-The margin and footer describe functions. A filled circle means a name match,
-an open circle means no contract was found, and `!` means at least one linked
-proof contains `sorry`. These groups are mutually exclusive. The window does
-not run Lean or assess whether a contract is sufficient.
+Press `c` to toggle syntax colors. The margin and footer describe the review
+states independently of syntax highlighting.
 
-Press `c` to turn syntax colors on or off. Off is the monochrome look; the rest of
-the window is always monochrome.
+The open Rust file is always an editor, with line numbers, syntax colors (recolored a moment
+after you stop typing) and the function markers in the margin; pressing a marked line selects
+its contract. Click into the text to type: while the editor has focus every key types or moves
+the cursor (`c`, `v`, `1`–`3` and the arrows included); click outside it, or open another file,
+to use the shortcuts again. Undo is `Ctrl+Z`, redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows
+`modificado` while the draft differs from the text opened or last saved, and the toolbar then
+offers `Guardar` and `Descartar`. `Descartar` asks for confirmation in a modal (`Esc` cancels)
+before restoring the saved text. Opening another file or workspace with unsaved changes asks the
+same way instead of dropping them silently. Markers are hidden while the draft is modified,
+because its line numbers no longer match the review.
 
-Press `e` to edit the open Rust file in place of the source pane. While editing,
-every key types or moves the cursor (`c`, `v`, `1`–`3` and the arrows included) except
-`Esc`, which leaves edit mode and keeps the draft; `e` returns to it. Undo is `Ctrl+Z`,
-redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows `modificado` while the draft differs
-from the text opened or last saved. Opening another file or workspace discards an unsaved
-draft and says so in the footer.
-
-`Ctrl+S` (`Cmd+S` on macOS) saves a snapshot of the draft to the open Rust file, never to
-Lean. A successful write updates the next save's baseline even if you keep typing or undo
+`Ctrl+S` (`Cmd+S` on macOS) saves the open document, including Lean files opened
+from the explorer. A successful write updates the next save's baseline even if you keep typing or undo
 while it runs. The footer says `Guardado` if that snapshot can also be reloaded. If the
 reload fails or returns different text, the footer says why and the previous review stays
 on screen as stale. Reopen the file to load the current disk contents.
 
-Only existing regular `.rs` files can be saved; symlink files are refused. In workspace
+The explorer opens existing regular UTF-8 text files for editing, including files
+in folders without Rust. Files outside the Rust review targets use the same editor
+without verification controls. Symlink files are refused. In workspace
 mode, the destination directory must resolve inside the open workspace, so a linked `src`
 cannot send a save outside it. Explicit file mode still saves a regular `.rs` file without
-a workspace; these rules do not restrict read-only review.
+a workspace.
 
 The save is atomic (temp file in the same directory, synced, then renamed; permissions
 kept). If a save is refused, the footer gives the reason and the draft is kept. This also
@@ -64,14 +123,14 @@ A dirty draft makes run verdicts stale (`~`); a run checks disk, not the draft. 
 press `v` or **Verificar** to check again. Saving never starts a run. A save and a run cannot
 overlap: requests made while the other operation is in progress are ignored, not queued.
 
-Editing limits: plain text (no syntax colors), no line wrapping and no line numbers.
+The editor does not wrap long lines.
 
 ## Extensions
 
 Extensions color the Rust source and the Lean theorem statements. The format is a
 folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
-level, loaded with [`syntect`](https://crates.io/crates/syntect) (pure-Rust regex
-backend, no C dependency). JSON `.tmLanguage.json` grammars are not supported.
+level, loaded with [`syntect`](https://crates.io/crates/syntect) (Oniguruma regex
+backend, requires a C compiler to build). JSON `.tmLanguage.json` grammars are not supported.
 
     proofview --install extensions/lean4
 
@@ -86,9 +145,8 @@ The extensions directory is `$PROOFVIEW_EXTENSIONS` if set, else
 immediate subfolder is one extension, and the installed set is read the first time a
 file is reviewed after the app starts.
 
-- The language comes from the file extension (`rs`, `lean`). Rust has a built-in grammar;
-  an installed grammar for the same extension replaces it. Lean has none, so Lean stays
-  uncolored until an extension such as `extensions/lean4` is installed.
+- The file extension selects the language. Rust and Lean both have built-in
+  highlighting. An installed grammar for the same extension takes precedence.
 - Colors come from the last `.tmTheme` found (sorted by path), else from the built-in
   `base16-eighties.dark`. Only foreground color, bold and italic are used; backgrounds
   are ignored.
@@ -118,9 +176,9 @@ It is available only when the workspace root holds `src/sim/grid_index.rs`, `ver
 | `~` | Desactualizada | An input changed or the editor's draft or review does not match the run. On file open and run completion, `Run::verdicts_at` checks the inputs on disk. |
 | `○` | Sin contrato | No linked theorem. |
 
-A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. Each file in the side panel shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` counters once the file has been analysed: the open file at once, the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.
+A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. The code heading shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` beside the open file name. In the explorer an analysed file name is red if any function failed, otherwise amber if any has `sorry`. The open file is analysed immediately and the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.
 
-Glyphs are tinted as a reinforcement only (the glyph and label always say the state): `✓` green, `!` amber, `✕` red, `~` blue, `?` slate, `○` grey, in the footer counters, the file list, the function and theorem rows and the source margin.
+Glyphs are tinted as a reinforcement only (the glyph and label always say the state): `✓` green, `!` amber, `✕` red, `~` blue, `?` slate, `○` grey, in the footer counters, the code heading, the function and theorem rows and the source margin.
 
 The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
 

@@ -3,4 +3,5 @@ pub mod analysis;
 pub mod check;
 pub mod files;
 pub mod highlight;
+pub mod navigation;
 pub mod statements;

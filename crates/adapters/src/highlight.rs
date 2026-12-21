@@ -1,16 +1,22 @@
-//! Syntax highlighting with `syntect` (pure-Rust regex backend) and installable extensions.
+//! Syntax highlighting with `syntect` (Oniguruma regex backend) and installable extensions.
 //!
 //! An extension is a folder directly below the extensions directory. Its top level holds
 //! `*.sublime-syntax` grammars and optional `*.tmTheme` themes. Anything broken is reported
 //! once and skipped; highlighting then degrades to uncolored text and never fails a review.
 use std::{
+    collections::{HashMap, VecDeque},
     env,
     ffi::OsStr,
     fs,
     io::{self, Cursor},
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
 };
 
 use proofview_core::{
@@ -19,8 +25,8 @@ use proofview_core::{
 };
 use syntect::{
     easy::HighlightLines,
-    highlighting::{FontStyle, Theme, ThemeSet},
-    parsing::{SyntaxDefinition, SyntaxSet, SyntaxSetBuilder},
+    highlighting::{FontStyle, HighlightState, Theme, ThemeSet},
+    parsing::{ParseState, SyntaxDefinition, SyntaxReference, SyntaxSet, SyntaxSetBuilder},
     util::LinesWithEndings,
 };
 
@@ -61,8 +67,47 @@ pub fn extensions_dir_from(
 /// the theme are loaded on first use, once, so starting the app stays fast.
 pub struct SyntectHighlighter {
     dir: Option<PathBuf>,
-    state: OnceLock<State>,
+    state: Arc<OnceLock<State>>,
+    memo: Mutex<Memo>,
+    /// Starts on the first long text. It owns the `Session`s, which cannot leave a thread.
+    worker: Mutex<Option<mpsc::Sender<Job>>>,
+    /// Lines run through the grammar so far; lets tests and benchmarks see the work saved.
+    parsed: Arc<AtomicUsize>,
 }
+
+/// A long text to color on the worker thread, answered through `reply`.
+struct Job {
+    extension: String,
+    text: String,
+    reply: mpsc::Sender<Option<Vec<LineSpans>>>,
+}
+
+/// A text colored line by line, with the grammar state at the start of every line (and at the
+/// end). Its grammar state holds raw pointers of the regex engine, so a session never leaves
+/// the worker thread that made it. A later, edited version of the text restarts from the first changed line and stops as
+/// soon as the state matches the old one again, reusing everything after it.
+struct Session {
+    lines: Vec<String>,
+    spans: Vec<LineSpans>,
+    /// `lines.len() + 1` entries.
+    starts: Vec<(ParseState, HighlightState)>,
+}
+
+/// Shorter texts are colored whole: remembering their state would save nothing.
+const SESSION_MIN_LINES: usize = 32;
+
+/// Most recent results, so going back to a file that did not change costs no coloring.
+/// Keyed by the exact extension and text: an edited file is a different key, never stale.
+#[derive(Default)]
+struct Memo {
+    order: VecDeque<(String, String)>,
+    spans: HashMap<(String, String), Vec<LineSpans>>,
+}
+
+/// Memoized results kept; the oldest goes first.
+const MEMO_ENTRIES: usize = 64;
+/// Texts larger than this are colored every time instead of being kept.
+const MEMO_MAX_BYTES: usize = 1024 * 1024;
 
 struct State {
     syntaxes: SyntaxSet,
@@ -74,8 +119,25 @@ impl SyntectHighlighter {
     pub fn new(extensions: Option<PathBuf>) -> Self {
         Self {
             dir: extensions,
-            state: OnceLock::new(),
+            state: Arc::new(OnceLock::new()),
+            memo: Mutex::default(),
+            worker: Mutex::default(),
+            parsed: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Lines the grammar has parsed since the start. Repeated or edited texts add few.
+    pub fn parsed_lines(&self) -> usize {
+        self.parsed.load(Ordering::Relaxed)
+    }
+
+    /// Results currently remembered; never more than the fixed limit.
+    pub fn memoized(&self) -> usize {
+        self.memo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .spans
+            .len()
     }
 
     /// What was wrong with the installed extensions. Forces the load.
@@ -96,27 +158,167 @@ impl SyntectHighlighter {
 
 impl Highlighter for SyntectHighlighter {
     fn highlight(&self, extension: &str, text: &str) -> Vec<LineSpans> {
+        let key = (extension.to_owned(), text.to_owned());
+        let lock = || self.memo.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(hit) = lock().spans.get(&key) {
+            return hit.clone();
+        }
+        let spans = self.color(extension, text);
+        if text.len() <= MEMO_MAX_BYTES {
+            let mut memo = lock();
+            if memo.spans.insert(key.clone(), spans.clone()).is_none() {
+                memo.order.push_back(key);
+                while memo.order.len() > MEMO_ENTRIES {
+                    if let Some(old) = memo.order.pop_front() {
+                        memo.spans.remove(&old);
+                    }
+                }
+            }
+        }
+        spans
+    }
+}
+
+impl SyntectHighlighter {
+    fn color(&self, extension: &str, text: &str) -> Vec<LineSpans> {
         let none = || text.lines().map(|_| Vec::new()).collect::<Vec<_>>();
         let state = self.state();
         let Some(syntax) = state.syntaxes.find_syntax_by_extension(extension) else {
             return none();
         };
+        let lines: Vec<&str> = LinesWithEndings::from(text).collect();
+        if lines.len() >= SESSION_MIN_LINES
+            && let Some(spans) = self.color_on_worker(extension, text)
+        {
+            return spans;
+        }
         // A grammar from an extension may misbehave; coloring is never worth a failed review.
         catch_unwind(AssertUnwindSafe(|| {
-            let mut lines = HighlightLines::new(syntax, &state.theme);
-            let mut out = Vec::new();
-            for line in LinesWithEndings::from(text) {
-                let Ok(styled) = lines.highlight_line(line, &state.syntaxes) else {
-                    return None;
-                };
-                out.push(spans_of(line, &styled));
-            }
-            Some(out)
+            advance(&self.parsed, syntax, state, None, &lines)
         }))
         .ok()
         .flatten()
-        .unwrap_or_else(none)
+        .map_or_else(none, |session| session.spans)
     }
+
+    /// Colors a long text on the worker thread, which remembers the previous text of the same
+    /// extension. `None` if the worker is gone or failed; the caller then colors it whole.
+    fn color_on_worker(&self, extension: &str, text: &str) -> Option<Vec<LineSpans>> {
+        let (reply, answer) = mpsc::channel();
+        let job = Job {
+            extension: extension.to_owned(),
+            text: text.to_owned(),
+            reply,
+        };
+        let sender = {
+            let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+            if worker.is_none() {
+                let (tx, rx) = mpsc::channel();
+                let (state, parsed) = (self.state.clone(), self.parsed.clone());
+                thread::Builder::new()
+                    .name("proofview-highlight".into())
+                    .spawn(move || run_worker(&rx, &state, &parsed))
+                    .ok()?;
+                *worker = Some(tx);
+            }
+            worker.clone()?
+        };
+        sender.send(job).ok()?;
+        answer.recv().ok()?
+    }
+}
+
+/// Colors the jobs one at a time, keeping the last text of each extension as a `Session`.
+fn run_worker(jobs: &mpsc::Receiver<Job>, state: &OnceLock<State>, parsed: &AtomicUsize) {
+    let mut sessions: HashMap<String, Session> = HashMap::new();
+    for job in jobs {
+        let answer = (|| {
+            let state = state.get()?;
+            let syntax = state.syntaxes.find_syntax_by_extension(&job.extension)?;
+            let lines: Vec<&str> = LinesWithEndings::from(&job.text).collect();
+            let previous = sessions.remove(&job.extension);
+            let session = catch_unwind(AssertUnwindSafe(|| {
+                advance(parsed, syntax, state, previous, &lines)
+            }))
+            .ok()
+            .flatten()?;
+            let spans = session.spans.clone();
+            sessions.insert(job.extension.clone(), session);
+            Some(spans)
+        })();
+        let _ = job.reply.send(answer);
+    }
+}
+
+/// Colors `lines`, starting from the first line that differs from `previous` and stopping
+/// where the grammar state agrees with it again. `None` if the grammar fails.
+fn advance(
+    parsed: &AtomicUsize,
+    syntax: &SyntaxReference,
+    state: &State,
+    previous: Option<Session>,
+    lines: &[&str],
+) -> Option<Session> {
+    let new_len = lines.len();
+    let (prefix, suffix) = previous.as_ref().map_or((0, 0), |old| {
+        let prefix = old
+            .lines
+            .iter()
+            .zip(lines)
+            .take_while(|(a, b)| a.as_str() == **b)
+            .count();
+        let room = old.lines.len().min(new_len) - prefix;
+        let suffix = old
+            .lines
+            .iter()
+            .rev()
+            .zip(lines.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| a.as_str() == **b)
+            .count();
+        (prefix, suffix)
+    });
+    let mut spans: Vec<LineSpans> = Vec::with_capacity(new_len);
+    let mut starts = Vec::with_capacity(new_len + 1);
+    let mut running = match &previous {
+        Some(old) => {
+            spans.extend(old.spans[..prefix].iter().cloned());
+            starts.extend(old.starts[..prefix].iter().cloned());
+            old.starts[prefix].clone()
+        }
+        None => {
+            let (highlight, parse) = HighlightLines::new(syntax, &state.theme).state();
+            (parse, highlight)
+        }
+    };
+    for (i, line) in lines.iter().enumerate().skip(prefix) {
+        if let Some(old) = &previous
+            && i + suffix >= new_len
+        {
+            let at = i + old.lines.len() - new_len;
+            if old.starts[at] == running {
+                spans.extend(old.spans[at..].iter().cloned());
+                starts.extend(old.starts[at..].iter().cloned());
+                break;
+            }
+        }
+        starts.push(running.clone());
+        let (parse, highlight) = running;
+        let mut colorer = HighlightLines::from_state(&state.theme, highlight, parse);
+        let styled = colorer.highlight_line(line, &state.syntaxes).ok()?;
+        spans.push(spans_of(line, &styled));
+        parsed.fetch_add(1, Ordering::Relaxed);
+        let (highlight, parse) = colorer.state();
+        running = (parse, highlight);
+    }
+    if starts.len() == new_len {
+        starts.push(running);
+    }
+    Some(Session {
+        lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+        spans,
+        starts,
+    })
 }
 
 /// Spans of one line, without its terminator, with equal neighbors merged.
@@ -159,6 +361,10 @@ impl State {
     fn load(dir: Option<&Path>) -> Self {
         let mut problems = Vec::new();
         let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
+        match parse_syntax(include_str!("lean.sublime-syntax")) {
+            Ok(lean) => builder.add(lean),
+            Err(error) => problems.push(format!("Lean: {error}")),
+        }
         let mut theme = None;
         for ext in dir.map(extension_folders).unwrap_or_default() {
             let folder = ext.display().to_string();

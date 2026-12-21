@@ -75,6 +75,10 @@ fn test_view(
     cx: &mut Context<ReviewView>,
 ) -> ReviewView {
     ReviewView {
+        nav: Navigator::new(cx),
+        saving_language: false,
+        readings: Vec::new(),
+        layout: Layout::default(),
         services: Arc::new(services),
         root: Some(root.to_path_buf()),
         targets,
@@ -100,9 +104,9 @@ fn test_view(
         view: View::Both,
         focus: cx.focus_handle(),
         editor: None,
-        editing: false,
+        discard: None,
+        highlight_epoch: 0,
         refocus: false,
-        code: UniformListScrollHandle::new(),
         contracts: ListState::new(0, ListAlignment::Top, px(300.)),
         function_at: Vec::new(),
         statements: StatementsView::default(),
@@ -121,12 +125,19 @@ fn services_with(
     undo: UndoStatements,
 ) -> Services {
     Services {
+        declarations: |_| vec![],
+        functions: |_| vec![],
+        explain: |_| None,
+        save_language: |_| Ok(()),
+        navigation: Arc::new(MemoryProject::default()),
         discover: Arc::new(|_| Ok(vec![])),
+        load_first: load.clone(),
         load,
         availability: Arc::new(|_| None),
         verify: Arc::new(|_| unreachable!("verification is not under test")),
         refresh: Arc::new(|_| None),
         save: Arc::new(|_, _, _, _| Ok(())),
+        highlight: Arc::new(|_, _| Vec::new()),
         statements: StatementServices {
             check,
             accept,
@@ -362,7 +373,18 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             cache: CacheNote::Miss,
             error: Some("recorded diagnostic".into()),
         };
+        let load_a: Load = Arc::new(|_| {
+            Ok(Review {
+                source: "A".into(),
+                ..empty_review()
+            })
+        });
         let services = Arc::new(Services {
+            declarations: |_| vec![],
+            functions: |_| vec![],
+            explain: |_| None,
+            save_language: |_| Ok(()),
+            navigation: Arc::new(MemoryProject::default()),
             discover: Arc::new(|root| {
                 Ok(vec![Target {
                     rust: root.join("src/a.rs"),
@@ -370,12 +392,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                     module: "a".into(),
                 }])
             }),
-            load: Arc::new(|_| {
-                Ok(Review {
-                    source: "A".into(),
-                    ..empty_review()
-                })
-            }),
+            load: load_a.clone(),
+            load_first: load_a,
             availability: Arc::new(|_| None),
             verify: Arc::new({
                 let cached = cached.clone();
@@ -394,6 +412,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 move |opened| (opened == root).then(|| vec![cached.clone()])
             }),
             save: Arc::new(|_, _, _, _| Ok(())),
+            highlight: Arc::new(|_, _| Vec::new()),
             statements: no_statements(),
         });
         let view = cx.new(|cx| {
@@ -404,6 +423,10 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             });
             evidence.invalidate_after_save();
             ReviewView {
+                nav: Navigator::new(cx),
+                saving_language: false,
+                readings: Vec::new(),
+                layout: Layout::default(),
                 services,
                 root: Some(root.clone()),
                 targets: vec![],
@@ -429,9 +452,9 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 view: View::Both,
                 focus: cx.focus_handle(),
                 editor: None,
-                editing: false,
+                discard: None,
+                highlight_epoch: 0,
                 refocus: false,
-                code: UniformListScrollHandle::new(),
                 contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                 function_at: Vec::new(),
                 statements: StatementsView::default(),
@@ -941,4 +964,327 @@ fn the_pending_filter_shows_only_pending_functions_follows_accepts_and_leaves_st
             "all again: visible=[0, 1, 2, 3] items=4 selected=2 footer=Some(\"Función 3 de 4\")",
         ]
     );
+}
+
+type Step = Box<dyn FnOnce(&Entity<ReviewView>, &mut App)>;
+
+/// Opens target 0 of a two-file workspace and runs `steps` at 300 ms intervals.
+fn with_open_draft(steps: Vec<Step>) {
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("draft-workspace");
+        let targets = vec![target_at(&root, "src/a.rs"), target_at(&root, "src/b.rs")];
+        let services = services_with(
+            Arc::new(|_| Ok(review_with("t"))),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
+        );
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.spawn(async move |cx| {
+            for step in steps {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let _ = cx.update(|cx| step(&view, cx));
+            }
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn clicking_a_theorem_reveals_rust_and_repeat_clicks_keep_the_preview() {
+    with_open_draft(vec![Box::new(|view, cx| {
+        view.update(cx, |v, cx| {
+            v.view = View::Lean;
+            let key = summary::Key::Linked {
+                target: 0,
+                function: 0,
+                contract: 0,
+            };
+            for _ in 0..2 {
+                v.activate_theorem(&key, 0, cx);
+                assert!(v.view == View::Both);
+                assert!(v.nav.catalog.preview.contains(&key));
+                let editor = &v.editor.as_ref().unwrap().editor;
+                assert!(editor.read(cx).has_selection());
+                editor.update(cx, |e, cx| e.deselect(cx));
+            }
+        });
+    })]);
+}
+
+#[test]
+fn a_theorem_follows_a_moved_definition_without_replacing_the_draft() {
+    with_open_draft(vec![
+        Box::new(|view, cx| {
+            view.update(cx, |v, cx| {
+                Arc::get_mut(&mut v.services).unwrap().functions = |text| {
+                    assert_eq!(text, "// edited\nfn f() {}");
+                    vec![RustFn {
+                        name: "f".into(),
+                        line: 2,
+                    }]
+                };
+                v.editor
+                    .as_ref()
+                    .unwrap()
+                    .editor
+                    .update(cx, |e, cx| e.type_text("// edited\n", cx));
+            });
+        }),
+        Box::new(|view, cx| {
+            view.update(cx, |v, cx| {
+                v.activate_theorem(
+                    &summary::Key::Linked {
+                        target: 0,
+                        function: 0,
+                        contract: 0,
+                    },
+                    0,
+                    cx,
+                )
+            });
+        }),
+        Box::new(|view, cx| {
+            let v = view.read(cx);
+            let editor = v.editor.as_ref().unwrap().editor.clone();
+            assert!(v.draft_modified(cx) && v.discard.is_none());
+            assert_eq!(editor.read(cx).text(), "// edited\nfn f() {}");
+            editor.update(cx, |e, cx| e.type_text("replacement", cx));
+            assert_eq!(editor.read(cx).text(), "// edited\nreplacement");
+        }),
+    ]);
+}
+
+#[test]
+fn a_definition_jump_rechecks_links_before_replacing_the_open_file() {
+    with_open_draft(vec![
+        Box::new(|view, cx| {
+            view.update(cx, |v, cx| {
+                let mut theorem = v.review.linked[0].contracts[0].clone();
+                theorem.statement = "changed".into();
+                v.open_at(1, Some(Jump::Definition(theorem)), cx);
+            });
+        }),
+        Box::new(|view, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.current, Some(0));
+                v.nav.catalog.all = true;
+                let theorem = v.review.linked[0].contracts[0].clone();
+                v.open_at(1, Some(Jump::Definition(theorem)), cx);
+            });
+        }),
+        Box::new(|view, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.current, Some(1));
+            assert!(v.editor.as_ref().unwrap().editor.read(cx).has_selection());
+            let mut ambiguous = v.review.clone();
+            ambiguous.linked.push(v.review.linked[0].clone());
+            assert!(catalog::definition(&ambiguous, &v.review.linked[0].contracts[0]).is_none());
+        }),
+    ]);
+}
+
+#[test]
+fn opening_a_file_gives_it_an_editor_and_a_modified_draft_asks_before_leaving() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (a, b, c, d) = (seen.clone(), seen.clone(), seen.clone(), seen.clone());
+    with_open_draft(vec![
+        Box::new(move |view, cx| {
+            let v = view.read(cx);
+            let editor = v
+                .editor
+                .as_ref()
+                .map(|d| d.editor.read(cx).text().to_string());
+            a.borrow_mut()
+                .push(format!("open: {:?} {:?}", v.current, editor));
+            let draft = v.editor.as_ref().unwrap().editor.clone();
+            draft.update(cx, |e, cx| e.type_text("// edited\n", cx));
+            view.update(cx, |v, cx| v.request_open_target(1, cx));
+        }),
+        Box::new(move |view, cx| {
+            let v = view.read(cx);
+            let modified = v.draft_modified(cx);
+            b.borrow_mut().push(format!(
+                "asked: {:?} current={:?} modified={modified}",
+                v.discard, v.current
+            ));
+            // Cancelling keeps the draft: the answer is simply dropped.
+            view.update(cx, |v, _| v.discard = None);
+            view.update(cx, |v, cx| v.request_open_target(1, cx));
+            view.update(cx, |v, cx| v.confirm_discard(cx));
+        }),
+        Box::new(move |view, cx| {
+            let v = view.read(cx);
+            let editor = v.editor.as_ref().map(|d| d.editor.read(cx).modified());
+            c.borrow_mut().push(format!(
+                "left: current={:?} modified={editor:?} discard={:?} notice={:?}",
+                v.current, v.discard, v.notice
+            ));
+        }),
+        Box::new(move |_, _| d.borrow_mut().push("end".into())),
+    ]);
+    let seen = seen.borrow();
+    assert_eq!(seen[0], "open: Some(0) Some(\"fn f() {}\")");
+    assert_eq!(
+        seen[1],
+        "asked: Some(OpenTarget(1)) current=Some(0) modified=true"
+    );
+    assert_eq!(
+        seen[2],
+        "left: current=Some(1) modified=Some(false) discard=None notice=Some(\"Se descartaron los cambios sin guardar de draft-workspace/src/a.rs\")"
+    );
+}
+
+#[test]
+fn discarding_asks_first_and_only_the_confirmation_restores_the_saved_text() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (a, b, c) = (seen.clone(), seen.clone(), seen.clone());
+    with_open_draft(vec![
+        Box::new(move |view, cx| {
+            let draft = view.read(cx).editor.as_ref().unwrap().editor.clone();
+            draft.update(cx, |e, cx| e.type_text("x", cx));
+            view.update(cx, |v, cx| v.ask(Pending::Discard, cx));
+            a.borrow_mut().push(format!(
+                "asked: {:?} {:?}",
+                view.read(cx).discard,
+                draft.read(cx).text()
+            ));
+        }),
+        Box::new(move |view, cx| {
+            // «Cancelar» (window-less path): the answer is dropped, the text stays.
+            view.update(cx, |v, _| v.discard = None);
+            let draft = view.read(cx).editor.as_ref().unwrap().editor.clone();
+            b.borrow_mut()
+                .push(format!("cancelled: {:?}", draft.read(cx).text()));
+            view.update(cx, |v, cx| v.ask(Pending::Discard, cx));
+            view.update(cx, |v, cx| v.confirm_discard(cx));
+            let editor = draft.read(cx);
+            c.borrow_mut().push(format!(
+                "confirmed: {:?} modified={} discard={:?}",
+                editor.text(),
+                editor.modified(),
+                view.read(cx).discard
+            ));
+        }),
+    ]);
+    assert_eq!(
+        *seen.borrow(),
+        [
+            "asked: Some(Discard) \"xfn f() {}\"",
+            "cancelled: \"xfn f() {}\"",
+            "confirmed: \"fn f() {}\" modified=false discard=None"
+        ]
+    );
+}
+
+#[test]
+fn theorem_search_must_match_the_same_contract_as_pending() {
+    Application::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let mut review = review_for_filter();
+            review.linked[1].contracts[0].statement = "∀ n, n ≥ 0".into();
+            v.show_review(Some(0), review);
+            v.statements = StatementsView::from_result(Ok(filter_check(StatementState::Changed)));
+            v.set_statement_filter(StatementFilter::Pending, cx);
+            v.search_theorems("C", cx);
+            assert!(v.visible.is_empty());
+            v.search_theorems("≥ 0", cx);
+            assert_eq!(v.visible, [1]);
+            v.search_theorems("", cx);
+            assert_eq!(v.visible, [1, 2]);
+        });
+        stop_after(cx, 10, |_| {});
+    });
+}
+
+#[derive(Default)]
+struct MemoryProject(std::sync::Mutex<String>);
+impl Navigation for MemoryProject {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec![])
+    }
+    fn search(
+        &self,
+        _: &Path,
+        _: &[PathBuf],
+        _: &str,
+        _: usize,
+    ) -> Vec<proofview_core::ports::navigation::Hit> {
+        unreachable!()
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<proofview_core::ports::navigation::Change>> {
+        unreachable!()
+    }
+    fn diff(&self, _: &Path, _: &proofview_core::ports::navigation::Change) -> io::Result<String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn workspace_text_is_editable_and_saved_without_rust_analysis() {
+    let files = Arc::new(MemoryProject::default());
+    *files.0.lock().unwrap() = "theorem".into();
+    let disk = files.clone();
+    let saved = Rc::new(RefCell::new(false));
+    let report = saved.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("demo");
+        let mut services = services_with(
+            Arc::new(|_| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.navigation = disk.clone();
+        services.save = Arc::new(move |root, path, before, edited| {
+            assert_eq!(path, root.unwrap().join("Proof.lean"));
+            let mut text = disk.0.lock().unwrap();
+            assert_eq!(*text, before);
+            *text = edited.into();
+            Ok(())
+        });
+        let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+        let mut edited = false;
+        cx.observe(&view, move |entity, cx| {
+            let v = entity.read(cx);
+            let Some(draft) = v.editor.as_ref() else {
+                return;
+            };
+            if !edited {
+                edited = true;
+                draft
+                    .editor
+                    .clone()
+                    .update(cx, |e, cx| e.type_text("-- ", cx));
+                entity.update(cx, |v, cx| v.save(cx));
+            } else if v.notice.as_deref() == Some(SAVED_NOTICE) {
+                *report.borrow_mut() = v.current.is_none()
+                    && v.review.linked.is_empty()
+                    && v.evidence.needs_run
+                    && !v.draft_modified(cx);
+                cx.quit();
+            }
+        })
+        .detach();
+        view.update(cx, |v, cx| {
+            v.open_document(None, root.join("Proof.lean"), None, cx)
+        });
+        stop_after(cx, 5000, move |_| drop(view));
+    });
+    assert!(*saved.borrow());
+    assert_eq!(*files.0.lock().unwrap(), "-- theorem");
 }

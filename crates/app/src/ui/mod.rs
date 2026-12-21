@@ -1,9 +1,14 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
+mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
+mod navigation;
 mod panes;
+use navigation::{Divider, Field, Layout, Navigator};
+use proofview_core::ports::navigation::Navigation;
 mod style;
+mod summary;
 
 use std::{
     borrow::Cow,
@@ -13,13 +18,16 @@ use std::{
     sync::Arc,
 };
 
-use crate::cli::Mode;
+use crate::{
+    cli::Mode,
+    language::{Language, localize, tr},
+    reading::Summary,
+};
 use editor::Editor;
 use gpui::{
     App, Application, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, ListAlignment, ListOffset, ListState, Modifiers, PathPromptOptions,
-    ScrollStrategy, SharedString, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    KeyDownEvent, ListAlignment, ListOffset, ListState, Modifiers, PathPromptOptions, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
 use proofview_core::{
     application::{
@@ -30,6 +38,7 @@ use proofview_core::{
         workspace::Target,
     },
     domain::{
+        highlight::{LineSpans, fit},
         link::Linked,
         standing::{Coverage, FunctionState, Standing, Tally},
         statement::StatementState,
@@ -41,17 +50,28 @@ use style::*;
 /// Blocking capabilities supplied by the composition root. The window runs them on the
 /// background executor and never touches the filesystem itself.
 pub struct Services {
+    pub functions: fn(&str) -> Vec<proofview_core::domain::symbols::RustFn>,
+    pub declarations: fn(&str) -> Vec<proofview_core::domain::symbols::Theorem>,
+    pub explain: fn(&str) -> Option<Summary>,
+    pub save_language: fn(&str) -> io::Result<()>,
+    pub navigation: Arc<dyn Navigation>,
     pub discover: Discover,
     pub load: Load,
+    /// Like `load`, but may color only the first screenful of the Rust source so a file
+    /// opens at once; the window then asks `highlight` for the rest.
+    pub load_first: Load,
     /// The first required item missing from a workspace root, if any.
     pub availability: Availability,
     /// Runs the verification. Blocking; never called on the GPUI thread.
     pub verify: Verify,
     /// Verdicts of the last run in this root as observed now; `None` when there is no run.
     pub refresh: Refresh,
-    /// Writes the edited text over a Rust file if the disk still holds the persisted baseline.
+    /// Writes the edited text over a file if the disk still holds the persisted baseline.
     /// Blocking; never called on the GPUI thread.
     pub save: Save,
+    /// Syntax spans of `text` for a file `extension`, already fitted to the text. Blocking;
+    /// never called on the GPUI thread.
+    pub highlight: Highlight,
     /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
     pub statements: StatementServices,
 }
@@ -105,6 +125,9 @@ pub type Refresh = Arc<dyn Fn(&Path) -> Option<Vec<Verdict>> + Send + Sync>;
 /// The root is absent only in explicit file mode.
 pub type Save =
     Arc<dyn Fn(Option<&Path>, &Path, &str, &str) -> Result<(), SaveError> + Send + Sync>;
+
+/// `(file extension, text)`: one entry of spans per line of the text.
+pub type Highlight = Arc<dyn Fn(&str, &str) -> Vec<LineSpans> + Send + Sync>;
 
 pub type Discover = Arc<dyn Fn(&Path) -> io::Result<Vec<Target>> + Send + Sync>;
 pub type Load = Arc<dyn Fn(&Target) -> io::Result<Review> + Send + Sync>;
@@ -166,11 +189,14 @@ impl Evidence {
         review_outdated: bool,
     ) -> Cow<'_, [Verdict]> {
         let reason = if dirty {
-            "Hay cambios sin guardar"
+            tr("Hay cambios sin guardar", "Unsaved changes")
         } else if review_outdated {
-            "La revisión no está actualizada"
+            tr("La revisión no está actualizada", "Review is out of date")
         } else if activity == Activity::Saving || self.needs_run {
-            "El guardado requiere volver a verificar"
+            tr(
+                "El guardado requiere volver a verificar",
+                "Verify again after saving",
+            )
         } else {
             return Cow::Borrowed(&self.verdicts);
         };
@@ -286,20 +312,32 @@ impl StatementsView {
             return None;
         }
         if s.no_baseline == s.theorems && s.theorems > 0 {
-            return Some("sin base".into());
+            return Some(tr("sin base", "no baseline").into());
         }
         let parts: Vec<String> = [
-            (s.changed, "cambió", "cambiaron"),
-            (s.new, "nuevo", "nuevos"),
-            (s.removed.len(), "desaparecido", "desaparecidos"),
-            (s.ambiguous, "ambiguo", "ambiguos"),
+            (
+                s.changed,
+                tr("cambió", "changed"),
+                tr("cambiaron", "changed"),
+            ),
+            (s.new, tr("nuevo", "new"), tr("nuevos", "new")),
+            (
+                s.removed.len(),
+                tr("desaparecido", "removed"),
+                tr("desaparecidos", "removed"),
+            ),
+            (
+                s.ambiguous,
+                tr("ambiguo", "ambiguous"),
+                tr("ambiguos", "ambiguous"),
+            ),
         ]
         .into_iter()
         .filter(|(n, ..)| *n > 0)
         .map(|(n, one, many)| counted(n, one, many))
         .collect();
         Some(if parts.is_empty() {
-            "sin cambios".into()
+            tr("sin cambios", "unchanged").into()
         } else {
             parts.join(" · ")
         })
@@ -324,8 +362,14 @@ impl StatementsView {
     /// Footer text when there is nothing to badge: the reason, never "sin cambios".
     fn footer_note(&self) -> Option<String> {
         match self {
-            Self::NoWorkspace => Some("Enunciados no disponibles: sin workspace".into()),
-            Self::Failed(reason) => Some(format!("Enunciados: {reason}")),
+            Self::NoWorkspace => Some(
+                tr(
+                    "Enunciados no disponibles: sin workspace",
+                    "Statements unavailable: no workspace",
+                )
+                .into(),
+            ),
+            Self::Failed(reason) => Some(localize!("Enunciados: {reason}", "Statements: {reason}")),
             Self::Pending | Self::Ready(_) => None,
         }
     }
@@ -352,8 +396,11 @@ fn removed_text(removed: &[String]) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     Some(match removed.len().saturating_sub(SHOWN) {
-        0 => format!("Desaparecidos: {names}"),
-        more => format!("Desaparecidos: {names} y {more} más"),
+        0 => localize!("Desaparecidos: {names}", "Removed: {names}"),
+        more => localize!(
+            "Desaparecidos: {names} y {more} más",
+            "Removed: {names} and {more} more"
+        ),
     })
 }
 
@@ -385,11 +432,14 @@ fn may_accept_one(
 }
 
 fn accepted_one_notice(name: &str) -> String {
-    format!("Aceptado {name}")
+    localize!("Aceptado {name}", "Accepted {name}")
 }
 
 fn accept_one_failed_notice(name: &str, reason: &str) -> String {
-    format!("No se pudo aceptar {name}: {reason}")
+    localize!(
+        "No se pudo aceptar {name}: {reason}",
+        "Could not accept {name}: {reason}"
+    )
 }
 
 /// A theorem offers «Quitar» when the baseline holds an entry for it. A new or baseline-less
@@ -431,26 +481,35 @@ fn clear_step(available: bool, armed: bool) -> ClearStep {
 
 fn clear_label(armed: bool) -> &'static str {
     if armed {
-        "¿Seguro? Quitar todas"
+        tr("¿Seguro? Quitar todas", "Confirm removal")
     } else {
-        "Quitar todas las aceptaciones"
+        tr("Quitar todas las aceptaciones", "Clear all acceptances")
     }
 }
 
 fn revoked_notice(name: &str) -> String {
-    format!("Aceptación de {name} quitada")
+    localize!(
+        "Aceptación de {name} quitada",
+        "Removed acceptance of {name}"
+    )
 }
 
 fn revoke_failed_notice(name: &str, reason: &str) -> String {
-    format!("No se pudo quitar la aceptación de {name}: {reason}")
+    localize!(
+        "No se pudo quitar la aceptación de {name}: {reason}",
+        "Could not remove acceptance of {name}: {reason}"
+    )
 }
 
 fn cleared_notice() -> String {
-    "Aceptaciones quitadas".into()
+    tr("Aceptaciones quitadas", "Acceptances cleared").into()
 }
 
 fn clear_failed_notice(reason: &str) -> String {
-    format!("No se pudieron quitar las aceptaciones: {reason}")
+    localize!(
+        "No se pudieron quitar las aceptaciones: {reason}",
+        "Could not clear acceptances: {reason}"
+    )
 }
 
 /// Undoing needs what accepting needs, plus an acceptance to go back from.
@@ -465,11 +524,11 @@ fn is_undo_key(key: &str) -> bool {
 }
 
 fn undone_notice() -> String {
-    "Aceptación deshecha".into()
+    tr("Aceptación deshecha", "Acceptance undone").into()
 }
 
 fn undo_failed_notice(reason: &str) -> String {
-    format!("No se pudo deshacer: {reason}")
+    localize!("No se pudo deshacer: {reason}", "Could not undo: {reason}")
 }
 
 fn is_accept_key(key: &str) -> bool {
@@ -478,16 +537,25 @@ fn is_accept_key(key: &str) -> bool {
 
 fn accepted_notice(count: usize) -> String {
     match count {
-        1 => "Aceptado 1 enunciado".into(),
-        n => format!("Aceptados {n} enunciados"),
+        1 => tr("Aceptado 1 enunciado", "Accepted 1 statement").into(),
+        n => localize!("Aceptados {n} enunciados", "Accepted {n} statements"),
     }
 }
 
 fn accept_failed_notice(reason: &str) -> String {
-    format!("No se pudieron aceptar los enunciados: {reason}")
+    localize!(
+        "No se pudieron aceptar los enunciados: {reason}",
+        "Could not accept statements: {reason}"
+    )
 }
 
+type Readings = Vec<Vec<Option<Summary>>>;
+
 struct ReviewView {
+    saving_language: bool,
+    readings: Readings,
+    nav: Navigator,
+    layout: Layout,
     services: Arc<Services>,
     root: Option<PathBuf>,
     targets: Vec<Target>,
@@ -519,22 +587,22 @@ struct ReviewView {
     workspace: u64,
     /// Bumped when a run finishes: an older refresh cannot replace its verdicts.
     verdict_epoch: u64,
-    /// Reviews already loaded, by target index, for the counters in the file list.
+    /// Reviews already loaded, by target index, for the file name colors.
     analysed: HashMap<usize, Review>,
     mono: &'static str,
     view: View,
     selected: usize,
-    /// Scroll of the Rust viewer (fixed-height rows).
-    code: UniformListScrollHandle,
     /// Scroll and measured heights of the Lean groups; one item per linked function.
     contracts: ListState,
     /// Function index that starts on each source line (index 0 = line 1).
     function_at: Vec<Option<usize>>,
     focus: FocusHandle,
-    /// Draft of the open Rust file, kept while the user leaves edit mode. Written only by `save`.
+    /// Draft of the open file: the source pane is always its editor. Written only by `save`.
     editor: Option<Draft>,
-    /// Key `e`: the editor replaces the source pane and takes every key.
-    editing: bool,
+    /// An action that would throw the draft away, waiting for the modal's answer.
+    discard: Option<Pending>,
+    /// Bumped by every text change so only the last debounced recolor runs.
+    highlight_epoch: u64,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
     /// Statement states of the open file, precomputed; render only reads them.
@@ -554,16 +622,111 @@ struct ReviewView {
     filtered: bool,
 }
 
-/// The editor of one Rust file, with the path it was opened from.
+/// The editor of one file, with the path it was opened from.
 struct Draft {
-    rust: PathBuf,
+    path: PathBuf,
     editor: Entity<Editor>,
-    _observation: gpui::Subscription,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
-/// While editing, `Escape` is the only key the review handles; the rest is typing.
-fn handled_while_editing(key: &str) -> bool {
-    key == "escape"
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Jump {
+    Line(usize),
+    Definition(proofview_core::domain::symbols::Theorem),
+}
+
+/// What the discard modal is asking about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pending {
+    /// «Descartar» in the toolbar.
+    Discard,
+    /// Opening this file of the list would drop the draft.
+    OpenTarget(usize),
+    GoTo(usize, Jump),
+    OpenText(PathBuf, Option<usize>),
+    /// Opening this workspace would drop the draft.
+    OpenWorkspace(PathBuf),
+}
+
+impl Pending {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Discard => tr("¿Descartar los cambios?", "Discard changes?"),
+            Self::OpenTarget(_)
+            | Self::GoTo(_, _)
+            | Self::OpenText(_, _)
+            | Self::OpenWorkspace(_) => tr("Hay cambios sin guardar", "Unsaved changes"),
+        }
+    }
+
+    fn body(&self, file: &str) -> String {
+        match self {
+            Self::Discard => localize!(
+                "Se perderán los cambios sin guardar de {file}.",
+                "Unsaved changes to {file} will be lost."
+            ),
+            Self::OpenTarget(_)
+            | Self::GoTo(_, _)
+            | Self::OpenText(_, _)
+            | Self::OpenWorkspace(_) => {
+                localize!(
+                    "Se descartarán los cambios sin guardar de {file} si abrís otro archivo.",
+                    "Opening another file will discard unsaved changes to {file}."
+                )
+            }
+        }
+    }
+
+    fn confirm_label(&self) -> &'static str {
+        match self {
+            Self::Discard => tr("Descartar", "Discard"),
+            Self::OpenTarget(_)
+            | Self::GoTo(_, _)
+            | Self::OpenText(_, _)
+            | Self::OpenWorkspace(_) => tr("Descartar y abrir", "Discard and open"),
+        }
+    }
+}
+
+/// What a key press does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRoute {
+    /// Close the modal without acting.
+    Cancel,
+    Save,
+    /// One of the single-key shortcuts (`v`, `a`, `z`, `c`, `1`–`3`, arrows).
+    Shortcut,
+    Ignore,
+}
+
+/// Where a key goes. The modal takes only `Escape`; the editor, once focused, takes every
+/// key as typing except the save chord; the shortcuts work when the review window has focus.
+fn route_key(
+    key: &str,
+    modifiers: &Modifiers,
+    modal_open: bool,
+    editor_focused: bool,
+    modified: bool,
+) -> KeyRoute {
+    if modal_open {
+        return if key == "escape" {
+            KeyRoute::Cancel
+        } else {
+            KeyRoute::Ignore
+        };
+    }
+    if is_save_key(key, modifiers) {
+        return if modified {
+            KeyRoute::Save
+        } else {
+            KeyRoute::Ignore
+        };
+    }
+    if editor_focused || modifiers.modified() {
+        KeyRoute::Ignore
+    } else {
+        KeyRoute::Shortcut
+    }
 }
 
 /// `Ctrl+S` or `Cmd+S`, with no other modifier.
@@ -571,17 +734,52 @@ fn is_save_key(key: &str, modifiers: &Modifiers) -> bool {
     key == "s" && (modifiers.control || modifiers.platform) && !modifiers.shift && !modifiers.alt
 }
 
+fn english_run_line(summary: Option<&RunSummary>, tally: &Tally) -> String {
+    use proofview_core::{application::standing::CacheNote, domain::standing::first_line};
+    let Some(run) = summary else {
+        return "Unverified · no runs yet".into();
+    };
+    let secs = run.finished_at % 86_400;
+    let cache = match &run.cache {
+        CacheNote::Hit => "hit".into(),
+        CacheNote::Miss => "miss".into(),
+        CacheNote::Disabled(why) => format!("disabled ({why})"),
+    };
+    let mut line = format!(
+        "Checked {:02}:{:02} UTC · cache {cache} · {} proved, {} with sorry, {} failed, {} stale",
+        secs / 3600,
+        secs % 3600 / 60,
+        tally.proved,
+        tally.sorry,
+        tally.failed,
+        tally.stale,
+    );
+    if let Some(error) = &run.error {
+        line.push_str(&format!(" · error: {}", first_line(error)));
+    }
+    line
+}
+
 const SAVED_NOTICE: &str = "Guardado";
 
 /// Footer text when a save was refused or failed; the draft is untouched.
 fn save_failed_notice(rust: &Path, error: &SaveError) -> String {
+    if Language::current() == Language::English {
+        let reason = match error {
+            SaveError::ChangedOnDisk => "The file changed on disk after it was opened".into(),
+            SaveError::Unreadable(e) => format!("Could not read the file for comparison: {e}"),
+            SaveError::Write(e) => e.to_string(),
+        };
+        return format!("Could not save {}: {reason}", rust.display());
+    }
     format!("No se pudo guardar {}: {error}", rust.display())
 }
 
 /// Footer text when the file was written but the review could not be read back.
 fn reload_failed_notice(rust: &Path, error: &io::Error) -> String {
-    format!(
+    localize!(
         "Guardado, pero no se pudo recargar {}: {error}",
+        "Saved but could not reload {}: {error}",
         rust.display()
     )
 }
@@ -600,12 +798,12 @@ fn confirmed_reload(reloaded: io::Result<Review>, written: &str) -> io::Result<R
 /// Text next to the source heading: line count, plus `modificado` for an edited draft.
 fn source_detail(lines: usize, modified: bool) -> String {
     let count = if lines == 1 {
-        "1 línea".to_string()
+        tr("1 línea", "1 line").to_string()
     } else {
-        format!("{lines} líneas")
+        localize!("{lines} líneas", "{lines} lines")
     };
     if modified {
-        format!("{count} · modificado")
+        localize!("{count} · modificado", "{count} · modified")
     } else {
         count
     }
@@ -613,11 +811,15 @@ fn source_detail(lines: usize, modified: bool) -> String {
 
 /// Shown when loading another file or workspace throws an edited draft away.
 fn discarded_notice(rust: &Path) -> String {
-    format!(
+    localize!(
         "Se descartaron los cambios sin guardar de {}",
+        "Discarded unsaved changes to {}",
         rust.display()
     )
 }
+
+/// Quiet time after the last edit before the text is highlighted again.
+const HIGHLIGHT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
 
 fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
     index.checked_add_signed(step).filter(|&i| i < count)
@@ -635,8 +837,8 @@ enum StatementFilter {
 
 fn filter_label(filter: StatementFilter) -> &'static str {
     match filter {
-        StatementFilter::All => "Todos",
-        StatementFilter::Pending => "Pendientes",
+        StatementFilter::All => tr("Todos", "All"),
+        StatementFilter::Pending => tr("Pendientes", "Pending"),
     }
 }
 
@@ -699,13 +901,31 @@ fn selection_text(
     count: usize,
 ) -> Option<String> {
     if !filtered {
-        return (count > 0).then(|| format!("Función {} de {count}", selected + 1));
+        return (count > 0).then(|| {
+            localize!(
+                "Función {} de {count}",
+                "Function {} of {count}",
+                selected + 1
+            )
+        });
     }
     let n = visible.len();
     (n > 0).then(|| match visible.iter().position(|&f| f == selected) {
-        Some(pos) => format!("Función {} de {n} (filtrado)", pos + 1),
-        None => format!("Función – de {n} (filtrado)"),
+        Some(pos) => localize!(
+            "Función {} de {n} (filtrado)",
+            "Function {} of {n} (filtered)",
+            pos + 1
+        ),
+        None => localize!(
+            "Función – de {n} (filtrado)",
+            "Function – of {n} (filtered)"
+        ),
     })
+}
+
+/// Contracts exist only where Lean specs were found; a plain Rust folder is just an editor.
+fn has_contracts(targets: &[Target]) -> bool {
+    targets.iter().any(|t| !t.lean.is_empty())
 }
 
 /// A run starts only with all its inputs, when neither a save nor a run is in progress.
@@ -716,9 +936,28 @@ fn may_start(has_root: bool, missing: Option<&str>, activity: Activity) -> bool 
 /// Why verification is not offered, if it is not.
 fn unavailable(has_root: bool, missing: Option<&str>) -> Option<String> {
     match (has_root, missing) {
-        (false, _) => Some("Verificación no disponible: sin workspace".into()),
-        (true, Some(item)) => Some(format!("Verificación no disponible: falta {item}")),
+        (false, _) => Some(
+            tr(
+                "Verificación no disponible: sin workspace",
+                "Verification unavailable: no workspace",
+            )
+            .into(),
+        ),
+        (true, Some(item)) => Some(localize!(
+            "Verificación no disponible: falta {item}",
+            "Verification unavailable: missing {item}"
+        )),
         (true, None) => None,
+    }
+}
+
+fn file_tint(c: &Coverage) -> Option<u32> {
+    if c.failed > 0 {
+        Some(RED)
+    } else if c.sorry > 0 {
+        Some(AMBER)
+    } else {
+        None
     }
 }
 
@@ -777,16 +1016,16 @@ impl ReviewView {
         self.current.and_then(|i| self.targets.get(i))
     }
 
-    fn rust_label(&self) -> String {
-        self.target()
-            .map_or_else(String::new, |t| t.rust.display().to_string())
+    /// Whether the contract pane, its toolbar controls and its footer info are offered.
+    fn contracts_shown(&self) -> bool {
+        self.current.is_some() && has_contracts(&self.targets)
     }
 
     fn lean_label(&self) -> String {
         match self.target().map(|t| t.lean.as_slice()) {
             Some([only]) => only.display().to_string(),
-            Some([]) => "Sin archivos Lean".into(),
-            Some(many) => format!("{} archivos Lean", many.len()),
+            Some([]) => tr("Sin archivos Lean", "No Lean files").into(),
+            Some(many) => localize!("{} archivos Lean", "{} Lean files", many.len()),
             None => String::new(),
         }
     }
@@ -794,8 +1033,18 @@ impl ReviewView {
     fn title(&self) -> String {
         match (self.target(), &self.root) {
             (Some(t), _) => t.module.clone(),
-            (None, Some(root)) => root.display().to_string(),
-            (None, None) => "Sin workspace".into(),
+            (None, Some(root)) => self.editor.as_ref().map_or_else(
+                || root.display().to_string(),
+                |draft| {
+                    draft
+                        .path
+                        .strip_prefix(root)
+                        .unwrap_or(&draft.path)
+                        .display()
+                        .to_string()
+                },
+            ),
+            (None, None) => tr("Sin workspace", "No workspace").into(),
         }
     }
 
@@ -804,17 +1053,84 @@ impl ReviewView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Abrir workspace".into()),
+            prompt: Some(tr("Abrir workspace", "Open workspace").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await
                 && let Some(root) = paths.into_iter().next()
             {
-                this.update(cx, |this, cx| this.open_workspace(root, cx))
+                this.update(cx, |this, cx| this.request_open_workspace(root, cx))
                     .ok();
             }
         })
         .detach();
+    }
+
+    fn draft_modified(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|draft| draft.editor.read(cx).modified())
+    }
+
+    /// Asks before an action that would drop an edited draft; otherwise just runs it.
+    fn request_open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.draft_modified(cx) {
+            self.ask(Pending::OpenWorkspace(root), cx);
+        } else {
+            self.open_workspace(root, cx);
+        }
+    }
+
+    /// A press in the file list.
+    fn request_open_target(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.draft_modified(cx) {
+            self.ask(Pending::OpenTarget(index), cx);
+        } else {
+            self.open_target(index, cx);
+        }
+    }
+
+    /// Opens the discard modal. The window takes the keyboard back so `Escape` cancels it.
+    fn ask(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        self.discard = Some(pending);
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// «Cancelar» or `Escape`: the draft stays as it is.
+    fn cancel_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.discard.take().is_some() {
+            if let Some(draft) = &self.editor {
+                window.focus(&draft.editor.focus_handle(cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// The confirming button of the modal.
+    fn confirm_discard(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.discard.take() else {
+            return;
+        };
+        match pending {
+            Pending::Discard => {
+                if self.activity != Activity::Idle {
+                    cx.notify();
+                    return;
+                }
+                if let Some(draft) = &self.editor {
+                    draft.editor.update(cx, |editor, cx| editor.discard(cx));
+                }
+                self.apply_review_colors(cx);
+            }
+            Pending::OpenText(path, line) => {
+                self.open_document(None, path, line.map(Jump::Line), cx)
+            }
+            Pending::OpenTarget(index) => self.open_target(index, cx),
+            Pending::GoTo(index, jump) => self.open_at(index, Some(jump), cx),
+            Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
+        }
+        cx.notify();
     }
 
     fn open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -852,21 +1168,24 @@ impl ReviewView {
                         this.targets = targets;
                         this.missing = missing;
                         this.workspace += 1;
+                        this.setup_navigation(cx);
                         this.verdict_epoch += 1;
                         this.analysed.clear();
                         this.notice = None;
                         this.current = None;
                         this.review = empty_review();
                         this.review_outdated = false;
-                        // With nothing to open next, the draft of the old file goes now.
-                        if this.targets.is_empty() {
-                            this.drop_draft(cx);
-                        }
+                        // Never leave a previous root's draft editable in the new workspace.
+                        this.drop_draft(cx);
                         this.open_target(0, cx);
                         cx.notify();
                     }
                     Err(e) => {
-                        this.notice = Some(format!("No se pudo abrir {}: {e}", root.display()));
+                        this.notice = Some(localize!(
+                            "No se pudo abrir {}: {e}",
+                            "Could not open {}: {e}",
+                            root.display()
+                        ));
                         cx.notify();
                     }
                 }
@@ -877,21 +1196,34 @@ impl ReviewView {
     }
 
     fn open_target(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(target) = self.targets.get(index).cloned() else {
-            return;
-        };
+        self.open_at(index, None, cx);
+    }
+
+    fn open_at(&mut self, index: usize, jump: Option<Jump>, cx: &mut Context<Self>) {
+        if let Some(target) = self.targets.get(index) {
+            self.open_document(Some(index), target.rust.clone(), jump, cx);
+        }
+    }
+
+    // Only a discovered Rust target participates in linking, baselines and verification.
+    fn open_document(
+        &mut self,
+        index: Option<usize>,
+        path: PathBuf,
+        jump: Option<Jump>,
+        cx: &mut Context<Self>,
+    ) {
         if self.activity == Activity::Saving {
             return;
         }
         self.epoch += 1;
         let epoch = self.epoch;
-        let load = self.services.load.clone();
-        let loading = target.clone();
+        let load = self.document_loader(index, &path, true);
         let refresh = self.services.refresh.clone();
         let root = self.root.clone();
         let verdict_epoch = self.verdict_epoch;
         let loaded = cx.background_executor().spawn(async move {
-            let review = load(&loading);
+            let review = load();
             // Every open re-judges the last run against the inputs on disk now.
             let verdicts = root.as_deref().and_then(|root| refresh(root));
             (review, verdicts)
@@ -903,27 +1235,58 @@ impl ReviewView {
                     return;
                 }
                 match loaded {
-                    Ok(review) => {
+                    Ok((review, readings)) => {
+                        // Resolve against the new review before replacing a draft. The
+                        // definition may have moved or disappeared since the click.
+                        let definition = if let Some(Jump::Definition(theorem)) = &jump {
+                            let Some(found) = catalog::definition(&review, theorem) else {
+                                return;
+                            };
+                            Some(found)
+                        } else {
+                            None
+                        };
+                        this.readings = readings;
                         if this.verdict_epoch == verdict_epoch
                             && let Some(verdicts) = fresh
                         {
                             this.evidence.refresh(verdicts);
                         }
                         this.show_review(index, review);
-                        this.current = Some(index);
+                        this.current = index;
                         this.request_statements(cx);
                         this.selected = 0;
                         this.notice = None;
                         this.drop_draft(cx);
-                        this.code.scroll_to_item(0, ScrollStrategy::Top);
+                        this.new_draft(path.clone(), cx);
+                        // Following a declaration in the global list keeps its selection and scroll.
+                        if this.nav.has_lean && !this.nav.catalog.all && this.using_catalog() {
+                            this.load_catalog(cx);
+                        }
+                        if let Some(root) = &this.root
+                            && let Ok(path) = path.strip_prefix(root)
+                        {
+                            this.nav.reveal(path, cx);
+                        }
+                        this.refresh_visible();
+                        // The review may have colored only the top of the file.
+                        this.schedule_highlight_after(std::time::Duration::ZERO, cx);
                         this.contracts.scroll_to(ListOffset {
                             item_ix: 0,
                             offset_in_item: px(0.),
                         });
+                        if let Some((function, contract)) = definition {
+                            this.reveal_definition(function, contract, cx);
+                        } else if let Some(Jump::Line(line)) = jump {
+                            this.reveal_line(Some(line), cx);
+                        }
                     }
                     Err(e) => {
-                        this.notice =
-                            Some(format!("No se pudo leer {}: {e}", target.rust.display()));
+                        this.notice = Some(localize!(
+                            "No se pudo leer {}: {e}",
+                            "Could not read {}: {e}",
+                            path.display()
+                        ));
                     }
                 }
                 cx.notify();
@@ -933,10 +1296,54 @@ impl ReviewView {
         .detach();
     }
 
-    /// Makes `review` the one on screen for target `index`; verdicts are judged against it.
-    fn show_review(&mut self, index: usize, review: Review) {
+    fn document_loader(
+        &self,
+        index: Option<usize>,
+        path: &Path,
+        first: bool,
+    ) -> impl FnOnce() -> io::Result<(Review, Readings)> + Send + use<> {
+        let services = self.services.clone();
+        let target = index.and_then(|i| self.targets.get(i)).cloned();
+        let root = self.root.clone();
+        let path = path.to_owned();
+        move || {
+            if let Some(target) = target {
+                let load = if first {
+                    &services.load_first
+                } else {
+                    &services.load
+                };
+                let review = load(&target)?;
+                let readings = review
+                    .linked
+                    .iter()
+                    .map(|l| {
+                        l.contracts
+                            .iter()
+                            .map(|t| (services.explain)(&t.statement))
+                            .collect()
+                    })
+                    .collect();
+                return Ok((review, readings));
+            }
+            let root = root.ok_or_else(|| io::Error::other("Missing workspace root"))?;
+            let relative = path.strip_prefix(&root).map_err(io::Error::other)?;
+            let source = services.navigation.read(&root, relative)?;
+            Ok((
+                Review {
+                    source,
+                    ..empty_review()
+                },
+                vec![],
+            ))
+        }
+    }
+
+    fn show_review(&mut self, index: Option<usize>, review: Review) {
         self.review_outdated = false;
-        self.analysed.insert(index, review.clone());
+        if let Some(index) = index {
+            self.analysed.insert(index, review.clone());
+        }
         self.lines = review.source.lines().map(SharedString::new).collect();
         self.line_styles = review.source_spans.iter().map(line_highlights).collect();
         self.statement_styles = review
@@ -962,6 +1369,21 @@ impl ReviewView {
         self.contracts
             .splice(0..self.contracts.item_count(), review.linked.len());
         self.review = review;
+        self.statements = StatementsView::Pending;
+        self.refresh_visible();
+    }
+
+    fn search_theorems(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.nav.theorem_query = query.trim().to_lowercase();
+        self.filter_catalog();
+        self.refresh_visible();
+        self.contracts.reset(self.visible.len());
+        cx.notify();
+    }
+
+    fn matches_theorem(&self, contract: &proofview_core::domain::symbols::Theorem) -> bool {
+        theorem_shown(self.filtered, self.statements.state_of(&contract.name))
+            && catalog::matches(contract, &self.nav.theorem_query)
     }
 
     /// Recomputes `visible` from the filter, the review and the statements result, and makes
@@ -974,10 +1396,19 @@ impl ReviewView {
             _ => None,
         };
         let filtered = self.statement_filter == StatementFilter::Pending && states.is_some();
-        let visible = visible_functions(self.statement_filter, &self.review.linked, states);
+        let mut visible = visible_functions(self.statement_filter, &self.review.linked, states);
+        let changed = filtered != self.filtered;
+        self.filtered = filtered;
+        if !self.nav.theorem_query.is_empty() {
+            visible.retain(|&index| {
+                self.review.linked[index]
+                    .contracts
+                    .iter()
+                    .any(|t| self.matches_theorem(t))
+            });
+        }
         let old = std::mem::replace(&mut self.visible, visible);
-        if filtered != self.filtered {
-            self.filtered = filtered;
+        if changed {
             self.contracts.reset(self.visible.len());
         } else if old != self.visible {
             let kept = old
@@ -988,7 +1419,7 @@ impl ReviewView {
             self.contracts
                 .splice(kept..old.len(), self.visible.len() - kept);
         }
-        if self.filtered
+        if (self.filtered || !self.nav.theorem_query.is_empty())
             && !self.visible.contains(&self.selected)
             && let Some(nearest) = nearest_visible(&self.visible, self.selected)
         {
@@ -1022,6 +1453,7 @@ impl ReviewView {
         self.confirm_clear = false;
         self.statements = StatementsView::Pending;
         let (Some(index), Some(target)) = (self.current, self.target().cloned()) else {
+            self.statements = StatementsView::NoWorkspace;
             return;
         };
         let Some(root) = self.root.clone() else {
@@ -1273,10 +1705,12 @@ impl ReviewView {
     /// Capture the compare-before-write baseline and the text to write.
     /// A successful write invalidates the last run even if it cannot be read back.
     fn save(&mut self, cx: &mut Context<Self>) {
-        let (Some(index), Some(draft)) = (self.current, &self.editor) else {
+        let index = self.current;
+        let Some(draft) = &self.editor else {
             return;
         };
-        if self.targets.get(index).is_none_or(|t| t.rust != draft.rust)
+        if index.is_some_and(|i| self.targets.get(i).is_none_or(|t| t.rust != draft.path))
+            || (index.is_none() && self.root.is_none())
             || !self.activity.start(Activity::Saving)
         {
             return;
@@ -1284,16 +1718,20 @@ impl ReviewView {
         let editor = draft.editor.clone();
         let edited = editor.read(cx).text().to_owned();
         let persisted = editor.read(cx).persisted().to_owned();
-        let target = self.targets[index].clone();
-        let rust = target.rust.clone();
+        let path = draft.path.clone();
+        let destination = path.clone();
+        let load = self.document_loader(index, &path, false);
         // Invalidate pending opens. New opens wait until write and read-back finish.
         self.epoch += 1;
         cx.notify();
         let root = self.root.clone();
-        let (save, load) = (self.services.save.clone(), self.services.load.clone());
+        let save = self.services.save.clone();
         let task = cx.background_executor().spawn(async move {
-            let result = save(root.as_deref(), &target.rust, &persisted, &edited)
-                .map(|()| confirmed_reload(load(&target), &edited));
+            let result = save(root.as_deref(), &destination, &persisted, &edited).map(|()| {
+                load().and_then(|(review, readings)| {
+                    confirmed_reload(Ok(review), &edited).map(|review| (review, readings))
+                })
+            });
             (edited, result)
         });
         cx.spawn(async move |this, cx| {
@@ -1305,20 +1743,31 @@ impl ReviewView {
                         if matches!(e, SaveError::ChangedOnDisk | SaveError::Unreadable(_)) {
                             this.review_outdated = true;
                         }
-                        this.notice = Some(save_failed_notice(&rust, &e));
+                        this.notice = Some(save_failed_notice(&path, &e));
                     }
                     Ok(reloaded) => {
                         editor.update(cx, |editor, cx| editor.mark_persisted(written, cx));
                         this.evidence.invalidate_after_save();
+                        this.verdict_epoch += 1;
+                        if path.extension().is_some_and(|e| e == "lean") {
+                            this.analysed.clear();
+                        }
+                        this.refresh_navigation(&path, cx);
                         this.notice = Some(match reloaded {
-                            Ok(review) => {
+                            Ok((review, readings)) => {
+                                this.readings = readings;
                                 this.show_review(index, review);
+                                if index.is_some() {
+                                    this.apply_review_colors(cx);
+                                } else {
+                                    this.schedule_highlight(cx);
+                                }
                                 this.request_statements(cx);
-                                SAVED_NOTICE.into()
+                                tr(SAVED_NOTICE, "Saved").into()
                             }
                             Err(e) => {
                                 this.review_outdated = true;
-                                reload_failed_notice(&rust, &e)
+                                reload_failed_notice(&path, &e)
                             }
                         });
                     }
@@ -1336,12 +1785,11 @@ impl ReviewView {
         let Some(draft) = self.editor.take() else {
             return;
         };
-        if self.editing {
-            self.refocus = true;
-        }
-        self.editing = false;
+        // The editor had the keyboard, or the window should: shortcuts work again.
+        self.refocus = true;
+        self.discard = None;
         if draft.editor.read(cx).modified() {
-            self.notice = Some(discarded_notice(&draft.rust));
+            self.notice = Some(discarded_notice(&draft.path));
         }
     }
 
@@ -1377,7 +1825,7 @@ impl ReviewView {
     }
 
     /// After a run: load, off the UI thread, the files not analysed yet, so the file list
-    /// can count their functions. Nothing is loaded at open time.
+    /// can tint their names. Nothing is loaded at open time.
     fn analyse_unopened(&mut self, cx: &mut Context<Self>) {
         let pending: Vec<(usize, Target)> = self
             .targets
@@ -1390,6 +1838,7 @@ impl ReviewView {
             return;
         }
         let workspace = self.workspace;
+        let epoch = self.verdict_epoch;
         let load = self.services.load.clone();
         let loaded = cx.background_executor().spawn(async move {
             pending
@@ -1400,7 +1849,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let loaded = loaded.await;
             this.update(cx, |this, cx| {
-                if this.workspace == workspace {
+                if this.workspace == workspace && this.verdict_epoch == epoch {
                     for (i, review) in loaded {
                         this.analysed.entry(i).or_insert(review);
                     }
@@ -1415,10 +1864,15 @@ impl ReviewView {
     fn select(&mut self, index: usize, reveal: View, cx: &mut Context<Self>) {
         self.selected = index;
         // Keep the row under the pointer still. Keyboard navigation reveals both sides.
-        if reveal != View::Lean {
-            let line = self.review.linked[index].function.line;
-            self.code
-                .scroll_to_item(line.saturating_sub(4), ScrollStrategy::Top);
+        if reveal != View::Lean
+            && let Some(draft) = &self.editor
+            && !draft.editor.read(cx).modified()
+        {
+            // Line `n` is row `n - 1`. A draft with edits no longer lines up with the review.
+            let row = self.review.linked[index].function.line.saturating_sub(1);
+            draft
+                .editor
+                .update(cx, |editor, cx| editor.scroll_to_line(row, cx));
         }
         // A function the filter hides has no row in the Lean list: nothing to scroll to.
         if reveal != View::Rust
@@ -1432,73 +1886,139 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Key `e`: the draft of the open Rust file, created from its source the first time.
-    fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.is_none() {
-            return;
-        }
-        if self.editor.is_none() {
-            let text = self.review.source.clone();
-            let rust = self.target().map(|t| t.rust.clone()).unwrap_or_default();
-            let editor = cx.new(|cx| Editor::new(text, cx));
-            let observation =
-                cx.subscribe(&editor, |_, _, _: &editor::SummaryChanged, cx| cx.notify());
-            self.editor = Some(Draft {
-                rust,
-                editor,
-                _observation: observation,
-            });
-        }
-        if let Some(draft) = &self.editor {
-            window.focus(&draft.editor.focus_handle(cx));
-        }
-        // The source pane is hidden in the Lean-only view.
-        if self.view == View::Lean {
-            self.view = View::Both;
-        }
-        self.editing = true;
-        cx.notify();
+    /// The editor of the file just opened, from its source and colors. Subscribes to what the
+    /// editor reports: text changes (recolor) and presses on the gutter (select a function).
+    fn new_draft(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let text = self.review.source.clone();
+        let colors = editor::Colors::new(text.clone(), &self.review.source_spans);
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(text, cx);
+            editor.set_colors(colors, cx);
+            editor
+        });
+        let subscriptions = vec![
+            cx.subscribe(&editor, |_, _, _: &editor::SummaryChanged, cx| cx.notify()),
+            cx.subscribe(&editor, |this, _, _: &editor::TextChanged, cx| {
+                // An open requested before this edit must not overwrite a new draft.
+                this.epoch += 1;
+                this.schedule_highlight(cx)
+            }),
+            cx.subscribe(&editor, |this, _, event: &editor::LineClicked, cx| {
+                // Marks exist only while the draft matches the review, so the row is a review line.
+                if let Some(&Some(index)) = this.function_at.get(event.0) {
+                    this.select(index, View::Lean, cx);
+                }
+            }),
+        ];
+        self.editor = Some(Draft {
+            path,
+            editor,
+            _subscriptions: subscriptions,
+        });
     }
 
-    /// `Escape`: back to the review, keeping the draft.
-    fn stop_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = false;
-        window.focus(&self.focus);
-        cx.notify();
+    /// Colors the editor from the review on screen (same text right after a load or a save).
+    fn apply_review_colors(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.editor else {
+            return;
+        };
+        let colors = editor::Colors::new(self.review.source.clone(), &self.review.source_spans);
+        draft
+            .editor
+            .update(cx, |editor, cx| editor.set_colors(colors, cx));
+    }
+
+    /// Recolors the editor text shortly after the last edit, off the UI thread. Only the
+    /// newest request runs, and its answer is used only if the text is still the same.
+    fn schedule_highlight(&mut self, cx: &mut Context<Self>) {
+        self.schedule_highlight_after(HIGHLIGHT_DEBOUNCE, cx);
+    }
+
+    fn schedule_highlight_after(&mut self, delay: std::time::Duration, cx: &mut Context<Self>) {
+        let Some(draft) = &self.editor else {
+            return;
+        };
+        self.highlight_epoch += 1;
+        let epoch = self.highlight_epoch;
+        let editor = draft.editor.clone();
+        let extension = draft
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        let highlight = self.services.highlight.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok(Some(text)) = this.update(cx, |this, cx| {
+                (this.highlight_epoch == epoch).then(|| editor.read(cx).text().to_string())
+            }) else {
+                return;
+            };
+            let spans = cx
+                .background_executor()
+                .spawn({
+                    let text = text.clone();
+                    async move { fit(&text, highlight(&extension, &text)) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.highlight_epoch != epoch {
+                    return;
+                }
+                editor.update(cx, |editor, cx| {
+                    if editor.text() == text {
+                        editor.set_colors(editor::Colors::new(text, &spans), cx);
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.discard.is_none() && self.nav.captures(window, cx) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         if std::mem::take(&mut self.confirm_clear) {
             cx.notify();
         }
-        if self.editing {
-            if is_save_key(key, &event.keystroke.modifiers) {
-                self.save(cx);
-            } else if handled_while_editing(key) {
-                self.stop_editing(window, cx);
+        let editor_focused = self
+            .editor
+            .as_ref()
+            .is_some_and(|d| d.editor.focus_handle(cx).contains_focused(window, cx));
+        match route_key(
+            key,
+            &event.keystroke.modifiers,
+            self.discard.is_some(),
+            editor_focused,
+            self.draft_modified(cx),
+        ) {
+            KeyRoute::Cancel => {
+                self.cancel_discard(window, cx);
+                return;
             }
-            return;
-        }
-        if event.keystroke.modifiers.modified() {
-            return;
-        }
-        if key == "e" {
-            self.start_editing(window, cx);
-            return;
+            KeyRoute::Save => {
+                self.save(cx);
+                return;
+            }
+            KeyRoute::Ignore => return,
+            KeyRoute::Shortcut => {}
         }
         let step = match event.keystroke.key.as_str() {
             "up" => -1,
             "down" => 1,
-            key if is_verify_key(key) => {
+            key if is_verify_key(key) && self.contracts_shown() => {
                 self.start_verify(cx);
                 return;
             }
-            key if is_accept_key(key) => {
+            key if is_accept_key(key) && !self.using_catalog() => {
                 self.start_accept(cx);
                 return;
             }
-            key if is_undo_key(key) => {
+            key if is_undo_key(key) && !self.using_catalog() => {
                 self.start_undo(cx);
                 return;
             }
@@ -1507,7 +2027,7 @@ impl ReviewView {
                 cx.notify();
                 return;
             }
-            "1" | "2" | "3" => {
+            "1" | "2" | "3" if self.has_theorems() => {
                 self.view = match event.keystroke.key.as_str() {
                     "1" => View::Rust,
                     "3" => View::Lean,
@@ -1518,13 +2038,24 @@ impl ReviewView {
             }
             _ => return,
         };
-        self.move_selection(step, cx);
+        if self.using_catalog() {
+            self.catalog_step(step, cx);
+        } else {
+            self.move_selection(step, cx);
+        }
     }
 
     fn toolbar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let views = [
-            (View::Rust, "Rust"),
-            (View::Both, "Ambos"),
+            (
+                View::Rust,
+                if self.current.is_some() {
+                    "Rust"
+                } else {
+                    tr("Código", "Code")
+                },
+            ),
+            (View::Both, tr("Ambos", "Both")),
             (View::Lean, "Lean"),
         ];
         row()
@@ -1543,6 +2074,7 @@ impl ReviewView {
                     .child(icon(Icon::Logo, WHITE))
                     .when(wide, |el| el.child("PROOFVIEW")),
             )
+            .when(self.root.is_none(), |el| el.child(self.settings_button(cx)))
             .child(separator())
             .child(
                 div()
@@ -1566,49 +2098,175 @@ impl ReviewView {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .on_click(cx.listener(|this, _, _, cx| this.pick_workspace(cx)))
-                    .child("Abrir…"),
+                    .child(tr("Abrir…", "Open…")),
             )
-            .child(self.verify_button(cx))
-            .child(self.accept_button(cx))
-            .child(self.undo_button(cx))
-            .child(self.clear_button(cx))
+            .when(self.contracts_shown(), |el| {
+                el.child(self.verify_button(cx))
+                    .when(!self.using_catalog(), |el| {
+                        el.child(self.accept_button(cx))
+                            .child(self.undo_button(cx))
+                            .child(self.clear_button(cx))
+                    })
+            })
+            .when(self.has_theorems(), |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .p(px(3.))
+                        .rounded(px(6.))
+                        .bg(rgb(0x171717))
+                        .children(views.into_iter().map(|(view, label)| {
+                            div()
+                                .id(label)
+                                .px(px(13.))
+                                .line_height(px(26.))
+                                .rounded(px(4.))
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .cursor_pointer()
+                                .when(view == self.view, |el| {
+                                    el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                })
+                                .when(view != self.view, |el| {
+                                    el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm_clear = false;
+                                    this.view = view;
+                                    cx.notify();
+                                }))
+                                .child(label)
+                        })),
+                )
+            })
+    }
+
+    /// «Guardar»: shown only while the draft is modified.
+    pub(super) fn save_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = self.activity == Activity::Idle;
+        let label = if self.activity == Activity::Saving {
+            tr("Guardando…", "Saving…")
+        } else {
+            tr("Guardar", "Save")
+        };
+        div()
+            .id("save")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(if enabled { WHITE } else { LINE }))
+            .bg(rgb(SELECTED))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x363636)))
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+            })
+            .child(label)
+    }
+
+    /// «Descartar»: asks before reverting the draft to the saved text.
+    pub(super) fn discard_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = self.activity == Activity::Idle;
+        div()
+            .id("discard")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(Pending::Discard, cx)))
+            })
+            .child(tr("Descartar", "Discard"))
+    }
+
+    /// The overlay that asks before dropping the draft.
+    fn discard_modal(&self, pending: &Pending, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let file = self
+            .editor
+            .as_ref()
+            .map(|d| d.path.display().to_string())
+            .unwrap_or_default();
+        let button = |id: &'static str, label: &'static str, strong: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(13.))
+                .line_height(px(30.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(if strong { WHITE } else { LINE }))
+                .when(strong, |el| el.bg(rgb(SELECTED)))
+                .text_size(px(12.))
+                .text_color(rgb(WHITE))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x363636)))
+                .child(label)
+        };
+        div()
+            .id("discard-modal")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x000000b3))
             .child(
-                row()
-                    .flex_none()
-                    .p(px(3.))
-                    .rounded(px(6.))
-                    .bg(rgb(0x171717))
-                    .children(views.into_iter().map(|(view, label)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .w(px(440.))
+                    .max_w_full()
+                    .p(px(22.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(PANEL))
+                    .child(
                         div()
-                            .id(label)
-                            .px(px(13.))
-                            .line_height(px(26.))
-                            .rounded(px(4.))
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .cursor_pointer()
-                            .when(view == self.view, |el| {
-                                el.bg(rgb(0x363636)).text_color(rgb(WHITE))
-                            })
-                            .when(view != self.view, |el| {
-                                el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_clear = false;
-                                this.view = view;
-                                cx.notify();
-                            }))
-                            .child(label)
-                    })),
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(WHITE))
+                            .child(pending.title()),
+                    )
+                    .child(div().text_color(rgb(TEXT)).child(pending.body(&file)))
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(10.))
+                            .child(
+                                button("discard-cancel", tr("Cancelar", "Cancel"), false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.cancel_discard(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                button("discard-confirm", pending.confirm_label(), true).on_click(
+                                    cx.listener(|this, _, _, cx| this.confirm_discard(cx)),
+                                ),
+                            ),
+                    ),
             )
     }
 
     fn verify_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = may_start(self.root.is_some(), self.missing.as_deref(), self.activity);
         let label = if self.activity == Activity::Verifying {
-            "Verificando…"
+            tr("Verificando…", "Verifying…")
         } else {
-            "Verificar (v)"
+            tr("Verificar (v)", "Verify (v)")
         };
         div()
             .id("verify")
@@ -1645,7 +2303,7 @@ impl ReviewView {
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .on_click(cx.listener(|this, _, _, cx| this.start_accept(cx)))
             })
-            .child("Aceptar enunciados (a)")
+            .child(tr("Aceptar enunciados (a)", "Accept statements (a)"))
     }
 
     fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1665,7 +2323,7 @@ impl ReviewView {
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .on_click(cx.listener(|this, _, _, cx| this.start_undo(cx)))
             })
-            .child("Deshacer aceptación (z)")
+            .child(tr("Deshacer aceptación (z)", "Undo acceptance (z)"))
     }
 
     fn clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1692,13 +2350,17 @@ impl ReviewView {
     /// One line for the footer: the run outcome or why there is none.
     fn verification_line(&self, verdicts: &[Verdict]) -> String {
         if self.activity == Activity::Verifying {
-            return "Verificando…".into();
+            return tr("Verificando…", "Verifying…").into();
         }
         let off = unavailable(self.root.is_some(), self.missing.as_deref());
         match (&self.evidence.run, off) {
             (None, Some(off)) => off,
             (run, off) => {
-                let line = run_line(run.as_ref(), &Tally::of(verdicts));
+                let tally = Tally::of(verdicts);
+                let line = match Language::current() {
+                    Language::Spanish => run_line(run.as_ref(), &tally),
+                    Language::English => english_run_line(run.as_ref(), &tally),
+                };
                 match off {
                     Some(off) => format!("{line} · {off}"),
                     None => line,
@@ -1709,6 +2371,7 @@ impl ReviewView {
 
     fn footer(&self, wide: bool, verdicts: &[Verdict], cx: &mut Context<Self>) -> Div {
         let count = self.review.linked.len();
+        let contracts = self.contracts_shown();
         let nav = [(-1, Icon::Previous), (1, Icon::Next)];
         row()
             .flex_none()
@@ -1719,7 +2382,7 @@ impl ReviewView {
             .border_color(rgb(LINE))
             .text_color(rgb(MUTED))
             .text_size(px(12.))
-            .when(wide && count > 0, |el| {
+            .when(wide && count > 0 && contracts, |el| {
                 el.children(self.function_counts().map(|(state, n, label)| {
                     row()
                         .gap(px(7.))
@@ -1728,37 +2391,54 @@ impl ReviewView {
                 }))
                 .child(separator())
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_shrink()
-                    .truncate()
-                    .child(self.verification_line(verdicts)),
-            )
-            .when_some(self.statements.footer_note(), |el, note| {
-                el.child(div().min_w_0().flex_shrink().truncate().child(note))
+            .when(contracts, |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink()
+                        .truncate()
+                        .child(self.verification_line(verdicts)),
+                )
             })
+            .when_some(
+                self.statements
+                    .footer_note()
+                    .filter(|_| !self.using_catalog()),
+                |el, note| el.child(div().min_w_0().flex_shrink().truncate().child(note)),
+            )
             .when_some(
                 self.notice.clone(), // Empty workspaces can also discard a draft.
                 |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
             )
-            .when(wide && self.evidence.run.is_some(), |el| {
-                el.child(div().flex_none().child(SUFFICIENCY_NOTE))
+            .when(contracts && wide && self.evidence.run.is_some(), |el| {
+                el.child(div().flex_none().child(tr(
+                    SUFFICIENCY_NOTE,
+                    "A proved contract may still be insufficient",
+                )))
             })
             .child(separator())
             .child(if self.colors {
                 "Color (c)"
             } else {
-                "Sin color (c)"
+                tr("Sin color (c)", "No color (c)")
             })
             .child(div().flex_1())
-            .children(selection_text(
-                self.filtered,
-                &self.visible,
-                self.selected,
-                count,
-            ))
-            .when(self.visible.len() > 1, |el| {
+            .when(self.using_catalog() && self.has_theorems(), |el| {
+                el.child(counted(
+                    self.nav.catalog.visible.len(),
+                    tr("teorema", "theorem"),
+                    tr("teoremas", "theorems"),
+                ))
+            })
+            .when(!self.using_catalog(), |el| {
+                el.children(selection_text(
+                    self.filtered || !self.nav.theorem_query.is_empty(),
+                    &self.visible,
+                    self.selected,
+                    count,
+                ))
+            })
+            .when(!self.using_catalog() && self.visible.len() > 1, |el| {
                 el.child(row().gap(px(4.)).children(nav.into_iter().enumerate().map(
                     |(id, (step, arrow))| {
                         let target = step_visible(&self.visible, self.selected, step);
@@ -1791,24 +2471,28 @@ impl ReviewView {
             (
                 FunctionState::Contracts(Standing::Proved),
                 c.proved,
-                "probadas",
+                tr("probadas", "proved"),
             ),
             (
                 FunctionState::Contracts(Standing::HasSorry),
                 c.sorry,
-                "con sorry",
+                tr("con sorry", "with sorry"),
             ),
             (
                 FunctionState::Contracts(Standing::Failed),
                 c.failed,
-                "fallidas",
+                tr("fallidas", "failed"),
             ),
             (
                 FunctionState::Contracts(Standing::Unverified),
                 c.pending,
-                "pendientes",
+                tr("pendientes", "pending"),
             ),
-            (FunctionState::NoContract, c.uncovered, "sin contrato"),
+            (
+                FunctionState::NoContract,
+                c.uncovered,
+                tr("sin contrato", "unlinked"),
+            ),
         ]
     }
 
@@ -1822,65 +2506,22 @@ impl ReviewView {
         Some(review_states(analysed, verdicts).coverage())
     }
 
-    fn file_list(&self, verdicts: &[Verdict], cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self.root.clone().unwrap_or_default();
-        div()
-            .id("files")
-            .flex_none()
-            .w(px(260.))
-            .overflow_y_scroll()
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
-            .children(self.targets.iter().enumerate().map(|(index, target)| {
-                let active = self.current == Some(index);
-                let shown = target.rust.strip_prefix(&root).unwrap_or(&target.rust);
-                div()
-                    .id(("file", index))
-                    .px(px(16.))
-                    .py(px(9.))
-                    .border_l_2()
-                    .border_color(if active { rgb(WHITE) } else { rgb(PANEL) })
-                    .cursor_pointer()
-                    .when(active, |el| el.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(0x191919))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_target(index, cx)))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_family(self.mono)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(target.module.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child(shown.display().to_string()),
-                    )
-                    .when_some(self.row_coverage(index, verdicts), |el, c| {
-                        el.child(
-                            row()
-                                .gap(px(5.))
-                                .overflow_hidden()
-                                .font_family(self.mono)
-                                .text_size(px(11.))
-                                .children(
-                                    coverage_parts(&c).map(|(text, color)| {
-                                        div().text_color(rgb(color)).child(text)
-                                    }),
-                                ),
-                        )
-                    })
-            }))
-    }
-
     fn empty_state(&self) -> Div {
-        let message = self
-            .notice
-            .clone()
-            .unwrap_or_else(|| "Elegí la carpeta de un workspace con “Abrir…”.".into());
+        let message = self.notice.clone().unwrap_or_else(|| {
+            if self.root.is_some() {
+                tr(
+                    "Elegí un archivo en el explorador.",
+                    "Choose a file in the explorer.",
+                )
+                .into()
+            } else {
+                tr(
+                    "Elegí la carpeta de un workspace con “Abrir…”.",
+                    "Choose a workspace folder with “Open…”.",
+                )
+                .into()
+            }
+        });
         div()
             .flex()
             .flex_col()
@@ -1891,7 +2532,10 @@ impl ReviewView {
             .p(px(20.))
             .text_color(rgb(MUTED))
             .child(message)
-            .child("Convención: código en src/ y contratos Lean en verification/.")
+            .child(tr(
+                "Convención: código en src/ y contratos Lean en verification/.",
+                "Code goes in src/ and Lean contracts in verification/.",
+            ))
     }
 }
 
@@ -1900,18 +2544,23 @@ impl Render for ReviewView {
         if std::mem::take(&mut self.refocus) {
             window.focus(&self.focus);
         }
+        let view = if self.has_theorems() {
+            self.view
+        } else {
+            View::Rust
+        };
         let width = window.viewport_size().width;
-        let stacked = width < px(880.);
-        let dirty = self
-            .editor
-            .as_ref()
-            .is_some_and(|draft| draft.editor.read(cx).modified());
+        let widths = self.widths(window);
+        let stacked = widths.stacked;
+        let dirty = self.draft_modified(cx);
         let verdicts = self
             .evidence
             .visible(self.activity, dirty, self.review_outdated);
         self.states = review_states(&self.review, &verdicts);
+        let modal = self.discard.clone();
         div()
             .id("review")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1921,30 +2570,71 @@ impl Render for ReviewView {
             .line_height(px(20.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.toolbar(width >= px(540.), cx))
+            .on_key_up(cx.listener(|v, e: &gpui::KeyUpEvent, _, cx| {
+                if e.keystroke.key == "space" {
+                    v.release_space(cx)
+                }
+            }))
+            .on_mouse_move(cx.listener(Self::resize))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    if v.layout.drag.take().is_some() {
+                        cx.notify()
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    if v.layout.drag.take().is_some() {
+                        cx.notify()
+                    }
+                }),
+            )
+            .child(
+                self.toolbar(width >= px(540.), cx)
+                    .id("review-toolbar")
+                    .overflow_x_scroll(),
+            )
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(width >= px(720.) && self.targets.len() > 1, |el| {
-                        el.child(self.file_list(&verdicts, cx))
+                    .relative()
+                    .when(self.root.is_some(), |el| el.child(self.rail(cx)))
+                    .when(widths.side > 0. && width >= px(620.), |el| {
+                        el.child(self.sidebar(widths.side, cx))
+                            .child(self.divider(Divider::Side, cx))
                     })
-                    .child(match self.current {
+                    .child(match &self.editor {
                         Some(_) => div()
                             .flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
                             .when(stacked, |el| el.flex_col())
-                            .when(self.view != View::Lean, |el| el.child(self.source(cx)))
-                            .when(self.view != View::Rust, |el| {
-                                el.child(self.lean(stacked, cx))
+                            .when(view != View::Lean, |el| el.child(self.source(cx)))
+                            .when(view != View::Rust, |el| {
+                                el.when(!stacked && view == View::Both, |el| {
+                                    el.child(self.divider(Divider::Lean, cx))
+                                })
+                                .child(self.lean(
+                                    stacked,
+                                    widths.lean,
+                                    cx,
+                                ))
                             }),
                         None => self.empty_state(),
+                    })
+                    .when(widths.side > 0. && width < px(620.), |el| {
+                        el.child(self.narrow_sidebar(widths.side, cx))
                     }),
             )
             .child(self.footer(width >= px(720.), &verdicts, cx))
+            .children(self.navigation_overlay(cx))
+            .children(modal.map(|pending| self.discard_modal(&pending, cx)))
     }
 }
 
@@ -1981,7 +2671,18 @@ pub fn run(mode: Mode, services: Services) {
                     cx.new(|cx| {
                         let focus = cx.focus_handle();
                         focus.focus(window);
+                        let intercept = cx.listener(ReviewView::intercept);
+                        cx.intercept_keystrokes(intercept).detach();
+                        cx.observe_window_activation(window, |v, _, cx| {
+                            v.release_space(cx);
+                            v.layout.drag = None;
+                        })
+                        .detach();
                         ReviewView {
+                            nav: Navigator::new(cx),
+                            saving_language: false,
+                            readings: Vec::new(),
+                            layout: Layout::default(),
                             services: Arc::new(services),
                             root: None,
                             targets: Vec::new(),
@@ -2007,9 +2708,9 @@ pub fn run(mode: Mode, services: Services) {
                             view: View::Both,
                             focus,
                             editor: None,
-                            editing: false,
+                            discard: None,
+                            highlight_epoch: 0,
                             refocus: false,
-                            code: UniformListScrollHandle::new(),
                             contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                             function_at: Vec::new(),
                             statements: StatementsView::default(),
@@ -2216,6 +2917,36 @@ mod tests {
     }
 
     #[test]
+    fn contracts_are_offered_only_when_lean_specs_exist() {
+        let target = |lean: Vec<PathBuf>| Target {
+            rust: "src/lib.rs".into(),
+            lean,
+            module: "lib".into(),
+        };
+        assert!(!has_contracts(&[]));
+        assert!(!has_contracts(&[target(vec![])]));
+        assert!(has_contracts(&[
+            target(vec![]),
+            target(vec!["v/A.lean".into()])
+        ]));
+    }
+
+    #[test]
+    fn failed_files_take_priority_over_sorry_and_other_files_keep_the_normal_color() {
+        let mut c = Coverage {
+            pending: 2,
+            proved: 1,
+            uncovered: 1,
+            ..Default::default()
+        };
+        assert_eq!(file_tint(&c), None);
+        c.sorry = 1;
+        assert_eq!(file_tint(&c), Some(AMBER));
+        c.failed = 1;
+        assert_eq!(file_tint(&c), Some(RED));
+    }
+
+    #[test]
     fn coverage_keeps_its_text_and_tints_each_counter() {
         let c = Coverage {
             proved: 2,
@@ -2236,10 +2967,66 @@ mod tests {
     }
 
     #[test]
-    fn only_escape_is_handled_while_editing() {
-        assert!(handled_while_editing("escape"));
-        for key in ["c", "v", "e", "1", "2", "3", "up", "down", "enter"] {
-            assert!(!handled_while_editing(key), "{key}");
+    fn keys_are_typing_while_the_editor_has_focus_and_shortcuts_otherwise() {
+        let none = Modifiers::default();
+        for key in [
+            "c", "v", "a", "z", "1", "2", "3", "up", "down", "e", "escape",
+        ] {
+            assert_eq!(
+                route_key(key, &none, false, true, true),
+                KeyRoute::Ignore,
+                "{key} types in the editor"
+            );
+            assert_eq!(
+                route_key(key, &none, false, false, true),
+                KeyRoute::Shortcut,
+                "{key} is a shortcut on the window"
+            );
+        }
+        let ctrl = Modifiers::control();
+        assert_eq!(route_key("s", &ctrl, false, true, true), KeyRoute::Save);
+        assert_eq!(route_key("s", &ctrl, false, false, true), KeyRoute::Save);
+        // Nothing to save: the chord does nothing.
+        assert_eq!(route_key("s", &ctrl, false, true, false), KeyRoute::Ignore);
+        assert_eq!(route_key("v", &ctrl, false, false, true), KeyRoute::Ignore);
+    }
+
+    #[test]
+    fn the_modal_handles_only_escape() {
+        let none = Modifiers::default();
+        assert_eq!(
+            route_key("escape", &none, true, false, true),
+            KeyRoute::Cancel
+        );
+        for key in ["c", "v", "a", "z", "1", "enter", "up", "e"] {
+            assert_eq!(
+                route_key(key, &none, true, false, true),
+                KeyRoute::Ignore,
+                "{key}"
+            );
+        }
+        assert_eq!(
+            route_key("s", &Modifiers::control(), true, false, true),
+            KeyRoute::Ignore
+        );
+    }
+
+    #[test]
+    fn the_modal_says_what_it_discards_in_each_case() {
+        let file = "src/a.rs";
+        assert_eq!(Pending::Discard.title(), "¿Descartar los cambios?");
+        assert_eq!(
+            Pending::Discard.body(file),
+            "Se perderán los cambios sin guardar de src/a.rs."
+        );
+        assert_eq!(Pending::Discard.confirm_label(), "Descartar");
+        for pending in [Pending::OpenTarget(1), Pending::OpenWorkspace("w".into())] {
+            assert_eq!(pending.title(), "Hay cambios sin guardar");
+            assert_eq!(
+                pending.body(file),
+                "Se descartarán los cambios sin guardar de src/a.rs si abrís otro archivo."
+            );
+            assert_eq!(pending.confirm_label(), "Descartar y abrir");
         }
     }
 
@@ -2300,12 +3087,12 @@ mod tests {
     }
 
     #[test]
-    fn outside_edit_mode_the_global_keys_keep_their_meaning() {
-        // The keys `on_key` routes when not editing are exactly these; `e` is the new one.
+    fn with_the_window_focused_the_global_keys_keep_their_meaning() {
         assert!(is_verify_key("v"));
-        assert!(
-            !handled_while_editing("v"),
-            "v only verifies outside edit mode"
+        assert_eq!(
+            route_key("v", &Modifiers::default(), false, false, false),
+            KeyRoute::Shortcut,
+            "v verifies unless the editor has the keyboard"
         );
         assert_eq!(neighbor(0, 3, 1), Some(1));
         assert_eq!(neighbor(1, 3, -1), Some(0));
@@ -2436,7 +3223,11 @@ mod tests {
             accept_failed_notice("disk full"),
             "No se pudieron aceptar los enunciados: disk full"
         );
-        assert!(!handled_while_editing("a"));
+        assert_eq!(
+            route_key("a", &Modifiers::default(), false, true, false),
+            KeyRoute::Ignore,
+            "a types while the editor has focus"
+        );
     }
 
     #[test]
@@ -2464,9 +3255,10 @@ mod tests {
     fn the_undo_key_is_z_and_the_notices_say_what_happened() {
         assert!(is_undo_key("z"));
         assert!(!is_undo_key("a"));
-        assert!(
-            !handled_while_editing("z"),
-            "z only undoes outside edit mode"
+        assert_eq!(
+            route_key("z", &Modifiers::default(), false, true, false),
+            KeyRoute::Ignore,
+            "z undoes the acceptance only when the editor does not have focus"
         );
         assert_eq!(undone_notice(), "Aceptación deshecha");
         assert_eq!(

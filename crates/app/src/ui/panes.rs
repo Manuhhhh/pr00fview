@@ -1,18 +1,17 @@
 //! The source and contract panes share the same selected function index.
 use super::{
-    EMPTY_FILTERED, ReviewView, StatementFilter, StatementsView, View, filter_label,
-    may_accept_one, may_revoke, offers_accept, offers_revoke, source_detail, style::*,
-    theorem_shown,
+    EMPTY_FILTERED, Field, ReviewView, StatementFilter, StatementsView, View, editor::Mark,
+    filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke,
+    source_detail, style::*, tr,
 };
 use gpui::{
-    Context, Div, FontWeight, Pixels, SharedString, Stateful, StyledText, div, list, prelude::*,
-    px, relative, rgb, uniform_list,
+    Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
 };
 use proofview_core::domain::{
     standing::{ContractState, FunctionState},
     symbols::Theorem,
 };
-use std::{ops::Range, path::Path};
+use std::path::Path;
 
 fn filename(path: &str) -> &str {
     Path::new(path)
@@ -40,166 +39,148 @@ pub(super) fn function_at_line(
 
 impl ReviewView {
     /// `text` with its precomputed highlights, or plain when color is off.
-    fn colored(&self, text: SharedString, styles: Option<&Highlights>) -> StyledText {
+    pub(super) fn colored(&self, text: SharedString, styles: Option<&Highlights>) -> StyledText {
         let styles = styles.filter(|_| self.colors).cloned().unwrap_or_default();
         StyledText::new(text).with_highlights(styles)
     }
 
-    fn heading(&self, glyph: Icon, path: &str, detail: String) -> Div {
+    /// A pane heading with optional actions after the detail, at its right edge.
+    fn heading_with(&self, glyph: Icon, path: &str, detail: String, actions: Option<Div>) -> Div {
+        let source = matches!(glyph, Icon::Source);
         row()
             .flex_none()
             .h(px(44.))
-            .gap(px(12.))
-            .px(px(20.))
+            .gap(px(8.))
+            .px(px(12.))
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(icon(glyph, TEXT))
+            .child(if source {
+                file_icon(Path::new(path))
+            } else {
+                row().child(icon(glyph, TEXT))
+            })
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(WHITE))
-                    .font_family(self.mono)
-                    .child(filename(path).to_owned()),
+                    .flex()
+                    .flex_col()
+                    .line_height(px(17.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(WHITE))
+                            .font_family(self.mono)
+                            .child(filename(path).to_owned()),
+                    )
+                    .when(!source && !detail.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(MUTED))
+                                .text_size(px(11.))
+                                .child(detail.clone()),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(12.))
-                    .child(detail),
-            )
+            .when(source && self.contracts_shown(), |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .gap(px(6.))
+                        .font_family(self.mono)
+                        .text_size(px(11.))
+                        .children(
+                            super::coverage_parts(&self.states.coverage())
+                                .map(|(label, color)| div().text_color(rgb(color)).child(label)),
+                        ),
+                )
+            })
+            .child(div().flex_1())
+            .when(source, |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(12.))
+                        .child(detail),
+                )
+            })
+            .children(actions)
     }
 
-    /// The source pane, or the editable draft in its place.
+    /// The source pane: the editor of the open file.
     pub(super) fn source(&self, cx: &mut Context<Self>) -> Div {
-        match self.editor.as_ref().filter(|_| self.editing) {
+        match &self.editor {
             Some(draft) => self.draft_pane(draft, cx),
-            None => self.read_only_source(cx),
+            None => div().flex_1().min_w_0(),
         }
     }
 
+    /// What the gutter shows per line: the state of the function starting there. Present only
+    /// where there are contracts and while the draft still lines up with the review.
+    fn marks(&self, modified: bool) -> Vec<Option<Mark>> {
+        if modified || !self.contracts_shown() {
+            return Vec::new();
+        }
+        self.function_at
+            .iter()
+            .map(|at| {
+                let index = (*at)?;
+                let state = *self.states.functions.get(index)?;
+                Some(Mark {
+                    glyph: match state {
+                        FunctionState::NoContract => "○",
+                        FunctionState::Contracts(standing) => glyph_text(standing),
+                    },
+                    color: function_state_color(state),
+                    active: index == self.selected,
+                    function: Some(index),
+                })
+            })
+            .collect()
+    }
+
     fn draft_pane(&self, draft: &super::Draft, cx: &mut Context<Self>) -> Div {
-        let editor = draft.editor.read(cx);
-        let detail = source_detail(editor.line_count(), editor.modified());
+        let (count, modified) = {
+            let editor = draft.editor.read(cx);
+            (editor.line_count(), editor.modified())
+        };
+        let marks = self.marks(modified);
+        let colored = self.colors;
+        // Set before the editor renders in this same frame; no repaint of its own is needed.
+        draft
+            .editor
+            .update(cx, |editor, _| editor.set_view(marks, colored));
         div()
             .flex()
             .flex_col()
             .min_h_0()
             .min_w_0()
             .flex_1()
-            .child(self.heading(Icon::Source, &self.rust_label(), detail))
+            .child(self.heading_with(
+                Icon::Source,
+                &draft.path.display().to_string(),
+                source_detail(count, modified),
+                modified.then(|| {
+                    row()
+                        .gap(px(8.))
+                        .child(self.save_button(cx))
+                        .child(self.discard_button(cx))
+                }),
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
                     .py(px(16.))
-                    .px(px(20.))
                     .font_family(self.mono)
                     .line_height(px(23.))
                     .child(draft.editor.clone()),
             )
-    }
-
-    /// One read-only source row; `i` is the zero-based line.
-    fn source_row(&self, i: usize, gutter: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
-        let line = i + 1;
-        let index = self.function_at.get(i).copied().flatten();
-        let active = index == Some(self.selected);
-        let mark = index.and_then(|i| self.states.functions.get(i).copied());
-        div()
-            .id(("line", i))
-            .flex()
-            .w_full()
-            .h(px(23.))
-            .pr(px(16.))
-            .border_l_2()
-            .border_color(if active { rgb(WHITE) } else { rgb(PAGE) })
-            .when(active, |el| el.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-            .when_some(index, |el, index| {
-                el.cursor_pointer()
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(PANEL))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, View::Lean, cx)))
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w(gutter)
-                    .text_right()
-                    .text_size(px(12.))
-                    .text_color(rgb(if active { WHITE } else { MUTED }))
-                    .child(line.to_string()),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .justify_center()
-                    .w(px(32.))
-                    .h(px(23.))
-                    .children(mark.map(marker)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(self.colored(self.lines[i].clone(), self.line_styles.get(i))),
-            )
-    }
-
-    fn read_only_source(&self, cx: &mut Context<Self>) -> Div {
-        let count = self.lines.len();
-        let gutter = px(18. + count.to_string().len().max(2) as f32 * 8.);
-        let body = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .py(px(16.))
-            .font_family(self.mono)
-            .line_height(px(23.));
-        let body = if count == 0 {
-            body.child(div().px(px(20.)).child("Archivo vacío"))
-        } else {
-            body.child(
-                uniform_list(
-                    "code",
-                    count,
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        range
-                            .filter(|&i| i < this.lines.len())
-                            .map(|i| this.source_row(i, gutter, cx))
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(self.code.clone())
-                .flex_1()
-                .min_h_0(),
-            )
-        };
-        div()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .min_w_0()
-            .flex_1()
-            .child(
-                self.heading(
-                    Icon::Source,
-                    &self.rust_label(),
-                    source_detail(
-                        count,
-                        self.editor
-                            .as_ref()
-                            .is_some_and(|d| d.editor.read(cx).modified()),
-                    ),
-                ),
-            )
-            .child(body)
     }
 
     /// One function with its contracts, read at render time.
@@ -261,9 +242,7 @@ impl ReviewView {
                     .contracts
                     .iter()
                     .enumerate()
-                    .filter(|(_, contract)| {
-                        theorem_shown(self.filtered, self.statements.state_of(&contract.name))
-                    })
+                    .filter(|(_, contract)| self.matches_theorem(contract))
                     .enumerate()
                     .map(|(shown, (i, contract))| {
                         let state = self
@@ -277,16 +256,18 @@ impl ReviewView {
             )
     }
 
-    pub(super) fn lean(&self, stacked: bool, cx: &mut Context<Self>) -> Div {
-        let body = if self.review.linked.is_empty() {
-            div().flex_1().min_h_0().child(
-                div()
-                    .p(px(20.))
-                    .text_color(rgb(MUTED))
-                    .child("No se encontraron funciones en Rust."),
-            )
+    pub(super) fn lean(&self, stacked: bool, width: f32, cx: &mut Context<Self>) -> Div {
+        let body = if self.using_catalog() {
+            self.catalog_body(cx)
+        } else if self.review.linked.is_empty() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(div().p(px(20.)).text_color(rgb(MUTED)).child(tr(
+                    "No se encontraron funciones en Rust.",
+                    "No Rust functions found.",
+                )))
         } else if self.visible.is_empty() {
-            // Only reachable with the filter on: nothing is pending.
             div()
                 .flex_1()
                 .min_h_0()
@@ -295,7 +276,11 @@ impl ReviewView {
                 .justify_center()
                 .p(px(20.))
                 .text_color(rgb(MUTED))
-                .child(EMPTY_FILTERED)
+                .child(if self.nav.theorem_query.is_empty() {
+                    tr(EMPTY_FILTERED, "Nothing pending acceptance")
+                } else {
+                    tr("No hay teoremas que coincidan.", "No matching theorems.")
+                })
         } else {
             div().flex_1().min_h_0().child(
                 list(
@@ -312,9 +297,10 @@ impl ReviewView {
                 .size_full(),
             )
         };
+        let label = self.lean_label();
         let detail = match self.statements.heading_note() {
-            Some(note) => format!("Contratos · {note}"),
-            None => "Contratos".into(),
+            Some(note) => localize!("Contratos · {note}", "Contracts · {note}"),
+            None => tr("Contratos", "Contracts").into(),
         };
         div()
             .flex()
@@ -322,7 +308,7 @@ impl ReviewView {
             .min_h_0()
             .min_w_0()
             .when(self.view == View::Both && !stacked, |el| {
-                el.w(relative(0.48)).border_l_1()
+                el.w(px(width)).flex_none()
             })
             .when(self.view == View::Both && stacked, |el| {
                 el.h(relative(0.50)).border_t_1()
@@ -330,49 +316,72 @@ impl ReviewView {
             .when(self.view == View::Lean, |el| el.flex_1())
             .border_color(rgb(LINE))
             .bg(rgb(0x0d0d0d))
-            .child(self.heading(Icon::Theorem, &self.lean_label(), detail))
+            .child(self.heading_with(
+                Icon::Theorem,
+                if self.nav.catalog.all {
+                    tr("Teoremas", "Theorems")
+                } else if self.using_catalog() {
+                    tr("Enunciados", "Statements")
+                } else {
+                    &label
+                },
+                if self.using_catalog() {
+                    String::new()
+                } else {
+                    detail
+                },
+                Some(self.theorem_tools(cx)),
+            ))
             .child(self.filter_selector(cx))
-            .when_some(self.statements.removed_note(), |el, removed| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .px(px(20.))
-                        .py(px(8.))
-                        .border_b_1()
-                        .border_color(rgb(LINE))
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
-                        .font_family(self.mono)
-                        .child(div().truncate().child(removed))
-                        .children(self.statements.removed_offered().into_iter().map(|name| {
-                            let enabled = may_accept_one(
-                                self.root.is_some(),
-                                &self.statements,
-                                self.activity,
-                                &name,
-                            );
-                            let target = name.clone();
-                            row()
-                                .gap(px(8.))
-                                .child(
-                                    small_button(
-                                        SharedString::from(format!("accept-one-{name}")),
-                                        "Aceptar".into(),
-                                        enabled,
+            .when_some(
+                self.statements
+                    .removed_note()
+                    .filter(|_| !self.using_catalog()),
+                |el, removed| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .px(px(20.))
+                            .py(px(8.))
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .font_family(self.mono)
+                            .child(div().truncate().child(removed))
+                            .children(self.statements.removed_offered().into_iter().map(|name| {
+                                let enabled = may_accept_one(
+                                    self.root.is_some(),
+                                    &self.statements,
+                                    self.activity,
+                                    &name,
+                                );
+                                let target = name.clone();
+                                row()
+                                    .gap(px(8.))
+                                    .child(
+                                        small_button(
+                                            SharedString::from(format!("accept-one-{name}")),
+                                            tr("Aceptar", "Accept").into(),
+                                            enabled,
+                                        )
+                                        .when(
+                                            enabled,
+                                            |el| {
+                                                el.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_accept_one(target.clone(), cx)
+                                                }))
+                                            },
+                                        ),
                                     )
-                                    .when(enabled, |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.start_accept_one(target.clone(), cx)
-                                        }))
-                                    }),
-                                )
-                                .child(div().min_w_0().truncate().child(name))
-                        })),
-                )
-            })
+                                    .child(div().min_w_0().truncate().child(name))
+                            })),
+                    )
+                },
+            )
             .child(body)
     }
 
@@ -382,49 +391,55 @@ impl ReviewView {
         let enabled = matches!(self.statements, StatementsView::Ready(_));
         row()
             .flex_none()
-            .px(px(20.))
+            .px(px(12.))
             .py(px(6.))
+            .gap(px(8.))
+            .child(self.search_box(Field::Theorems, tr("Buscar teoremas", "Find theorems"), cx))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(
-                row()
-                    .flex_none()
-                    .p(px(2.))
-                    .rounded(px(6.))
-                    .bg(rgb(0x171717))
-                    .children(
-                        [StatementFilter::All, StatementFilter::Pending].map(|filter| {
-                            let selected = filter == self.statement_filter;
-                            div()
-                                .id(SharedString::from(format!(
-                                    "filter-{}",
-                                    filter_label(filter)
-                                )))
-                                .px(px(10.))
-                                .line_height(px(20.))
-                                .rounded(px(4.))
-                                .text_size(px(11.))
-                                .text_color(rgb(if !enabled {
-                                    0x606060
-                                } else if selected {
-                                    WHITE
-                                } else {
-                                    MUTED
-                                }))
-                                .when(selected, |el| el.bg(rgb(0x363636)))
-                                .when(enabled, |el| {
-                                    el.cursor_pointer()
-                                        .when(!selected, |el| {
-                                            el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_statement_filter(filter, cx)
-                                        }))
-                                })
-                                .child(filter_label(filter))
-                        }),
-                    ),
-            )
+            .when(!self.using_catalog(), |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .p(px(2.))
+                        .rounded(px(6.))
+                        .bg(rgb(0x171717))
+                        .children(
+                            [StatementFilter::All, StatementFilter::Pending].map(|filter| {
+                                let selected = filter == self.statement_filter;
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "filter-{}",
+                                        filter_label(filter)
+                                    )))
+                                    .px(px(10.))
+                                    .line_height(px(20.))
+                                    .rounded(px(4.))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(if !enabled {
+                                        0x606060
+                                    } else if selected {
+                                        WHITE
+                                    } else {
+                                        MUTED
+                                    }))
+                                    .when(selected, |el| el.bg(rgb(0x363636)))
+                                    .when(enabled, |el| {
+                                        el.cursor_pointer()
+                                            .when(!selected, |el| {
+                                                el.hover(|s| {
+                                                    s.bg(rgb(SELECTED)).text_color(rgb(WHITE))
+                                                })
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_statement_filter(filter, cx)
+                                            }))
+                                    })
+                                    .child(filter_label(filter))
+                            }),
+                        ),
+                )
+            })
     }
 
     /// «Aceptar» for one theorem or disappeared name. Enabled state is read at render time.
@@ -433,13 +448,14 @@ impl ReviewView {
         let target = name.to_string();
         small_button(
             SharedString::from(format!("accept-one-{name}")),
-            "Aceptar".into(),
+            tr("Aceptar", "Accept").into(),
             enabled,
         )
         .when(enabled, |el| {
-            el.on_click(
-                cx.listener(move |this, _, _, cx| this.start_accept_one(target.clone(), cx)),
-            )
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.start_accept_one(target.clone(), cx);
+            }))
         })
     }
 
@@ -449,11 +465,14 @@ impl ReviewView {
         let target = name.to_string();
         small_button(
             SharedString::from(format!("revoke-one-{name}")),
-            "Quitar".into(),
+            tr("Quitar", "Remove").into(),
             enabled,
         )
         .when(enabled, |el| {
-            el.on_click(cx.listener(move |this, _, _, cx| this.start_revoke(target.clone(), cx)))
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.start_revoke(target.clone(), cx);
+            }))
         })
     }
 
@@ -466,16 +485,34 @@ impl ReviewView {
         first: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let name = div()
-            .flex_1()
-            .min_w_0()
-            .font_family(self.mono)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(WHITE))
-            .child(contract.name.clone());
+        let key = super::summary::Key::Linked {
+            target: self.current.unwrap_or_default(),
+            function,
+            contract: index,
+        };
+        let title = row()
+            .px(px(14.))
+            .py(px(8.))
+            .gap(px(7.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(self.mono)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(WHITE))
+                    .child(contract.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("L{}", contract.line)),
+            );
         let label = row()
-            .gap(px(10.))
-            .child(name)
+            .flex_wrap()
+            .gap_x(px(10.))
+            .gap_y(px(5.))
             .when_some(state.as_ref(), |el, state| {
                 el.child(
                     row()
@@ -503,21 +540,15 @@ impl ReviewView {
                     .state_of(&contract.name)
                     .is_some_and(offers_revoke),
                 |el| el.child(self.revoke_button(&contract.name, cx)),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child(format!("L{}", contract.line)),
             );
 
-        div()
-            .mx(px(20.))
-            .py(px(16.))
+        let body = div()
+            .mx(px(14.))
+            .pt(px(4.))
+            .pb(px(12.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .when(!first, |el| el.border_t_1().border_color(rgb(LINE)))
+            .gap(px(6.))
             .child(label)
             .when_some(state.filter(|s| !s.detail.is_empty()), |el, state| {
                 el.child(
@@ -528,7 +559,7 @@ impl ReviewView {
                 )
             })
             .child(
-                div().font_family(self.mono).line_height(px(22.)).child(
+                div().font_family(self.mono).line_height(px(21.)).child(
                     self.colored(
                         contract.statement.clone().into(),
                         self.statement_styles
@@ -536,7 +567,14 @@ impl ReviewView {
                             .and_then(|c| c.get(index)),
                     ),
                 ),
-            )
+            );
+        let reading = self
+            .readings
+            .get(function)
+            .and_then(|row| row.get(index))
+            .and_then(Option::as_ref);
+        self.theorem_row(key, function, title, body, reading, cx)
+            .when(!first, |el| el.border_t_1().border_color(rgb(LINE)))
     }
 }
 
