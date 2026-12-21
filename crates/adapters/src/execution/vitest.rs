@@ -1,12 +1,6 @@
 use std::{
-    collections::HashSet,
-    fs,
-    io::{BufRead, BufReader, Read},
-    os::unix::fs::MetadataExt,
-    path::Path,
-    process::Command,
-    sync::atomic::AtomicBool,
-    time::Duration,
+    collections::HashSet, fs, io::Read, os::unix::fs::MetadataExt, path::Path, process::Command,
+    sync::atomic::AtomicBool, time::Duration,
 };
 
 use proofview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
@@ -19,39 +13,14 @@ pub(super) const ID: &str = "vitest";
 const REPORT_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub(super) fn fingerprint(target: &Target) -> Result<String, String> {
-    // Inspect but never execute a tool for freshness. A shell wrapper can
-    // select another runtime even when its own shell path is absolute.
-    const UNPINNED: &str = "Vitest runtime or dependency closure is not pinned";
-    let mut header = Vec::new();
-    BufReader::new(
-        fingerprint::regular_file(&target.executable).map_err(|error| error.to_string())?,
+    let launcher =
+        fingerprint::regular_file(&target.executable).map_err(|error| error.to_string())?;
+    fingerprint::node_snapshot(
+        ID,
+        target,
+        launcher,
+        "Vitest runtime or dependency closure is not pinned",
     )
-    .take(256)
-    .read_until(b'\n', &mut header)
-    .map_err(|error| error.to_string())?;
-    let runtime = std::str::from_utf8(&header)
-        .ok()
-        .and_then(|line| line.strip_suffix('\n')?.strip_prefix("#!"))
-        .filter(|path| !path.bytes().any(|byte| byte.is_ascii_whitespace()))
-        .map(Path::new)
-        .filter(|path| path.is_absolute() && path.file_name().is_some_and(|name| name == "node"))
-        .ok_or(UNPINNED)?;
-    let runtime = resolve(runtime)?;
-    if !runtime.starts_with(&target.workspace) {
-        return Err(UNPINNED.into());
-    }
-    // A script called `node` could itself dispatch through PATH. Only accept
-    // a direct native interpreter that is included in the saved inputs.
-    let mut interpreter = fingerprint::regular_file(&runtime).map_err(|error| error.to_string())?;
-    let mode = interpreter.metadata().map_err(|error| error.to_string())?.mode();
-    let mut magic = [0; 4];
-    if mode & 0o111 == 0
-        || interpreter.read_exact(&mut magic).is_err()
-        || !matches!(&magic, b"\x7fELF" | b"\xcf\xfa\xed\xfe" | b"\xca\xfe\xba\xbe")
-    {
-        return Err(UNPINNED.into());
-    }
-    fingerprint::snapshot(ID, target, &runtime)
 }
 
 pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport, String> {

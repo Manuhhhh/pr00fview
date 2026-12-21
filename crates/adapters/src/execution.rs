@@ -1,6 +1,7 @@
 //! Explicit, local execution of non-proof providers. Callers own trust and consent;
 //! these adapters run trusted project code, not sandboxed code.
 mod fingerprint;
+mod tla;
 mod vitest;
 
 use std::{
@@ -23,6 +24,7 @@ impl Execution for LocalExecution {
     fn run(&self, request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport, String> {
         match request.file.provider.as_str() {
             vitest::ID => vitest::run(request, cancel),
+            tla::ID => tla::run(request, cancel),
             provider => Err(format!("no local execution provider for {provider}")),
         }
     }
@@ -30,6 +32,7 @@ impl Execution for LocalExecution {
     fn fingerprint(&self, request: &RunRequest) -> Result<String, String> {
         match request.file.provider.as_str() {
             vitest::ID => vitest::fingerprint(&Target::resolve(request, vitest::ID)?),
+            tla::ID => tla::fingerprint(request),
             provider => Err(format!("no local execution provider for {provider}")),
         }
     }

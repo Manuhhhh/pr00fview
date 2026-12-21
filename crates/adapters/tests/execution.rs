@@ -574,9 +574,9 @@ fn in_flight_cancellation_keeps_diagnostics_without_reading_the_report() {
 fn trusted_t0_vitest() {
     let root =
         PathBuf::from(std::env::var_os("PROOFVIEW_T0_ROOT").expect("trusted T0 workspace path"));
-    let request = request(&root, "", COUNTER);
+    let counter = request(&root, "", COUNTER);
     let report = LocalExecution
-        .run(&request, &AtomicBool::new(false))
+        .run(&counter, &AtomicBool::new(false))
         .unwrap();
     assert_eq!(report.summary, "Vitest passed", "{report:#?}");
     assert_eq!(
@@ -588,4 +588,19 @@ fn trusted_t0_vitest() {
         [Status::Passed, Status::Skipped, Status::Pending],
         "{report:#?}"
     );
+    assert!(
+        report.fingerprint.is_none(),
+        "stock Node runtime is not pinned"
+    );
+
+    let duplicates = request(&root, "", DUP);
+    assert_eq!(duplicates.rows.len(), 2);
+    let report = LocalExecution
+        .run(&duplicates, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(report.summary, "Vitest failed", "{report:#?}");
+    assert!(report.rows.is_empty(), "{report:#?}");
+    assert!(diagnostics(&report).contains("igual: AssertionError"));
+    assert!(diagnostics(&report).contains("4 reported cases left unassigned"));
+    assert!(report.fingerprint.is_none());
 }
