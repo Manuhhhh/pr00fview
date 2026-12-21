@@ -1557,7 +1557,12 @@ mod gathered_panel {
         );
     }
 
-    fn many(id: &'static str, category: Category, n: usize, delay: u64) -> Box<dyn Provider> {
+    pub(super) fn many(
+        id: &'static str,
+        category: Category,
+        n: usize,
+        delay: u64,
+    ) -> Box<dyn Provider> {
         let declarations = (0..n)
             .map(|i| Declaration {
                 identity: Identity {
@@ -2872,5 +2877,157 @@ mod t2_acceptance {
             example.stored("tla-ts"),
             (Mode::On, vec![PathBuf::from("src/counter.ts")])
         );
+    }
+}
+
+mod native_lean {
+    use super::gathered_panel::{later, many};
+    use super::*;
+    use proofview_core::{
+        application::panel::Layout as PanelLayout,
+        domain::{
+            panel::{Category, Mode},
+            symbols::Theorem,
+        },
+    };
+
+    fn services(mode: Mode, manual: &[&str]) -> Services {
+        let manual: Vec<PathBuf> = manual.iter().map(PathBuf::from).collect();
+        let prefs = super::super::extensions::Prefs::from([("lean".to_string(), (mode, manual))]);
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("no Rust target"))),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
+        );
+        // Any provider makes the app read the stored preferences.
+        services.providers = Arc::new(vec![many("vitest", Category::Tests, 0, 0)]);
+        services.load_prefs = Arc::new(move |_| (prefs.clone(), vec![]));
+        services.declarations = |_| {
+            vec![Theorem {
+                name: "t".into(),
+                line: 1,
+                statement: ": True".into(),
+                has_sorry: false,
+            }]
+        };
+        services
+    }
+
+    /// A project whose only file is `A.lean`, listing the whole project's theorems.
+    fn open(
+        services: Services,
+        targets: bool,
+        script: impl FnOnce(&Entity<ReviewView>, &mut App) + 'static,
+    ) {
+        Application::headless().run(move |cx| {
+            let root = PathBuf::from("native-lean-workspace");
+            let targets = if targets {
+                let mut target = target_at(&root, "src/b.rs");
+                target.lean = vec![root.join("A.lean")];
+                vec![target]
+            } else {
+                vec![]
+            };
+            let linked = !targets.is_empty();
+            let view = cx.new(|cx| test_view(services, &root, targets, cx));
+            view.update(cx, |v, cx| {
+                v.current = linked.then_some(0);
+                v.nav.files = Arc::new(vec!["A.lean".into()]);
+                v.nav.has_lean = true;
+                v.nav.catalog.all = true;
+                v.load_extension_prefs(cx);
+            });
+            let scripted = view.clone();
+            later(cx, 300, move |cx| script(&scripted, cx));
+            stop_after(cx, 900, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    fn observe<T: 'static>(
+        services: Services,
+        targets: bool,
+        read: impl FnOnce(&ReviewView) -> T + 'static,
+    ) -> T {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        open(services, targets, move |view, cx| {
+            *report.borrow_mut() = Some(read(view.read(cx)));
+        });
+        seen.borrow_mut().take().expect("observed")
+    }
+
+    fn state(v: &ReviewView) -> (PanelLayout, bool, usize) {
+        (
+            v.panel_layout(),
+            v.using_catalog(),
+            v.nav.catalog.visible.len(),
+        )
+    }
+
+    #[test]
+    fn automatic_lists_a_pure_lean_project() {
+        assert_eq!(
+            observe(services(Mode::Auto, &[]), false, state),
+            (PanelLayout::List(Category::Theorems), true, 1)
+        );
+    }
+
+    #[test]
+    fn off_leaves_a_pure_lean_project_with_the_editor() {
+        assert_eq!(
+            observe(services(Mode::Off, &[]), false, state),
+            (PanelLayout::Editor, false, 0)
+        );
+    }
+
+    #[test]
+    fn off_keeps_the_linked_contracts_of_a_mixed_project() {
+        assert_eq!(
+            observe(services(Mode::Off, &[]), true, state),
+            (PanelLayout::List(Category::Theorems), false, 0)
+        );
+    }
+
+    #[test]
+    fn switching_off_and_back_clears_and_reloads_the_list() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let report = seen.clone();
+        open(services(Mode::Auto, &[]), false, move |view, cx| {
+            view.update(cx, |v, cx| v.set_extension_mode("lean", Mode::Off, cx));
+            report.borrow_mut().push(state(view.read(cx)));
+            view.update(cx, |v, cx| v.set_extension_mode("lean", Mode::Auto, cx));
+            let (view, report) = (view.clone(), report.clone());
+            later(cx, 300, move |cx| {
+                report.borrow_mut().push(state(view.read(cx)));
+            });
+        });
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                (PanelLayout::Editor, false, 0),
+                (PanelLayout::List(Category::Theorems), true, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn on_adds_hand_picked_files_without_repeating_a_declaration_file() {
+        let services = services(Mode::On, &["A.lean", "hidden/B.lean"]);
+        assert_eq!(observe(services, false, |v| v.nav.catalog.visible.len()), 2);
+    }
+
+    #[test]
+    fn settings_show_lean_with_its_detection_reason() {
+        let rows = observe(services(Mode::Auto, &[]), false, |v| v.extension_rows());
+        let lean = rows.iter().find(|r| r.id == "lean").expect("Lean row");
+        assert_eq!(lean.name, "Lean");
+        assert!(lean.reason.as_deref().is_some_and(|r| r.contains(".lean")));
+        assert_eq!(lean.tool_missing, None);
     }
 }

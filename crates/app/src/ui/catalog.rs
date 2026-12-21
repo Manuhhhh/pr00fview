@@ -72,11 +72,27 @@ impl Catalog {
 
 impl ReviewView {
     pub(super) fn has_theorems(&self) -> bool {
-        self.contracts_shown() || self.nav.has_lean
+        let native = self.nav.has_lean || !self.manual_lean_files().is_empty();
+        self.contracts_shown() || (native && self.native_lean_enabled())
     }
 
     pub(super) fn using_catalog(&self) -> bool {
-        self.nav.catalog.all || !self.contracts_shown()
+        self.native_lean_enabled() && (self.nav.catalog.all || !self.contracts_shown())
+    }
+
+    /// Reads the list again when it is on show, and drops it when it no longer is.
+    pub(super) fn reload_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.using_catalog() {
+            self.load_catalog(cx);
+        } else {
+            let catalog = &mut self.nav.catalog;
+            catalog.epoch += 1;
+            catalog.items.clear();
+            catalog.visible.clear();
+            catalog.list.reset(0);
+            catalog.selected = 0;
+        }
+        self.remeasure_theorems();
     }
 
     pub(super) fn filter_catalog(&mut self) {
@@ -93,15 +109,29 @@ impl ReviewView {
             return;
         };
         // With the switch on, opening a document should never scan the workspace.
-        let files = if self.nav.catalog.all {
-            self.nav.files.clone()
+        let manual = self.manual_lean_files();
+        let listed =
+            |p: &Path| p.extension().is_some_and(|e| e == "lean") || manual.iter().any(|m| m == p);
+        let files: Vec<PathBuf> = if self.nav.catalog.all {
+            let mut files: Vec<PathBuf> = self
+                .nav
+                .files
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(|p| listed(p))
+                .chain(manual.iter().map(PathBuf::as_path))
+                .map(Path::to_owned)
+                .collect();
+            files.sort();
+            files.dedup();
+            files
         } else {
             let path = self
                 .editor
                 .as_ref()
                 .and_then(|d| d.path.strip_prefix(&root).ok())
-                .filter(|p| p.extension().is_some_and(|e| e == "lean"));
-            Arc::new(path.into_iter().map(Path::to_owned).collect())
+                .filter(|p| listed(p));
+            path.into_iter().map(Path::to_owned).collect()
         };
         let ws = self.workspace;
         let cat = &mut self.nav.catalog;
@@ -120,10 +150,7 @@ impl ReviewView {
         let job = cx.background_executor().spawn(async move {
             let mut items = vec![];
             let mut skipped = 0;
-            for path in files
-                .iter()
-                .filter(|p| p.extension().is_some_and(|e| e == "lean"))
-            {
+            for path in &files {
                 let Ok(text) = services.navigation.read(&root, path) else {
                     skipped += 1;
                     continue;
@@ -365,10 +392,9 @@ impl ReviewView {
 
     pub(super) fn theorem_tools(&self, cx: &mut Context<Self>) -> Div {
         let only = !self.nav.catalog.all;
-        row()
-            .flex_none()
-            .gap(px(10.))
-            .when(self.root.is_some(), |el| {
+        row().flex_none().gap(px(10.)).when(
+            self.root.is_some() && self.native_lean_enabled(),
+            |el| {
                 el.child(
                     row()
                         .id("only-file")
@@ -401,7 +427,8 @@ impl ReviewView {
                             cx.notify();
                         })),
                 )
-            })
+            },
+        )
     }
 
     pub(super) fn remeasure_theorems(&self) {

@@ -177,6 +177,14 @@ native Node executable inside the workspace by absolute path. Shell wrappers
 and `#!/usr/bin/env node` still run after confirmation, but their results
 are marked stale.
 
+## Native Lean theorems
+
+**Settings → Extensions** also lists **Lean**, the theorem list read from `.lean`
+files, with or without Rust. **Automatic** lists them when the project has any,
+**On** also reads files you pick by hand and **Off** removes the list. Contracts
+linked to Rust are a separate flow and stay. Proofview only navigates these
+declarations: it does not check them, so none of them is shown as proved.
+
 ## Extensions
 
 Extensions color the Rust source and the Lean theorem statements. The format is a

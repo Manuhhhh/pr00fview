@@ -6,6 +6,9 @@ use proofview_core::{
 };
 use std::collections::HashMap;
 
+/// The native Lean integration. It has no provider: the theorem catalog is its reader.
+pub(super) const LEAN: &str = "lean";
+
 /// Stored choice of every integration: its mode and the files picked by hand.
 pub type Prefs = HashMap<String, (Mode, Vec<PathBuf>)>;
 
@@ -46,6 +49,7 @@ pub(super) fn provider_name(id: &str) -> String {
     match id {
         "vitest" => "Vitest".into(),
         "tla-ts" => "TLA-ts".into(),
+        LEAN => "Lean".into(),
         other => other.into(),
     }
 }
@@ -112,6 +116,45 @@ impl ReviewView {
         providers.iter().map(|p| p.id().to_owned()).collect()
     }
 
+    /// False while the preference is unknown, so an `Off` never flashes, and when it is `Off`.
+    /// Contracts linked to Rust belong to another integration and do not depend on this.
+    pub(super) fn native_lean_enabled(&self) -> bool {
+        !self.ext.pending && self.ext.settings.get(LEAN).map(|p| p.0) != Some(Mode::Off)
+    }
+
+    /// Files picked by hand for native Lean; they only count in `On`.
+    pub(super) fn manual_lean_files(&self) -> &[PathBuf] {
+        match self.ext.settings.get(LEAN) {
+            Some((Mode::On, files)) => files,
+            _ => &[],
+        }
+    }
+
+    /// One row per integration, native Lean last.
+    pub(super) fn extension_rows(&self) -> Vec<IntegrationRow> {
+        let mut ids = self.provider_ids();
+        ids.push(LEAN.to_owned());
+        let mut detections = self.ext.detections.clone();
+        let count = self
+            .nav
+            .files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "lean"))
+            .count();
+        if count > 0 {
+            let reason = localize!("archivos .lean: {count}", ".lean files: {count}");
+            detections.insert(
+                LEAN.to_owned(),
+                vec![Detection {
+                    root: PathBuf::new(),
+                    reason,
+                    files: vec![],
+                }],
+            );
+        }
+        integration_rows(&ids, &self.ext.settings, &detections, &self.ext.tools)
+    }
+
     /// Reads the stored preferences off the GPUI thread; the panel waits for them so a
     /// disabled integration never flashes. An answer for another project is dropped.
     pub(super) fn load_extension_prefs(&mut self, cx: &mut Context<Self>) {
@@ -139,6 +182,7 @@ impl ReviewView {
                         "Extension preferences partly ignored: {problem}"
                     ));
                 }
+                v.reload_catalog(cx);
                 v.load_panel(cx);
                 cx.notify();
             })
@@ -153,6 +197,9 @@ impl ReviewView {
         self.cancel_execution(Some(id));
         self.invalidate_execution();
         self.gathered = Default::default();
+        if id == LEAN {
+            self.reload_catalog(cx);
+        }
         self.load_panel(cx);
         self.persist_extension(id, cx);
         cx.notify();
@@ -314,16 +361,10 @@ impl ReviewView {
 
     /// The «Extensiones» block of the settings overlay; empty without providers.
     pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ids = self.provider_ids();
-        if ids.is_empty() {
+        if self.services.providers.is_empty() {
             return None;
         }
-        let rows = integration_rows(
-            &ids,
-            &self.ext.settings,
-            &self.ext.detections,
-            &self.ext.tools,
-        );
+        let rows = self.extension_rows();
         Some(
             div()
                 .flex()
