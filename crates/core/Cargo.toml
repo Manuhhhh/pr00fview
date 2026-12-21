@@ -5,3 +5,8 @@ edition.workspace = true
 
 # Dependency-free by design: domain, ports and use cases only. Checked with `cargo tree -p proofview-core`.
 [dependencies]
+
+# Std-only harness: see benches/README.md.
+[[bench]]
+name = "ui_model"
+harness = false
