@@ -4,7 +4,7 @@ mod cli;
 mod ui;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -13,9 +13,11 @@ use std::{
 use proofview_core::application::{
     review::load_review,
     standing::{CacheNote, RunSummary, missing_input},
-    workspace::discover,
+    statements::{StatementCheck, accept_statements, check_statements},
+    workspace::{Target, discover},
 };
 use verify_core::{
+    baseline::FsBaseline,
     files::{FsFiles, save_rust_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
@@ -85,8 +87,37 @@ fn main() {
             }
         }),
         save: Arc::new(save_rust_file),
+        statements: ui::StatementServices {
+            check: Arc::new(check_target_statements),
+            accept: Arc::new(accept_target_statements),
+        },
     };
     ui::run(mode, services);
+}
+
+/// The baseline key of a target: its Rust path relative to the workspace root.
+fn baseline_key(root: &Path, target: &Target) -> Result<PathBuf, String> {
+    target
+        .rust
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .map_err(|_| format!("{} is outside the workspace", target.rust.display()))
+}
+
+/// Compares the target's theorem statements with the ones accepted in `root`.
+fn check_target_statements(root: &Path, target: &Target) -> Result<StatementCheck, String> {
+    let key = baseline_key(root, target)?;
+    check_statements(&FsFiles, &LeanScanner, &FsBaseline::new(root), target, &key)
+}
+
+/// Stores `check`'s snapshot as the accepted statements of the target.
+fn accept_target_statements(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    accept_statements(&FsBaseline::new(root), &key, check)
 }
 
 /// `proofview --install <folder>`: the exit code, with errors on stderr.
@@ -123,6 +154,40 @@ mod tests {
                 ".aeneas"
             ]
         );
+    }
+
+    fn statement_target(root: &Path) -> Target {
+        Target {
+            rust: root.join("src/a.rs"),
+            lean: vec![root.join("verification/Spec.lean")],
+            module: "a".into(),
+        }
+    }
+
+    #[test]
+    fn statements_are_checked_accepted_and_rechecked_through_the_baseline() {
+        use proofview_core::domain::statement::StatementState;
+
+        let root = std::env::temp_dir().join(format!("proofview-stmts-{}", process::id()));
+        std::fs::create_dir_all(root.join("verification")).unwrap();
+        let lean = root.join("verification/Spec.lean");
+        std::fs::write(&lean, "theorem t : 1 = 1 := by rfl\n").unwrap();
+        let target = statement_target(&root);
+        let states =
+            |root: &Path| check_target_statements(root, &target).map(|c| c.report.theorems);
+        let before = states(&root);
+        let check = check_target_statements(&root, &target).unwrap();
+        let accepted = accept_target_statements(&root, &target, &check);
+        let after = states(&root);
+        std::fs::write(&lean, "theorem t : 1 = 2 := by rfl\n").unwrap();
+        let edited = states(&root);
+        let outside = check_target_statements(&root.join("elsewhere"), &target);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(before, Ok(vec![StatementState::NoBaseline]));
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(after, Ok(vec![StatementState::Unchanged]));
+        assert_eq!(edited, Ok(vec![StatementState::Changed]));
+        assert!(outside.unwrap_err().contains("outside the workspace"));
     }
 
     #[test]

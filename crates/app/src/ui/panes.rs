@@ -280,6 +280,10 @@ impl ReviewView {
                 .size_full(),
             )
         };
+        let detail = match self.statements.heading_note() {
+            Some(note) => format!("Contratos · {note}"),
+            None => "Contratos".into(),
+        };
         div()
             .flex()
             .flex_col()
@@ -294,7 +298,22 @@ impl ReviewView {
             .when(self.view == View::Lean, |el| el.flex_1())
             .border_color(rgb(LINE))
             .bg(rgb(0x0d0d0d))
-            .child(self.heading(Icon::Theorem, &self.lean_label(), "Contratos".into()))
+            .child(self.heading(Icon::Theorem, &self.lean_label(), detail))
+            .when_some(self.statements.removed_note(), |el, removed| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(20.))
+                        .py(px(8.))
+                        .truncate()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .font_family(self.mono)
+                        .child(removed),
+                )
+            })
             .child(body)
     }
 
@@ -323,6 +342,9 @@ impl ReviewView {
                         .child(standing_marker(state.standing))
                         .child(standing_label(state.standing)),
                 )
+            })
+            .when_some(self.statements.state_of(&contract.name), |el, state| {
+                el.child(statement_badge(state))
             })
             .child(
                 div()

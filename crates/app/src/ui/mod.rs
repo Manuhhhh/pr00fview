@@ -26,10 +26,12 @@ use proofview_core::{
         review::Review,
         save::SaveError,
         standing::{ReviewStates, RunSummary, SUFFICIENCY_NOTE, review_states, run_line},
+        statements::StatementCheck,
         workspace::Target,
     },
     domain::{
         standing::{Coverage, FunctionState, Standing, Tally},
+        statement::StatementState,
         verdict::{Status, Verdict},
     },
 };
@@ -49,7 +51,22 @@ pub struct Services {
     /// Writes the edited text over a Rust file if the disk still holds the persisted baseline.
     /// Blocking; never called on the GPUI thread.
     pub save: Save,
+    /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
+    pub statements: StatementServices,
 }
+
+/// The two blocking operations on the accepted statements of one target. `root` is the
+/// workspace root; the composition root derives the baseline key from it and the target.
+pub struct StatementServices {
+    pub check: CheckStatements,
+    pub accept: AcceptStatements,
+}
+
+pub type CheckStatements =
+    Arc<dyn Fn(&Path, &Target) -> Result<StatementCheck, String> + Send + Sync>;
+/// Stores exactly the snapshot the given check compared.
+pub type AcceptStatements =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + Sync>;
 
 /// What a finished run reports, with the verdicts already judged against the inputs now.
 pub struct Verification {
@@ -145,6 +162,182 @@ impl Evidence {
     }
 }
 
+/// What the accepted statements say about the open file. A dimension of its own: it never
+/// feeds `Standing`, `Coverage` or `review_states`. Computed off the UI thread when a review
+/// is shown or statements are accepted; rendering only reads it.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum StatementsView {
+    /// Not computed yet, being computed, or nothing is open: no badges.
+    #[default]
+    Pending,
+    /// Explicit-files mode: there is no workspace to keep a baseline in.
+    NoWorkspace,
+    /// The check failed; never read as unchanged.
+    Failed(String),
+    Ready(Box<StatementsReady>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StatementsReady {
+    /// What was compared; accepting stores exactly this.
+    check: StatementCheck,
+    states: HashMap<String, StatementState>,
+    summary: StatementSummary,
+}
+
+/// Counters of one check, by state, plus the accepted names that disappeared.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StatementSummary {
+    theorems: usize,
+    no_baseline: usize,
+    changed: usize,
+    new: usize,
+    ambiguous: usize,
+    removed: Vec<String>,
+}
+
+/// State by theorem name. A name that appears more than once cannot be compared, so it is
+/// `Ambiguous` whatever each occurrence said.
+fn statement_states(check: &StatementCheck) -> HashMap<String, StatementState> {
+    let mut states = HashMap::new();
+    for (name, state) in check.names.iter().zip(&check.report.theorems) {
+        states
+            .entry(name.clone())
+            .and_modify(|s| *s = StatementState::Ambiguous)
+            .or_insert(*state);
+    }
+    states
+}
+
+impl StatementSummary {
+    fn of(check: &StatementCheck) -> Self {
+        let mut summary = Self {
+            theorems: check.report.theorems.len(),
+            removed: check.report.removed.clone(),
+            ..Self::default()
+        };
+        for state in &check.report.theorems {
+            match state {
+                StatementState::NoBaseline => summary.no_baseline += 1,
+                StatementState::Changed => summary.changed += 1,
+                StatementState::New => summary.new += 1,
+                StatementState::Ambiguous => summary.ambiguous += 1,
+                StatementState::Unchanged => {}
+            }
+        }
+        summary
+    }
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+impl StatementsView {
+    fn from_result(result: Result<StatementCheck, String>) -> Self {
+        match result {
+            Ok(check) => Self::Ready(Box::new(StatementsReady {
+                states: statement_states(&check),
+                summary: StatementSummary::of(&check),
+                check,
+            })),
+            Err(reason) => Self::Failed(reason),
+        }
+    }
+
+    /// The badge of the theorem called `name`; none while pending or unavailable.
+    fn state_of(&self, name: &str) -> Option<StatementState> {
+        match self {
+            Self::Ready(ready) => ready.states.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    /// Counters for the Lean heading, e.g. `1 cambió · 2 nuevos`.
+    fn heading_note(&self) -> Option<String> {
+        let Self::Ready(ready) = self else {
+            return None;
+        };
+        let s = &ready.summary;
+        if s.theorems == 0 && s.removed.is_empty() {
+            return None;
+        }
+        if s.no_baseline == s.theorems && s.theorems > 0 {
+            return Some("sin base".into());
+        }
+        let parts: Vec<String> = [
+            (s.changed, "cambió", "cambiaron"),
+            (s.new, "nuevo", "nuevos"),
+            (s.removed.len(), "desaparecido", "desaparecidos"),
+            (s.ambiguous, "ambiguo", "ambiguos"),
+        ]
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, one, many)| counted(n, one, many))
+        .collect();
+        Some(if parts.is_empty() {
+            "sin cambios".into()
+        } else {
+            parts.join(" · ")
+        })
+    }
+
+    /// Accepted names with no current theorem, for the block above the Lean list.
+    fn removed_note(&self) -> Option<String> {
+        let Self::Ready(ready) = self else {
+            return None;
+        };
+        removed_text(&ready.summary.removed)
+    }
+
+    /// Footer text when there is nothing to badge: the reason, never "sin cambios".
+    fn footer_note(&self) -> Option<String> {
+        match self {
+            Self::NoWorkspace => Some("Enunciados no disponibles: sin workspace".into()),
+            Self::Failed(reason) => Some(format!("Enunciados: {reason}")),
+            Self::Pending | Self::Ready(_) => None,
+        }
+    }
+}
+
+/// `Desaparecidos: a, b, c`, naming at most five.
+fn removed_text(removed: &[String]) -> Option<String> {
+    const SHOWN: usize = 5;
+    if removed.is_empty() {
+        return None;
+    }
+    let names = removed
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(match removed.len().saturating_sub(SHOWN) {
+        0 => format!("Desaparecidos: {names}"),
+        more => format!("Desaparecidos: {names} y {more} más"),
+    })
+}
+
+/// Accepting needs a workspace, a successful check, and no save or run in progress.
+fn may_accept(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
+    has_root && matches!(statements, StatementsView::Ready(_)) && activity == Activity::Idle
+}
+
+fn is_accept_key(key: &str) -> bool {
+    key == "a"
+}
+
+fn accepted_notice(count: usize) -> String {
+    match count {
+        1 => "Aceptado 1 enunciado".into(),
+        n => format!("Aceptados {n} enunciados"),
+    }
+}
+
+fn accept_failed_notice(reason: &str) -> String {
+    format!("No se pudieron aceptar los enunciados: {reason}")
+}
+
 struct ReviewView {
     services: Arc<Services>,
     root: Option<PathBuf>,
@@ -195,6 +388,10 @@ struct ReviewView {
     editing: bool,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
+    /// Statement states of the open file, precomputed; render only reads them.
+    statements: StatementsView,
+    /// Bumped by every statement check or accept so a slow answer cannot replace a newer one.
+    statements_epoch: u64,
 }
 
 /// The editor of one Rust file, with the path it was opened from.
@@ -447,6 +644,7 @@ impl ReviewView {
                         }
                         this.show_review(index, review);
                         this.current = Some(index);
+                        this.request_statements(cx);
                         this.selected = 0;
                         this.notice = None;
                         this.drop_draft(cx);
@@ -495,6 +693,85 @@ impl ReviewView {
         self.review = review;
     }
 
+    /// Compares the statements of the open file with the accepted ones, off the UI thread.
+    /// Run when a review is shown, never per frame. The answer is dropped if anything newer
+    /// was requested or another file or workspace is open by then.
+    fn request_statements(&mut self, cx: &mut Context<Self>) {
+        self.statements_epoch += 1;
+        let epoch = self.statements_epoch;
+        self.statements = StatementsView::Pending;
+        let (Some(index), Some(target)) = (self.current, self.target().cloned()) else {
+            return;
+        };
+        let Some(root) = self.root.clone() else {
+            self.statements = StatementsView::NoWorkspace;
+            return;
+        };
+        let workspace = self.workspace;
+        let check = self.services.statements.check.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { check(&root, &target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.statements_epoch == epoch
+                    && this.workspace == workspace
+                    && this.current == Some(index)
+                {
+                    this.statements = StatementsView::from_result(result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Key `a` and the toolbar button: writes the baseline at once, with no confirmation, and
+    /// replaces any earlier one. Accepts exactly the statements the last check showed.
+    fn start_accept(&mut self, cx: &mut Context<Self>) {
+        if !may_accept(self.root.is_some(), &self.statements, self.activity) {
+            return;
+        }
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        let StatementsView::Ready(ready) = &self.statements else {
+            return;
+        };
+        let check = ready.check.clone();
+        let count = check.snapshot.len();
+        // Supersede any check in flight and block a second accept until this one answers.
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let accept = self.services.statements.accept.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { accept(&root, &target, &check) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(match &result {
+                        Ok(()) => accepted_notice(count),
+                        Err(reason) => accept_failed_notice(reason),
+                    });
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Capture the compare-before-write baseline and the text to write.
     /// A successful write invalidates the last run even if it cannot be read back.
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -538,6 +815,7 @@ impl ReviewView {
                         this.notice = Some(match reloaded {
                             Ok(review) => {
                                 this.show_review(index, review);
+                                this.request_statements(cx);
                                 SAVED_NOTICE.into()
                             }
                             Err(e) => {
@@ -711,6 +989,10 @@ impl ReviewView {
                 self.start_verify(cx);
                 return;
             }
+            key if is_accept_key(key) => {
+                self.start_accept(cx);
+                return;
+            }
             "c" => {
                 self.colors = !self.colors;
                 cx.notify();
@@ -780,6 +1062,7 @@ impl ReviewView {
                     .child("Abrir…"),
             )
             .child(self.verify_button(cx))
+            .child(self.accept_button(cx))
             .child(
                 row()
                     .flex_none()
@@ -835,6 +1118,26 @@ impl ReviewView {
             .child(label)
     }
 
+    fn accept_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_accept(self.root.is_some(), &self.statements, self.activity);
+        div()
+            .id("accept-statements")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.start_accept(cx)))
+            })
+            .child("Aceptar enunciados (a)")
+    }
+
     /// One line for the footer: the run outcome or why there is none.
     fn verification_line(&self, verdicts: &[Verdict]) -> String {
         if self.activity == Activity::Verifying {
@@ -881,6 +1184,9 @@ impl ReviewView {
                     .truncate()
                     .child(self.verification_line(verdicts)),
             )
+            .when_some(self.statements.footer_note(), |el, note| {
+                el.child(div().min_w_0().flex_shrink().truncate().child(note))
+            })
             .when_some(
                 self.notice.clone(), // Empty workspaces can also discard a draft.
                 |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
@@ -1148,6 +1454,8 @@ pub fn run(mode: Mode, services: Services) {
                             code: UniformListScrollHandle::new(),
                             contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                             function_at: Vec::new(),
+                            statements: StatementsView::default(),
+                            statements_epoch: 0,
                         }
                     })
                 },
@@ -1425,5 +1733,131 @@ mod tests {
         );
         assert_eq!(neighbor(0, 3, 1), Some(1));
         assert_eq!(neighbor(1, 3, -1), Some(0));
+    }
+
+    fn check_of(names: &[&str], theorems: &[StatementState], removed: &[&str]) -> StatementCheck {
+        StatementCheck {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            report: proofview_core::domain::statement::StatementReport {
+                theorems: theorems.to_vec(),
+                removed: removed.iter().map(|n| n.to_string()).collect(),
+            },
+            snapshot: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn states_are_looked_up_by_theorem_name_and_duplicates_are_ambiguous() {
+        use StatementState::*;
+        let view = StatementsView::from_result(Ok(check_of(
+            &["a", "b", "dup", "dup"],
+            &[Unchanged, Changed, Changed, Unchanged],
+            &[],
+        )));
+        assert_eq!(view.state_of("a"), Some(Unchanged));
+        assert_eq!(view.state_of("b"), Some(Changed));
+        assert_eq!(view.state_of("dup"), Some(Ambiguous));
+        assert_eq!(view.state_of("missing"), None);
+    }
+
+    #[test]
+    fn no_badge_while_pending_unavailable_or_failed() {
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("corrupt".into()),
+        ] {
+            assert_eq!(view.state_of("a"), None);
+            assert_eq!(view.heading_note(), None);
+            assert_eq!(view.removed_note(), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_check_names_its_reason_and_is_never_unchanged() {
+        assert_eq!(
+            StatementsView::Failed("checksum mismatch".into())
+                .footer_note()
+                .as_deref(),
+            Some("Enunciados: checksum mismatch")
+        );
+        assert_eq!(
+            StatementsView::NoWorkspace.footer_note().as_deref(),
+            Some("Enunciados no disponibles: sin workspace")
+        );
+        assert_eq!(StatementsView::Pending.footer_note(), None);
+        assert_eq!(
+            StatementsView::from_result(Err("x".into())),
+            StatementsView::Failed("x".into())
+        );
+    }
+
+    #[test]
+    fn the_heading_counts_changed_new_and_removed() {
+        use StatementState::*;
+        let note = |theorems: &[StatementState], removed: &[&str]| {
+            let names: Vec<&str> = ["a", "b", "c", "d"][..theorems.len()].to_vec();
+            StatementsView::from_result(Ok(check_of(&names, theorems, removed))).heading_note()
+        };
+        assert_eq!(
+            note(&[Changed, New, New, Unchanged], &["gone"]).as_deref(),
+            Some("1 cambió · 2 nuevos · 1 desaparecido")
+        );
+        assert_eq!(
+            note(&[Changed, Changed], &[]).as_deref(),
+            Some("2 cambiaron")
+        );
+        assert_eq!(note(&[Unchanged], &[]).as_deref(), Some("sin cambios"));
+        assert_eq!(
+            note(&[NoBaseline, NoBaseline], &[]).as_deref(),
+            Some("sin base")
+        );
+        assert_eq!(note(&[Ambiguous], &[]).as_deref(), Some("1 ambiguo"));
+        assert_eq!(note(&[], &[]), None);
+        assert_eq!(note(&[], &["x", "y"]).as_deref(), Some("2 desaparecidos"));
+    }
+
+    #[test]
+    fn removed_names_are_listed_and_capped() {
+        let names = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+        assert_eq!(removed_text(&[]), None);
+        assert_eq!(
+            removed_text(&names(2)).as_deref(),
+            Some("Desaparecidos: t0, t1")
+        );
+        assert_eq!(
+            removed_text(&names(7)).as_deref(),
+            Some("Desaparecidos: t0, t1, t2, t3, t4 y 2 más")
+        );
+    }
+
+    #[test]
+    fn accepting_needs_a_workspace_a_successful_check_and_no_other_activity() {
+        let ready = StatementsView::from_result(Ok(check_of(&[], &[], &[])));
+        assert!(may_accept(true, &ready, Activity::Idle));
+        assert!(!may_accept(false, &ready, Activity::Idle));
+        assert!(!may_accept(true, &ready, Activity::Saving));
+        assert!(!may_accept(true, &ready, Activity::Verifying));
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_accept(true, &view, Activity::Idle), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn the_accept_key_is_a_and_the_notices_count() {
+        assert!(is_accept_key("a"));
+        assert!(!is_accept_key("v"));
+        assert_eq!(accepted_notice(1), "Aceptado 1 enunciado");
+        assert_eq!(accepted_notice(0), "Aceptados 0 enunciados");
+        assert_eq!(accepted_notice(3), "Aceptados 3 enunciados");
+        assert_eq!(
+            accept_failed_notice("disk full"),
+            "No se pudieron aceptar los enunciados: disk full"
+        );
+        assert!(!handled_while_editing("a"));
     }
 }

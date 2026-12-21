@@ -1,11 +1,252 @@
 use super::*;
-use proofview_core::application::standing::CacheNote;
+use proofview_core::{
+    application::standing::CacheNote,
+    domain::{
+        link::Linked,
+        statement::StatementReport,
+        symbols::{RustFn, Theorem},
+    },
+};
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
+
+/// Statement services for tests that do not look at statements.
+fn no_statements() -> StatementServices {
+    StatementServices {
+        check: Arc::new(|_, _| Err("not under test".into())),
+        accept: Arc::new(|_, _, _| Err("not under test".into())),
+    }
+}
+
+fn statement_check(name: &str, state: StatementState) -> StatementCheck {
+    StatementCheck {
+        names: vec![name.into()],
+        report: StatementReport {
+            theorems: vec![state],
+            removed: Vec::new(),
+        },
+        snapshot: vec![(name.into(), "stmt".into())],
+    }
+}
+
+fn target_at(root: &Path, file: &str) -> Target {
+    Target {
+        rust: root.join(file),
+        lean: vec![],
+        module: file.into(),
+    }
+}
+
+/// A review of one function with one contract called `theorem`.
+fn review_with(theorem: &str) -> Review {
+    Review {
+        source: "fn f() {}".into(),
+        linked: vec![Linked {
+            function: RustFn {
+                name: "f".into(),
+                line: 1,
+            },
+            contracts: vec![Theorem {
+                name: theorem.into(),
+                line: 1,
+                statement: "stmt".into(),
+                has_sorry: false,
+            }],
+        }],
+        source_spans: vec![Default::default()],
+        statement_spans: vec![vec![vec![]]],
+    }
+}
+
+fn test_view(
+    services: Services,
+    root: &Path,
+    targets: Vec<Target>,
+    cx: &mut Context<ReviewView>,
+) -> ReviewView {
+    ReviewView {
+        services: Arc::new(services),
+        root: Some(root.to_path_buf()),
+        targets,
+        current: None,
+        notice: None,
+        epoch: 0,
+        review: empty_review(),
+        lines: Vec::new(),
+        line_styles: Vec::new(),
+        statement_styles: Vec::new(),
+        colors: false,
+        evidence: Evidence::default(),
+        invalidated_evidence: HashMap::new(),
+        states: ReviewStates::default(),
+        activity: Activity::Idle,
+        review_outdated: false,
+        missing: None,
+        workspace: 0,
+        verdict_epoch: 0,
+        analysed: HashMap::new(),
+        mono: "monospace",
+        selected: 0,
+        view: View::Both,
+        focus: cx.focus_handle(),
+        editor: None,
+        editing: false,
+        refocus: false,
+        code: UniformListScrollHandle::new(),
+        contracts: ListState::new(0, ListAlignment::Top, px(300.)),
+        function_at: Vec::new(),
+        statements: StatementsView::default(),
+        statements_epoch: 0,
+    }
+}
+
+fn services_with(load: Load, check: CheckStatements, accept: AcceptStatements) -> Services {
+    Services {
+        discover: Arc::new(|_| Ok(vec![])),
+        load,
+        availability: Arc::new(|_| None),
+        verify: Arc::new(|_| unreachable!("verification is not under test")),
+        refresh: Arc::new(|_| None),
+        save: Arc::new(|_, _, _, _| Ok(())),
+        statements: StatementServices { check, accept },
+    }
+}
+
+/// Ends the app after `ms` so a test cannot hang; `finish` runs first.
+fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
+    let timer = cx.background_executor().timer(Duration::from_millis(ms));
+    cx.spawn(async move |cx| {
+        timer.await;
+        let _ = cx.update(|cx| {
+            finish(cx);
+            cx.quit();
+        });
+    })
+    .detach();
+}
+
+#[test]
+fn a_slow_statement_answer_never_replaces_a_newer_file() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-stale-workspace");
+        let targets = vec![
+            target_at(&root, "src/slow.rs"),
+            target_at(&root, "src/fast.rs"),
+        ];
+        let services = services_with(
+            Arc::new(|_| Ok(review_with("t"))),
+            Arc::new(|_, target| {
+                if target.module == "src/slow.rs" {
+                    std::thread::sleep(Duration::from_millis(600));
+                    Ok(statement_check("slow", StatementState::Changed))
+                } else {
+                    Ok(statement_check("fast", StatementState::Unchanged))
+                }
+            }),
+            Arc::new(|_, _, _| Ok(())),
+        );
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let mut switched = false;
+        cx.observe(&view, move |entity, cx| {
+            if !switched && entity.read(cx).current == Some(0) {
+                switched = true;
+                entity.update(cx, |v, cx| v.open_target(1, cx));
+            }
+        })
+        .detach();
+        let finished = view.clone();
+        stop_after(cx, 1500, move |cx| {
+            let v = finished.read(cx);
+            let names = match &v.statements {
+                StatementsView::Ready(ready) => Some(ready.check.names.clone()),
+                _ => None,
+            };
+            *report.borrow_mut() = Some((v.current, names));
+        });
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        Some((Some(1), Some(vec!["fast".to_string()]))),
+        "the answer for the file left behind must be dropped"
+    );
+}
+
+#[test]
+fn accepting_writes_the_shown_snapshot_rechecks_and_leaves_review_states_alone() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    let accepted = Arc::new(AtomicBool::new(false));
+    let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writes = written.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-accept-workspace");
+        let flag = accepted.clone();
+        let services = services_with(
+            Arc::new(|_| Ok(review_with("t"))),
+            Arc::new(move |_, _| {
+                let state = if flag.load(Ordering::SeqCst) {
+                    StatementState::Unchanged
+                } else {
+                    StatementState::New
+                };
+                Ok(statement_check("t", state))
+            }),
+            Arc::new(move |_, _, check| {
+                writes.lock().unwrap().push(check.clone());
+                accepted.store(true, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let targets = vec![target_at(&root, "src/a.rs")];
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let mut before = None;
+        let record = report.clone();
+        cx.observe(&view, move |entity, cx| {
+            let v = entity.read(cx);
+            let states = review_states(&v.review, &[]);
+            match v.statements.state_of("t") {
+                Some(StatementState::New) if before.is_none() => {
+                    before = Some(states);
+                    entity.update(cx, |v, cx| v.start_accept(cx));
+                }
+                Some(StatementState::Unchanged) if before.is_some() => {
+                    *record.borrow_mut() = Some((before.take() == Some(states), v.notice.clone()));
+                    cx.quit();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        Some((true, Some("Aceptado 1 enunciado".to_string())))
+    );
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![statement_check("t", StatementState::New)],
+        "accept stores exactly the check that was shown"
+    );
+}
 
 #[test]
 fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
@@ -59,6 +300,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 move |opened| (opened == root).then(|| vec![cached.clone()])
             }),
             save: Arc::new(|_, _, _, _| Ok(())),
+            statements: no_statements(),
         });
         let view = cx.new(|cx| {
             let mut evidence = Evidence::default();
@@ -98,6 +340,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 code: UniformListScrollHandle::new(),
                 contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                 function_at: Vec::new(),
+                statements: StatementsView::default(),
+                statements_epoch: 0,
             }
         });
         let timeout = cx.background_executor().timer(Duration::from_secs(5));

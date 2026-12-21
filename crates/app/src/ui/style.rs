@@ -8,6 +8,7 @@ use gpui::{
 use proofview_core::domain::{
     highlight::LineSpans,
     standing::{FunctionState, Standing},
+    statement::StatementState,
 };
 
 pub const PAGE: u32 = 0x090909;
@@ -45,6 +46,45 @@ pub fn standing_label(standing: Standing) -> &'static str {
         Standing::Stale => "Desactualizada",
         Standing::Unverified => "Sin verificar",
     }
+}
+
+/// Glyph of a statement state; none equals a `glyph_text` one. Shape, not color.
+pub fn statement_glyph(state: StatementState) -> &'static str {
+    match state {
+        StatementState::NoBaseline => "∅",
+        StatementState::Unchanged => "=",
+        StatementState::Changed => "≠",
+        StatementState::New => "+",
+        StatementState::Ambiguous => "≈",
+    }
+}
+
+pub fn statement_label(state: StatementState) -> &'static str {
+    match state {
+        StatementState::NoBaseline => "Sin base",
+        StatementState::Unchanged => "Sin cambios",
+        StatementState::Changed => "Cambió",
+        StatementState::New => "Nuevo",
+        StatementState::Ambiguous => "Ambiguo",
+    }
+}
+
+/// Badge next to a theorem name: what the accepted statements say, apart from its verdict.
+pub fn statement_badge(state: StatementState) -> Div {
+    row()
+        .flex_none()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .child(
+            row()
+                .flex_none()
+                .justify_center()
+                .w(px(12.))
+                .text_color(rgb(WHITE))
+                .font_weight(FontWeight::BOLD)
+                .child(statement_glyph(state)),
+        )
+        .child(statement_label(state))
 }
 
 pub fn function_label(state: FunctionState) -> &'static str {
@@ -214,5 +254,42 @@ mod tests {
     fn no_spans_means_no_highlights() {
         assert!(line_highlights(&Vec::new()).is_empty());
         assert!(text_highlights("a\nb", &[]).is_empty());
+    }
+
+    const STATES: [StatementState; 5] = [
+        StatementState::NoBaseline,
+        StatementState::Unchanged,
+        StatementState::Changed,
+        StatementState::New,
+        StatementState::Ambiguous,
+    ];
+
+    #[test]
+    fn statement_badges_have_the_agreed_labels() {
+        let labels: Vec<_> = STATES.iter().map(|s| statement_label(*s)).collect();
+        assert_eq!(
+            labels,
+            ["Sin base", "Sin cambios", "Cambió", "Nuevo", "Ambiguo"]
+        );
+    }
+
+    #[test]
+    fn statement_glyphs_are_distinct_from_each_other_and_from_standing_glyphs() {
+        let mut glyphs: Vec<_> = STATES.iter().map(|s| statement_glyph(*s)).collect();
+        glyphs.extend(
+            [
+                Standing::Proved,
+                Standing::HasSorry,
+                Standing::Failed,
+                Standing::Stale,
+                Standing::Unverified,
+            ]
+            .map(glyph_text),
+        );
+        let mut unique = glyphs.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), glyphs.len(), "{glyphs:?}");
+        assert!(glyphs.iter().all(|g| !g.is_empty()));
     }
 }
