@@ -1507,4 +1507,297 @@ mod gathered_panel {
             PanelLayout::List(Category::Theorems)
         );
     }
+
+    fn many(id: &'static str, category: Category, n: usize, delay: u64) -> Box<dyn Provider> {
+        let declarations = (0..n)
+            .map(|i| Declaration {
+                identity: Identity {
+                    provider: id.into(),
+                    root: PathBuf::new(),
+                    path: PathBuf::from("src/a.rs"),
+                    key: format!("k{i}"),
+                },
+                label: format!("k{i}"),
+                line: i + 1,
+                relation: Relation::DeclaredHere,
+            })
+            .collect();
+        Box::new(Fake {
+            id,
+            category,
+            result: Ok(declarations),
+            delay,
+        })
+    }
+
+    /// Runs `step` after `ms` while the app keeps running.
+    fn later(cx: &mut App, ms: u64, step: impl FnOnce(&mut App) + 'static) {
+        let timer = cx.background_executor().timer(Duration::from_millis(ms));
+        cx.spawn(async move |cx| {
+            timer.await;
+            let _ = cx.update(step);
+        })
+        .detach();
+    }
+
+    /// Opens `src/a.rs` with a draft and gathers. `script` runs at 500 ms; the app quits at
+    /// `quit` ms, so follow-up steps scheduled with `later` must land before that.
+    fn scripted(
+        providers: Vec<Box<dyn Provider>>,
+        quit: u64,
+        script: impl FnOnce(&Entity<ReviewView>, &mut App) + 'static,
+    ) {
+        Application::headless().run(move |cx| {
+            let root = PathBuf::from("gathered-panel-workspace");
+            let view = cx.new(|cx| test_view(with_providers(providers), &root, vec![], cx));
+            view.update(cx, |v, cx| {
+                v.new_draft(root.join("src/a.rs"), cx);
+                v.load_panel(cx);
+            });
+            let scripted = view.clone();
+            later(cx, 500, move |cx| script(&scripted, cx));
+            stop_after(cx, quit, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn the_tab_label_names_the_category_and_its_own_count() {
+        use super::super::panel::{relation_text, tab_label};
+        assert_eq!(tab_label(Category::Tests, 3), "Tests 3");
+        assert_eq!(
+            tab_label(Category::Properties, 0),
+            format!("{} 0", tr("Propiedades", "Properties"))
+        );
+        assert_eq!(
+            tab_label(Category::Theorems, 12),
+            format!("{} 12", tr("Teoremas", "Theorems"))
+        );
+        let badges = [
+            Relation::DeclaredHere,
+            Relation::Explicit,
+            Relation::Possible,
+            Relation::Unlinked,
+        ]
+        .map(relation_text);
+        for (i, a) in badges.iter().enumerate() {
+            assert!(a.chars().count() > 2, "{a}");
+            for b in &badges[i + 1..] {
+                assert_ne!(a, b);
+                // The glyph alone tells them apart too.
+                assert_ne!(a.chars().next(), b.chars().next());
+            }
+        }
+    }
+
+    #[test]
+    fn the_notice_lists_failures_and_partial_reads_on_one_line() {
+        use super::super::panel::notice_line;
+        use proofview_core::application::panel::{Failure, Gathered};
+        assert_eq!(notice_line(&Gathered::default(), true), None);
+        let mut g = Gathered::default();
+        g.failures.push(Failure {
+            provider: "vitest".into(),
+            message: "cannot read".into(),
+        });
+        g.warnings.push(("tla".into(), "dynamic case".into()));
+        assert_eq!(
+            notice_line(&g, true).as_deref(),
+            Some("vitest: cannot read · tla: dynamic case")
+        );
+        assert_eq!(notice_line(&g, false).as_deref(), Some("tla: dynamic case"));
+    }
+
+    #[test]
+    fn the_tab_choice_survives_opening_another_file() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![
+                found("vitest", Category::Tests),
+                found("tla", Category::Properties),
+            ],
+            1200,
+            move |view, cx| {
+                view.update(cx, |v, cx| {
+                    v.choose_tab(Category::Properties, cx);
+                    let root = v.root.clone().unwrap();
+                    v.open_document(None, root.join("src/b.rs"), None, cx);
+                });
+                let view = view.clone();
+                later(cx, 400, move |cx| {
+                    let v = view.read(cx);
+                    report.borrow_mut().push((
+                        v.current_category(),
+                        v.editor
+                            .as_ref()
+                            .is_some_and(|d| d.path.ends_with("src/b.rs")),
+                    ));
+                });
+            },
+        );
+        assert_eq!(*seen.borrow(), vec![(Some(Category::Properties), true)]);
+    }
+
+    #[test]
+    fn opening_another_file_drops_the_previous_declarations_until_the_new_answer() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![many("vitest", Category::Tests, 2, 250)],
+            1500,
+            move |view, cx| {
+                let landed = view.read(cx).gathered.categories();
+                report.borrow_mut().push(landed);
+                view.update(cx, |v, cx| {
+                    let root = v.root.clone().unwrap();
+                    v.open_document(None, root.join("src/b.rs"), None, cx);
+                });
+                let (early, late) = (view.clone(), view.clone());
+                let (a, b) = (report.clone(), report.clone());
+                later(cx, 100, move |cx| {
+                    a.borrow_mut().push(early.read(cx).gathered.categories())
+                });
+                later(cx, 600, move |cx| {
+                    b.borrow_mut().push(late.read(cx).gathered.categories())
+                });
+            },
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![vec![Category::Tests], vec![], vec![Category::Tests]]
+        );
+    }
+
+    #[test]
+    fn choosing_a_tab_leaves_the_draft_alone() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![
+                found("vitest", Category::Tests),
+                found("tla", Category::Properties),
+            ],
+            800,
+            move |view, cx| {
+                let draft = view.read(cx).editor.as_ref().unwrap().editor.clone();
+                draft.update(cx, |e, cx| e.type_text("-- ", cx));
+                let snapshot = |v: &ReviewView, cx: &App| {
+                    let editor = v.editor.as_ref().unwrap().editor.read(cx);
+                    (editor.text().to_string(), v.draft_modified(cx))
+                };
+                report.borrow_mut().push(snapshot(view.read(cx), cx));
+                view.update(cx, |v, cx| v.choose_tab(Category::Properties, cx));
+                report.borrow_mut().push(snapshot(view.read(cx), cx));
+            },
+        );
+        let seen = seen.borrow();
+        assert!(seen[0].1 && seen[0].0.starts_with("-- "));
+        assert_eq!(seen[0], seen[1]);
+    }
+
+    #[test]
+    fn the_selected_row_is_kept_per_tab() {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        scripted(
+            vec![
+                many("vitest", Category::Tests, 3, 0),
+                many("tla", Category::Properties, 3, 0),
+            ],
+            800,
+            move |view, cx| {
+                view.update(cx, |v, cx| {
+                    v.choose_tab(Category::Tests, cx);
+                    v.pick_row(Category::Tests, 2, cx);
+                    v.choose_tab(Category::Properties, cx);
+                    v.pick_row(Category::Properties, 1, cx);
+                    v.choose_tab(Category::Tests, cx);
+                });
+                let v = view.read(cx);
+                *report.borrow_mut() = Some((
+                    v.panel.selected(Category::Tests),
+                    v.panel.selected(Category::Properties),
+                    v.current_category(),
+                ));
+            },
+        );
+        assert_eq!(
+            seen.borrow_mut().take(),
+            Some((2, 1, Some(Category::Tests)))
+        );
+    }
+
+    #[test]
+    fn on_a_provider_tab_the_arrows_move_its_rows_and_the_lean_actions_are_off() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![many("vitest", Category::Tests, 3, 0)],
+            800,
+            move |view, cx| {
+                view.update(cx, |v, cx| {
+                    v.nav.has_lean = true;
+                    v.choose_tab(Category::Tests, cx);
+                });
+                report
+                    .borrow_mut()
+                    .push((view.read(cx).lean_actions_on(), 0));
+                for step in [1, 1, 1, -1] {
+                    view.update(cx, |v, cx| v.step_provider_row(step, cx));
+                    let v = view.read(cx);
+                    report
+                        .borrow_mut()
+                        .push((v.lean_actions_on(), v.panel.selected(Category::Tests)));
+                }
+                view.update(cx, |v, cx| v.choose_tab(Category::Theorems, cx));
+                report
+                    .borrow_mut()
+                    .push((view.read(cx).lean_actions_on(), 0));
+            },
+        );
+        // Clamped at the last row; Lean actions return with the Theorems tab.
+        assert_eq!(
+            *seen.borrow(),
+            [
+                (false, 0),
+                (false, 1),
+                (false, 2),
+                (false, 2),
+                (false, 1),
+                (true, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_provider_footer_counts_its_declarations_and_the_lean_one_stays_separate() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![many("vitest", Category::Tests, 3, 0)],
+            800,
+            move |view, cx| {
+                view.update(cx, |v, _| v.nav.has_lean = true);
+                let v = view.read(cx);
+                report.borrow_mut().push((
+                    v.tab_count(Category::Tests),
+                    v.provider_tab(),
+                    v.tab_count(Category::Theorems),
+                ));
+                view.update(cx, |v, cx| v.choose_tab(Category::Theorems, cx));
+                report
+                    .borrow_mut()
+                    .push((0, view.read(cx).provider_tab(), 0));
+            },
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![(3, Some(Category::Tests), 0), (0, None, 0)]
+        );
+    }
 }

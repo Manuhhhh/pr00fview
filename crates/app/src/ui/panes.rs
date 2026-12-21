@@ -45,7 +45,13 @@ impl ReviewView {
     }
 
     /// A pane heading with optional actions after the detail, at its right edge.
-    fn heading_with(&self, glyph: Icon, path: &str, detail: String, actions: Option<Div>) -> Div {
+    pub(super) fn heading_with(
+        &self,
+        glyph: Icon,
+        path: &str,
+        detail: String,
+        actions: Option<Div>,
+    ) -> Div {
         let source = matches!(glyph, Icon::Source);
         row()
             .flex_none()
@@ -257,6 +263,9 @@ impl ReviewView {
     }
 
     pub(super) fn lean(&self, stacked: bool, width: f32, cx: &mut Context<Self>) -> Div {
+        if let Some(category) = self.provider_tab() {
+            return self.provider_pane(category, stacked, width, cx);
+        }
         let body = if self.using_catalog() {
             self.catalog_body(cx)
         } else if self.review.linked.is_empty() {
@@ -316,6 +325,7 @@ impl ReviewView {
             .when(self.view == View::Lean, |el| el.flex_1())
             .border_color(rgb(LINE))
             .bg(rgb(0x0d0d0d))
+            .children(self.tab_strip(cx))
             .child(self.heading_with(
                 Icon::Theorem,
                 if self.nav.catalog.all {

@@ -139,6 +139,7 @@ pub type Load = Arc<dyn Fn(&Target) -> io::Result<Review> + Send + Sync>;
 enum View {
     Rust,
     Both,
+    /// The panel alone (key 3), whichever tab it shows: Lean theorems or a provider list.
     Lean,
 }
 
@@ -555,7 +556,6 @@ fn accept_failed_notice(reason: &str) -> String {
 type Readings = Vec<Vec<Option<Summary>>>;
 
 struct ReviewView {
-    #[expect(dead_code, reason = "read once the panel keeps tab choices")]
     panel: proofview_core::application::panel::PanelState,
     /// What the providers found for the open file, and the epoch that guards its arrival.
     gathered: proofview_core::application::panel::Gathered,
@@ -1270,6 +1270,8 @@ impl ReviewView {
                         this.notice = None;
                         this.drop_draft(cx);
                         this.new_draft(path.clone(), cx);
+                        // The previous file's declarations must not show under the new one.
+                        this.gathered = Default::default();
                         this.load_panel(cx);
                         // Following a declaration in the global list keeps its selection and scroll.
                         if this.nav.has_lean && !this.nav.catalog.all && this.using_catalog() {
@@ -2022,15 +2024,15 @@ impl ReviewView {
         let step = match event.keystroke.key.as_str() {
             "up" => -1,
             "down" => 1,
-            key if is_verify_key(key) && self.contracts_shown() => {
+            key if is_verify_key(key) && self.contracts_shown() && self.lean_actions_on() => {
                 self.start_verify(cx);
                 return;
             }
-            key if is_accept_key(key) && !self.using_catalog() => {
+            key if is_accept_key(key) && !self.using_catalog() && self.lean_actions_on() => {
                 self.start_accept(cx);
                 return;
             }
-            key if is_undo_key(key) && !self.using_catalog() => {
+            key if is_undo_key(key) && !self.using_catalog() && self.lean_actions_on() => {
                 self.start_undo(cx);
                 return;
             }
@@ -2050,7 +2052,9 @@ impl ReviewView {
             }
             _ => return,
         };
-        if self.using_catalog() {
+        if self.provider_tab().is_some() {
+            self.step_provider_row(step, cx);
+        } else if self.using_catalog() {
             self.catalog_step(step, cx);
         } else {
             self.move_selection(step, cx);
@@ -2383,7 +2387,10 @@ impl ReviewView {
 
     fn footer(&self, wide: bool, verdicts: &[Verdict], cx: &mut Context<Self>) -> Div {
         let count = self.review.linked.len();
-        let contracts = self.contracts_shown();
+        // A provider tab shows its own count and none of Lean's counters.
+        let provider = self.provider_tab();
+        let lean = provider.is_none();
+        let contracts = self.contracts_shown() && lean;
         let nav = [(-1, Icon::Previous), (1, Icon::Next)];
         row()
             .flex_none()
@@ -2415,7 +2422,7 @@ impl ReviewView {
             .when_some(
                 self.statements
                     .footer_note()
-                    .filter(|_| !self.using_catalog()),
+                    .filter(|_| !self.using_catalog() && lean),
                 |el, note| el.child(div().min_w_0().flex_shrink().truncate().child(note)),
             )
             .when_some(
@@ -2435,14 +2442,21 @@ impl ReviewView {
                 tr("Sin color (c)", "No color (c)")
             })
             .child(div().flex_1())
-            .when(self.using_catalog() && self.has_theorems(), |el| {
+            .when_some(provider, |el, category| {
+                el.child(counted(
+                    self.tab_count(category),
+                    tr("declaración", "declaration"),
+                    tr("declaraciones", "declarations"),
+                ))
+            })
+            .when(lean && self.using_catalog() && self.has_theorems(), |el| {
                 el.child(counted(
                     self.nav.catalog.visible.len(),
                     tr("teorema", "theorem"),
                     tr("teoremas", "theorems"),
                 ))
             })
-            .when(!self.using_catalog(), |el| {
+            .when(lean && !self.using_catalog(), |el| {
                 el.children(selection_text(
                     self.filtered || !self.nav.theorem_query.is_empty(),
                     &self.visible,
@@ -2450,28 +2464,31 @@ impl ReviewView {
                     count,
                 ))
             })
-            .when(!self.using_catalog() && self.visible.len() > 1, |el| {
-                el.child(row().gap(px(4.)).children(nav.into_iter().enumerate().map(
-                    |(id, (step, arrow))| {
-                        let target = step_visible(&self.visible, self.selected, step);
-                        row()
-                            .id(("nav", id))
-                            .justify_center()
-                            .size(px(28.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(LINE))
-                            .child(icon(arrow, if target.is_some() { WHITE } else { 0x606060 }))
-                            .when_some(target, |el, i| {
-                                el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.select(i, View::Both, cx)
-                                    }),
-                                )
-                            })
-                    },
-                )))
-            })
+            .when(
+                lean && !self.using_catalog() && self.visible.len() > 1,
+                |el| {
+                    el.child(row().gap(px(4.)).children(nav.into_iter().enumerate().map(
+                        |(id, (step, arrow))| {
+                            let target = step_visible(&self.visible, self.selected, step);
+                            row()
+                                .id(("nav", id))
+                                .justify_center()
+                                .size(px(28.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .child(icon(arrow, if target.is_some() { WHITE } else { 0x606060 }))
+                                .when_some(target, |el, i| {
+                                    el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.select(i, View::Both, cx)
+                                        }),
+                                    )
+                                })
+                        },
+                    )))
+                },
+            )
     }
 }
 

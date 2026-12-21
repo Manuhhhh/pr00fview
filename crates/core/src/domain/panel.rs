@@ -30,8 +30,9 @@ pub enum Scope {
     Project,
 }
 
-/// Provider, package root, relative path and local key (such as suite and case). The line
-/// only navigates; it is not part of the identity.
+/// Provider, package root, relative path and local key (such as suite and case). `root` is
+/// relative to the workspace and `path` to `root`, so `root.join(path)` is what the editor
+/// opens. The line only navigates; it is not part of the identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Identity {
     pub provider: String,
