@@ -4,6 +4,7 @@ mod editor;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
 mod navigation;
+mod panel;
 mod panes;
 use navigation::{Divider, Field, Layout, Navigator};
 use proofview_core::ports::navigation::Navigation;
@@ -74,6 +75,9 @@ pub struct Services {
     pub highlight: Highlight,
     /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
     pub statements: StatementServices,
+    /// Review extensions that feed the panel. Not consulted yet.
+    #[expect(dead_code, reason = "read once the panel gathers providers")]
+    pub providers: Vec<Box<dyn proofview_core::ports::extension::Provider>>,
 }
 
 /// The blocking operations on the accepted statements of one target. `root` is the
@@ -552,6 +556,8 @@ fn accept_failed_notice(reason: &str) -> String {
 type Readings = Vec<Vec<Option<Summary>>>;
 
 struct ReviewView {
+    #[expect(dead_code, reason = "read once the panel keeps tab choices")]
+    panel: proofview_core::application::panel::PanelState,
     saving_language: bool,
     readings: Readings,
     nav: Navigator,
@@ -2027,7 +2033,7 @@ impl ReviewView {
                 cx.notify();
                 return;
             }
-            "1" | "2" | "3" if self.has_theorems() => {
+            "1" | "2" | "3" if self.panel_offered() => {
                 self.view = match event.keystroke.key.as_str() {
                     "1" => View::Rust,
                     "3" => View::Lean,
@@ -2108,7 +2114,7 @@ impl ReviewView {
                             .child(self.clear_button(cx))
                     })
             })
-            .when(self.has_theorems(), |el| {
+            .when(self.panel_offered(), |el| {
                 el.child(
                     row()
                         .flex_none()
@@ -2544,7 +2550,7 @@ impl Render for ReviewView {
         if std::mem::take(&mut self.refocus) {
             window.focus(&self.focus);
         }
-        let view = if self.has_theorems() {
+        let view = if self.panel_offered() {
             self.view
         } else {
             View::Rust
@@ -2679,6 +2685,7 @@ pub fn run(mode: Mode, services: Services) {
                         })
                         .detach();
                         ReviewView {
+                            panel: Default::default(),
                             nav: Navigator::new(cx),
                             saving_language: false,
                             readings: Vec::new(),

@@ -75,6 +75,7 @@ fn test_view(
     cx: &mut Context<ReviewView>,
 ) -> ReviewView {
     ReviewView {
+        panel: Default::default(),
         nav: Navigator::new(cx),
         saving_language: false,
         readings: Vec::new(),
@@ -125,6 +126,7 @@ fn services_with(
     undo: UndoStatements,
 ) -> Services {
     Services {
+        providers: Vec::new(),
         declarations: |_| vec![],
         functions: |_| vec![],
         explain: |_| None,
@@ -380,6 +382,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             })
         });
         let services = Arc::new(Services {
+            providers: Vec::new(),
             declarations: |_| vec![],
             functions: |_| vec![],
             explain: |_| None,
@@ -423,6 +426,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             });
             evidence.invalidate_after_save();
             ReviewView {
+                panel: Default::default(),
                 nav: Navigator::new(cx),
                 saving_language: false,
                 readings: Vec::new(),
@@ -1287,4 +1291,55 @@ fn workspace_text_is_editable_and_saved_without_rust_analysis() {
     });
     assert!(*saved.borrow());
     assert_eq!(*files.0.lock().unwrap(), "-- theorem");
+}
+
+#[test]
+fn the_panel_is_only_the_editor_when_no_theorem_pane_is_available() {
+    use proofview_core::{application::panel::Layout as PanelLayout, domain::panel::Category};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let report = seen.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("panel-layout-workspace");
+        let services = || {
+            services_with(
+                Arc::new(|_| Ok(review_with("t"))),
+                Arc::new(|_, _| Ok(statement_check("t", StatementState::Unchanged))),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            )
+        };
+        let observe = |view: &ReviewView| {
+            report
+                .borrow_mut()
+                .push((view.has_theorems(), view.panel_layout()));
+        };
+        // A Rust-only folder: nothing to show beside the code.
+        let rust_only =
+            cx.new(|cx| test_view(services(), &root, vec![target_at(&root, "src/a.rs")], cx));
+        observe(rust_only.read(cx));
+        // Lean specs found by the catalog scan, without a linked contract.
+        let catalog = cx.new(|cx| test_view(services(), &root, vec![], cx));
+        catalog.update(cx, |v, _| v.nav.has_lean = true);
+        observe(catalog.read(cx));
+        // A linked Lean contract for the open file.
+        let mut linked = target_at(&root, "src/b.rs");
+        linked.lean = vec!["v/B.lean".into()];
+        let contract = cx.new(|cx| test_view(services(), &root, vec![linked], cx));
+        contract.update(cx, |v, _| v.current = Some(0));
+        observe(contract.read(cx));
+        stop_after(cx, 50, |_| {});
+        cx.on_app_quit(move |_| {
+            let _ = (&rust_only, &catalog, &contract);
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            (false, PanelLayout::Editor),
+            (true, PanelLayout::List(Category::Theorems)),
+            (true, PanelLayout::List(Category::Theorems)),
+        ]
+    );
 }
