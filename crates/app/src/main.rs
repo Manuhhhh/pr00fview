@@ -452,3 +452,137 @@ mod tests {
         assert_eq!(missing.as_deref(), Some(LEAN_SPEC));
     }
 }
+
+/// What the T2 acceptance tests in `ui` need from the outside world, so that `ui` itself
+/// stays free of the filesystem and the adapters: a copy of the TypeScript sample project in a
+/// temporary directory, the real providers and the real per-project preference store over a
+/// temporary configuration directory. No process is started.
+#[cfg(test)]
+mod t2_support {
+    use super::*;
+    use proofview_core::domain::panel::Mode;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use verify_core::project_prefs::ProviderPrefs;
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    /// A copy of the T0 sample project and a configuration directory, both in a fresh temp
+    /// directory that is removed on drop.
+    pub(crate) struct Example {
+        base: PathBuf,
+    }
+
+    impl Example {
+        pub(crate) fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+            let base = std::env::temp_dir().join(format!(
+                "proofview-t2-acceptance-{}-{n}",
+                std::process::id()
+            ));
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../adapters/tests/fixtures/typescript-t0/project");
+            copy_tree(&sample, &base.join("project"));
+            std::fs::create_dir_all(base.join("config")).unwrap();
+            Self { base }
+        }
+
+        pub(crate) fn root(&self) -> PathBuf {
+            self.base.join("project")
+        }
+
+        fn config(&self) -> PathBuf {
+            self.base.join("config")
+        }
+
+        /// Every file of the copy, relative to its root (walked here, not listed by `git`).
+        pub(crate) fn files(&self) -> Vec<PathBuf> {
+            let mut found = Vec::new();
+            walk(&self.root(), Path::new(""), &mut found);
+            found.sort();
+            found
+        }
+
+        pub(crate) fn read(&self, rel: &str) -> String {
+            std::fs::read_to_string(self.root().join(rel)).unwrap()
+        }
+
+        pub(crate) fn append(&self, rel: &str, text: &str) {
+            let mut all = self.read(rel);
+            all.push_str(text);
+            std::fs::write(self.root().join(rel), all).unwrap();
+        }
+
+        /// `base` with the real providers, preference store, tool check, file reader and
+        /// navigation (reading only: its `files` would run `git`, so it is never asked).
+        pub(crate) fn services(&self, base: ui::Services) -> ui::Services {
+            let (load_from, save_to) = (self.config(), self.config());
+            ui::Services {
+                providers: Arc::new(vec![
+                    Box::new(verify_core::vitest::Vitest),
+                    Box::new(verify_core::tla::TlaTs),
+                ]),
+                load_prefs: Arc::new(move |root| {
+                    let stored = project_prefs::load_in(&load_from, root);
+                    let prefs: ui::Prefs = stored
+                        .settings
+                        .into_iter()
+                        .map(|(id, p)| (id, (p.mode, p.manual_files)))
+                        .collect();
+                    (prefs, stored.problems)
+                }),
+                save_prefs: Arc::new(move |root, provider, mode, manual| {
+                    project_prefs::save_in(
+                        &save_to,
+                        root,
+                        provider,
+                        &ProviderPrefs {
+                            mode,
+                            manual_files: manual.to_vec(),
+                        },
+                    )
+                }),
+                tool_status: Arc::new(tool_status),
+                read_text: Arc::new(|root, rel| ProjectFiles::new(root).read(rel)),
+                navigation: Arc::new(verify_core::navigation::Project),
+                ..base
+            }
+        }
+
+        /// What the temporary configuration directory holds for `provider`.
+        pub(crate) fn stored(&self, provider: &str) -> (Mode, Vec<PathBuf>) {
+            let p = project_prefs::load_in(&self.config(), &self.root()).get(provider);
+            (p.mode, p.manual_files)
+        }
+    }
+
+    impl Drop for Example {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let entry = entry.unwrap();
+            let rel = dir.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                walk(root, &rel, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+}
