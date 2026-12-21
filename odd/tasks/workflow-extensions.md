@@ -8,7 +8,7 @@ Al seleccionar una terminal se ocultan el editor y el panel. Al volver al códig
 se restaura la disposición de revisión sin perder el borrador ni los filtros.
 
 ## Specs
-Texto citado literalmente de esta propuesta. La petición original del usuario no quedó registrada (ver L1).
+Texto citado literalmente de esta propuesta, que el usuario confirma como expresión de lo que quiere implementar (ver L1).
 - S1: "Al revisar una función, quiero ver qué casos la ejercitan, qué propiedades se verifican y qué evidencia existe para la versión que estoy leyendo."
 - S2: "Quiero llegar desde el código a la declaración y volver sin perder el contexto."
 - S3: "**Automática** usa señales de archivos y manifiestos, **Activada** permite indicar archivos fuera de las convenciones y **Desactivada** tiene prioridad." (preferencia local por proyecto en Configuración → Extensiones)
@@ -199,5 +199,5 @@ cada entrega con `make ci`.
   de las trazas quedan por validar en T0.
 
 ## Log
-- L1: la petición original del usuario que originó esta propuesta no se encuentra en el repositorio ni en la memoria; pendiente de pegarla aquí literal.
+- L1: 2026-12-21, el usuario confirmó que no hace falta registrar su petición original: esta propuesta ya expresa lo que quiere implementar. Sus frases son la fuente de las Specs.
 - L2: 2026-12-21, el usuario pidió revisar ODD y eligió convertir esta propuesta en documento ODD completo («Vamos con 4», opción «workflow-extensions»). Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
