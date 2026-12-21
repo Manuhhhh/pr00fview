@@ -122,6 +122,28 @@ A function shows the worst state of its theorems: Failed > HasSorry > Stale > Un
 
 The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
 
+## Statement changes
+
+A proof says nothing about whether the contract still says what you reviewed. Proofview keeps a baseline of the statements you accepted and flags every theorem whose statement text no longer matches it. This is **separate from the verification states above**: it never changes `Probada`, `Fallida` or the counters, and it never says a theorem got weaker. Whether a changed statement is weaker, stronger or just different is a judgement for you (or for a Lean check, which this does not run).
+
+Press `a` or **Aceptar enunciados** to accept the statements of the open file. It writes the baseline at once, with no dialog, and replaces any earlier one; the footer says how many were accepted. It accepts exactly the statements the window was showing. It needs a workspace: single-file mode shows `Enunciados no disponibles: sin workspace`.
+
+| Glyph | Label | Meaning |
+|-------|-------|---------|
+| `∅` | Sin base | Nothing accepted yet for this file. Not the same as unchanged. |
+| `=` | Sin cambios | Same statement as the accepted one. |
+| `≠` | Cambió | The statement changed. |
+| `+` | Nuevo | No accepted theorem has this name. |
+| `≈` | Ambiguo | The name appears more than once, so no single statement can be compared. |
+
+Names that were accepted but are gone are listed as `Desaparecidos`. A rename shows as one disappeared and one new theorem; it is not inferred.
+
+Statements are compared after removing Lean comments (`--` and nested `/- -/`) and collapsing whitespace, so reformatting or commenting never counts as a change. Any other edit does. A block comment that never closes is kept as written. The scanner cuts a statement at the first `:=`, even inside a comment; that limit is not handled here. Only column-0 `theorem` and `lemma` are scanned.
+
+The baseline covers every theorem in the target's Lean files, linked to a function or not, and lives in `<workspace>/.proofview/baseline/<sha256 of the Rust path>.txt` (versioned, checksummed, written atomically, never followed through a symlink). A missing file is `Sin base`; an unreadable, corrupt or other-version one is shown as `Enunciados: <reason>`, never as unchanged. Like the result cache, `.proofview/` is trusted like the checkout: anyone who can write there can hide a change. Add `.proofview/` to the project's ignore file, or commit the baseline if you want to share it.
+
+The comparison lives in `proofview-core` (`domain::statement`, `application::statements`) and the file store in `verify-core` (`baseline`); the window only renders it.
+
 ## Contract verification (`verify`)
 
 `verify::check` runs the liquid-sim Aeneas/Lean check on a snapshot of its inputs and grades every theorem in `GridBounds.lean`.
