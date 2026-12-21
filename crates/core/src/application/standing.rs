@@ -1,4 +1,6 @@
 //! Use case: put the verdicts of a run next to a loaded review, and word the outcome.
+use std::collections::HashMap;
+
 use crate::domain::{
     standing::{
         ContractState, Coverage, FunctionState, Standing, Tally, contract_state, first_line,
@@ -27,6 +29,7 @@ impl ReviewStates {
 /// Matches verdicts to theorems by exact name. Two verdicts for one name contradict each
 /// other, so that theorem fails instead of picking one.
 pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
+    let index = VerdictIndex::new(verdicts);
     let contracts: Vec<Vec<ContractState>> = review
         .linked
         .iter()
@@ -35,13 +38,13 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
                 .contracts
                 .iter()
                 .map(|theorem| {
-                    let mut named = verdicts.iter().filter(|v| v.theorem == theorem.name);
-                    match (named.next(), named.next()) {
-                        (_, Some(_)) => ContractState {
+                    match index.lookup(&theorem.name) {
+                        Lookup::Several => ContractState {
                             standing: Standing::Failed,
                             detail: "several verdicts for this theorem".into(),
                         },
-                        (found, None) => contract_state(theorem, found),
+                        Lookup::One(found) => contract_state(theorem, Some(*found)),
+                        Lookup::None => contract_state(theorem, None),
                     }
                 })
                 .collect()
@@ -54,6 +57,31 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
     ReviewStates {
         contracts,
         functions,
+    }
+}
+
+enum Lookup<'a> {
+    None,
+    One(&'a Verdict),
+    Several,
+}
+
+/// Verdicts by exact theorem name, built once per call: O(V + C) instead of O(V × C).
+struct VerdictIndex<'a>(HashMap<&'a str, Lookup<'a>>);
+
+impl<'a> VerdictIndex<'a> {
+    fn new(verdicts: &'a [Verdict]) -> Self {
+        let mut map: HashMap<&str, Lookup> = HashMap::with_capacity(verdicts.len());
+        for verdict in verdicts {
+            map.entry(verdict.theorem.as_str())
+                .and_modify(|slot| *slot = Lookup::Several)
+                .or_insert(Lookup::One(verdict));
+        }
+        Self(map)
+    }
+
+    fn lookup(&self, name: &str) -> &Lookup<'a> {
+        self.0.get(name).unwrap_or(&Lookup::None)
     }
 }
 
