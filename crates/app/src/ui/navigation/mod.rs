@@ -64,6 +64,8 @@ pub(super) struct Navigator {
     git_epoch: u64,
     preview_epoch: u64,
     pub(super) theorem_query: String,
+    /// What Lean's search showed, untrimmed, while a provider tab borrows the input.
+    pub(super) theorem_text: String,
 }
 
 fn list_state() -> ListState {
@@ -79,7 +81,18 @@ impl Navigator {
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
                     Field::Code => view.search_code(query, cx),
-                    Field::Theorems => view.search_theorems(&query, cx),
+                    Field::Theorems => match view.provider_tab() {
+                        // The input belongs to the provider tab on show; Lean's filter stays.
+                        Some(category) => {
+                            if view.panel.query(category) != query {
+                                view.panel.set_query(category, &query);
+                            }
+                        }
+                        None => {
+                            view.nav.theorem_text = query.clone();
+                            view.search_theorems(&query, cx);
+                        }
+                    },
                     Field::Picker if view.nav.quick.is_some() => view.nav.rank(&query),
                     _ => {}
                 }
@@ -114,10 +127,11 @@ impl Navigator {
             git_epoch: 0,
             preview_epoch: 0,
             theorem_query: String::new(),
+            theorem_text: String::new(),
         }
     }
 
-    fn field(&self, field: Field) -> &Entity<Editor> {
+    pub(super) fn field(&self, field: Field) -> &Entity<Editor> {
         &self.inputs[field as usize]
     }
     fn query<'a>(&self, field: Field, cx: &'a App) -> &'a str {
@@ -510,7 +524,9 @@ impl ReviewView {
                     }
                     Field::Theorems => {
                         window.focus(&self.focus);
-                        if self.using_catalog() {
+                        if self.provider_tab().is_some() {
+                            self.open_selected_row(cx);
+                        } else if self.using_catalog() {
                             self.open_declaration(self.nav.catalog.selected, cx);
                         } else if let Some(&i) = self.visible.first() {
                             self.select(i, View::Both, cx);

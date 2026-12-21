@@ -4,7 +4,7 @@ use super::*;
 use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rgb};
 use proofview_core::{
     application::panel::{Gathered, Layout as PanelLayout, gather},
-    domain::panel::{Category, Declaration, Relation},
+    domain::panel::{Category, Declaration, Relation, Scope},
 };
 
 fn category_name(category: Category) -> &'static str {
@@ -28,6 +28,18 @@ pub(super) fn relation_text(relation: Relation) -> &'static str {
         Relation::Possible => tr("◇ posible relación", "◇ possible relation"),
         Relation::Unlinked => tr("○ sin vínculo", "○ no link"),
     }
+}
+
+/// Case-insensitive match on the label or the provider id; a blank query matches everything.
+fn matches_query(declaration: &Declaration, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || declaration.label.to_lowercase().contains(&query)
+        || declaration
+            .identity
+            .provider
+            .to_lowercase()
+            .contains(&query)
 }
 
 /// One line with the providers' partial reads and, when asked, their failures.
@@ -70,14 +82,63 @@ impl ReviewView {
         self.current_category().filter(|c| *c != Category::Theorems)
     }
 
-    /// Declarations of a provider category inside the chosen scope.
-    fn rows(&self, category: Category) -> Vec<&Declaration> {
-        let scope = self.panel.scope();
+    /// The visible rows of a provider tab: the chosen scope and that tab's own search.
+    pub(super) fn rows(&self, category: Category) -> Vec<&Declaration> {
+        self.rows_in(category, self.panel.scope())
+    }
+
+    fn rows_in(&self, category: Category, scope: Scope) -> Vec<&Declaration> {
+        let query = self.panel.query(category);
         self.gathered
             .declarations(category)
             .iter()
-            .filter(|d| d.in_scope(scope))
+            .filter(|d| d.in_scope(scope) && matches_query(d, query))
             .collect()
+    }
+
+    /// The selection kept on the visible rows when a filter or the scope shrinks the list.
+    pub(super) fn selected_row(&self, category: Category) -> usize {
+        let last = self.rows(category).len().saturating_sub(1);
+        self.panel.selected(category).min(last)
+    }
+
+    /// «Ver todo el proyecto» helps when the file has no visible rows but the project has.
+    pub(super) fn offers_project(&self, category: Category) -> bool {
+        self.panel.offers_project(
+            self.rows_in(category, Scope::File).len(),
+            self.rows_in(category, Scope::Project).len(),
+        )
+    }
+
+    pub(super) fn choose_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.panel.set_scope(scope);
+        cx.notify();
+    }
+
+    /// Makes the shared search input show the current tab's own text: a provider's query or
+    /// Lean's. Each side keeps its text, so switching never loses or mixes them.
+    pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) {
+        let want = match self.provider_tab() {
+            Some(category) => self.panel.query(category).to_owned(),
+            None => self.nav.theorem_text.clone(),
+        };
+        let input = self.nav.field(Field::Theorems).clone();
+        if input.read(cx).text() == want {
+            return;
+        }
+        input.update(cx, |input, cx| {
+            input.clear_query(cx);
+            if !want.is_empty() {
+                input.type_text(&want, cx);
+            }
+        });
+    }
+
+    /// Enter in the search input: opens the selected visible row of the provider tab.
+    pub(super) fn open_selected_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(category) = self.provider_tab() {
+            self.pick_row(category, self.selected_row(category), cx);
+        }
     }
 
     /// What a tab counts. Lean keeps its own number and is never added to the tests.
@@ -85,13 +146,20 @@ impl ReviewView {
         match category {
             Category::Theorems if self.using_catalog() => self.nav.catalog.visible.len(),
             Category::Theorems => self.review.linked.iter().map(|l| l.contracts.len()).sum(),
-            _ => self.rows(category).len(),
+            // Counts follow the scope, not the search.
+            _ => self
+                .gathered
+                .declarations(category)
+                .iter()
+                .filter(|d| d.in_scope(self.panel.scope()))
+                .count(),
         }
     }
 
     /// Only the panel changes: the editor, cursor and draft stay as they are.
     pub(super) fn choose_tab(&mut self, category: Category, cx: &mut Context<Self>) {
         self.panel.choose(category);
+        self.sync_search(cx);
         cx.notify();
     }
 
@@ -108,8 +176,7 @@ impl ReviewView {
         };
         let last = self.rows(category).len().saturating_sub(1);
         let next = self
-            .panel
-            .selected(category)
+            .selected_row(category)
             .saturating_add_signed(step)
             .min(last);
         self.panel.select(category, next);
@@ -175,10 +242,10 @@ impl ReviewView {
         &self,
         category: Category,
         index: usize,
+        selected: bool,
         declaration: &Declaration,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let selected = self.panel.selected(category) == index;
         row()
             .id(("declaration", index))
             .gap(px(10.))
@@ -217,15 +284,61 @@ impl ReviewView {
             )
     }
 
+    /// The shared search input and the scope switch of a provider tab.
+    fn provider_tools(&self, cx: &mut Context<Self>) -> Div {
+        let scope = self.panel.scope();
+        row()
+            .flex_none()
+            .px(px(12.))
+            .py(px(6.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(self.search_box(Field::Theorems, tr("Buscar", "Search"), cx))
+            .child(
+                row()
+                    .flex_none()
+                    .p(px(2.))
+                    .rounded(px(6.))
+                    .bg(rgb(0x171717))
+                    .children(
+                        [
+                            (Scope::File, tr("Solo este archivo", "This file only")),
+                            (Scope::Project, tr("Proyecto", "Project")),
+                        ]
+                        .map(|(each, label)| {
+                            let on = each == scope;
+                            div()
+                                .id(SharedString::from(format!("scope-{label}")))
+                                .px(px(10.))
+                                .line_height(px(20.))
+                                .rounded(px(4.))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .text_color(rgb(if on { WHITE } else { MUTED }))
+                                .when(on, |el| el.bg(rgb(0x363636)))
+                                .when(!on, |el| el.hover(|s| s.bg(rgb(SELECTED))))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.choose_scope(each, cx)),
+                                )
+                                .child(label)
+                        }),
+                    ),
+            )
+    }
+
     fn provider_body(&self, category: Category, cx: &mut Context<Self>) -> Div {
         let rows = self.rows(category);
         let empty = rows.is_empty();
+        let chosen = self.selected_row(category);
+        let offer = empty && self.offers_project(category);
+        let searching = !self.panel.query(category).trim().is_empty();
         let failure = notice_line(&self.gathered, true).filter(|_| empty);
         let notice = notice_line(&self.gathered, !empty);
         let items: Vec<_> = rows
             .iter()
             .enumerate()
-            .map(|(i, d)| self.provider_row(category, i, d, cx))
+            .map(|(i, d)| self.provider_row(category, i, i == chosen, d, cx))
             .collect();
         div()
             .flex_1()
@@ -262,12 +375,35 @@ impl ReviewView {
                         .p(px(20.))
                         .text_color(rgb(MUTED))
                         .child(failure.unwrap_or_else(|| {
-                            tr(
-                                "No hay declaraciones en este archivo.",
-                                "No declarations in this file.",
-                            )
+                            if searching {
+                                tr("No hay coincidencias.", "No matches.")
+                            } else {
+                                tr(
+                                    "No hay declaraciones en este archivo.",
+                                    "No declarations in this file.",
+                                )
+                            }
                             .to_owned()
-                        })),
+                        }))
+                        .when(offer, |el| {
+                            el.child(
+                                div()
+                                    .id("show-project")
+                                    .mt(px(10.))
+                                    .px(px(10.))
+                                    .line_height(px(26.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .text_color(rgb(WHITE))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(SELECTED)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose_scope(Scope::Project, cx)
+                                    }))
+                                    .child(tr("Ver todo el proyecto", "Show whole project")),
+                            )
+                        }),
                 )
             })
     }
@@ -300,6 +436,7 @@ impl ReviewView {
                     self.heading_with(Icon::Theorem, category_name(category), String::new(), None)
                 }
             })
+            .child(self.provider_tools(cx))
             .child(self.provider_body(category, cx))
     }
 
@@ -317,6 +454,7 @@ impl ReviewView {
         let providers = self.services.providers.clone();
         let Some(file) = self.editor.as_ref().map(|d| d.path.clone()) else {
             self.gathered = Gathered::default();
+            self.sync_search(cx);
             return;
         };
         if providers.is_empty() {
@@ -337,6 +475,7 @@ impl ReviewView {
                     return;
                 }
                 v.gathered = gathered;
+                v.sync_search(cx);
                 cx.notify();
             })
             .ok();

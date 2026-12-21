@@ -1352,7 +1352,7 @@ mod gathered_panel {
     use super::*;
     use proofview_core::{
         application::panel::Layout as PanelLayout,
-        domain::panel::{Category, Declaration, Identity, Relation},
+        domain::panel::{Category, Declaration, Identity, Relation, Scope},
         ports::extension::{Discovery, Provider, ProviderError},
     };
 
@@ -1798,6 +1798,341 @@ mod gathered_panel {
         assert_eq!(
             *seen.borrow(),
             vec![(3, Some(Category::Tests), 0), (0, None, 0)]
+        );
+    }
+
+    fn labeled(
+        id: &'static str,
+        category: Category,
+        rows: &[(&str, Relation)],
+    ) -> Box<dyn Provider> {
+        let declarations = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (label, relation))| Declaration {
+                identity: Identity {
+                    provider: id.into(),
+                    root: PathBuf::new(),
+                    path: PathBuf::from("src/b.rs"),
+                    key: format!("{label}{i}"),
+                },
+                label: (*label).into(),
+                line: i + 1,
+                relation: *relation,
+            })
+            .collect();
+        Box::new(Fake {
+            id,
+            category,
+            result: Ok(declarations),
+            delay: 0,
+        })
+    }
+
+    fn type_in_search(view: &Entity<ReviewView>, text: &str, cx: &mut App) {
+        let input = view
+            .read(cx)
+            .nav
+            .field(super::super::Field::Theorems)
+            .clone();
+        input.update(cx, |e, cx| e.type_text(text, cx));
+    }
+
+    fn shown(view: &Entity<ReviewView>, cx: &App) -> String {
+        let v = view.read(cx);
+        v.nav
+            .field(super::super::Field::Theorems)
+            .read(cx)
+            .text()
+            .to_string()
+    }
+
+    fn labels(v: &ReviewView, category: Category) -> Vec<String> {
+        v.rows(category).iter().map(|d| d.label.clone()).collect()
+    }
+
+    type Step = Box<dyn FnOnce(&Entity<ReviewView>, &mut App)>;
+
+    /// Runs one step per app update, so the input's change events land between steps.
+    fn steps(cx: &mut App, view: &Entity<ReviewView>, list: Vec<Step>) {
+        for (i, step) in list.into_iter().enumerate() {
+            let view = view.clone();
+            later(cx, 60 * (i as u64 + 1), move |cx| step(&view, cx));
+        }
+    }
+
+    fn tab(category: Category) -> Step {
+        Box::new(move |view, cx| view.update(cx, |v, cx| v.choose_tab(category, cx)))
+    }
+
+    fn typing(text: &'static str) -> Step {
+        Box::new(move |view, cx| type_in_search(view, text, cx))
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_search_text_and_filters_only_its_rows() {
+        type Seen = (String, String, String, String, Option<Vec<String>>);
+        let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
+        let tests = [
+            ("alpha", Relation::DeclaredHere),
+            ("Beta", Relation::DeclaredHere),
+        ];
+        let providers = vec![
+            labeled("vitest", Category::Tests, &tests),
+            labeled(
+                "tla",
+                Category::Properties,
+                &[("x1", Relation::DeclaredHere)],
+            ),
+        ];
+        let report = seen.clone();
+        scripted(providers, 1500, move |view, cx| {
+            let note = |report: Rc<RefCell<Vec<Seen>>>| -> Step {
+                Box::new(move |view, cx| {
+                    let v = view.read(cx);
+                    report.borrow_mut().push((
+                        shown(view, cx),
+                        v.panel.query(Category::Tests).to_string(),
+                        v.panel.query(Category::Properties).to_string(),
+                        v.nav.theorem_query.clone(),
+                        v.provider_tab().map(|c| labels(v, c)),
+                    ));
+                })
+            };
+            view.update(cx, |v, _| v.nav.has_lean = true);
+            steps(
+                cx,
+                view,
+                vec![
+                    tab(Category::Tests),
+                    typing("BE"),
+                    note(report.clone()),
+                    tab(Category::Properties),
+                    note(report.clone()),
+                    typing("y"),
+                    tab(Category::Theorems),
+                    typing("Zz"),
+                    note(report.clone()),
+                    tab(Category::Tests),
+                    note(report.clone()),
+                    tab(Category::Theorems),
+                    note(report),
+                ],
+            );
+        });
+        let row = |a: &str, b: &str, c: &str, d: &str, e: Option<&[&str]>| -> Seen {
+            (
+                a.into(),
+                b.into(),
+                c.into(),
+                d.into(),
+                e.map(|l| l.iter().map(|s| s.to_string()).collect()),
+            )
+        };
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                row("BE", "BE", "", "", Some(&["Beta"])),
+                row("", "BE", "", "", Some(&["x1"])),
+                row("Zz", "BE", "y", "zz", None),
+                row("BE", "BE", "y", "zz", Some(&["Beta"])),
+                row("Zz", "BE", "y", "zz", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_filter_also_matches_the_provider_id_and_keeps_the_selection_on_visible_rows() {
+        let seen: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let providers = vec![labeled(
+            "vitest",
+            Category::Tests,
+            &[("a", Relation::DeclaredHere), ("b", Relation::DeclaredHere)],
+        )];
+        let report = seen.clone();
+        scripted(providers, 1200, move |view, cx| {
+            let (r1, r2, r3) = (report.clone(), report.clone(), report);
+            steps(
+                cx,
+                view,
+                vec![
+                    typing("VITE"),
+                    Box::new(move |view, cx| {
+                        r1.borrow_mut()
+                            .push(view.read(cx).rows(Category::Tests).len());
+                        view.update(cx, |v, cx| v.step_provider_row(1, cx));
+                    }),
+                    Box::new(move |view, cx| {
+                        r2.borrow_mut()
+                            .push(view.read(cx).selected_row(Category::Tests));
+                        view.update(cx, |v, _| v.panel.select(Category::Tests, 1));
+                    }),
+                    typing("zz"),
+                    Box::new(move |view, cx| {
+                        let v = view.read(cx);
+                        r3.borrow_mut().push(v.rows(Category::Tests).len());
+                        r3.borrow_mut().push(v.selected_row(Category::Tests));
+                    }),
+                ],
+            );
+        });
+        assert_eq!(*seen.borrow(), vec![2, 1, 0, 0]);
+    }
+
+    #[test]
+    fn the_scope_changes_the_counts_and_clamps_the_selection() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![labeled(
+                "vitest",
+                Category::Tests,
+                &[
+                    ("a", Relation::DeclaredHere),
+                    ("b", Relation::Unlinked),
+                    ("c", Relation::Unlinked),
+                ],
+            )],
+            800,
+            move |view, cx| {
+                report
+                    .borrow_mut()
+                    .push((view.read(cx).tab_count(Category::Tests), 0));
+                view.update(cx, |v, cx| v.choose_scope(Scope::Project, cx));
+                view.update(cx, |v, _| v.panel.select(Category::Tests, 2));
+                let v = view.read(cx);
+                report.borrow_mut().push((
+                    v.tab_count(Category::Tests),
+                    v.selected_row(Category::Tests),
+                ));
+                view.update(cx, |v, cx| v.choose_scope(Scope::File, cx));
+                let v = view.read(cx);
+                report.borrow_mut().push((
+                    v.tab_count(Category::Tests),
+                    v.selected_row(Category::Tests),
+                ));
+            },
+        );
+        assert_eq!(*seen.borrow(), vec![(1, 0), (3, 2), (1, 0)]);
+    }
+
+    #[test]
+    fn an_empty_file_scope_offers_the_project_and_the_button_switches_to_it() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        scripted(
+            vec![labeled(
+                "vitest",
+                Category::Tests,
+                &[("a", Relation::Unlinked), ("b", Relation::Unlinked)],
+            )],
+            800,
+            move |view, cx| {
+                let v = view.read(cx);
+                report.borrow_mut().push((
+                    v.offers_project(Category::Tests),
+                    v.rows(Category::Tests).len(),
+                ));
+                view.update(cx, |v, cx| v.choose_scope(Scope::Project, cx));
+                let v = view.read(cx);
+                report.borrow_mut().push((
+                    v.offers_project(Category::Tests),
+                    v.rows(Category::Tests).len(),
+                ));
+            },
+        );
+        assert_eq!(*seen.borrow(), vec![(true, 0), (false, 2)]);
+    }
+
+    #[test]
+    fn enter_opens_the_selected_filtered_row_without_changing_tab_or_scope() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        let providers = vec![labeled(
+            "vitest",
+            Category::Tests,
+            &[("one", Relation::Possible), ("two", Relation::Possible)],
+        )];
+        scripted(providers, 1500, move |view, cx| {
+            steps(
+                cx,
+                view,
+                vec![
+                    typing("two"),
+                    Box::new(|view, cx| view.update(cx, |v, cx| v.open_selected_row(cx))),
+                    Box::new(move |view, cx| {
+                        let v = view.read(cx);
+                        report.borrow_mut().push((
+                            v.editor
+                                .as_ref()
+                                .is_some_and(|d| d.path.ends_with("src/b.rs")),
+                            v.current_category(),
+                            v.panel.scope(),
+                            v.panel.query(Category::Tests).to_string(),
+                        ));
+                    }),
+                ],
+            );
+        });
+        assert_eq!(
+            *seen.borrow(),
+            vec![(true, Some(Category::Tests), Scope::File, "two".into())]
+        );
+    }
+
+    #[test]
+    fn the_scope_and_each_tab_query_survive_opening_another_file() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        let providers = vec![
+            labeled("vitest", Category::Tests, &[("k1", Relation::Unlinked)]),
+            labeled(
+                "tla",
+                Category::Properties,
+                &[("p1", Relation::DeclaredHere)],
+            ),
+        ];
+        scripted(providers, 2000, move |view, cx| {
+            steps(
+                cx,
+                view,
+                vec![
+                    Box::new(|view, cx| {
+                        view.update(cx, |v, cx| v.choose_scope(Scope::Project, cx))
+                    }),
+                    tab(Category::Properties),
+                    typing("p"),
+                    tab(Category::Tests),
+                    typing("k"),
+                    Box::new(|view, cx| {
+                        view.update(cx, |v, cx| {
+                            let root = v.root.clone().unwrap();
+                            v.open_document(None, root.join("src/b.rs"), None, cx);
+                        })
+                    }),
+                    Box::new(|_, _| {}),
+                    Box::new(|_, _| {}),
+                    Box::new(|_, _| {}),
+                    Box::new(|_, _| {}),
+                    Box::new(|_, _| {}),
+                    Box::new(|_, _| {}),
+                    Box::new(move |view, cx| {
+                        let text = shown(view, cx);
+                        let v = view.read(cx);
+                        report.borrow_mut().push((
+                            v.panel.scope(),
+                            v.panel.query(Category::Properties).to_string(),
+                            v.panel.query(Category::Tests).to_string(),
+                            text,
+                            v.rows(Category::Tests).len(),
+                        ));
+                    }),
+                ],
+            );
+        });
+        assert_eq!(
+            *seen.borrow(),
+            vec![(Scope::Project, "p".into(), "k".into(), "k".into(), 1)]
         );
     }
 }
