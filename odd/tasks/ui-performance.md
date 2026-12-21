@@ -6,14 +6,14 @@ Implementación en curso en la rama `perf/ui-performance`. Medir primero; el ord
 - S2: «documenta en odd todas esas optimizaciones» — registrar los hallazgos, las alternativas y cómo validarlas. No autoriza implementar el plan.
 
 ## Tasks
-- [~] T1 (S1, S2) Establecer una referencia reproducible de rendimiento · inline · 586ebbb (solo modelo puro; faltan contadores de UI)
+- [x] T1 (S1, S2) Establecer una referencia reproducible de rendimiento · inline · 586ebbb (ver L10)
 - [x] T2 (S1, S2) Separar las notificaciones del editor y de la vista principal · inline · 768866c
-- [~] T3 (S1, S2) Reutilizar estados, cobertura, contadores y evidencia visible · inline · 768866c (solo fila activa; faltan caché por archivo y evidencia visible)
-- [~] T4 (S1, S2) Virtualizar el visor Rust y los grupos Lean · worker · ver L9 (sin verificación visual ni medición de cuadros)
-- [~] T5 (S1, S2) Limitar la preparación y el dibujo del editor a las líneas visibles · inline · ver L7 (sin verificación visual; sin caché propia de líneas)
+- [x] T3 (S1, S2) Reutilizar estados, cobertura, contadores y evidencia visible · inline · 768866c (ver L10)
+- [~] T4 (S1, S2) Virtualizar el visor Rust y los grupos Lean · worker · 0b25955 (ver L9, L10)
+- [~] T5 (S1, S2) Limitar la preparación y el dibujo del editor a las líneas visibles · inline · b9c8efd (ver L7)
 - [x] T6 (S1, S2) Indexar veredictos por nombre exacto · inline · b7cb9c7
-- [~] T7 (S1, S2) Evitar recorridos repetidos del buffer · inline · c838d28 (Buffer hecho; faltan conversiones UTF-16 del editor)
-- [ ] T8 (S1, S2) Reducir copias y memoria retenida por archivo · inline · commit pendiente
+- [x] T7 (S1, S2) Evitar recorridos repetidos del buffer · inline · c838d28 (ver L10)
+- [-] T8 (S1, S2) Reducir copias y memoria retenida por archivo · no implementada (ver L10)
 
 ## Hallazgos y criterios de aceptación
 
@@ -86,3 +86,4 @@ Comparar asignaciones y memoria retenida al abrir varios archivos, analizar el w
 - L7: T5: `EditorElement::prepaint` prepara solo las filas del viewport (`content_mask`) más 4 de margen (`visible_rows`, con test); `Laid` guarda `first_row` y clic, IME y selección usan filas absolutas. `Buffer` expone `line_range` y `line_of`. NO verificado: no se pudo abrir la ventana con la herramienta de pantalla; falta probar a mano desplazamiento, clic tras scroll, selección fuera de pantalla, IME y última línea vacía. No se añadió caché de líneas: GPUI ya cachea el layout de texto; medir antes de duplicarlo. Tampoco hay contador de `shape_line` (T1 sigue parcial).
 - L8: Referencia de carga (`cargo bench --locked -p verify-core --bench contracts`, release, rustc 1.99.1). `rust_parse`: 64 fn 66 µs, 512 fn 2,9 ms, 2.048 fn 45,7 ms (4× funciones → 15,6× tiempo: superlineal, probablemente `src[..end].matches('\n')` por función en `scan`). `link`: 1,6 ms → 25,6 ms (16×). Extrapolado a 5.000 funciones serían del orden de cientos de ms de carga, no 1 fps: el cuadro lento es el render del visor (T4). Candidato nuevo, no planificado: hacer lineal `scan` y `link`; requiere autorización de alcance (crate adapters/core).
 - L9: T4: el visor Rust usa `uniform_list` (filas de 23 px, mapa línea→función `function_at` construido en `show_review`) y los grupos Lean `list` + `ListState` (overdraw 300 px, sin afinar). Cambios de comportamiento: las líneas Rust largas se recortan en vez de envolverse; el relleno de 16 px queda fuera de la lista; si dos funciones empiezan en la misma línea gana la primera. `make ci` y 27 tests pasan. NO verificado: scroll, saltos Rust↔Lean (4 líneas de margen), hover/clic, marcadores, redimensionado, estados vacíos, ni filas por cuadro / fps con 5.000 funciones.
+- L10: Cierre del plan por evidencia. Medido en release con 5.000 funciones y 1.000 contratos: durante el scroll la vista hace 26–46 renders/s y construir su árbol tarda 0,25 ms de media (0,75 ms máx.), incluido `review_states`; CPU 18–29 % de un núcleo y memoria estable (~144 MB). Con un archivo de 100 funciones el consumo es igual (CPU 26–27 %, GPU 42–45 %), así que ya no depende del tamaño del archivo; en reposo 0 %. El usuario confirmó que la app corre en las GPU integradas y que rinde bien. Por eso no se implementan: resto de T3 (caché de cobertura por archivo y de evidencia visible; el coste medido es < 1 % del cuadro), conversiones UTF-16 de T7 (0,28 ms por llamada con 240 KB, 1–1,5 ms por tecla en el peor caso) y T8 (memoria 144 MB sin crecer al hacer scroll; no se midió por archivo abierto). T1 se da por cumplido con los benchmarks `ui_model` y `contracts` más estas mediciones manuales; no se añadieron contadores de `shape_line`. Reabrir cualquiera si una medición futura lo justifica. Sigue abierta la verificación visual de T4/T5 por el usuario y el candidato no planificado: `scan` y `link` superlineales (L8).
