@@ -17,8 +17,9 @@ use crate::cli::Mode;
 use editor::Editor;
 use gpui::{
     App, Application, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Modifiers, PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    KeyDownEvent, ListAlignment, ListOffset, ListState, Modifiers, PathPromptOptions,
+    ScrollStrategy, SharedString, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
 };
 use proofview_core::{
     application::{
@@ -181,8 +182,12 @@ struct ReviewView {
     mono: &'static str,
     view: View,
     selected: usize,
-    code: ScrollHandle,
-    contracts: ScrollHandle,
+    /// Scroll of the Rust viewer (fixed-height rows).
+    code: UniformListScrollHandle,
+    /// Scroll and measured heights of the Lean groups; one item per linked function.
+    contracts: ListState,
+    /// Function index that starts on each source line (index 0 = line 1).
+    function_at: Vec<Option<usize>>,
     focus: FocusHandle,
     /// Draft of the open Rust file, kept while the user leaves edit mode. Written only by `save`.
     editor: Option<Draft>,
@@ -445,8 +450,11 @@ impl ReviewView {
                         this.selected = 0;
                         this.notice = None;
                         this.drop_draft(cx);
-                        this.code.scroll_to_top_of_item(0);
-                        this.contracts.scroll_to_top_of_item(0);
+                        this.code.scroll_to_item(0, ScrollStrategy::Top);
+                        this.contracts.scroll_to(ListOffset {
+                            item_ix: 0,
+                            offset_in_item: px(0.),
+                        });
                     }
                     Err(e) => {
                         this.notice =
@@ -478,6 +486,12 @@ impl ReviewView {
                     .collect()
             })
             .collect();
+        self.function_at = panes::function_at_line(
+            self.lines.len(),
+            review.linked.iter().map(|l| l.function.line),
+        );
+        self.contracts
+            .splice(0..self.contracts.item_count(), review.linked.len());
         self.review = review;
     }
 
@@ -626,10 +640,14 @@ impl ReviewView {
         // Keep the row under the pointer still. Keyboard navigation reveals both sides.
         if reveal != View::Lean {
             let line = self.review.linked[index].function.line;
-            self.code.scroll_to_top_of_item(line.saturating_sub(4));
+            self.code
+                .scroll_to_item(line.saturating_sub(4), ScrollStrategy::Top);
         }
         if reveal != View::Rust {
-            self.contracts.scroll_to_top_of_item(index);
+            self.contracts.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
         }
         cx.notify();
     }
@@ -1127,8 +1145,9 @@ pub fn run(mode: Mode, services: Services) {
                             editor: None,
                             editing: false,
                             refocus: false,
-                            code: ScrollHandle::new(),
-                            contracts: ScrollHandle::new(),
+                            code: UniformListScrollHandle::new(),
+                            contracts: ListState::new(0, ListAlignment::Top, px(300.)),
+                            function_at: Vec::new(),
                         }
                     })
                 },

@@ -1,19 +1,37 @@
 //! The source and contract panes share the same selected function index.
 use super::{ReviewView, View, source_detail, style::*};
 use gpui::{
-    Context, Div, FontWeight, SharedString, StyledText, div, prelude::*, px, relative, rgb,
+    Context, Div, FontWeight, Pixels, SharedString, Stateful, StyledText, div, list, prelude::*,
+    px, relative, rgb, uniform_list,
 };
 use proofview_core::domain::{
     standing::{ContractState, FunctionState},
     symbols::Theorem,
 };
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 fn filename(path: &str) -> &str {
     Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(path)
+}
+
+/// Function index starting on each of `count` source lines (line `n` is index `n - 1`).
+/// Lines outside the file are ignored; if two functions share a line, the first wins.
+pub(super) fn function_at_line(
+    count: usize,
+    lines: impl IntoIterator<Item = usize>,
+) -> Vec<Option<usize>> {
+    let mut at = vec![None; count];
+    for (function, line) in lines.into_iter().enumerate() {
+        if let Some(slot) = line.checked_sub(1).and_then(|i| at.get_mut(i))
+            && slot.is_none()
+        {
+            *slot = Some(function);
+        }
+    }
+    at
 }
 
 impl ReviewView {
@@ -82,56 +100,83 @@ impl ReviewView {
             )
     }
 
+    /// One read-only source row; `i` is the zero-based line.
+    fn source_row(&self, i: usize, gutter: Pixels, cx: &mut Context<Self>) -> Stateful<Div> {
+        let line = i + 1;
+        let index = self.function_at.get(i).copied().flatten();
+        let active = index == Some(self.selected);
+        let mark = index.and_then(|i| self.states.functions.get(i).copied());
+        div()
+            .id(("line", i))
+            .flex()
+            .w_full()
+            .h(px(23.))
+            .pr(px(16.))
+            .border_l_2()
+            .border_color(if active { rgb(WHITE) } else { rgb(PAGE) })
+            .when(active, |el| el.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
+            .when_some(index, |el, index| {
+                el.cursor_pointer()
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(PANEL))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, View::Lean, cx)))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(gutter)
+                    .text_right()
+                    .text_size(px(12.))
+                    .text_color(rgb(if active { WHITE } else { MUTED }))
+                    .child(line.to_string()),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .justify_center()
+                    .w(px(32.))
+                    .h(px(23.))
+                    .children(mark.map(marker)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.colored(self.lines[i].clone(), self.line_styles.get(i))),
+            )
+    }
+
     fn read_only_source(&self, cx: &mut Context<Self>) -> Div {
         let count = self.lines.len();
         let gutter = px(18. + count.to_string().len().max(2) as f32 * 8.);
-        let mut functions = self.review.linked.iter().enumerate().peekable();
-        let code = self.lines.iter().enumerate().map(|(i, text)| {
-            let line = i + 1;
-            let index = functions
-                .next_if(|(_, l)| l.function.line == line)
-                .map(|(i, _)| i);
-            let active = index == Some(self.selected);
-            let mark = index.and_then(|i| self.states.functions.get(i).copied());
-            div()
-                .id(("line", i))
-                .flex()
-                .w_full()
-                .pr(px(16.))
-                .border_l_2()
-                .border_color(if active { rgb(WHITE) } else { rgb(PAGE) })
-                .when(active, |el| el.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-                .when_some(index, |el, index| {
-                    el.cursor_pointer()
-                        .when(!active, |el| el.hover(|s| s.bg(rgb(PANEL))))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.select(index, View::Lean, cx)),
-                        )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .w(gutter)
-                        .text_right()
-                        .text_size(px(12.))
-                        .text_color(rgb(if active { WHITE } else { MUTED }))
-                        .child(line.to_string()),
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .py(px(16.))
+            .font_family(self.mono)
+            .line_height(px(23.));
+        let body = if count == 0 {
+            body.child(div().px(px(20.)).child("Archivo vacío"))
+        } else {
+            body.child(
+                uniform_list(
+                    "code",
+                    count,
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                        range
+                            .filter(|&i| i < this.lines.len())
+                            .map(|i| this.source_row(i, gutter, cx))
+                            .collect::<Vec<_>>()
+                    }),
                 )
-                .child(
-                    row()
-                        .flex_none()
-                        .justify_center()
-                        .w(px(32.))
-                        .h(px(23.))
-                        .children(mark.map(marker)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.colored(text.clone(), self.line_styles.get(i))),
-                )
-        });
+                .track_scroll(self.code.clone())
+                .flex_1()
+                .min_h_0(),
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -150,86 +195,91 @@ impl ReviewView {
                     ),
                 ),
             )
+            .child(body)
+    }
+
+    /// One function with its contracts, read at render time.
+    fn group(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let linked = &self.review.linked[index];
+        let active = index == self.selected;
+        let mark = self
+            .states
+            .functions
+            .get(index)
+            .copied()
+            .unwrap_or(FunctionState::NoContract);
+        div()
+            .w_full()
+            .border_b_1()
+            .border_color(rgb(LINE))
             .child(
-                div()
-                    .id("code")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.code)
-                    .py(px(16.))
-                    .font_family(self.mono)
-                    .line_height(px(23.))
-                    .children(code)
-                    .when(count == 0, |el| {
-                        el.child(div().px(px(20.)).child("Archivo vacío"))
-                    }),
+                row()
+                    .id(("function", index))
+                    .px(px(20.))
+                    .py(px(11.))
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .bg(rgb(PANEL))
+                    .when(active, |el| el.bg(rgb(SELECTED)))
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(0x191919))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, View::Rust, cx)))
+                    .child(
+                        div()
+                            .font_family(self.mono)
+                            .text_color(rgb(MUTED))
+                            .child("fn"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(self.mono)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(WHITE))
+                            .child(linked.function.name.clone()),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .text_size(px(12.))
+                            .child(marker(mark))
+                            .child(function_label(mark)),
+                    ),
             )
+            .children(linked.contracts.iter().enumerate().map(|(i, contract)| {
+                let state = self
+                    .states
+                    .contracts
+                    .get(index)
+                    .and_then(|c| c.get(i))
+                    .cloned();
+                self.theorem(contract, state, index, i)
+            }))
     }
 
     pub(super) fn lean(&self, stacked: bool, cx: &mut Context<Self>) -> Div {
-        let groups =
-            self.review
-                .linked
-                .iter()
-                .enumerate()
-                .map(|(index, linked)| {
-                    let active = index == self.selected;
-                    let mark = self
-                        .states
-                        .functions
-                        .get(index)
-                        .copied()
-                        .unwrap_or(FunctionState::NoContract);
-                    div()
-                        .border_b_1()
-                        .border_color(rgb(LINE))
-                        .child(
-                            row()
-                                .id(("function", index))
-                                .px(px(20.))
-                                .py(px(11.))
-                                .gap(px(10.))
-                                .cursor_pointer()
-                                .bg(rgb(PANEL))
-                                .when(active, |el| el.bg(rgb(SELECTED)))
-                                .when(!active, |el| el.hover(|s| s.bg(rgb(0x191919))))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select(index, View::Rust, cx)
-                                }))
-                                .child(
-                                    div()
-                                        .font_family(self.mono)
-                                        .text_color(rgb(MUTED))
-                                        .child("fn"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(self.mono)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(WHITE))
-                                        .child(linked.function.name.clone()),
-                                )
-                                .child(
-                                    row()
-                                        .gap(px(8.))
-                                        .text_size(px(12.))
-                                        .child(marker(mark))
-                                        .child(function_label(mark)),
-                                ),
-                        )
-                        .children(linked.contracts.iter().enumerate().map(|(i, contract)| {
-                            let state = self
-                                .states
-                                .contracts
-                                .get(index)
-                                .and_then(|c| c.get(i))
-                                .cloned();
-                            self.theorem(contract, state, index, i)
-                        }))
-                });
+        let body = if self.review.linked.is_empty() {
+            div().flex_1().min_h_0().child(
+                div()
+                    .p(px(20.))
+                    .text_color(rgb(MUTED))
+                    .child("No se encontraron funciones en Rust."),
+            )
+        } else {
+            div().flex_1().min_h_0().child(
+                list(
+                    self.contracts.clone(),
+                    cx.processor(|this, index: usize, _, cx| {
+                        if index < this.review.linked.len() {
+                            this.group(index, cx).into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    }),
+                )
+                .size_full(),
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -245,23 +295,7 @@ impl ReviewView {
             .border_color(rgb(LINE))
             .bg(rgb(0x0d0d0d))
             .child(self.heading(Icon::Theorem, &self.lean_label(), "Contratos".into()))
-            .child(
-                div()
-                    .id("contracts")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.contracts)
-                    .children(groups)
-                    .when(self.review.linked.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .p(px(20.))
-                                .text_color(rgb(MUTED))
-                                .child("No se encontraron funciones en Rust."),
-                        )
-                    }),
-            )
+            .child(body)
     }
 
     fn theorem(
@@ -323,5 +357,21 @@ impl ReviewView {
                     ),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::function_at_line;
+
+    #[test]
+    fn functions_map_to_their_exact_lines_only() {
+        assert_eq!(
+            function_at_line(5, [2, 4]),
+            [None, Some(0), None, Some(1), None]
+        );
+        assert_eq!(function_at_line(2, [0, 3]), [None, None]);
+        assert!(function_at_line(0, [1]).is_empty());
+        assert!(function_at_line(0, []).is_empty());
     }
 }
