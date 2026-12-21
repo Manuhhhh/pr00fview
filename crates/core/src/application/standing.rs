@@ -37,15 +37,13 @@ pub fn review_states(review: &Review, verdicts: &[Verdict]) -> ReviewStates {
             linked
                 .contracts
                 .iter()
-                .map(|theorem| {
-                    match index.lookup(&theorem.name) {
-                        Lookup::Several => ContractState {
-                            standing: Standing::Failed,
-                            detail: "several verdicts for this theorem".into(),
-                        },
-                        Lookup::One(found) => contract_state(theorem, Some(*found)),
-                        Lookup::None => contract_state(theorem, None),
-                    }
+                .map(|theorem| match index.lookup(&theorem.name) {
+                    Lookup::Several => ContractState {
+                        standing: Standing::Failed,
+                        detail: "several verdicts for this theorem".into(),
+                    },
+                    Lookup::One(found) => contract_state(theorem, Some(*found)),
+                    Lookup::None => contract_state(theorem, None),
                 })
                 .collect()
         })

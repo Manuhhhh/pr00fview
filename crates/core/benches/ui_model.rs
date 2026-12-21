@@ -26,8 +26,11 @@ fn main() {
     if cfg!(debug_assertions) {
         println!("warning: debug assertions are on; not comparable with release runs");
     }
-    for (label, contracts, reps) in [("small", 16, 2_000), ("medium", 128, 100), ("large", 512, 10)]
-    {
+    for (label, contracts, reps) in [
+        ("small", 16, 2_000),
+        ("medium", 128, 100),
+        ("large", 512, 10),
+    ] {
         let review = review(contracts);
         let verdicts = verdicts(contracts);
         let states = review_states(&review, &verdicts);
@@ -39,7 +42,9 @@ fn main() {
                 .flatten()
                 .all(|c| c.standing != Standing::Unverified)
         );
-        let t = time(reps, || review_states(black_box(&review), black_box(&verdicts)));
+        let t = time(reps, || {
+            review_states(black_box(&review), black_box(&verdicts))
+        });
         report("review_states", label, contracts, reps, &t);
     }
     for (label, lines, reps) in [("100 lines", 100, 2_000), ("10000 lines", 10_000, 20)] {
