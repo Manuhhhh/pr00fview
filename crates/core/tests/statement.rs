@@ -1,6 +1,8 @@
 //! Statement normalization and comparison against an accepted baseline. Plain data, no I/O.
 use proofview_core::domain::{
-    statement::{StatementState, compare_statements, normalize_statement, snapshot},
+    statement::{
+        StatementState, accept_theorem, compare_statements, normalize_statement, snapshot,
+    },
     symbols::Theorem,
 };
 
@@ -138,4 +140,58 @@ fn accepting_a_snapshot_makes_the_same_theorems_unchanged() {
         [StatementState::Unchanged, StatementState::Unchanged]
     );
     assert!(report.removed.is_empty());
+}
+
+fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|(n, s)| (n.to_string(), s.to_string()))
+        .collect()
+}
+
+#[test]
+fn accepting_one_replaces_its_entry_in_place_and_keeps_the_rest() {
+    let baseline = pairs(&[("a", "1"), ("b", "2"), ("c", "3")]);
+    let snap = pairs(&[("a", "9"), ("b", "8"), ("c", "3")]);
+    let out = accept_theorem(Some(&baseline), &snap, "b").unwrap();
+    assert_eq!(out, pairs(&[("a", "1"), ("b", "8"), ("c", "3")]));
+}
+
+#[test]
+fn accepting_a_new_theorem_appends_it() {
+    let baseline = pairs(&[("a", "1")]);
+    let snap = pairs(&[("n", "5"), ("a", "1")]);
+    let out = accept_theorem(Some(&baseline), &snap, "n").unwrap();
+    assert_eq!(out, pairs(&[("a", "1"), ("n", "5")]));
+}
+
+#[test]
+fn accepting_one_without_a_baseline_starts_with_only_that_one() {
+    let snap = pairs(&[("a", "1"), ("b", "2")]);
+    assert_eq!(
+        accept_theorem(None, &snap, "b").unwrap(),
+        pairs(&[("b", "2")])
+    );
+}
+
+#[test]
+fn accepting_a_disappeared_theorem_removes_it() {
+    let baseline = pairs(&[("a", "1"), ("gone", "2"), ("c", "3")]);
+    let snap = pairs(&[("a", "7"), ("c", "3")]);
+    let out = accept_theorem(Some(&baseline), &snap, "gone").unwrap();
+    assert_eq!(out, pairs(&[("a", "1"), ("c", "3")]));
+}
+
+#[test]
+fn accepting_an_ambiguous_or_unknown_name_is_an_error() {
+    let dup = pairs(&[("a", "1"), ("a", "2")]);
+    let snap = pairs(&[("a", "1")]);
+    assert!(accept_theorem(Some(&dup), &snap, "a").is_err());
+    let dup_snap = pairs(&[("a", "1"), ("a", "2")]);
+    assert!(accept_theorem(Some(&snap), &dup_snap, "a").is_err());
+    assert!(accept_theorem(None, &dup_snap, "a").is_err());
+    // A name that is repeated in the baseline is ambiguous even when it vanished from the snapshot.
+    assert!(accept_theorem(Some(&dup), &[], "a").is_err());
+    assert!(accept_theorem(Some(&snap), &snap, "nope").is_err());
+    assert!(accept_theorem(None, &[], "nope").is_err());
 }

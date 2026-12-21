@@ -13,7 +13,9 @@ use std::{
 use proofview_core::application::{
     review::load_review,
     standing::{CacheNote, RunSummary, missing_input},
-    statements::{StatementCheck, accept_statements, check_statements, undo_statements},
+    statements::{
+        StatementCheck, accept_statement, accept_statements, check_statements, undo_statements,
+    },
     workspace::{Target, discover},
 };
 use verify_core::{
@@ -90,6 +92,7 @@ fn main() {
         statements: ui::StatementServices {
             check: Arc::new(check_target_statements),
             accept: Arc::new(accept_target_statements),
+            accept_one: Arc::new(accept_target_statement),
             undo: Arc::new(undo_target_statements),
         },
     };
@@ -119,6 +122,17 @@ fn accept_target_statements(
 ) -> Result<(), String> {
     let key = baseline_key(root, target)?;
     accept_statements(&FsBaseline::new(root), &key, check)
+}
+
+/// Stores only `name` from `check`, unless the baseline changed since the check.
+fn accept_target_statement(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+    name: &str,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    accept_statement(&FsBaseline::new(root), &key, check, name)
 }
 
 /// Restores the statements accepted before the last acceptance of the target (one level).
@@ -206,6 +220,37 @@ mod tests {
         assert_eq!(undone, Ok(()));
         assert_eq!(after_undo, Ok(vec![StatementState::Changed]));
         assert!(undone_again.unwrap_err().contains("nothing to undo"));
+        assert!(outside.unwrap_err().contains("outside the workspace"));
+    }
+
+    #[test]
+    fn one_theorem_is_accepted_through_the_baseline_and_a_stale_check_is_refused() {
+        use proofview_core::domain::statement::StatementState;
+
+        let root = std::env::temp_dir().join(format!("proofview-one-{}", process::id()));
+        std::fs::create_dir_all(root.join("verification")).unwrap();
+        let lean = root.join("verification/Spec.lean");
+        std::fs::write(
+            &lean,
+            "theorem a : 1 = 1 := by rfl\ntheorem b : 2 = 2 := by rfl\n",
+        )
+        .unwrap();
+        let target = statement_target(&root);
+        let first = check_target_statements(&root, &target).unwrap();
+        let stale = first.clone();
+        let accepted = accept_target_statement(&root, &target, &first, "a");
+        let after = check_target_statements(&root, &target).map(|c| c.report.theorems);
+        let refused = accept_target_statement(&root, &target, &stale, "b");
+        let unchanged = check_target_statements(&root, &target).map(|c| c.report.theorems);
+        let outside = accept_target_statement(&root.join("elsewhere"), &target, &first, "a");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(
+            after,
+            Ok(vec![StatementState::Unchanged, StatementState::New])
+        );
+        assert!(refused.unwrap_err().contains("la base cambió"));
+        assert_eq!(unchanged, after);
         assert!(outside.unwrap_err().contains("outside the workspace"));
     }
 

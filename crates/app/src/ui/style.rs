@@ -2,8 +2,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, PathBuilder, canvas, div, point, prelude::*, px,
-    rgb,
+    Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Stateful, canvas, div,
+    point, prelude::*, px, rgb,
 };
 use proofview_core::domain::{
     highlight::LineSpans,
@@ -85,6 +85,24 @@ pub fn statement_badge(state: StatementState) -> Div {
                 .child(statement_glyph(state)),
         )
         .child(statement_label(state))
+}
+
+/// A small bordered button; the caller adds the click handler when `enabled`.
+pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(8.))
+        .line_height(px(20.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_size(px(11.))
+        .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+        .when(enabled, |el| {
+            el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED)))
+        })
+        .child(label)
 }
 
 pub fn function_label(state: FunctionState) -> &'static str {

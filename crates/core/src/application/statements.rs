@@ -4,7 +4,7 @@ use std::path::Path;
 use super::workspace::Target;
 
 use crate::{
-    domain::statement::{StatementReport, compare_statements, snapshot},
+    domain::statement::{StatementReport, accept_theorem, compare_statements, snapshot},
     ports::{analysis::TheoremScanner, files::FileReader, statements::StatementBaseline},
 };
 
@@ -16,6 +16,9 @@ pub struct StatementCheck {
     pub report: StatementReport,
     /// The `(name, normalized statement)` pairs of the current theorems.
     pub snapshot: Vec<(String, String)>,
+    /// The baseline that was compared; `None` when nothing was accepted yet. Accepting one
+    /// theorem refuses to write when the stored baseline is no longer this.
+    pub baseline: Option<Vec<(String, String)>>,
     /// The last acceptance can be undone.
     pub can_undo: bool,
 }
@@ -45,6 +48,7 @@ pub fn check_statements(
         names: found.iter().map(|t| t.name.clone()).collect(),
         report: compare_statements(baseline.as_deref(), &found),
         snapshot: snapshot(&found),
+        baseline,
         can_undo,
     })
 }
@@ -57,6 +61,23 @@ pub fn accept_statements(
     check: &StatementCheck,
 ) -> Result<(), String> {
     store.save(key, &check.snapshot)
+}
+
+/// Accepts only `name`: the stored baseline with that one entry replaced, added or dropped,
+/// using the snapshot `check` compared. Reloads the baseline first and refuses, writing
+/// nothing, when it is no longer the one `check` compared. Goes through `save`, so the
+/// previous baseline is kept and the undo covers it.
+pub fn accept_statement(
+    store: &dyn StatementBaseline,
+    key: &Path,
+    check: &StatementCheck,
+    name: &str,
+) -> Result<(), String> {
+    if store.load(key)? != check.baseline {
+        return Err("la base cambió desde la comprobación; vuelve a comprobar".into());
+    }
+    let entries = accept_theorem(check.baseline.as_deref(), &check.snapshot, name)?;
+    store.save(key, &entries)
 }
 
 /// Restores the baseline the last acceptance replaced (one level).

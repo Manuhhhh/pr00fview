@@ -60,6 +60,7 @@ pub struct Services {
 pub struct StatementServices {
     pub check: CheckStatements,
     pub accept: AcceptStatements,
+    pub accept_one: AcceptOneStatement,
     pub undo: UndoStatements,
 }
 
@@ -68,6 +69,11 @@ pub type CheckStatements =
 /// Stores exactly the snapshot the given check compared.
 pub type AcceptStatements =
     Arc<dyn Fn(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + Sync>;
+
+/// Accepts only the named theorem (or disappeared name) of the given check; refuses when the
+/// stored baseline is no longer the one the check compared.
+pub type AcceptOneStatement =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck, &str) -> Result<(), String> + Send + Sync>;
 
 /// Restores what the last acceptance replaced (one level, kept on disk).
 pub type UndoStatements = Arc<dyn Fn(&Path, &Target) -> Result<(), String> + Send + Sync>;
@@ -294,6 +300,14 @@ impl StatementsView {
         removed_text(&ready.summary.removed)
     }
 
+    /// The disappeared names that offer «Aceptar»; empty unless the check is ready.
+    fn removed_offered(&self) -> Vec<String> {
+        match self {
+            Self::Ready(ready) => removed_shown(&ready.summary.removed).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Footer text when there is nothing to badge: the reason, never "sin cambios".
     fn footer_note(&self) -> Option<String> {
         match self {
@@ -304,9 +318,17 @@ impl StatementsView {
     }
 }
 
+/// Most disappeared names listed (and given a button); the rest are only counted.
+const REMOVED_SHOWN: usize = 5;
+
+/// The names that get a button.
+fn removed_shown(removed: &[String]) -> &[String] {
+    &removed[..removed.len().min(REMOVED_SHOWN)]
+}
+
 /// `Desaparecidos: a, b, c`, naming at most five.
 fn removed_text(removed: &[String]) -> Option<String> {
-    const SHOWN: usize = 5;
+    const SHOWN: usize = REMOVED_SHOWN;
     if removed.is_empty() {
         return None;
     }
@@ -325,6 +347,36 @@ fn removed_text(removed: &[String]) -> Option<String> {
 /// Accepting needs a workspace, a successful check, and no save or run in progress.
 fn may_accept(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
     has_root && matches!(statements, StatementsView::Ready(_)) && activity == Activity::Idle
+}
+
+/// A theorem offers «Aceptar» when its statement is not the accepted one. An ambiguous name
+/// has no single statement to accept.
+fn offers_accept(state: StatementState) -> bool {
+    matches!(
+        state,
+        StatementState::Changed | StatementState::New | StatementState::NoBaseline
+    )
+}
+
+/// Accepting one needs what accepting all needs, and a name that is pending: a theorem that
+/// offers «Aceptar» or one of the first disappeared names.
+fn may_accept_one(
+    has_root: bool,
+    statements: &StatementsView,
+    activity: Activity,
+    name: &str,
+) -> bool {
+    may_accept(has_root, statements, activity)
+        && (statements.state_of(name).is_some_and(offers_accept)
+            || statements.removed_offered().iter().any(|n| n == name))
+}
+
+fn accepted_one_notice(name: &str) -> String {
+    format!("Aceptado {name}")
+}
+
+fn accept_one_failed_notice(name: &str, reason: &str) -> String {
+    format!("No se pudo aceptar {name}: {reason}")
 }
 
 /// Undoing needs what accepting needs, plus an acceptance to go back from.
@@ -782,6 +834,52 @@ impl ReviewView {
                     this.notice = Some(match &result {
                         Ok(()) => accepted_notice(count),
                         Err(reason) => accept_failed_notice(reason),
+                    });
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The «Aceptar» button of one theorem or disappeared name: writes only that change.
+    /// Same conditions and stale-answer guard as `start_accept`; afterwards the file is
+    /// checked again. The check shown is what is accepted from, so a baseline that changed
+    /// since is refused by the use case.
+    fn start_accept_one(&mut self, name: String, cx: &mut Context<Self>) {
+        if !may_accept_one(self.root.is_some(), &self.statements, self.activity, &name) {
+            return;
+        }
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        let StatementsView::Ready(ready) = &self.statements else {
+            return;
+        };
+        let check = ready.check.clone();
+        // Supersede any check in flight and block a second accept until this one answers.
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let accept_one = self.services.statements.accept_one.clone();
+        let task = cx.background_executor().spawn({
+            let name = name.clone();
+            async move { accept_one(&root, &target, &check, &name) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(match &result {
+                        Ok(()) => accepted_one_notice(&name),
+                        Err(reason) => accept_one_failed_notice(&name, reason),
                     });
                     if this.current == Some(index) {
                         this.request_statements(cx);
@@ -1830,6 +1928,7 @@ mod tests {
                 removed: removed.iter().map(|n| n.to_string()).collect(),
             },
             snapshot: Vec::new(),
+            baseline: None,
             can_undo: false,
         }
     }
@@ -1982,6 +2081,72 @@ mod tests {
         assert_eq!(
             undo_failed_notice("nothing to undo"),
             "No se pudo deshacer: nothing to undo"
+        );
+    }
+
+    #[test]
+    fn only_pending_states_offer_to_accept_one() {
+        use StatementState::*;
+        for (state, offered) in [
+            (Changed, true),
+            (New, true),
+            (NoBaseline, true),
+            (Unchanged, false),
+            (Ambiguous, false),
+        ] {
+            assert_eq!(offers_accept(state), offered, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn accepting_one_needs_what_accepting_needs_and_a_pending_name() {
+        use StatementState::*;
+        let view = StatementsView::from_result(Ok(check_of(
+            &["c", "u", "amb", "amb"],
+            &[Changed, Unchanged, New, New],
+            &["gone"],
+        )));
+        for name in ["c", "gone"] {
+            assert!(may_accept_one(true, &view, Activity::Idle, name), "{name}");
+            assert!(!may_accept_one(false, &view, Activity::Idle, name));
+            assert!(!may_accept_one(true, &view, Activity::Saving, name));
+            assert!(!may_accept_one(true, &view, Activity::Verifying, name));
+        }
+        for name in ["u", "amb", "missing"] {
+            assert!(!may_accept_one(true, &view, Activity::Idle, name), "{name}");
+        }
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(
+                !may_accept_one(true, &view, Activity::Idle, "c"),
+                "{view:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_five_disappeared_names_get_a_button() {
+        let names = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+        assert_eq!(removed_shown(&names(2)), &names(2)[..]);
+        assert_eq!(removed_shown(&names(5)).len(), 5);
+        assert_eq!(removed_shown(&names(7)), &names(5)[..]);
+        let none = StatementsView::from_result(Ok(check_of(&[], &[], &[])));
+        assert!(none.removed_offered().is_empty());
+        let many =
+            StatementsView::from_result(Ok(check_of(&[], &[], &["a", "b", "c", "d", "e", "f"])));
+        assert_eq!(many.removed_offered(), ["a", "b", "c", "d", "e"]);
+        assert!(StatementsView::Pending.removed_offered().is_empty());
+    }
+
+    #[test]
+    fn the_accept_one_notices_name_the_theorem() {
+        assert_eq!(accepted_one_notice("grid.one"), "Aceptado grid.one");
+        assert_eq!(
+            accept_one_failed_notice("grid.one", "la base cambió"),
+            "No se pudo aceptar grid.one: la base cambió"
         );
     }
 }

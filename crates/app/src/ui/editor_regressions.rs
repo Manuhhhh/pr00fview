@@ -3,7 +3,7 @@ use proofview_core::{
     application::standing::CacheNote,
     domain::{
         link::Linked,
-        statement::StatementReport,
+        statement::{StatementReport, accept_theorem},
         symbols::{RustFn, Theorem},
     },
 };
@@ -19,6 +19,7 @@ fn no_statements() -> StatementServices {
     StatementServices {
         check: Arc::new(|_, _| Err("not under test".into())),
         accept: Arc::new(|_, _, _| Err("not under test".into())),
+        accept_one: Arc::new(|_, _, _, _| Err("not under test".into())),
         undo: Arc::new(|_, _| Err("not under test".into())),
     }
 }
@@ -31,6 +32,7 @@ fn statement_check(name: &str, state: StatementState) -> StatementCheck {
             removed: Vec::new(),
         },
         snapshot: vec![(name.into(), "stmt".into())],
+        baseline: None,
         can_undo: false,
     }
 }
@@ -122,6 +124,7 @@ fn services_with(
         statements: StatementServices {
             check,
             accept,
+            accept_one: Arc::new(|_, _, _, _| Err("not under test".into())),
             undo,
         },
     }
@@ -488,4 +491,119 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
         ]
     );
     assert_eq!(verify_calls.load(Ordering::Relaxed), 1);
+}
+
+/// A review of one function with a contract per name.
+fn review_with_all(names: &[&str]) -> Review {
+    let mut review = review_with(names[0]);
+    review.linked[0].contracts = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| Theorem {
+            name: (*n).into(),
+            line: i + 1,
+            statement: "stmt".into(),
+            has_sorry: false,
+        })
+        .collect();
+    review.statement_spans = vec![vec![vec![]; names.len()]];
+    review
+}
+
+/// Two current theorems: `t` changed, `u` new; the baseline holds `t`, `u0` and `gone`.
+fn two_pending_check() -> StatementCheck {
+    let mut check = statement_check("t", StatementState::Changed);
+    check.names = vec!["t".into(), "u".into()];
+    check.report.theorems = vec![StatementState::Changed, StatementState::New];
+    check.report.removed = vec!["gone".into()];
+    check.snapshot = vec![("t".into(), "new".into()), ("u".into(), "stmt".into())];
+    check.baseline = Some(vec![
+        ("t".into(), "old".into()),
+        ("gone".into(), "g".into()),
+    ]);
+    check
+}
+
+#[test]
+fn accepting_one_writes_only_that_change_rechecks_and_leaves_review_states_alone() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    let accepted = Arc::new(AtomicBool::new(false));
+    let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writes = written.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-accept-one-workspace");
+        let flag = accepted.clone();
+        let mut services = services_with(
+            Arc::new(|_| Ok(review_with_all(&["t", "u"]))),
+            Arc::new(move |_, _| {
+                let mut check = two_pending_check();
+                if flag.load(Ordering::SeqCst) {
+                    // `t` was accepted; `u` and `gone` are still pending.
+                    check.report.theorems[0] = StatementState::Unchanged;
+                }
+                Ok(check)
+            }),
+            Arc::new(|_, _, _| Err("accept all is not under test".into())),
+            Arc::new(|_, _| Err("not under test".into())),
+        );
+        services.statements.accept_one = Arc::new(move |_, _, check, name| {
+            let entries = accept_theorem(check.baseline.as_deref(), &check.snapshot, name)?;
+            writes.lock().unwrap().push((name.to_string(), entries));
+            accepted.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let targets = vec![target_at(&root, "src/a.rs")];
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let mut before = None;
+        let record = report.clone();
+        cx.observe(&view, move |entity, cx| {
+            let v = entity.read(cx);
+            let states = review_states(&v.review, &[]);
+            match (v.statements.state_of("t"), v.statements.state_of("u")) {
+                (Some(StatementState::Changed), Some(StatementState::New)) if before.is_none() => {
+                    before = Some(states);
+                    entity.update(cx, |v, cx| v.start_accept_one("t".into(), cx));
+                }
+                (Some(StatementState::Unchanged), other) if before.is_some() => {
+                    *record.borrow_mut() = Some((
+                        before.take() == Some(states),
+                        other,
+                        v.notice.clone(),
+                        v.statements.removed_offered(),
+                    ));
+                    cx.quit();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        Some((
+            true,
+            Some(StatementState::New),
+            Some("Aceptado t".to_string()),
+            vec!["gone".to_string()]
+        ))
+    );
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![(
+            "t".to_string(),
+            vec![
+                ("t".to_string(), "new".to_string()),
+                ("gone".to_string(), "g".to_string())
+            ]
+        )],
+        "only `t` changes; `u` is not added and `gone` stays"
+    );
 }

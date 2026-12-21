@@ -161,3 +161,40 @@ fn count_by_name<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, u
     }
     counts
 }
+
+/// The baseline after accepting only `name`: its entry takes the text it has in `snapshot`
+/// (in place when the baseline has it, at the end otherwise), or is dropped when the baseline
+/// has it and `snapshot` no longer does. Every other entry stays as it was, in order. `None`
+/// starts from nothing.
+///
+/// A name repeated in either side is ambiguous and a name in neither is unknown: both are
+/// errors, because no single statement can be chosen.
+pub fn accept_theorem(
+    baseline: Option<&[(String, String)]>,
+    snapshot: &[(String, String)],
+    name: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let baseline = baseline.unwrap_or(&[]);
+    let before = baseline.iter().filter(|(n, _)| n == name).count();
+    let now: Vec<&(String, String)> = snapshot.iter().filter(|(n, _)| n == name).collect();
+    if before > 1 || now.len() > 1 {
+        return Err(format!("{name} aparece más de una vez; no se puede elegir"));
+    }
+    if before == 0 && now.is_empty() {
+        return Err(format!(
+            "{name} no está en la base ni en los teoremas actuales"
+        ));
+    }
+    let mut out: Vec<(String, String)> = Vec::with_capacity(baseline.len() + 1);
+    for entry in baseline {
+        if entry.0 != name {
+            out.push(entry.clone());
+        } else if let Some(new) = now.first() {
+            out.push((*new).clone());
+        }
+    }
+    if before == 0 {
+        out.extend(now.into_iter().cloned());
+    }
+    Ok(out)
+}

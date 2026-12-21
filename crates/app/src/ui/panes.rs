@@ -1,5 +1,5 @@
 //! The source and contract panes share the same selected function index.
-use super::{ReviewView, View, source_detail, style::*};
+use super::{ReviewView, View, may_accept_one, offers_accept, source_detail, style::*};
 use gpui::{
     Context, Div, FontWeight, Pixels, SharedString, Stateful, StyledText, div, list, prelude::*,
     px, relative, rgb, uniform_list,
@@ -253,7 +253,7 @@ impl ReviewView {
                     .get(index)
                     .and_then(|c| c.get(i))
                     .cloned();
-                self.theorem(contract, state, index, i)
+                self.theorem(contract, state, index, i, cx)
             }))
     }
 
@@ -303,18 +303,60 @@ impl ReviewView {
                 el.child(
                     div()
                         .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
                         .px(px(20.))
                         .py(px(8.))
-                        .truncate()
                         .border_b_1()
                         .border_color(rgb(LINE))
                         .text_size(px(12.))
                         .text_color(rgb(MUTED))
                         .font_family(self.mono)
-                        .child(removed),
+                        .child(div().truncate().child(removed))
+                        .children(self.statements.removed_offered().into_iter().map(|name| {
+                            let enabled = may_accept_one(
+                                self.root.is_some(),
+                                &self.statements,
+                                self.activity,
+                                &name,
+                            );
+                            let target = name.clone();
+                            row()
+                                .gap(px(8.))
+                                .child(
+                                    small_button(
+                                        SharedString::from(format!("accept-one-{name}")),
+                                        "Aceptar".into(),
+                                        enabled,
+                                    )
+                                    .when(enabled, |el| {
+                                        el.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_accept_one(target.clone(), cx)
+                                        }))
+                                    }),
+                                )
+                                .child(div().min_w_0().truncate().child(name))
+                        })),
                 )
             })
             .child(body)
+    }
+
+    /// «Aceptar» for one theorem or disappeared name. Enabled state is read at render time.
+    fn accept_one_button(&self, name: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_accept_one(self.root.is_some(), &self.statements, self.activity, name);
+        let target = name.to_string();
+        small_button(
+            SharedString::from(format!("accept-one-{name}")),
+            "Aceptar".into(),
+            enabled,
+        )
+        .when(enabled, |el| {
+            el.on_click(
+                cx.listener(move |this, _, _, cx| this.start_accept_one(target.clone(), cx)),
+            )
+        })
     }
 
     fn theorem(
@@ -323,6 +365,7 @@ impl ReviewView {
         state: Option<ContractState>,
         function: usize,
         index: usize,
+        cx: &mut Context<Self>,
     ) -> Div {
         let name = div()
             .flex_1()
@@ -346,6 +389,12 @@ impl ReviewView {
             .when_some(self.statements.state_of(&contract.name), |el, state| {
                 el.child(statement_badge(state))
             })
+            .when(
+                self.statements
+                    .state_of(&contract.name)
+                    .is_some_and(offers_accept),
+                |el| el.child(self.accept_one_button(&contract.name, cx)),
+            )
             .child(
                 div()
                     .text_size(px(12.))

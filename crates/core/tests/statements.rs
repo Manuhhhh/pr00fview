@@ -8,7 +8,9 @@ use std::{
 
 use proofview_core::{
     application::{
-        statements::{StatementCheck, accept_statements, check_statements, undo_statements},
+        statements::{
+            StatementCheck, accept_statement, accept_statements, check_statements, undo_statements,
+        },
         workspace::Target,
     },
     domain::statement::StatementState,
@@ -27,6 +29,8 @@ struct MemStore {
     undo_error: Option<String>,
     undone: RefCell<Vec<PathBuf>>,
     keys: RefCell<Vec<PathBuf>>,
+    /// What the last save replaced, for the undo of the fake.
+    replaced: RefCell<Option<Option<Entries>>>,
 }
 
 impl StatementBaseline for MemStore {
@@ -43,6 +47,8 @@ impl StatementBaseline for MemStore {
         match &self.save_error {
             Some(e) => Err(e.clone()),
             None => {
+                let before = self.saved.borrow().clone();
+                *self.replaced.borrow_mut() = Some(before);
                 *self.saved.borrow_mut() = Some(entries.to_vec());
                 Ok(())
             }
@@ -59,7 +65,12 @@ impl StatementBaseline for MemStore {
         self.undone.borrow_mut().push(key.to_path_buf());
         match &self.undo_error {
             Some(e) => Err(e.clone()),
-            None => Ok(()),
+            None => {
+                if let Some(before) = self.replaced.borrow_mut().take() {
+                    *self.saved.borrow_mut() = before;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -222,4 +233,160 @@ fn undoing_asks_the_store_under_the_same_key_and_reports_its_reason() {
         undo_statements(&failing, Path::new("src/grid.rs")).unwrap_err(),
         "nothing to undo"
     );
+}
+
+fn pairs(items: &[(&str, &str)]) -> Entries {
+    items
+        .iter()
+        .map(|(n, s)| (n.to_string(), s.to_string()))
+        .collect()
+}
+
+fn accept_one(store: &MemStore, check: &StatementCheck, name: &str) -> Result<(), String> {
+    accept_statement(store, Path::new("src/grid.rs"), check, name)
+}
+
+#[test]
+fn a_check_carries_the_baseline_it_compared() {
+    let store = MemStore::default();
+    assert_eq!(check(&files(A, B), &store).unwrap().baseline, None);
+    let saved = pairs(&[("old", "x")]);
+    *store.saved.borrow_mut() = Some(saved.clone());
+    assert_eq!(check(&files(A, B), &store).unwrap().baseline, Some(saved));
+}
+
+#[test]
+fn accepting_one_leaves_the_other_entries_untouched() {
+    let store = MemStore::default();
+    accept_statements(
+        &store,
+        Path::new("src/grid.rs"),
+        &check(&files(A, B), &store).unwrap(),
+    )
+    .unwrap();
+    let before = store.saved.borrow().clone().unwrap();
+    let changed = "theorem grid.one (x : Nat) : True := by\n  trivial\n";
+    let unrelated2 = "theorem unrelated (y : Nat) : y = y := by\n  rfl\n";
+    let c = check(&files(changed, unrelated2), &store).unwrap();
+    accept_one(&store, &c, "grid.one").unwrap();
+    let after = store.saved.borrow().clone().unwrap();
+    assert_eq!(after[0], c.snapshot[0]);
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[1], before[1]);
+}
+
+#[test]
+fn accepting_one_without_a_baseline_stores_only_that_one() {
+    let store = MemStore::default();
+    let c = check(&files(A, B), &store).unwrap();
+    accept_one(&store, &c, "unrelated").unwrap();
+    assert_eq!(
+        store.saved.borrow().clone().unwrap(),
+        vec![c.snapshot[1].clone()]
+    );
+    let again = check(&files(A, B), &store).unwrap();
+    assert_eq!(
+        again.report.theorems,
+        [StatementState::New, StatementState::Unchanged]
+    );
+}
+
+#[test]
+fn accepting_a_removed_name_drops_it_from_the_baseline() {
+    let store = MemStore::default();
+    accept_statements(
+        &store,
+        Path::new("src/grid.rs"),
+        &check(&files(A, B), &store).unwrap(),
+    )
+    .unwrap();
+    let c = check(&files(A, ""), &store).unwrap();
+    assert_eq!(c.report.removed, ["unrelated"]);
+    accept_one(&store, &c, "unrelated").unwrap();
+    let names: Vec<String> = store
+        .saved
+        .borrow()
+        .clone()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(names, ["grid.one"]);
+    assert!(
+        check(&files(A, ""), &store)
+            .unwrap()
+            .report
+            .removed
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_ambiguous_name_is_refused_and_nothing_is_written() {
+    let store = MemStore::default();
+    let dup = "theorem t : True := by\n  trivial\n";
+    let c = check(&files(dup, dup), &store).unwrap();
+    assert_eq!(c.report.theorems, vec![StatementState::NoBaseline; 2]);
+    assert!(accept_one(&store, &c, "t").is_err());
+    assert!(store.saved.borrow().is_none());
+}
+
+#[test]
+fn accepting_is_refused_when_the_baseline_changed_since_the_check() {
+    let store = MemStore::default();
+    let c = check(&files(A, B), &store).unwrap();
+    let other = pairs(&[("elsewhere", "z")]);
+    *store.saved.borrow_mut() = Some(other.clone());
+    assert_eq!(
+        accept_one(&store, &c, "grid.one").unwrap_err(),
+        "la base cambió desde la comprobación; vuelve a comprobar"
+    );
+    assert_eq!(store.saved.borrow().clone(), Some(other));
+    assert!(store.replaced.borrow().is_none());
+}
+
+#[test]
+fn a_failing_reload_or_save_is_reported_and_writes_nothing() {
+    let store = MemStore::default();
+    let c = check(&files(A, B), &store).unwrap();
+    let failing = MemStore {
+        load_error: Some("baseline has version 9".into()),
+        ..MemStore::default()
+    };
+    assert_eq!(
+        accept_one(&failing, &c, "grid.one").unwrap_err(),
+        "baseline has version 9"
+    );
+    let full = MemStore {
+        save_error: Some("disk full".into()),
+        ..MemStore::default()
+    };
+    assert_eq!(accept_one(&full, &c, "grid.one").unwrap_err(), "disk full");
+}
+
+#[test]
+fn undo_after_accepting_one_restores_the_previous_baseline() {
+    let store = MemStore::default();
+    accept_statements(
+        &store,
+        Path::new("src/grid.rs"),
+        &check(&files(A, B), &store).unwrap(),
+    )
+    .unwrap();
+    let before = store.saved.borrow().clone();
+    let changed = "theorem grid.one (x : Nat) : True := by\n  trivial\n";
+    let c = check(&files(changed, B), &store).unwrap();
+    accept_one(&store, &c, "grid.one").unwrap();
+    assert_ne!(*store.saved.borrow(), before);
+    undo_statements(&store, Path::new("src/grid.rs")).unwrap();
+    assert_eq!(*store.saved.borrow(), before);
+}
+
+#[test]
+fn the_full_accept_still_stores_the_whole_snapshot() {
+    let store = MemStore::default();
+    *store.saved.borrow_mut() = Some(pairs(&[("old", "x")]));
+    let c = check(&files(A, B), &store).unwrap();
+    accept_statements(&store, Path::new("src/grid.rs"), &c).unwrap();
+    assert_eq!(store.saved.borrow().as_ref().unwrap(), &c.snapshot);
 }
