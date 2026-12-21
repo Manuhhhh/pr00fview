@@ -12,6 +12,7 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - S7: «Como acepto uno solo» — decisión: «Sí, ambas cosas (recomendado)»: aceptar de a un teorema, junto con el filtro.
 - S8: «Quiero poder filtrar los teoremas, para ver solo los que estan pendientes por aceptar. Quizas con un selector en la parte superior del recuadro de teoremas» — decisiones: «Todos / Pendientes de aceptar (recomendado)» y «Solo lista Lean; flechas recorren lo visible (recomendado)».
 - S9: «Usa colores para los iconos, los aceptados en verde, los no aceptados en gris. Los iconos de la barra inferior tambien quiero que tengan colores» (con captura del pie: «0 probadas», «0 con sorry», «0 fallidas», «4 pendientes», «2 sin contrato»).
+- S10: «Agrega un boton para remover la aceptacion, mas alla del z» — decisiones: «Por teorema y de todo el archivo (recomendado)»; «Sí, y con confirmación para quitar todo».
 
 ## Tasks
 - [x] T1 (S3, S5) Normalizar enunciados: quitar comentarios Lean (`--`, `/- -/` anidados) y espacios sobrantes; dominio puro · inline · e2baba3
@@ -23,6 +24,7 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - [x] T7 (S7, S2, S5) Aceptar un solo teorema (y aceptar un desaparecido): dominio puro `accept_theorem`, caso de uso con comprobación de que la base no cambió desde la comprobación, botón por teorema pendiente · worker · 5613a81
 - [ ] T8 (S8) Filtro «Todos / Pendientes de aceptar» arriba del recuadro de teoremas, flechas sobre lo visible, pie «(filtrado)» · worker · commit pendiente
 - [x] T9 (S9) Colores en los iconos: insignias de enunciado (aceptados en verde, no aceptados en gris) y contadores/estados del pie y de los teoremas (probada, sorry, fallida, pendiente, sin contrato); la forma del glifo se conserva, el color es un refuerzo · worker · 0c5efee
+- [ ] T10 (S10, S2, S5) Quitar aceptaciones: botón «Quitar» por teorema aceptado y «Quitar todas las aceptaciones» (con confirmación) que deja el archivo en «Sin base»; reversible con `z` · worker · commit pendiente
 
 ## Diseño y criterios de aceptación
 
@@ -69,6 +71,11 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 - La forma del glifo y la etiqueta de texto se conservan: el color solo refuerza (accesibilidad); ningún estado depende únicamente del color.
 - Sin cambios de comportamiento ni de datos; pruebas unitarias del mapeo estado → color y una prueba de que cada estado conserva su glifo y etiqueta. Se hace después de T7 y antes de T8 (mismos archivos de UI).
 
+### T10 — Quitar aceptaciones (S10)
+- Dominio: `revoke_theorem(baseline: Option<&[(String,String)]>, name: &str) -> Result<Vec<(String,String)>, String>` quita la entrada de `name`; Err si no está en la base o está repetida (ambiguo); el resto queda idéntico y en orden. Quitar la última entrada deja una base vacía (`Some([])`: todo `Nuevo`), no «sin base».
+- Caso de uso con la misma comprobación de base no cambiada que `accept_statement`: `revoke_statement(store, key, &check, name)` y `clear_statements(store, key, &check)`. Puerto: `clear(key)` borra la base actual conservando su copia en el `.prev` (como `save`), de modo que `z` restaura lo quitado; el archivo queda en «Sin base» (`load` = `Ok(None)`). Una base actual corrupta o ilegible no bloquea `clear` (igual que `save`): se borra sin `.prev` (decisión ya tomada para `save`).
+- UI: botón «Quitar» en cada teorema con entrada en la base (`= Sin cambios` y `≠ Cambió`), no en `Nuevo`, `Sin base` ni `Ambiguo`; botón «Quitar todas las aceptaciones» en la barra, habilitado con workspace, comprobación lista, actividad ociosa y una base existente. Quitar todas pide confirmación: la primera pulsación arma el botón («¿Seguro? Quitar todas»), la segunda ejecuta; cualquier otra acción, cambiar de archivo o de workspace, o una nueva comprobación desarma. Avisos: «Aceptación de <nombre> quitada», «Aceptaciones quitadas». Misma guarda de respuestas viejas y nueva comprobación.
+
 ## Log
 - L1: «Perfecto, ahora del resto de odd quedan cosas pendientes?» → «dale» (tildar T6 de proofview-mvp y planificar T7).
 - L2: Elegida «Teoremas debilitados» para planificar primero.
@@ -89,3 +96,4 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 - L15: Petición del usuario: «Usa colores para los iconos, los aceptados en verde, los no aceptados en gris. Los iconos de la barra inferior tambien quiero que tengan colores». Se planifica como T9 (S9) y se ejecuta después de T7 para no pisar los mismos archivos de UI.
 - L16: T7 hecha por worker (5613a81): `accept_theorem` (dominio), `StatementCheck.baseline` y `accept_statement` (recarga, compara con lo comprobado y solo entonces guarda; si la base cambió devuelve «la base cambió desde la comprobación; vuelve a comprobar» sin escribir), botón «Aceptar» por teorema `Cambió`/`Nuevo`/`Sin base` y por cada uno de los primeros 5 desaparecidos, nunca en `Sin cambios` ni `Ambiguo`; pasa por `save`, así que `z` también lo deshace. 5 pruebas de dominio, 8 de caso de uso, ida y vuelta real en main.rs y una prueba gpui (48 en la app); `make ci` verde. NO verificado visualmente: tamaño y posición de los botones, bloque de desaparecidos, estado deshabilitado; sin clic real (las pruebas llaman a `start_accept_one`).
 - L17: T9 hecha por worker (0c5efee): `standing_color`, `function_state_color` y `statement_color` (matches exhaustivos) en `style.rs`; paleta verde 0x4ade80 (Probada y enunciado Sin cambios), ámbar 0xfbbf24 (Con sorry), rojo 0xf87171 (Fallida), azul 0x60a5fa (Desactualizada), gris azulado 0x94a3b8 (Sin verificar), gris 0x999999 (Sin contrato y los enunciados no aceptados: Sin base, Cambió, Nuevo, Ambiguo); contraste WCAG >= 4,5 contra PAGE y PANEL comprobado por prueba. Aplicado al pie (glifo de cada contador), filas de teoremas y funciones, margen Rust, contadores de la lista de archivos (`coverage_parts`) y las insignias; glifos, etiquetas y valores sin cambios. 53 pruebas en la app, `make ci` verde. NO verificado visualmente: apariencia real, si `?` gris azulado y `○` gris se distinguen bien, y que los contadores de la lista de archivos no desborden a 260 px.
+- L18: Petición: «Agrega un boton para remover la aceptacion, mas alla del z». Ya existía «Deshacer aceptación (z)» (solo revierte la última). Se planifica T10 (S10): quitar por teorema y todo el archivo, con confirmación para todo, reversible con `z`.
