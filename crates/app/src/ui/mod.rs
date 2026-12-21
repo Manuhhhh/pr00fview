@@ -62,6 +62,8 @@ pub struct StatementServices {
     pub accept: AcceptStatements,
     pub accept_one: AcceptOneStatement,
     pub undo: UndoStatements,
+    pub revoke_one: RevokeOneStatement,
+    pub clear_all: ClearStatements,
 }
 
 pub type CheckStatements =
@@ -74,6 +76,16 @@ pub type AcceptStatements =
 /// stored baseline is no longer the one the check compared.
 pub type AcceptOneStatement =
     Arc<dyn Fn(&Path, &Target, &StatementCheck, &str) -> Result<(), String> + Send + Sync>;
+
+/// Takes only the named theorem out of the accepted statements of the given check; refuses
+/// when the stored baseline is no longer the one the check compared. Undone by `undo`.
+pub type RevokeOneStatement =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck, &str) -> Result<(), String> + Send + Sync>;
+
+/// Removes every acceptance of the target, leaving it with no baseline; refuses when the
+/// stored baseline is no longer the one the check compared. Undone by `undo`.
+pub type ClearStatements =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + Sync>;
 
 /// Restores what the last acceptance replaced (one level, kept on disk).
 pub type UndoStatements = Arc<dyn Fn(&Path, &Target) -> Result<(), String> + Send + Sync>;
@@ -379,6 +391,67 @@ fn accept_one_failed_notice(name: &str, reason: &str) -> String {
     format!("No se pudo aceptar {name}: {reason}")
 }
 
+/// A theorem offers «Quitar» when the baseline holds an entry for it. A new or baseline-less
+/// theorem has nothing to take out, and an ambiguous name has no single entry.
+fn offers_revoke(state: StatementState) -> bool {
+    matches!(state, StatementState::Unchanged | StatementState::Changed)
+}
+
+/// Revoking one needs what accepting needs, and a name that has an accepted entry.
+fn may_revoke(has_root: bool, statements: &StatementsView, activity: Activity, name: &str) -> bool {
+    may_accept(has_root, statements, activity)
+        && statements.state_of(name).is_some_and(offers_revoke)
+}
+
+/// Clearing needs what accepting needs, and a baseline to remove (an empty one counts).
+fn may_clear(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
+    may_accept(has_root, statements, activity)
+        && matches!(statements, StatementsView::Ready(ready) if ready.check.baseline.is_some())
+}
+
+/// What a press of «Quitar todas las aceptaciones» does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClearStep {
+    /// Not available now: nothing happens.
+    Ignore,
+    /// First press: wait for a second one.
+    Arm,
+    /// Second press: remove every acceptance.
+    Run,
+}
+
+fn clear_step(available: bool, armed: bool) -> ClearStep {
+    match (available, armed) {
+        (false, _) => ClearStep::Ignore,
+        (true, false) => ClearStep::Arm,
+        (true, true) => ClearStep::Run,
+    }
+}
+
+fn clear_label(armed: bool) -> &'static str {
+    if armed {
+        "¿Seguro? Quitar todas"
+    } else {
+        "Quitar todas las aceptaciones"
+    }
+}
+
+fn revoked_notice(name: &str) -> String {
+    format!("Aceptación de {name} quitada")
+}
+
+fn revoke_failed_notice(name: &str, reason: &str) -> String {
+    format!("No se pudo quitar la aceptación de {name}: {reason}")
+}
+
+fn cleared_notice() -> String {
+    "Aceptaciones quitadas".into()
+}
+
+fn clear_failed_notice(reason: &str) -> String {
+    format!("No se pudieron quitar las aceptaciones: {reason}")
+}
+
 /// Undoing needs what accepting needs, plus an acceptance to go back from.
 fn may_undo(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
     has_root
@@ -467,6 +540,9 @@ struct ReviewView {
     statements: StatementsView,
     /// Bumped by every statement check or accept so a slow answer cannot replace a newer one.
     statements_epoch: u64,
+    /// «Quitar todas las aceptaciones» was pressed once and waits for the confirming press.
+    /// Any other action, key, file or workspace change or new check result clears it.
+    confirm_clear: bool,
 }
 
 /// The editor of one Rust file, with the path it was opened from.
@@ -651,6 +727,7 @@ impl ReviewView {
         if self.activity == Activity::Saving {
             return;
         }
+        self.confirm_clear = false;
         self.epoch += 1;
         let epoch = self.epoch;
         let discover = self.services.discover.clone();
@@ -795,6 +872,7 @@ impl ReviewView {
     fn request_statements(&mut self, cx: &mut Context<Self>) {
         self.statements_epoch += 1;
         let epoch = self.statements_epoch;
+        self.confirm_clear = false;
         self.statements = StatementsView::Pending;
         let (Some(index), Some(target)) = (self.current, self.target().cloned()) else {
             return;
@@ -830,6 +908,7 @@ impl ReviewView {
         if !may_accept(self.root.is_some(), &self.statements, self.activity) {
             return;
         }
+        self.confirm_clear = false;
         let (Some(root), Some(index), Some(target)) =
             (self.root.clone(), self.current, self.target().cloned())
         else {
@@ -876,6 +955,7 @@ impl ReviewView {
         if !may_accept_one(self.root.is_some(), &self.statements, self.activity, &name) {
             return;
         }
+        self.confirm_clear = false;
         let (Some(root), Some(index), Some(target)) =
             (self.root.clone(), self.current, self.target().cloned())
         else {
@@ -914,12 +994,100 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Runs one statement-changing use case on the background executor with `start_accept_one`'s
+    /// guards: it works from the check shown, supersedes any check in flight, blocks other
+    /// actions until it answers, drops the answer if the workspace changed, and checks the file
+    /// again afterwards. The caller has already verified that the action is available.
+    fn start_statement_change(
+        &mut self,
+        change: impl FnOnce(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + 'static,
+        notice: impl FnOnce(&Result<(), String>) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        let StatementsView::Ready(ready) = &self.statements else {
+            return;
+        };
+        let check = ready.check.clone();
+        self.confirm_clear = false;
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let task = cx
+            .background_executor()
+            .spawn(async move { change(&root, &target, &check) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(notice(&result));
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The «Quitar» button of one theorem: takes only its entry out of the baseline.
+    fn start_revoke(&mut self, name: String, cx: &mut Context<Self>) {
+        if !may_revoke(self.root.is_some(), &self.statements, self.activity, &name) {
+            return;
+        }
+        let revoke_one = self.services.statements.revoke_one.clone();
+        let target = name.clone();
+        self.start_statement_change(
+            move |root, t, check| revoke_one(root, t, check, &target),
+            move |result| match result {
+                Ok(()) => revoked_notice(&name),
+                Err(reason) => revoke_failed_notice(&name, reason),
+            },
+            cx,
+        );
+    }
+
+    /// The «Quitar todas las aceptaciones» button: the first press arms it, the second removes
+    /// every acceptance. Not available, it does nothing and disarms.
+    fn press_clear(&mut self, cx: &mut Context<Self>) {
+        let available = may_clear(self.root.is_some(), &self.statements, self.activity);
+        match clear_step(available, self.confirm_clear) {
+            ClearStep::Ignore => {
+                self.confirm_clear = false;
+                cx.notify();
+            }
+            ClearStep::Arm => {
+                self.confirm_clear = true;
+                cx.notify();
+            }
+            ClearStep::Run => {
+                let clear_all = self.services.statements.clear_all.clone();
+                self.start_statement_change(
+                    move |root, target, check| clear_all(root, target, check),
+                    |result| match result {
+                        Ok(()) => cleared_notice(),
+                        Err(reason) => clear_failed_notice(reason),
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
     /// Key `z` and the toolbar button: puts back the statements the last acceptance replaced.
     /// Same stale-answer guard as accepting; afterwards the file is checked again.
     fn start_undo(&mut self, cx: &mut Context<Self>) {
         if !may_undo(self.root.is_some(), &self.statements, self.activity) {
             return;
         }
+        self.confirm_clear = false;
         let (Some(root), Some(index), Some(target)) =
             (self.root.clone(), self.current, self.target().cloned())
         else {
@@ -1033,6 +1201,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
+        self.confirm_clear = false;
         if !may_start(true, self.missing.as_deref(), self.activity)
             || !self.activity.start(Activity::Verifying)
         {
@@ -1148,6 +1317,9 @@ impl ReviewView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if std::mem::take(&mut self.confirm_clear) {
+            cx.notify();
+        }
         if self.editing {
             if is_save_key(key, &event.keystroke.modifiers) {
                 self.save(cx);
@@ -1249,6 +1421,7 @@ impl ReviewView {
             .child(self.verify_button(cx))
             .child(self.accept_button(cx))
             .child(self.undo_button(cx))
+            .child(self.clear_button(cx))
             .child(
                 row()
                     .flex_none()
@@ -1271,6 +1444,7 @@ impl ReviewView {
                                 el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_clear = false;
                                 this.view = view;
                                 cx.notify();
                             }))
@@ -1342,6 +1516,27 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, _, cx| this.start_undo(cx)))
             })
             .child("Deshacer aceptación (z)")
+    }
+
+    fn clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_clear(self.root.is_some(), &self.statements, self.activity);
+        let armed = enabled && self.confirm_clear;
+        div()
+            .id("clear-statements")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.press_clear(cx)))
+            })
+            .child(clear_label(armed))
     }
 
     /// One line for the footer: the run outcome or why there is none.
@@ -1666,6 +1861,7 @@ pub fn run(mode: Mode, services: Services) {
                             function_at: Vec::new(),
                             statements: StatementsView::default(),
                             statements_epoch: 0,
+                            confirm_clear: false,
                         }
                     })
                 },
@@ -2186,6 +2382,92 @@ mod tests {
         assert_eq!(
             accept_one_failed_notice("grid.one", "la base cambió"),
             "No se pudo aceptar grid.one: la base cambió"
+        );
+    }
+
+    #[test]
+    fn only_theorems_with_an_entry_in_the_baseline_offer_to_revoke() {
+        use StatementState::*;
+        for (state, offered) in [
+            (Unchanged, true),
+            (Changed, true),
+            (New, false),
+            (NoBaseline, false),
+            (Ambiguous, false),
+        ] {
+            assert_eq!(offers_revoke(state), offered, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn revoking_one_needs_what_accepting_needs_and_an_accepted_name() {
+        use StatementState::*;
+        let view = StatementsView::from_result(Ok(check_of(
+            &["u", "c", "n", "amb", "amb"],
+            &[Unchanged, Changed, New, Ambiguous, Ambiguous],
+            &["gone"],
+        )));
+        for name in ["u", "c"] {
+            assert!(may_revoke(true, &view, Activity::Idle, name), "{name}");
+            assert!(!may_revoke(false, &view, Activity::Idle, name));
+            assert!(!may_revoke(true, &view, Activity::Saving, name));
+            assert!(!may_revoke(true, &view, Activity::Verifying, name));
+        }
+        for name in ["n", "amb", "gone", "missing"] {
+            assert!(!may_revoke(true, &view, Activity::Idle, name), "{name}");
+        }
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_revoke(true, &view, Activity::Idle, "u"), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_needs_a_ready_check_with_a_baseline_and_no_other_activity() {
+        let with = |baseline: Option<Vec<(String, String)>>| {
+            let mut check = check_of(&[], &[], &[]);
+            check.baseline = baseline;
+            StatementsView::from_result(Ok(check))
+        };
+        let some = with(Some(Vec::new()));
+        assert!(may_clear(true, &some, Activity::Idle), "even an empty one");
+        assert!(!may_clear(false, &some, Activity::Idle));
+        assert!(!may_clear(true, &some, Activity::Saving));
+        assert!(!may_clear(true, &some, Activity::Verifying));
+        assert!(!may_clear(true, &with(None), Activity::Idle));
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_clear(true, &view, Activity::Idle), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_arms_on_the_first_press_and_runs_on_the_second() {
+        assert_eq!(clear_step(true, false), ClearStep::Arm);
+        assert_eq!(clear_step(true, true), ClearStep::Run);
+        assert_eq!(clear_step(false, false), ClearStep::Ignore);
+        assert_eq!(clear_step(false, true), ClearStep::Ignore);
+        assert_eq!(clear_label(false), "Quitar todas las aceptaciones");
+        assert_eq!(clear_label(true), "¿Seguro? Quitar todas");
+    }
+
+    #[test]
+    fn the_revoke_and_clear_notices_say_what_happened() {
+        assert_eq!(revoked_notice("grid.one"), "Aceptación de grid.one quitada");
+        assert_eq!(
+            revoke_failed_notice("grid.one", "la base cambió"),
+            "No se pudo quitar la aceptación de grid.one: la base cambió"
+        );
+        assert_eq!(cleared_notice(), "Aceptaciones quitadas");
+        assert_eq!(
+            clear_failed_notice("nothing to clear"),
+            "No se pudieron quitar las aceptaciones: nothing to clear"
         );
     }
 }

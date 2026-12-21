@@ -440,3 +440,154 @@ fn a_symlinked_baseline_folder_refuses_has_previous_and_undo() {
     assert!(store.has_previous(Path::new(KEY)).is_err());
     assert!(store.undo(Path::new(KEY)).is_err());
 }
+
+#[test]
+fn clearing_leaves_no_baseline_and_undo_restores_the_exact_bytes() {
+    let (dir, store, bytes) = saved();
+    store.clear(Path::new(KEY)).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(None));
+    assert!(!file(dir.path(), KEY).exists());
+    assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), bytes);
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(true));
+    store.undo(Path::new(KEY)).unwrap();
+    assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), bytes);
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(entries())));
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(false));
+}
+
+#[test]
+fn clearing_replaces_an_older_previous_with_what_it_removes() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    let current = fs::read(file(dir.path(), KEY)).unwrap();
+    store.clear(Path::new(KEY)).unwrap();
+    assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), current);
+    store.undo(Path::new(KEY)).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(one("later"))));
+}
+
+#[test]
+fn clearing_with_no_baseline_is_an_error_and_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    let err = store.clear(Path::new(KEY)).unwrap_err();
+    assert!(err.contains("nothing to clear"), "{err}");
+    assert!(!dir.path().join(".proofview").exists());
+    // Also when the folder exists but this key has no file.
+    store.save(Path::new("other.rs"), &entries()).unwrap();
+    let mut before = Vec::new();
+    files_below(dir.path(), &mut before);
+    assert!(store.clear(Path::new(KEY)).is_err());
+    let mut after = Vec::new();
+    files_below(dir.path(), &mut after);
+    assert_eq!(before, after);
+    assert!(!prev(dir.path(), KEY).exists());
+}
+
+#[test]
+fn clearing_over_a_corrupt_current_works_and_leaves_nothing_to_undo() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    fs::write(file(dir.path(), KEY), b"corrupt").unwrap();
+    store.clear(Path::new(KEY)).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(None));
+    assert!(!prev(dir.path(), KEY).exists(), "no previous is kept");
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(false));
+}
+
+#[test]
+fn a_refused_clear_keeps_the_current_and_the_previous_byte_identical() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    let (current, before) = (
+        fs::read(file(dir.path(), KEY)).unwrap(),
+        fs::read(prev(dir.path(), KEY)).unwrap(),
+    );
+    assert!(store.clear(Path::new("a\nb.rs")).is_err());
+    assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), current);
+    assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), before);
+}
+
+#[test]
+fn hostile_keys_clear_and_undo_below_the_baseline_folder() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("ws");
+    fs::create_dir(&root).unwrap();
+    let store = FsBaseline::new(&root);
+    for key in ["../../escape.rs", "/abs/path.rs", "a/../../b.rs"] {
+        store.save(Path::new(key), &entries()).unwrap();
+        store.clear(Path::new(key)).unwrap();
+        assert_eq!(store.load(Path::new(key)), Ok(None));
+        store.undo(Path::new(key)).unwrap();
+        assert_eq!(store.load(Path::new(key)), Ok(Some(entries())));
+    }
+    let mut found = Vec::new();
+    files_below(dir.path(), &mut found);
+    let allowed = root.join(".proofview/baseline");
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_place_of_the_previous_is_replaced_not_followed_by_clear() {
+    let (dir, store, bytes) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    let current = fs::read(file(dir.path(), KEY)).unwrap();
+    let path = prev(dir.path(), KEY);
+    let target = dir.path().join("elsewhere.txt");
+    fs::write(&target, NONE_MARKER).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    store.clear(Path::new(KEY)).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), NONE_MARKER);
+    assert!(
+        !fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&path).unwrap(), current);
+    assert_ne!(current, bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_baseline_folder_refuses_clear() {
+    let (dir, store, _) = saved();
+    let real = dir.path().join(".proofview/baseline-real");
+    fs::rename(dir.path().join(".proofview/baseline"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join(".proofview/baseline")).unwrap();
+    let count = fs::read_dir(&real).unwrap().count();
+    assert!(store.clear(Path::new(KEY)).is_err());
+    assert_eq!(fs::read_dir(&real).unwrap().count(), count);
+    assert!(
+        real.join(file(dir.path(), KEY).file_name().unwrap())
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_place_of_the_baseline_file_is_removed_by_clear_without_following_it() {
+    let (dir, store, _) = saved();
+    let target = dir.path().join("elsewhere.txt");
+    fs::write(&target, b"keep me").unwrap();
+    let path = file(dir.path(), KEY);
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    store.clear(Path::new(KEY)).unwrap();
+    assert!(fs::symlink_metadata(&path).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"keep me");
+    assert!(!prev(dir.path(), KEY).exists());
+}
+
+#[test]
+fn a_directory_in_place_of_the_file_makes_clear_fail_and_stay_put() {
+    let (dir, store, _) = saved();
+    let path = file(dir.path(), KEY);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(store.clear(Path::new(KEY)).is_err());
+    assert!(path.is_dir());
+}

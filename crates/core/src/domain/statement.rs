@@ -198,3 +198,24 @@ pub fn accept_theorem(
     }
     Ok(out)
 }
+
+/// The baseline after taking `name` out: every other entry stays as it was, in order. Taking
+/// out the last entry leaves an empty baseline (everything `New`), not "no baseline".
+///
+/// A name that is not in the baseline, or is repeated in it, is an error: no single entry
+/// can be chosen. With no baseline there is nothing to take out.
+pub fn revoke_theorem(
+    baseline: Option<&[(String, String)]>,
+    name: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let baseline = baseline.ok_or_else(|| format!("{name} no está en la base"))?;
+    match baseline.iter().filter(|(n, _)| n == name).count() {
+        0 => Err(format!("{name} no está en la base")),
+        1 => Ok(baseline
+            .iter()
+            .filter(|(n, _)| n != name)
+            .cloned()
+            .collect()),
+        _ => Err(format!("{name} aparece más de una vez; no se puede elegir")),
+    }
+}

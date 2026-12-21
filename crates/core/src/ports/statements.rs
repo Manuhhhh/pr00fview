@@ -12,6 +12,11 @@ pub trait StatementBaseline {
     /// the previous baseline intact.
     fn save(&self, key: &Path, entries: &[(String, String)]) -> Result<(), String>;
 
+    /// Removes what was accepted for `key`, leaving it with no baseline (`load` is `Ok(None)`).
+    /// Like `save`, it keeps what it removes so `undo` restores it. `Err` when there is nothing
+    /// to remove; the stored data is then left untouched.
+    fn clear(&self, key: &Path) -> Result<(), String>;
+
     /// Whether `undo` has something to restore: the last `save` for `key` kept what was there
     /// before it. `Err(reason)` when that kept copy exists but cannot be used.
     fn has_previous(&self, key: &Path) -> Result<bool, String>;

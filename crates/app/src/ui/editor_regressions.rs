@@ -3,7 +3,7 @@ use proofview_core::{
     application::standing::CacheNote,
     domain::{
         link::Linked,
-        statement::{StatementReport, accept_theorem},
+        statement::{StatementReport, accept_theorem, revoke_theorem},
         symbols::{RustFn, Theorem},
     },
 };
@@ -21,6 +21,8 @@ fn no_statements() -> StatementServices {
         accept: Arc::new(|_, _, _| Err("not under test".into())),
         accept_one: Arc::new(|_, _, _, _| Err("not under test".into())),
         undo: Arc::new(|_, _| Err("not under test".into())),
+        revoke_one: Arc::new(|_, _, _, _| Err("not under test".into())),
+        clear_all: Arc::new(|_, _, _| Err("not under test".into())),
     }
 }
 
@@ -105,6 +107,7 @@ fn test_view(
         function_at: Vec::new(),
         statements: StatementsView::default(),
         statements_epoch: 0,
+        confirm_clear: false,
     }
 }
 
@@ -126,6 +129,8 @@ fn services_with(
             accept,
             accept_one: Arc::new(|_, _, _, _| Err("not under test".into())),
             undo,
+            revoke_one: Arc::new(|_, _, _, _| Err("not under test".into())),
+            clear_all: Arc::new(|_, _, _| Err("not under test".into())),
         },
     }
 }
@@ -428,6 +433,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 function_at: Vec::new(),
                 statements: StatementsView::default(),
                 statements_epoch: 0,
+                confirm_clear: false,
             }
         });
         let timeout = cx.background_executor().timer(Duration::from_secs(5));
@@ -606,4 +612,173 @@ fn accepting_one_writes_only_that_change_rechecks_and_leaves_review_states_alone
         )],
         "only `t` changes; `u` is not added and `gone` stays"
     );
+}
+
+/// Two accepted theorems: `t` unchanged, `u` changed; the baseline holds both.
+fn two_accepted_check() -> StatementCheck {
+    let mut check = statement_check("t", StatementState::Unchanged);
+    check.names = vec!["t".into(), "u".into()];
+    check.report.theorems = vec![StatementState::Unchanged, StatementState::Changed];
+    check.snapshot = vec![("t".into(), "a".into()), ("u".into(), "new".into())];
+    check.baseline = Some(vec![("t".into(), "a".into()), ("u".into(), "b".into())]);
+    check
+}
+
+#[test]
+fn revoking_one_writes_only_that_removal_rechecks_and_leaves_the_rest_alone() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writes = written.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-revoke-workspace");
+        let flag = revoked.clone();
+        let mut services = services_with(
+            Arc::new(|_| Ok(review_with_all(&["t", "u"]))),
+            Arc::new(move |_, _| {
+                let mut check = two_accepted_check();
+                if flag.load(Ordering::SeqCst) {
+                    check.report.theorems[0] = StatementState::New;
+                    check.baseline = Some(vec![("u".into(), "b".into())]);
+                }
+                Ok(check)
+            }),
+            Arc::new(|_, _, _| Err("accept all is not under test".into())),
+            Arc::new(|_, _| Err("not under test".into())),
+        );
+        services.statements.revoke_one = Arc::new(move |_, _, check, name| {
+            let entries = revoke_theorem(check.baseline.as_deref(), name)?;
+            writes.lock().unwrap().push((name.to_string(), entries));
+            revoked.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let targets = vec![target_at(&root, "src/a.rs")];
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let mut before = None;
+        let record = report.clone();
+        cx.observe(&view, move |entity, cx| {
+            let v = entity.read(cx);
+            let states = review_states(&v.review, &[]);
+            match (v.statements.state_of("t"), v.statements.state_of("u")) {
+                (Some(StatementState::Unchanged), Some(StatementState::Changed))
+                    if before.is_none() =>
+                {
+                    before = Some(states);
+                    entity.update(cx, |v, cx| v.start_revoke("t".into(), cx));
+                }
+                (Some(StatementState::New), other) if before.is_some() => {
+                    *record.borrow_mut() =
+                        Some((before.take() == Some(states), other, v.notice.clone()));
+                    cx.quit();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        Some((
+            true,
+            Some(StatementState::Changed),
+            Some("Aceptación de t quitada".to_string())
+        ))
+    );
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![("t".to_string(), vec![("u".to_string(), "b".to_string())])],
+        "only `t` leaves the baseline"
+    );
+}
+
+#[test]
+fn clearing_needs_two_presses_and_both_removals_are_undone_by_start_undo() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    // 0 = accepted, 1 = cleared.
+    let phase = Arc::new(AtomicUsize::new(0));
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let clear_calls = cleared.clone();
+    let total = cleared.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-clear-workspace");
+        let (on_check, on_clear, on_undo) = (phase.clone(), phase.clone(), phase);
+        let mut services = services_with(
+            Arc::new(|_| Ok(review_with_all(&["t", "u"]))),
+            Arc::new(move |_, _| {
+                let mut check = two_accepted_check();
+                if on_check.load(Ordering::SeqCst) == 1 {
+                    check.report.theorems = vec![StatementState::NoBaseline; 2];
+                    check.baseline = None;
+                    check.can_undo = true;
+                }
+                Ok(check)
+            }),
+            Arc::new(|_, _, _| Err("accept all is not under test".into())),
+            Arc::new(move |_, _| {
+                on_undo.store(0, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        services.statements.clear_all = Arc::new(move |_, _, _| {
+            clear_calls.fetch_add(1, Ordering::SeqCst);
+            on_clear.store(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let targets = vec![target_at(&root, "src/a.rs")];
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let (mut presses, mut before, mut undoing) = (None, None, false);
+        let record = report.clone();
+        let calls = cleared;
+        cx.observe(&view, move |entity, cx| {
+            let v = entity.read(cx);
+            let states = review_states(&v.review, &[]);
+            match v.statements.state_of("t") {
+                Some(StatementState::Unchanged) if presses.is_none() => {
+                    before = Some(states);
+                    let first = entity.update(cx, |v, cx| {
+                        v.press_clear(cx);
+                        (calls.load(Ordering::SeqCst), v.confirm_clear)
+                    });
+                    presses = Some(first);
+                    entity.update(cx, |v, cx| v.press_clear(cx));
+                }
+                Some(StatementState::NoBaseline) if !undoing => {
+                    undoing = true;
+                    entity.update(cx, |v, cx| v.start_undo(cx));
+                }
+                Some(StatementState::Unchanged) if undoing => {
+                    *record.borrow_mut() = Some((
+                        presses.take(),
+                        before.take() == Some(states),
+                        v.confirm_clear,
+                    ));
+                    cx.quit();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        Some((Some((0, true)), true, false)),
+        "the first press only arms; nothing is written until the second"
+    );
+    assert_eq!(total.load(Ordering::SeqCst), 1, "cleared exactly once");
 }

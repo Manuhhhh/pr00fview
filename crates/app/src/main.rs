@@ -14,7 +14,8 @@ use proofview_core::application::{
     review::load_review,
     standing::{CacheNote, RunSummary, missing_input},
     statements::{
-        StatementCheck, accept_statement, accept_statements, check_statements, undo_statements,
+        StatementCheck, accept_statement, accept_statements, check_statements, clear_statements,
+        revoke_statement, undo_statements,
     },
     workspace::{Target, discover},
 };
@@ -94,6 +95,8 @@ fn main() {
             accept: Arc::new(accept_target_statements),
             accept_one: Arc::new(accept_target_statement),
             undo: Arc::new(undo_target_statements),
+            revoke_one: Arc::new(revoke_target_statement),
+            clear_all: Arc::new(clear_target_statements),
         },
     };
     ui::run(mode, services);
@@ -133,6 +136,27 @@ fn accept_target_statement(
 ) -> Result<(), String> {
     let key = baseline_key(root, target)?;
     accept_statement(&FsBaseline::new(root), &key, check, name)
+}
+
+/// Takes only `name` out of the accepted statements, unless the baseline changed since the check.
+fn revoke_target_statement(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+    name: &str,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    revoke_statement(&FsBaseline::new(root), &key, check, name)
+}
+
+/// Removes every accepted statement of the target, unless the baseline changed since the check.
+fn clear_target_statements(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    clear_statements(&FsBaseline::new(root), &key, check)
 }
 
 /// Restores the statements accepted before the last acceptance of the target (one level).
@@ -251,6 +275,59 @@ mod tests {
         );
         assert!(refused.unwrap_err().contains("la base cambió"));
         assert_eq!(unchanged, after);
+        assert!(outside.unwrap_err().contains("outside the workspace"));
+    }
+
+    #[test]
+    fn acceptances_are_revoked_and_cleared_through_the_baseline_and_undone() {
+        use proofview_core::domain::statement::StatementState::{New, NoBaseline, Unchanged};
+
+        let root = std::env::temp_dir().join(format!("proofview-revoke-{}", process::id()));
+        std::fs::create_dir_all(root.join("verification")).unwrap();
+        std::fs::write(
+            root.join("verification/Spec.lean"),
+            "theorem a : 1 = 1 := by rfl\ntheorem b : 2 = 2 := by rfl\n",
+        )
+        .unwrap();
+        let target = statement_target(&root);
+        let check = |root: &Path| check_target_statements(root, &target).unwrap();
+        let states = |root: &Path| check(root).report.theorems;
+        accept_target_statements(&root, &target, &check(&root)).unwrap();
+        let both = states(&root);
+        let stale = check(&root);
+        let revoked = revoke_target_statement(&root, &target, &stale, "a");
+        let after_revoke = states(&root);
+        let refused = revoke_target_statement(&root, &target, &stale, "b");
+        let undone_revoke = undo_target_statements(&root, &target);
+        let after_undo = states(&root);
+        let cleared = clear_target_statements(&root, &target, &check(&root));
+        let after_clear = check(&root);
+        let undone_clear = undo_target_statements(&root, &target);
+        let after_undo_clear = states(&root);
+        let cleared_again = clear_target_statements(&root, &target, &check(&root));
+        let none_left = {
+            undo_target_statements(&root, &target).unwrap();
+            // Back to no baseline: clearing is an error.
+            let first = FsBaseline::new(&root);
+            let key = baseline_key(&root, &target).unwrap();
+            proofview_core::ports::statements::StatementBaseline::clear(&first, &key).unwrap();
+            clear_target_statements(&root, &target, &check(&root))
+        };
+        let outside = revoke_target_statement(&root.join("elsewhere"), &target, &stale, "a");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(both, vec![Unchanged, Unchanged]);
+        assert_eq!(revoked, Ok(()));
+        assert_eq!(after_revoke, vec![New, Unchanged]);
+        assert!(refused.unwrap_err().contains("la base cambió"));
+        assert_eq!(undone_revoke, Ok(()));
+        assert_eq!(after_undo, vec![Unchanged, Unchanged]);
+        assert_eq!(cleared, Ok(()));
+        assert_eq!(after_clear.report.theorems, vec![NoBaseline, NoBaseline]);
+        assert!(after_clear.can_undo && after_clear.baseline.is_none());
+        assert_eq!(undone_clear, Ok(()));
+        assert_eq!(after_undo_clear, vec![Unchanged, Unchanged]);
+        assert_eq!(cleared_again, Ok(()));
+        assert_eq!(none_left.unwrap_err(), "no hay aceptaciones que quitar");
         assert!(outside.unwrap_err().contains("outside the workspace"));
     }
 

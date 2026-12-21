@@ -4,7 +4,9 @@ use std::path::Path;
 use super::workspace::Target;
 
 use crate::{
-    domain::statement::{StatementReport, accept_theorem, compare_statements, snapshot},
+    domain::statement::{
+        StatementReport, accept_theorem, compare_statements, revoke_theorem, snapshot,
+    },
     ports::{analysis::TheoremScanner, files::FileReader, statements::StatementBaseline},
 };
 
@@ -73,11 +75,49 @@ pub fn accept_statement(
     check: &StatementCheck,
     name: &str,
 ) -> Result<(), String> {
+    ensure_unchanged(store, key, check)?;
+    let entries = accept_theorem(check.baseline.as_deref(), &check.snapshot, name)?;
+    store.save(key, &entries)
+}
+
+/// Takes only `name` out of the accepted baseline. Same refusal as `accept_statement` when the
+/// stored baseline is no longer the one `check` compared. Goes through `save`, so the previous
+/// baseline is kept and the undo covers it.
+pub fn revoke_statement(
+    store: &dyn StatementBaseline,
+    key: &Path,
+    check: &StatementCheck,
+    name: &str,
+) -> Result<(), String> {
+    ensure_unchanged(store, key, check)?;
+    let entries = revoke_theorem(check.baseline.as_deref(), name)?;
+    store.save(key, &entries)
+}
+
+/// Removes every acceptance, leaving the target with no baseline. Same refusal as
+/// `accept_statement` when the stored baseline changed; an error when there is none to remove.
+/// The store keeps what it removed, so the undo covers it.
+pub fn clear_statements(
+    store: &dyn StatementBaseline,
+    key: &Path,
+    check: &StatementCheck,
+) -> Result<(), String> {
+    ensure_unchanged(store, key, check)?;
+    if check.baseline.is_none() {
+        return Err("no hay aceptaciones que quitar".into());
+    }
+    store.clear(key)
+}
+
+fn ensure_unchanged(
+    store: &dyn StatementBaseline,
+    key: &Path,
+    check: &StatementCheck,
+) -> Result<(), String> {
     if store.load(key)? != check.baseline {
         return Err("la base cambió desde la comprobación; vuelve a comprobar".into());
     }
-    let entries = accept_theorem(check.baseline.as_deref(), &check.snapshot, name)?;
-    store.save(key, &entries)
+    Ok(())
 }
 
 /// Restores the baseline the last acceptance replaced (one level).

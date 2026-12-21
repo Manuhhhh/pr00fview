@@ -1,7 +1,8 @@
 //! Statement normalization and comparison against an accepted baseline. Plain data, no I/O.
 use proofview_core::domain::{
     statement::{
-        StatementState, accept_theorem, compare_statements, normalize_statement, snapshot,
+        StatementState, accept_theorem, compare_statements, normalize_statement, revoke_theorem,
+        snapshot,
     },
     symbols::Theorem,
 };
@@ -194,4 +195,31 @@ fn accepting_an_ambiguous_or_unknown_name_is_an_error() {
     assert!(accept_theorem(Some(&dup), &[], "a").is_err());
     assert!(accept_theorem(Some(&snap), &snap, "nope").is_err());
     assert!(accept_theorem(None, &[], "nope").is_err());
+}
+
+#[test]
+fn revoking_one_keeps_the_rest_identical_and_in_order() {
+    let baseline = pairs(&[("a", "1"), ("b", "2"), ("c", "3")]);
+    assert_eq!(
+        revoke_theorem(Some(&baseline), "b").unwrap(),
+        pairs(&[("a", "1"), ("c", "3")])
+    );
+}
+
+#[test]
+fn revoking_the_last_entry_leaves_an_empty_baseline_not_none() {
+    let baseline = pairs(&[("a", "1")]);
+    assert_eq!(
+        revoke_theorem(Some(&baseline), "a").unwrap(),
+        Vec::<(String, String)>::new()
+    );
+}
+
+#[test]
+fn revoking_an_absent_repeated_or_baselineless_name_is_an_error() {
+    let baseline = pairs(&[("a", "1"), ("a", "2"), ("b", "3")]);
+    assert!(revoke_theorem(Some(&baseline), "nope").is_err());
+    assert!(revoke_theorem(Some(&baseline), "a").is_err());
+    assert!(revoke_theorem(None, "a").is_err());
+    assert!(revoke_theorem(Some(&[]), "a").is_err());
 }

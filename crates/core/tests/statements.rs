@@ -9,7 +9,8 @@ use std::{
 use proofview_core::{
     application::{
         statements::{
-            StatementCheck, accept_statement, accept_statements, check_statements, undo_statements,
+            StatementCheck, accept_statement, accept_statements, check_statements,
+            clear_statements, revoke_statement, undo_statements,
         },
         workspace::Target,
     },
@@ -50,6 +51,18 @@ impl StatementBaseline for MemStore {
                 let before = self.saved.borrow().clone();
                 *self.replaced.borrow_mut() = Some(before);
                 *self.saved.borrow_mut() = Some(entries.to_vec());
+                Ok(())
+            }
+        }
+    }
+
+    fn clear(&self, key: &Path) -> Result<(), String> {
+        self.keys.borrow_mut().push(key.to_path_buf());
+        match &self.save_error {
+            Some(e) => Err(e.clone()),
+            None => {
+                let before = self.saved.borrow_mut().take();
+                *self.replaced.borrow_mut() = Some(before);
                 Ok(())
             }
         }
@@ -389,4 +402,104 @@ fn the_full_accept_still_stores_the_whole_snapshot() {
     let c = check(&files(A, B), &store).unwrap();
     accept_statements(&store, Path::new("src/grid.rs"), &c).unwrap();
     assert_eq!(store.saved.borrow().as_ref().unwrap(), &c.snapshot);
+}
+
+const STALE: &str = "la base cambió desde la comprobación; vuelve a comprobar";
+
+fn accepted(store: &MemStore) -> StatementCheck {
+    accept_statements(
+        store,
+        Path::new("src/grid.rs"),
+        &check(&files(A, B), store).unwrap(),
+    )
+    .unwrap();
+    check(&files(A, B), store).unwrap()
+}
+
+#[test]
+fn revoking_one_removes_only_that_entry_and_undo_restores_it() {
+    let store = MemStore::default();
+    let c = accepted(&store);
+    let before = store.saved.borrow().clone();
+    revoke_statement(&store, Path::new("src/grid.rs"), &c, "grid.one").unwrap();
+    assert_eq!(
+        store.saved.borrow().clone().unwrap(),
+        vec![before.clone().unwrap()[1].clone()]
+    );
+    undo_statements(&store, Path::new("src/grid.rs")).unwrap();
+    assert_eq!(*store.saved.borrow(), before);
+}
+
+#[test]
+fn revoking_a_name_that_is_not_in_the_baseline_is_an_error_and_writes_nothing() {
+    let store = MemStore::default();
+    let c = accepted(&store);
+    let before = store.saved.borrow().clone();
+    *store.replaced.borrow_mut() = None;
+    assert!(revoke_statement(&store, Path::new("src/grid.rs"), &c, "nope").is_err());
+    assert_eq!(*store.saved.borrow(), before);
+    assert!(store.replaced.borrow().is_none());
+}
+
+#[test]
+fn clearing_leaves_no_baseline_and_undo_restores_the_previous_one() {
+    let store = MemStore::default();
+    let c = accepted(&store);
+    let before = store.saved.borrow().clone();
+    clear_statements(&store, Path::new("src/grid.rs"), &c).unwrap();
+    assert_eq!(store.load(Path::new("src/grid.rs")), Ok(None));
+    undo_statements(&store, Path::new("src/grid.rs")).unwrap();
+    assert_eq!(*store.saved.borrow(), before);
+}
+
+#[test]
+fn revoking_or_clearing_is_refused_when_the_baseline_changed_since_the_check() {
+    let store = MemStore::default();
+    let c = accepted(&store);
+    let other = pairs(&[("elsewhere", "z")]);
+    *store.saved.borrow_mut() = Some(other.clone());
+    *store.replaced.borrow_mut() = None;
+    assert_eq!(
+        revoke_statement(&store, Path::new("src/grid.rs"), &c, "grid.one").unwrap_err(),
+        STALE
+    );
+    assert_eq!(
+        clear_statements(&store, Path::new("src/grid.rs"), &c).unwrap_err(),
+        STALE
+    );
+    assert_eq!(store.saved.borrow().clone(), Some(other));
+    assert!(store.replaced.borrow().is_none());
+}
+
+#[test]
+fn clearing_without_a_baseline_is_an_error_and_writes_nothing() {
+    let store = MemStore::default();
+    let c = check(&files(A, B), &store).unwrap();
+    assert_eq!(
+        clear_statements(&store, Path::new("src/grid.rs"), &c).unwrap_err(),
+        "no hay aceptaciones que quitar"
+    );
+    assert!(store.replaced.borrow().is_none());
+}
+
+#[test]
+fn a_failing_reload_or_clear_is_reported() {
+    let c = accepted(&MemStore::default());
+    let failing = MemStore {
+        load_error: Some("baseline has version 9".into()),
+        ..MemStore::default()
+    };
+    assert_eq!(
+        clear_statements(&failing, Path::new("src/grid.rs"), &c).unwrap_err(),
+        "baseline has version 9"
+    );
+    let full = MemStore {
+        save_error: Some("disk full".into()),
+        saved: RefCell::new(c.baseline.clone()),
+        ..MemStore::default()
+    };
+    assert_eq!(
+        clear_statements(&full, Path::new("src/grid.rs"), &c).unwrap_err(),
+        "disk full"
+    );
 }

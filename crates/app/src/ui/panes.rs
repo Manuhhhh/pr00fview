@@ -1,5 +1,8 @@
 //! The source and contract panes share the same selected function index.
-use super::{ReviewView, View, may_accept_one, offers_accept, source_detail, style::*};
+use super::{
+    ReviewView, View, may_accept_one, may_revoke, offers_accept, offers_revoke, source_detail,
+    style::*,
+};
 use gpui::{
     Context, Div, FontWeight, Pixels, SharedString, Stateful, StyledText, div, list, prelude::*,
     px, relative, rgb, uniform_list,
@@ -363,6 +366,20 @@ impl ReviewView {
         })
     }
 
+    /// «Quitar» for one theorem with an entry in the baseline. Enabled state is read at render time.
+    fn revoke_button(&self, name: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_revoke(self.root.is_some(), &self.statements, self.activity, name);
+        let target = name.to_string();
+        small_button(
+            SharedString::from(format!("revoke-one-{name}")),
+            "Quitar".into(),
+            enabled,
+        )
+        .when(enabled, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| this.start_revoke(target.clone(), cx)))
+        })
+    }
+
     fn theorem(
         &self,
         contract: &Theorem,
@@ -402,6 +419,12 @@ impl ReviewView {
                     .state_of(&contract.name)
                     .is_some_and(offers_accept),
                 |el| el.child(self.accept_one_button(&contract.name, cx)),
+            )
+            .when(
+                self.statements
+                    .state_of(&contract.name)
+                    .is_some_and(offers_revoke),
+                |el| el.child(self.revoke_button(&contract.name, cx)),
             )
             .child(
                 div()

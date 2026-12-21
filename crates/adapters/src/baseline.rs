@@ -13,6 +13,9 @@
 //! level: either the exact previous baseline bytes or the marker `proofview-baseline none\n`
 //! ("there was nothing"). Undo restores it and deletes the `.prev`.
 //!
+//! Clearing keeps the removed baseline in the same `.prev` before deleting the current file, so
+//! undo brings it back; a corrupt current file is deleted without a `.prev`, as in `save`.
+//!
 //! A file that is missing means nothing was accepted. A file that is unreadable, truncated,
 //! altered, for another key or of another version is an error with its reason, never a
 //! baseline. `.proofview/` is trusted like the checkout: whoever can write there can hide a
@@ -235,6 +238,36 @@ impl StatementBaseline for FsBaseline {
         }
         write_atomic(&dir, &path, &bytes).map_err(|e| fail(&e))?;
         Ok(())
+    }
+
+    fn clear(&self, key: &Path) -> Result<(), String> {
+        let fail = |e: &dyn std::fmt::Display| format!("baseline not cleared: {e}");
+        let key = key_text(key).map_err(|e| fail(&e))?;
+        self.refuse_symlinked_dirs().map_err(|e| fail(&e))?;
+        let dir = self.dir();
+        let path = self.path(key);
+        let prev_path = self.prev_path(key);
+        // Keep what is being removed, before removing it, as `save` does:
+        //  - no current file: nothing to clear, nothing is written;
+        //  - a valid current file: its exact bytes become the previous;
+        //  - a current file that is corrupt, unreadable or not a regular file: NO previous
+        //    (any old one is deleted), the same decision as `save`, so a bad baseline can
+        //    always be cleared and an unverified copy is never offered to undo.
+        let previous = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(fail(&"nothing to clear"));
+            }
+            Err(e) => return Err(fail(&e)),
+            Ok(m) if m.is_file() && m.len() <= MAX_FILE => {
+                fs::read(&path).ok().filter(|old| decode(key, old).is_ok())
+            }
+            Ok(_) => None,
+        };
+        match previous {
+            Some(old) => write_atomic(&dir, &prev_path, &old).map_err(|e| fail(&e))?,
+            None => remove_if_present(&prev_path).map_err(|e| fail(&e))?,
+        }
+        remove_if_present(&path).map_err(|e| fail(&e))
     }
 
     fn has_previous(&self, key: &Path) -> Result<bool, String> {
