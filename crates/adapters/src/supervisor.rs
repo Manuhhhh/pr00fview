@@ -253,13 +253,28 @@ pub fn run(
     })
 }
 
-// Linux retains group membership for an unreaped child even after exit.
-// Exit immediately to release every inherited FD, regardless of CLOEXEC or
-// resource limits. Keep the zombie until the caller releases its PGID lease.
+// Linux can move an unreaped zombie into the tool's group. Darwin needs
+// a live anchor, which must drop inherited descriptors before publication.
 fn reserve_group() -> io::Result<libc::pid_t> {
-    // SAFETY: Mask signals on this worker across fork. The child only calls
-    // _exit, with no inherited signal handlers or Rust destructors. The
-    // parent restores its own mask before spawning the tool.
+    #[cfg(not(target_os = "linux"))]
+    let (mut ready, child_ready) = UnixStream::pair()?;
+    #[cfg(not(target_os = "linux"))]
+    ready.set_read_timeout(Some(Duration::from_secs(1)))?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: A null buffer requests the list size. Call it before forking
+    // so the child need not lazily bind the libproc entry point.
+    unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDLISTFDS,
+            0,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+    // SAFETY: Mask signals across fork so the anchor runs no inherited signal
+    // handlers. The child uses only descriptor/process operations, without
+    // Rust allocation or destructors. Restore the parent mask before spawn.
     unsafe {
         let mut mask = MaybeUninit::uninit();
         let mut previous = MaybeUninit::uninit();
@@ -270,7 +285,10 @@ fn reserve_group() -> io::Result<libc::pid_t> {
         }
         let pid = libc::fork();
         if pid == 0 {
+            #[cfg(target_os = "linux")]
             libc::_exit(0);
+            #[cfg(not(target_os = "linux"))]
+            park_anchor(child_ready.as_raw_fd());
         }
         let result = if pid < 0 {
             Err(io::Error::last_os_error())
@@ -278,23 +296,105 @@ fn reserve_group() -> io::Result<libc::pid_t> {
             Ok(pid)
         };
         libc::pthread_sigmask(libc::SIG_SETMASK, previous.as_ptr(), std::ptr::null_mut());
-        // On other kernels, only attempt the group assignment after the
-        // anchor is already waitable. If they do not allow moving a zombie,
-        // setpgid will fail without opening the exec gate.
         #[cfg(not(target_os = "linux"))]
-        if let Ok(pid) = result
-            && let Err(err) = observe_exit(pid as libc::id_t, 0)
-        {
-            reap_anchor(pid);
-            return Err(err);
+        if let Ok(pid) = result {
+            drop(child_ready);
+            let mut status = [0];
+            if ready.read_exact(&mut status).is_err() || status != *b"!" {
+                reap_anchor(pid);
+                return Err(io::Error::other(
+                    "process group anchor could not safely discard inherited descriptors",
+                ));
+            }
         }
         result
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn park_anchor(ready: libc::c_int) -> ! {
+    // SAFETY: This fork child alone owns its FD table and has signals masked.
+    // Reserve fd 0 for readiness, then remove every other inherited FD.
+    unsafe {
+        if libc::dup2(ready, 0) == 0
+            && close_anchor_fds()
+            && libc::write(0, b"!".as_ptr().cast(), 1) == 1
+        {
+            libc::close(0);
+            loop {
+                libc::pause();
+            }
+        }
+        libc::_exit(1);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn close_anchor_fds() -> bool {
+    // Darwin has no closefrom. Query this single-threaded fork's actual FD
+    // table through libproc's proc_info wrapper. A full/incomplete list is
+    // unsafe to use, so refuse readiness rather than guessing from rlimits.
+    let mut fds = [MaybeUninit::<libc::proc_fdinfo>::uninit(); 4096];
+    let capacity = size_of_val(&fds) as libc::c_int;
+    let entry = size_of::<libc::proc_fdinfo>() as libc::c_int;
+    // SAFETY: The buffer is writable and only complete reported entries
+    // are read. There is no other thread to open or reuse these FDs.
+    unsafe {
+        let bytes = libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            capacity,
+        );
+        bytes > 0
+            && bytes < capacity
+            && bytes % entry == 0
+            && fds[..(bytes / entry) as usize].iter().all(|item| {
+                let fd = item.assume_init_ref().proc_fd;
+                fd == 0 || libc::close(fd) == 0
+            })
+    }
+}
+
+#[cfg(any(
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn close_anchor_fds() -> bool {
+    // SAFETY: The fork child owns its FD table; fd 0 is its readiness socket.
+    unsafe {
+        #[cfg(any(target_os = "openbsd", target_os = "netbsd"))]
+        {
+            libc::closefrom(1) == 0
+        }
+        #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+        {
+            libc::closefrom(1);
+            true
+        }
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
+fn close_anchor_fds() -> bool {
+    false
+}
+
 fn reap_anchor(anchor: libc::pid_t) {
     // SAFETY: The worker is the sole owner of this unreaped child PID.
     unsafe {
+        #[cfg(not(target_os = "linux"))]
+        libc::kill(anchor, libc::SIGKILL);
         while libc::waitpid(anchor, std::ptr::null_mut(), 0) == -1
             && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
         {}

@@ -489,7 +489,7 @@ fn deny_syscall(number: libc::c_long) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn wait_for_fake(dir: &Path) {
     let start = Instant::now();
     while !dir.join("ready").exists() {
@@ -562,7 +562,7 @@ fn exit_probe_error_still_kills_and_reaps() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn anchor_does_not_hold_cloexec_fd_above_lowered_limit() {
     isolated(
@@ -593,6 +593,7 @@ fn anchor_does_not_hold_cloexec_fd_above_lowered_limit() {
             let (read, output) = thread::scope(|scope| {
                 let flag = &cancelled;
                 let worker = scope.spawn(move || {
+                    #[cfg(target_os = "linux")]
                     deny_syscall(libc::SYS_close_range);
                     run(cmd, b"", flag, TEST_TIMEOUT)
                 });
