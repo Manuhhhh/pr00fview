@@ -1,5 +1,6 @@
 //! Concrete adapters for proofview-core: Rust and Lean analysis, the Aeneas/Lean
 //! runner, and the filesystem. Depends on proofview-core; nothing depends on it except the app.
+pub mod baseline;
 mod cache;
 pub mod files;
 pub mod highlight;

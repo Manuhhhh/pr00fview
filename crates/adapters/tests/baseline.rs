@@ -1,0 +1,221 @@
+//! The on-disk statement baseline, through `FsBaseline`.
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use proofview_core::ports::statements::StatementBaseline;
+use tempfile::TempDir;
+use verify_core::{baseline::FsBaseline, sha256::sha256_hex};
+
+const KEY: &str = "src/grid.rs";
+
+fn entries() -> Vec<(String, String)> {
+    vec![
+        ("grid.one".into(), "(x : Nat) : x = x".into()),
+        ("grid.two".into(), "∀ y, y ≤ y + 1".into()),
+    ]
+}
+
+fn file(root: &Path, key: &str) -> PathBuf {
+    root.join(format!(
+        ".proofview/baseline/{}.txt",
+        sha256_hex(key.as_bytes())
+    ))
+}
+
+fn saved() -> (TempDir, FsBaseline, Vec<u8>) {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    store.save(Path::new(KEY), &entries()).unwrap();
+    let bytes = fs::read(file(dir.path(), KEY)).unwrap();
+    (dir, store, bytes)
+}
+
+fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            files_below(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn saved_entries_load_back_unchanged() {
+    let (_dir, store, _) = saved();
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(entries())));
+}
+
+#[test]
+fn an_empty_baseline_roundtrips_and_is_not_missing() {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    store.save(Path::new(KEY), &[]).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(Vec::new())));
+}
+
+#[test]
+fn a_second_save_replaces_the_first() {
+    let (_dir, store, _) = saved();
+    let one = vec![("only".to_string(), "True".to_string())];
+    store.save(Path::new(KEY), &one).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(one)));
+}
+
+#[test]
+fn a_target_never_saved_loads_as_none() {
+    let dir = TempDir::new().unwrap();
+    assert_eq!(FsBaseline::new(dir.path()).load(Path::new(KEY)), Ok(None));
+    let (_d, store, _) = saved();
+    assert_eq!(store.load(Path::new("src/other.rs")), Ok(None));
+}
+
+#[test]
+fn the_file_has_the_documented_format() {
+    let (_dir, _, bytes) = saved();
+    let text = String::from_utf8(bytes).unwrap();
+    let body = "proofview-baseline v1\nsrc/grid.rs\ngrid.one\t(x : Nat) : x = x\ngrid.two\t∀ y, y ≤ y + 1\n";
+    assert_eq!(
+        text,
+        format!("{body}sha256 {}\n", sha256_hex(body.as_bytes()))
+    );
+}
+
+#[test]
+fn every_truncation_is_rejected() {
+    let (dir, store, bytes) = saved();
+    for n in 0..bytes.len() {
+        fs::write(file(dir.path(), KEY), &bytes[..n]).unwrap();
+        assert!(
+            store.load(Path::new(KEY)).is_err(),
+            "prefix of {n} bytes accepted"
+        );
+    }
+}
+
+#[test]
+fn every_flipped_byte_is_rejected() {
+    let (dir, store, bytes) = saved();
+    for i in 0..bytes.len() {
+        let mut bad = bytes.clone();
+        bad[i] ^= 0x01;
+        fs::write(file(dir.path(), KEY), &bad).unwrap();
+        assert!(store.load(Path::new(KEY)).is_err(), "flip at {i} accepted");
+    }
+}
+
+#[test]
+fn trailing_bytes_are_rejected() {
+    let (dir, store, mut bytes) = saved();
+    bytes.extend_from_slice(b"extra\n");
+    fs::write(file(dir.path(), KEY), &bytes).unwrap();
+    assert!(store.load(Path::new(KEY)).is_err());
+}
+
+#[test]
+fn non_utf8_content_is_rejected() {
+    let (dir, store, _) = saved();
+    fs::write(file(dir.path(), KEY), [0xff, 0xfe, 0x00]).unwrap();
+    assert!(store.load(Path::new(KEY)).is_err());
+}
+
+/// Rebuilds a valid checksum so only the tampered part can be the reason.
+fn sealed(body: &str) -> String {
+    format!("{body}sha256 {}\n", sha256_hex(body.as_bytes()))
+}
+
+#[test]
+fn another_version_with_a_valid_checksum_is_rejected_with_a_reason() {
+    let (dir, store, _) = saved();
+    let body = "proofview-baseline v2\nsrc/grid.rs\na\tb\n";
+    fs::write(file(dir.path(), KEY), sealed(body)).unwrap();
+    let err = store.load(Path::new(KEY)).unwrap_err();
+    assert!(err.contains("version"), "{err}");
+}
+
+#[test]
+fn a_baseline_stored_for_another_key_is_rejected() {
+    let (dir, store, _) = saved();
+    let body = "proofview-baseline v1\nsrc/other.rs\na\tb\n";
+    fs::write(file(dir.path(), KEY), sealed(body)).unwrap();
+    let err = store.load(Path::new(KEY)).unwrap_err();
+    assert!(err.contains("src/other.rs") || err.contains("key"), "{err}");
+}
+
+#[test]
+fn a_line_without_a_tab_is_rejected() {
+    let (dir, store, _) = saved();
+    let body = "proofview-baseline v1\nsrc/grid.rs\nno tab here\n";
+    fs::write(file(dir.path(), KEY), sealed(body)).unwrap();
+    assert!(store.load(Path::new(KEY)).is_err());
+}
+
+#[test]
+fn a_directory_in_place_of_the_file_is_an_error_not_none() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(file(dir.path(), KEY)).unwrap();
+    assert!(FsBaseline::new(dir.path()).load(Path::new(KEY)).is_err());
+}
+
+#[test]
+fn entries_that_cannot_be_stored_faithfully_are_refused_and_leave_the_old_baseline() {
+    let (dir, store, before) = saved();
+    let bad = [
+        ("a\nb", "s"),
+        ("a\rb", "s"),
+        ("a\tb", "s"),
+        ("a", "s\nt"),
+        ("a", "s\rt"),
+    ];
+    for (name, statement) in bad {
+        let r = store.save(Path::new(KEY), &[(name.to_string(), statement.to_string())]);
+        assert!(r.is_err(), "{name:?} {statement:?} accepted");
+        assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_tab_in_a_statement_roundtrips() {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    let e = vec![("a".to_string(), "x\ty".to_string())];
+    store.save(Path::new(KEY), &e).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(e)));
+}
+
+#[test]
+fn a_key_with_a_line_break_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    assert!(store.save(Path::new("a\nb.rs"), &entries()).is_err());
+}
+
+#[test]
+fn only_files_below_proofview_baseline_are_written_even_for_hostile_keys() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("ws");
+    fs::create_dir(&root).unwrap();
+    let store = FsBaseline::new(&root);
+    for key in [
+        "src/grid.rs",
+        "../../escape.rs",
+        "/abs/path.rs",
+        "a/../../b.rs",
+    ] {
+        store.save(Path::new(key), &entries()).unwrap();
+        assert_eq!(store.load(Path::new(key)), Ok(Some(entries())));
+    }
+    let mut found = Vec::new();
+    files_below(dir.path(), &mut found);
+    assert_eq!(found.len(), 4);
+    let allowed = root.join(".proofview/baseline");
+    assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|p| p.extension().is_some_and(|e| e == "txt"))
+    );
+}
