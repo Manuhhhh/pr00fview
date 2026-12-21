@@ -257,7 +257,7 @@ fn oversized_and_unconfined_installed_dependencies_do_not_enter_the_copy() {
     let launcher = modules.join("tla-cli");
     let script = fs::read_to_string(&launcher).unwrap().replacen(
         "#!/bin/sh\n",
-        "#!/bin/sh\ntest ! -e node_modules && test ! -L linked-dependency || exit 96\n",
+        "#!/bin/sh\ntest -L node_modules && test ! -L linked-dependency || exit 96\n",
         1,
     );
     fs::write(&launcher, script).unwrap();
@@ -529,4 +529,67 @@ fn initial_state_violation_keeps_its_counterexample() {
     assert_eq!(report.rows[0].identity.key, "tiny");
     assert_eq!(report.rows[0].outcome.status, Status::Counterexample);
     assert_eq!(report.rows[0].outcome.trace, ["count = 5"]);
+}
+
+fn guarded(fake: &Fake, check: &str) {
+    let launcher = fake.package.join("node_modules/tla-cli");
+    let script = fs::read_to_string(&launcher).unwrap().replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\n{check} || exit 96\n"),
+        1,
+    );
+    fs::write(launcher, script).unwrap();
+}
+
+#[test]
+fn private_files_and_build_output_are_left_out_of_the_copy() {
+    let fake = Fake::new("src/ok.tla.ts");
+    fake.output(PASS, "", 0);
+    guarded(
+        &fake,
+        "test ! -e ../../.env && test ! -L env-link && test ! -e ../../target && \
+         test ! -e dist && test -f src/target/kept.ts",
+    );
+    let workspace = &fake.request.workspace;
+    fs::write(workspace.join(".env"), "SECRET=1").unwrap();
+    symlink(workspace.join(".env"), fake.package.join("env-link")).unwrap();
+    fs::write(workspace.join("Cargo.toml"), "[workspace]").unwrap();
+    fs::create_dir(workspace.join("target")).unwrap();
+    fs::File::create(workspace.join("target/blob"))
+        .unwrap()
+        .set_len(128 * 1024 * 1024 + 1)
+        .unwrap();
+    fs::write(fake.package.join("package.json"), "{}").unwrap();
+    fs::create_dir(fake.package.join("dist")).unwrap();
+    // Without a sibling manifest the name alone does not mean build output.
+    fs::create_dir(fake.package.join("src/target")).unwrap();
+    fs::write(fake.package.join("src/target/kept.ts"), "").unwrap();
+
+    let report = fake.run();
+    assert_eq!(
+        report.summary, "TLA-ts model exploration completed",
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn installed_packages_are_linked_into_the_copy() {
+    let fake = Fake::new("src/ok.tla.ts");
+    fake.output(PASS, "", 0);
+    guarded(
+        &fake,
+        "test -L node_modules && test -L ../../node_modules && \
+         test -f node_modules/limits/index.js && test -f ../../node_modules/hoisted.js",
+    );
+    let workspace = &fake.request.workspace;
+    fs::create_dir(fake.package.join("node_modules/limits")).unwrap();
+    fs::write(fake.package.join("node_modules/limits/index.js"), "").unwrap();
+    fs::create_dir(workspace.join("node_modules")).unwrap();
+    fs::write(workspace.join("node_modules/hoisted.js"), "").unwrap();
+
+    let report = fake.run();
+    assert_eq!(
+        report.summary, "TLA-ts model exploration completed",
+        "{report:#?}"
+    );
 }

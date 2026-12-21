@@ -196,10 +196,21 @@ impl Snapshot {
                 return Err("workspace copy cancelled".into());
             }
             let name = entry.file_name();
-            if name == ".git" || (sources_only && name == "node_modules") {
+            if name == ".git" {
                 continue;
             }
             let entry_path = entry.path();
+            if sources_only && name == "node_modules" {
+                if let Some(copy) = copy {
+                    link_packages(workspace, &entry_path, copy)?;
+                }
+                continue;
+            }
+            // Sources are copied without secrets or build output, so the tool
+            // cannot read them from the copy. A full observation still refuses.
+            if sources_only && (private_input(&entry_path) || build_output(&entry_path)) {
+                continue;
+            }
             if private_input(&entry_path) {
                 return Err(at(&entry_path, "unobserved private input"));
             }
@@ -233,20 +244,12 @@ impl Snapshot {
                 let relative = resolved
                     .strip_prefix(workspace)
                     .map_err(|_| at(&entry_path, "dependency outside the workspace"))?;
-                if sources_only
-                    && relative
-                        .components()
-                        .any(|part| part.as_os_str() == "node_modules")
-                {
-                    self.field(b"omitted dependency");
+                if sources_only && omitted(workspace, relative) {
+                    self.field(b"omitted input");
                     continue;
                 }
                 if relative.components().any(|part| part.as_os_str() == ".git")
                     || private_input(&resolved)
-                    || (sources_only
-                        && relative
-                            .components()
-                            .any(|part| private_input(Path::new(part.as_os_str()))))
                 {
                     return Err(at(&entry_path, "unobserved symlink target"));
                 }
@@ -348,6 +351,38 @@ fn confined_file(root: &File, path: &Path) -> io::Result<File> {
         parent = unsafe { File::from_raw_fd(next) };
     }
     Ok(parent)
+}
+
+// Installed packages are used in place: they are too large to copy and the
+// copy is not a sandbox. Links that leave the workspace stay out.
+fn link_packages(workspace: &Path, path: &Path, copy: &CopyTo<'_>) -> Result<(), String> {
+    let inside = resolve(path).is_ok_and(|target| target.starts_with(workspace) && target.is_dir());
+    if inside {
+        let destination = copy
+            .destination
+            .join(path.strip_prefix(workspace).expect("workspace entry"));
+        symlink(path, &destination).map_err(|error| at(&destination, error))?;
+    }
+    Ok(())
+}
+
+// Links that point at anything the copy leaves out are left out too.
+fn omitted(workspace: &Path, relative: &Path) -> bool {
+    let mut path = workspace.to_path_buf();
+    relative.components().any(|part| {
+        path.push(part);
+        part.as_os_str() == "node_modules" || private_input(&path) || build_output(&path)
+    })
+}
+
+// The name alone is not enough: a source directory may be called `target`.
+fn build_output(path: &Path) -> bool {
+    let manifest = match path.file_name().and_then(|name| name.to_str()) {
+        Some("target") => "Cargo.toml",
+        Some("dist") => "package.json",
+        _ => return false,
+    };
+    path.is_dir() && path.with_file_name(manifest).is_file()
 }
 
 fn private_input(path: &Path) -> bool {
