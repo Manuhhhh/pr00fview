@@ -47,6 +47,20 @@ README (qué hace, qué no: no demuestra debilitamiento ni suficiencia), ADR 000
 ## Fuera de alcance (futuro)
 Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo implica el viejo, base desde git, base ligada al estado aprobado del revisor (ADR 0003), inferir renombrados, escáner para `example`, `private` y declaraciones indentadas.
 
+### T7 — Aceptar uno (S7)
+- Dominio (`domain/statement.rs`): `accept_theorem(baseline: Option<&[(String,String)]>, snapshot: &[(String,String)], name: &str) -> Result<Vec<(String,String)>, String>`. Devuelve la base nueva: la entrada de `name` reemplazada (en su sitio) o añadida (al final) con el texto del snapshot; si `name` está en la base y ya no en el snapshot, se quita (aceptar un desaparecido). Errores, sin elegir: nombre repetido en la base o en el snapshot (ambiguo), nombre que no está en ninguno. El resto de entradas queda idéntico y en orden.
+- `StatementCheck` pasa a llevar la base que se comparó (`baseline: Option<Vec<..>>`). `accept_statement(store, key, &check, name)`: vuelve a cargar la base y, si difiere de `check.baseline`, devuelve `Err` («la base cambió; vuelve a comprobar») en vez de pisarla; si coincide, guarda `accept_theorem(...)`. Reutiliza `save`, así que conserva el `.prev` y `z` deshace también esta aceptación.
+- UI: botón por teorema en `≠ Cambió`, `+ Nuevo` o `∅ Sin base`, y por cada nombre de «Desaparecidos»; no aparece en `= Sin cambios` ni en `≈ Ambiguo`. Mismas condiciones que «Aceptar enunciados» (workspace, comprobación lista, actividad ociosa) y misma guarda de respuestas viejas; aviso «Aceptado <nombre>».
+- Sin base guardada: aceptar uno crea la base solo con ese teorema; el resto queda `+ Nuevo`.
+
+### T8 — Filtro (S8)
+- Selector «Todos | Pendientes» en el encabezado del recuadro Lean. Pendiente = estado distinto de `= Sin cambios` (Sin base, Cambió, Nuevo, Ambiguo). Solo actúa con la comprobación `Ready`; si está pendiente, fallida o sin workspace, el selector queda deshabilitado y se ve todo.
+- Con «Pendientes» la lista Lean muestra solo las funciones con al menos un teorema pendiente (se ocultan las «Sin contrato»). Los «Desaparecidos» siguen visibles. El panel Rust no cambia.
+- Las flechas ↑↓ recorren las funciones visibles; el pie dice «Función k de n (filtrado)». Si la función seleccionada queda oculta, la selección pasa a la visible más cercana.
+- Con la lista virtualizada, el número de elementos y el mapa «posición visible → función» se recalculan solo al cambiar el filtro o el resultado de la comprobación (no por cuadro); la posición de scroll se conserva cuando es posible. Estado vacío: «Nada pendiente de aceptar».
+- El filtro no persiste entre sesiones. No cambia `Standing`, `Coverage` ni los contadores.
+- Orden: T7 antes que T8 (tocan los mismos archivos de la UI).
+
 ## Log
 - L1: «Perfecto, ahora del resto de odd quedan cosas pendientes?» → «dale» (tildar T6 de proofview-mvp y planificar T7).
 - L2: Elegida «Teoremas debilitados» para planificar primero.
@@ -62,19 +76,5 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 - L12: T6 hecha por worker (f14a0c3): `has_previous`/`undo` en el puerto, `can_undo` en `StatementCheck`, `undo_statements`; `FsBaseline::save` conserva la base anterior en `<hash>.prev.txt` (marcador «ninguna» si no había; sin `.prev` si la actual estaba corrupta, para no bloquear la recuperación); `undo` restaura o borra la actual y elimina el `.prev`; un segundo deshacer da el error «nothing to undo». UI: tecla `z` y botón «Deshacer aceptación (z)», con la misma guarda de respuestas viejas, nueva comprobación y aviso «Aceptación deshecha». 15 pruebas nuevas de adaptador (32 en total), 3 de core, 2 unitarias y 1 gpui en la app (42 en total), ida y vuelta real en main.rs, `make ci` verde. Las pruebas de la app no tienen un RED separado. NO verificado visualmente: el botón en la barra (tres botones en ventana estrecha), su color deshabilitado y el pie con dos avisos; `z` se probó con helpers, no con una pulsación real.
 - L13: Corrección: en L5-L11 las líneas de T3 y T5 de la lista de tareas se corrompieron al registrar sus hashes (un escape octal en una sustitución); se restauraron desde el texto del plan.
 
-
-### T7 — Aceptar uno (S7)
-- Dominio (`domain/statement.rs`): `accept_theorem(baseline: Option<&[(String,String)]>, snapshot: &[(String,String)], name: &str) -> Result<Vec<(String,String)>, String>`. Devuelve la base nueva: la entrada de `name` reemplazada (en su sitio) o añadida (al final) con el texto del snapshot; si `name` está en la base y ya no en el snapshot, se quita (aceptar un desaparecido). Errores, sin elegir: nombre repetido en la base o en el snapshot (ambiguo), nombre que no está en ninguno. El resto de entradas queda idéntico y en orden.
-- `StatementCheck` pasa a llevar la base que se comparó (`baseline: Option<Vec<..>>`). `accept_statement(store, key, &check, name)`: vuelve a cargar la base y, si difiere de `check.baseline`, devuelve `Err` («la base cambió; vuelve a comprobar») en vez de pisarla; si coincide, guarda `accept_theorem(...)`. Reutiliza `save`, así que conserva el `.prev` y `z` deshace también esta aceptación.
-- UI: botón por teorema en `≠ Cambió`, `+ Nuevo` o `∅ Sin base`, y por cada nombre de «Desaparecidos»; no aparece en `= Sin cambios` ni en `≈ Ambiguo`. Mismas condiciones que «Aceptar enunciados» (workspace, comprobación lista, actividad ociosa) y misma guarda de respuestas viejas; aviso «Aceptado <nombre>».
-- Sin base guardada: aceptar uno crea la base solo con ese teorema; el resto queda `+ Nuevo`.
-
-### T8 — Filtro (S8)
-- Selector «Todos | Pendientes» en el encabezado del recuadro Lean. Pendiente = estado distinto de `= Sin cambios` (Sin base, Cambió, Nuevo, Ambiguo). Solo actúa con la comprobación `Ready`; si está pendiente, fallida o sin workspace, el selector queda deshabilitado y se ve todo.
-- Con «Pendientes» la lista Lean muestra solo las funciones con al menos un teorema pendiente (se ocultan las «Sin contrato»). Los «Desaparecidos» siguen visibles. El panel Rust no cambia.
-- Las flechas ↑↓ recorren las funciones visibles; el pie dice «Función k de n (filtrado)». Si la función seleccionada queda oculta, la selección pasa a la visible más cercana.
-- Con la lista virtualizada, el número de elementos y el mapa «posición visible → función» se recalculan solo al cambiar el filtro o el resultado de la comprobación (no por cuadro); la posición de scroll se conserva cuando es posible. Estado vacío: «Nada pendiente de aceptar».
-- El filtro no persiste entre sesiones. No cambia `Standing`, `Coverage` ni los contadores.
-- Orden: T7 antes que T8 (tocan los mismos archivos de la UI).
 
 - L14: El usuario preguntó «Como acepto uno solo» (hoy imposible) y pidió el filtro; decisiones S7 y S8. Diseño en «T7» y «T8». Riesgo T7: ítem 1 (escribe datos) con verificación independiente.
