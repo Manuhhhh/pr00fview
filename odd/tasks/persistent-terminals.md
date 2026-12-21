@@ -1,0 +1,193 @@
+# Proofview · Terminales persistentes y agentes
+Plan de producto y ejecución. La lista de terminales pertenece al usuario en esta
+máquina y está disponible desde cualquier proyecto. Abrir otra carpeta cambia
+el código que se revisa y el directorio inicial de la próxima terminal. Cada
+terminal existente conserva su directorio y sus procesos.
+
+## Specs
+Texto citado literalmente de esta propuesta, que el usuario confirma como expresión de lo que quiere implementar (ver L1).
+- S1: "La lista de terminales pertenece al usuario en esta máquina y está disponible desde cualquier proyecto."
+- S2: "Cada terminal existente conserva su directorio y sus procesos."
+- S3: "**Una terminal visible por vez.** Cada fila representa una ventana de trabajo independiente dentro de Proofview."
+- S4: "**Volver al código** restaura el documento, borrador, deshacer, cursor, desplazamiento y disposición anterior" y "Alternar vistas nunca guarda, descarta ni ejecuta una verificación."
+- S5: "La salida de una terminal jamás actualiza por sí sola un veredicto de revisión."
+- S6: Tabla «Qué sobrevive», al cerrar Proofview: "Desconectar la interfaz. El servicio local conserva las sesiones." Al reiniciar la máquina: "Nunca repetir el comando del usuario".
+- S7: "Evitar guardar entradas, argumentos completos, variables de entorno o transcripciones en las preferencias o registros de Proofview."
+- S8: "Objetivo inicial con cinco perfiles" de agentes: Codex, Claude Code, OpenCode, Antigravity CLI y Pi; "Nunca responder ni aprobar acciones automáticamente."
+- S9: "Si falta el servicio, mantener usable el editor y explicar el error."
+
+## Tasks
+Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
+- [ ] T0 (S1, S6, S8): prototipo descartable del motor y del servicio. Route: inline, entorno de prueba propio. Commit: pending.
+- [ ] T1 (S1-S4, S9): barra y navegación con sesiones simuladas. Route: pending. Commit: pending.
+- [ ] T2 (S2, S5-S7, S9): terminal interactiva y persistencia. Route: pending. Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
+- [ ] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
+
+## Diseño
+
+## Interacción
+
+Usar el espacio inferior de la barra lateral izquierda señalado en la captura.
+El árbol de archivos queda arriba. El separador horizontal permite ajustar la
+altura. El encabezado y el filtro quedan fijos al desplazar la lista.
+
+```text
+ Explorador                  │  Revisar API    ~/api           Volver al código
+   src/                      │
+     counter.ts              │  $ codex
+   counter.test.ts           │  …
+   counter.tla.ts            │
+ ─────────────────────────── │
+ ⌄ Terminales  4          +  │
+   Buscar por nombre…        │
+ ▌ Revisar API       Codex   │
+   api · Espera respuesta    │
+   Pruebas           Claude  │
+   web · Trabajando          │
+   Servidor          Shell   │
+   web                       │
+   Migración         Pi      │
+   tools · Sin estado        │
+```
+
+- **+** crea una sesión interactiva en la raíz del proyecto abierto o en la
+  carpeta personal si no hay proyecto. Asignar un nombre editable como
+  «api · 2», quitar un filtro que la oculte, seleccionarla y darle el foco.
+  Cada pulsación intencional abre otra sesión. Seleccionar una existente
+  vuelve a conectarla sin lanzar otra shell.
+- **Una terminal visible por vez.** Cada fila representa una ventana de trabajo
+  independiente dentro de Proofview. Al elegirla, ocultar editor y panel de
+  revisión. La terminal ocupa todo el ancho a la derecha de la barra lateral.
+  Mostrar su nombre y carpeta real para evitar confundirla con el proyecto abierto.
+- **Volver al código** restaura el documento, borrador, deshacer, cursor,
+  desplazamiento y disposición anterior, incluidas la pestaña, búsqueda y
+  anchura del [panel de revisión](workflow-extensions.md). Abrir otro archivo
+  también vuelve al código y conserva el aviso actual por cambios sin guardar.
+  Alternar vistas nunca guarda, descarta ni ejecuta una verificación.
+- **Lista global.** Permitir renombrar, filtrar por fragmentos del nombre sin
+  distinguir mayúsculas y elegir con flechas y Enter. El filtro no desconecta
+  una terminal activa. Usar desplazamiento independiente para archivos, sesiones
+  e historial de la terminal. Mantener el orden aunque cambien los estados.
+  Conservar el bloque al alternar Explorador, [Git](git-review.md) y Buscar.
+  Al volver desde la terminal al diff, restaurar archivo, bloque y borrador.
+  En ventanas estrechas
+  reutilizar la barra superpuesta y dejar accesible el selector.
+- **Teclado.** Con el foco en la terminal, enviar entradas al proceso, incluidos
+  Ctrl+C, Escape, Tab, flechas y los atajos de revisión. Con el foco en el
+  filtro, escribir solo ahí. Incluir selección, copiar, pegar, desplazamiento,
+  colores, Unicode, redimensionado y pantalla alternativa para aplicaciones
+  interactivas. Al volver al editor restaurar el foco anterior.
+- **Cambios externos.** Si un agente modificó el archivo, al volver comprobar
+  el disco y la vigencia de la evidencia. Preservar cualquier borrador y avisar
+  de conflictos. Mantener la comparación antes de guardar. La salida de una
+  terminal jamás actualiza por sí sola un veredicto de revisión.
+
+## Qué sobrevive
+
+| Evento | Comportamiento esperado |
+| --- | --- |
+| Cambiar de terminal o volver al código | Sigue corriendo en segundo plano. Al volver se ve la pantalla actual y el historial disponible |
+| Abrir otro proyecto | Mantener toda la lista, los nombres y la conexión de la terminal seleccionada. No enviar `cd` |
+| Cerrar Proofview o perder la ventana | Desconectar la interfaz. El servicio local conserva las sesiones |
+| Reabrir con otro proyecto o sin carpeta | Mostrar de inmediato la lista global y reconciliarla con el servicio. Si se cerró viendo una terminal viva, volver a ella |
+| Perder la conexión con el servicio | Mostrar «Reconectando», suspender escritura, descartar entradas pendientes y recuperar la lista. Evitar sesiones duplicadas |
+| Terminar el agente y volver a la shell | Quitar la marca del agente y conservar la terminal utilizable |
+| Salir de la shell o elegir «Finalizar terminal» | Mostrar que terminó y permitir quitar la fila. Confirmar antes de interrumpir una sesión viva. No recrearla al iniciar |
+| Reiniciar la máquina o perder el proceso | Conservar nombre y última carpeta conocida. Marcar «Interrumpida» y ofrecer abrir una shell nueva. Nunca repetir el comando del usuario |
+
+El servicio mantiene las sesiones vivas mientras el sistema lo permita. Guardar
+metadatos de la lista localmente fuera de los repositorios. Distinguir el
+identificador propio de la sesión del identificador temporal del proceso.
+Validar la identidad al reconectar. Evitar guardar entradas, argumentos completos,
+variables de entorno o transcripciones en las preferencias o registros de Proofview.
+
+## Reconocer agentes dentro de una sesión
+
+Objetivo inicial con cinco perfiles, incluso si el usuario arranca el agente
+escribiendo el comando en una shell ya abierta.
+
+| Agente | Entrada de referencia para las pruebas |
+| --- | --- |
+| Codex | `codex` |
+| Claude Code | `claude` |
+| OpenCode | `opencode` |
+| [Antigravity CLI](https://antigravity.google/docs/cheatsheet/) | `agy` |
+| [Pi](https://docs.pi.dev/latest/cli-integration) | `pi` |
+
+Separar tres datos en cada fila.
+
+1. **Sesión**. Nombre elegido por el usuario, directorio y conexión. Un título
+   emitido por el proceso nunca sobrescribe el nombre.
+2. **Agente**. Reconocer el proceso en primer plano y los lanzadores validados
+   de cada perfil. Para un intérprete como Node, comprobar el punto de entrada.
+   Un argumento suelto, el nombre de carpeta o un texto impreso no bastan.
+   Limpiar la identidad al cambiar de proceso.
+3. **Actividad**. Preferir eventos explícitos del agente. Mostrar «Trabajando»,
+   «Espera respuesta», «Listo» o «Error» solo con una señal compatible y actual.
+   Si falta, conservar el nombre del agente con «Sin estado». Destacar las
+   solicitudes de atención en segundo plano sin cambiar el foco. Nunca responder
+   ni aprobar acciones automáticamente.
+
+## Arquitectura propuesta
+
+Evaluar primero [herdr-core](https://github.com/herdrdev/herdr-core) como
+servicio local detrás de un adaptador. Su [API de cliente](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md)
+permite suscribirse a eventos, observar el proceso en primer plano y conectar
+una vista a la pantalla y al flujo de una terminal. El servicio recibe estados
+de programas que usan OSC 7501. La [detección propia de Herdr TUI](https://herdr.dev/tui/docs/agents/)
+es independiente. Validar los cinco perfiles en Proofview antes de prometer
+paridad. La elección del motor queda abierta hasta la prueba técnica.
+
+- **Servicio por usuario.** Mantiene pseudoterminales y procesos fuera de GPUI.
+  Limitar la lista a sesiones locales creadas por Proofview mediante identificadores
+  y etiquetas propias. Suscribirse a metadatos de todas ellas y conectar el flujo
+  interactivo solo a la visible. Al cambiar, desconectar la vista anterior.
+  No importar otras sesiones de Herdr ni cerrar el servicio compartido al salir.
+- **`crates/core`**. Tipos y reglas puras para identidad, estados, filtro y
+  reconciliación. Definir puertos en `ports/` y coordinación en `application/`.
+  Mantener el núcleo libre de dependencias y separado de la verificación.
+- **`crates/adapters`**. Protocolo del servicio, eventos, persistencia, perfiles
+  y motor de emulación de terminal. Evaluar un emulador VT existente. Entregar
+  datos de pantalla para renderizar, sin incorporar GPUI. Acotar historial,
+  memoria y frecuencia de repintado. Procesar E/S fuera del hilo de interfaz.
+- **`crates/app`**. Conectar en `main.rs` un controlador global independiente
+  del `Navigator` que se reinicia al cambiar de carpeta. En `ui/navigation/widgets.rs`
+  dividir la barra en dos regiones. En `ui/mod.rs` separar la vista activa
+  (revisión o terminal) de la disposición de revisión. Resolver foco y teclado
+  antes de despachar atajos. Permitir acceso aun si se cancela el selector inicial
+  de carpeta. Si falta el servicio, mantener usable el editor y explicar el error.
+
+## Entregas y pruebas de aceptación
+
+- **T0 · Prototipo descartable.** En un entorno de prueba propio evaluar
+  versión, licencia, distribución y aislamiento del servicio y emulador. Abrir
+  dos sesiones, ejecutar un contador, cerrar el cliente, volver a conectar y
+  confirmar continuidad del mismo proceso y pantalla. Probar teclado, tamaño,
+  historial y una aplicación interactiva. Documentar señales reales disponibles
+  para cada agente. Si el servicio no cumple, evaluar un gestor local de PTY
+  propio detrás del mismo puerto.
+- **T1 · Barra y navegación con sesiones simuladas.** Crear, renombrar,
+  filtrar y alternar entre 50 filas. Probar una ventana estrecha, dos proyectos
+  y un borrador modificado. Restaurar exactamente el panel previo, incluso si
+  estaba oculto. Verificar que una tecla llegue a un único destino.
+- **T2 · Terminal interactiva y persistencia.** Integrar el motor elegido.
+  Con dos proyectos y tres sesiones, cerrar completamente la GUI, reabrir en
+  otro proyecto y confirmar que las tres siguen utilizables. Probar reconexión,
+  pérdida de proceso, cierre explícito y archivo modificado externamente.
+- **T3 · Cinco perfiles de agentes.** Probar entrada y salida desde la shell,
+  lanzadores, nombres parecidos, estados desconocidos y avisos mientras se edita
+  otro proyecto. Validar cada perfil con muestras propias y registrar qué estados
+  soporta. El MVP termina aquí.
+
+Mantener las pruebas habituales con servicios simulados, flujos de terminal
+grabados para pruebas y datos desechables. Probar los procesos reales por
+separado en un entorno autorizado. Ejecutar las suites de Flint y `make ci` por
+entrega. T1 puede avanzar en paralelo al panel de extensiones si ambos comparten
+una única decisión sobre la vista activa y el foco.
+
+Se dejan para después las divisiones simultáneas, ventanas independientes del
+sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el equipo.
+
+## Log
+- L1: 2026-12-21, el usuario confirmó que no hace falta registrar su petición original: esta propuesta ya expresa lo que quiere implementar. Sus frases son la fuente de las Specs.
+- L2: 2026-12-21, el usuario pidió convertir esta propuesta en documento ODD completo, igual que `workflow-extensions.md`. Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.

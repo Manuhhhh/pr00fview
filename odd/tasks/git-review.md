@@ -1,0 +1,223 @@
+# Proofview · Visor de cambios, commits y pull requests
+Propuesta para ampliar **Cambios de Git**. El primer recorrido permite revisar
+lo que cambió, elegir qué incluir, crear un commit y compartir el enlace del PR
+sin perder el contexto del editor. La referencia es la captura del usuario y la
+[vista de cambios de Zed](https://zed.dev/docs/git#project-diff).
+
+## Specs
+Texto citado literalmente de esta propuesta, que el usuario confirma como expresión de lo que quiere implementar (ver L1).
+- S1: "Al pulsar el icono de Git, mostrar la lista de archivos del repositorio y abrir el último cambio seleccionado si sigue disponible o el primero de la lista."
+- S2: "**Un clic en la fila** abre el diff del archivo en el centro." "**Editar el lado derecho** en la versión de trabajo."
+- S3: "Preparé el cambio de `10` a `20` en una línea. Después un agente la cambió a `30` en disco. La misma ruta aparece dos veces. «Preparados» muestra `10 → 20`. «Sin preparar» muestra `20 → 30`. Al hacer commit queda `20` en el historial y `30` en el archivo."
+- S4: "Seleccionar una fila solo abre la comparación. La casilla prepara o retira el archivo."
+- S5: "Al actuar, volver a comprobar repositorio, rama, HEAD, índice y, para preparar, el contenido guardado relevante."
+- S6: "Crear el commit local con el índice revisado." "Nunca forzar el envío."
+- S7: "**Crear PR** abre una vista previa con repositorio remoto, rama de origen, rama de destino, título, descripción y opción «Borrador»."
+- S8: "**Commits**. Empezar por la rama actual." "**PR**. Consultar abiertos, borradores, fusionados y cerrados."
+- S9: "Quedan fuera del primer alcance resolver conflictos, hacer merge, rebase o push forzado."
+
+## Tasks
+Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
+- [ ] T0 (S1, S3): estado real y barra izquierda. Route: pending. Commit: pending.
+- [ ] T1 (S2): visor editable. Route: pending. Commit: pending.
+- [ ] T2 (S3-S6): preparación y commit local. Route: pending. Commit: pending. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
+- [ ] T3 (S6, S7): publicación y enlaces. Route: pending. Commit: pending. Alto riesgo (ítem 1, efectos externos): commit propio.
+- [ ] T4 (S7, S8): PR e historial de GitHub. Route: pending. Commit: pending.
+
+## Diseño
+
+## Recorrido en la ventana
+
+Al pulsar el icono de Git, mostrar la lista de archivos del repositorio y abrir
+el último cambio seleccionado si sigue disponible o el primero de la lista.
+Ejemplo ilustrativo con un archivo parcialmente preparado.
+
+```text
+ Cambios  Historial      │ grid.ts      +1 −1     ↑ ↓   Dividido ▾   Abrir archivo
+ feat/grid            ↻  │ Índice                        Trabajo
+ Buscar archivos…        │  8  function size() {         8  function size() {
+ ▾ Preparados  1         │  9 −  return 20               9 +  return 30
+   ✓ grid.ts       +1 −1 │ 10  }                        10  }
+ ▾ Sin preparar  1       │                                  Preparar bloque
+ ▌ □ grid.ts       +1 −1 │
+ ▾ Nuevos  1             │
+   □ grid.test.ts  +2    │
+ Mensaje del commit…     │
+ Commit (1) ▾   Crear PR │
+ ─────────────────────── │
+ Terminales            + │
+   API · Codex           │
+   Web · Pi              │
+```
+
+- **Git en la barra izquierda**, en lugar del explorador, encima de las
+  [terminales](persistent-terminals.md). La lista tiene scroll propio. Fijar
+  la rama y los filtros arriba y los controles de commit al pie de esa región.
+  En poca altura permitir plegar el formulario.
+- El diff usa todo el ancho restante. Ocultar temporalmente el
+  [panel de revisión](workflow-extensions.md) y restaurarlo al volver al código.
+  Una terminal sigue usando todo el espacio a la derecha de la barra izquierda.
+  Al volver desde una terminal, recuperar la vista Git si era la activa,
+  comprobar si hubo cambios externos y conservar los borradores.
+- **Un clic en la fila** abre el diff del archivo en el centro. Mostrar números
+  reales por lado, colores de sintaxis, signos +/−, fondo verde o rojo y énfasis
+  en las palabras modificadas. Alinear las líneas con espacios visuales sin
+  numerar. Sincronizar el desplazamiento vertical. Permitir expandir contexto,
+  saltar al bloque anterior o siguiente y elegir vista unificada en poco espacio.
+- **Editar el lado derecho** en la versión de trabajo. Compartir el borrador,
+  el cursor y deshacer con el editor normal. Recalcular los bloques tras una
+  pausa breve, conservando la posición. Diferenciar el borrador del contenido
+  guardado y pedir guardar antes de preparar esa versión. El índice, los
+  commits y las revisiones remotas se muestran en modo lectura.
+- **Abrir archivo** lleva al editor normal en la línea correspondiente.
+  Si la línea se eliminó, ir al contexto más cercano. Si se borró el archivo,
+  ofrecer consultar la versión anterior. Al cambiar de documento con un borrador
+  pendiente, mantener la protección existente contra pérdida de cambios.
+- Con el árbol limpio mostrar la rama y accesos al historial y a crear un PR
+  si hay commits para proponer. Distinguir repositorio limpio de Git no
+  disponible, error de lectura o carpeta sin repositorio.
+
+## Qué se compara
+
+| Selección | Izquierda | Derecha | Acción |
+| --- | --- | --- | --- |
+| Sin preparar | Índice | Archivo de trabajo | Preparar archivo o bloque guardado |
+| Preparados | Último commit (`HEAD`) | Índice | Quitar de preparados sin perder la edición |
+| Nuevos | Vacío | Archivo de trabajo | Incluir archivo |
+| Commit histórico | Padre elegido | Commit seleccionado | Inspeccionar y copiar SHA |
+| PR | Base común | Último commit de la rama propuesta | Revisar la propuesta y abrir su enlace |
+
+Si todavía no hay commits, usar el árbol vacío como base. Para eliminaciones
+dejar el lado derecho vacío. Mostrar ambas rutas de un cambio de nombre.
+Para binarios, submódulos, enlaces y cambios de permisos mostrar metadatos
+y acciones compatibles. Identificar conflictos por separado y bloquear el
+commit normal mientras haya conflictos sin resolver.
+
+**Caso de aceptación clave.** Preparé el cambio de `10` a `20` en una línea.
+Después un agente la cambió a `30` en disco. La misma ruta aparece dos veces.
+«Preparados» muestra `10 → 20`. «Sin preparar» muestra `20 → 30`. Al hacer
+commit queda `20` en el historial y `30` en el archivo. Esta prueba amplía el
+[caso actual del adaptador](../../crates/adapters/tests/navigation.rs).
+
+## De una revisión a un commit
+
+1. Seleccionar una fila solo abre la comparación. La casilla prepara o retira
+   el archivo. Los controles del bloque permiten preparar una parte. Mostrar
+   selección parcial, recuentos por grupo y el alcance de «Preparar todo».
+   Incluir archivos nuevos mediante selección explícita.
+2. En el pie mostrar rama, mensaje y **Commit de preparados (N)**. Revisar
+   todos los archivos incluidos, incluso si un filtro los oculta o se abrió
+   solo una subcarpeta del repositorio. Un índice vacío o un mensaje vacío
+   deshabilitan el botón. Conservar el mensaje si falla. Si el índice incluye
+   rutas fuera de la carpeta abierta, mostrarlas antes de confirmar el alcance
+   del commit. Bloquear la acción si no se puede revisar el índice completo.
+3. Al actuar, volver a comprobar repositorio, rama, HEAD, índice y, para
+   preparar, el contenido guardado relevante. Si cambiaron desde la revisión,
+   actualizar la comparación y pedir revisar la selección. Serializar las
+   escrituras de Proofview por repositorio y comprobar el resultado real.
+4. Crear el commit local con el índice revisado. Mostrar un resultado navegable
+   con **Ver commit**, **Copiar SHA** y **Publicar rama**. Permitir **Commit y
+   publicar** como acción explícita. Si falta el remoto o falla la publicación,
+   conservar el commit y ofrecer reintentar solo el paso pendiente.
+5. El SHA abre el detalle local inmediatamente, incluso sin conexión. Al
+   confirmar el commit en el servidor, habilitar **Abrir en el navegador** y
+   **Copiar enlace**. Distinguir «Solo local» de «Publicación sin confirmar».
+
+## Publicar y crear un PR
+
+- **Crear PR** abre una vista previa con repositorio remoto, rama de origen,
+  rama de destino, título, descripción y opción «Borrador». Proponer la rama
+  predeterminada del remoto como destino. Si se trabaja sobre ella, ofrecer
+  crear una rama con nombre antes del commit o desde el commit local actual,
+  sin reescribir ramas. Verificar que origen y destino sean distintos.
+- Mostrar los commits y archivos de toda la propuesta respecto de la base
+  común, incluidos commits anteriores. Señalar qué cambios locales quedan
+  fuera. Si la base está desactualizada, ofrecer actualizar las referencias.
+  No reutilizar el diff de trabajo como vista previa del PR.
+- Comprobar si ya existe un PR abierto para ese origen y destino. Ofrecer
+  abrirlo y publicar los commits pendientes en la misma rama. Si hace falta
+  subir la rama nueva, indicar **Publicar rama y crear PR**. Nunca forzar el
+  envío. Si cambió la rama remota, detenerse y mostrar el motivo.
+- Al crear el PR mostrar número, título y acciones **Ver detalle**, **Abrir**
+  y **Copiar enlace**. Usar la URL del proveedor. Si se perdió la respuesta,
+  consultar antes de reintentar para evitar duplicados. Si el envío funcionó
+  pero el PR falló, mantener el formulario y reintentar solo la creación.
+
+## Historial por repositorio
+
+- **Commits**. Empezar por la rama actual. Permitir buscar por mensaje, autor
+  o SHA y filtrar por archivo. Cada fila muestra asunto, autor, fecha, SHA
+  corto y publicación conocida. Al elegirla abrir los archivos de ese commit
+  con el mismo visor. Para un merge, indicar el padre comparado y permitir
+  cambiarlo. La lista local funciona sin red.
+- **PR**. Consultar abiertos, borradores, fusionados y cerrados. Mostrar número,
+  título, ramas, autor, estado, última actualización y enlace. Abrir la lista
+  de archivos del PR cuando estén disponibles las revisiones. Marcar resultados
+  parciales y mantener accesible el enlace remoto.
+- Paginar las listas. Obtener el historial de Git y del proveedor para incluir
+  acciones hechas desde otras aplicaciones. Recordar la última vista por
+  repositorio, con filtros separados. Si no hay red, identificar cuándo se
+  actualizaron los datos remotos o indicar que no están disponibles.
+
+## Cambios técnicos
+
+- **Lectura.** Hoy [Navigation](../../crates/core/src/ports/navigation.rs)
+  expone ruta, estado y un parche de texto. El [adaptador](../../crates/adapters/src/navigation.rs)
+  combina cambios contra HEAD. Mantener esa API de navegación y sumar un puerto
+  Git de lectura con estados de índice y trabajo por separado, revisiones,
+  bloques, números de línea y estadísticas. Referencias de [estado](https://git-scm.com/docs/git-status)
+  y [comparaciones](https://git-scm.com/docs/git-diff). Mantener las restricciones
+  actuales sobre filtros, programas de diff y ejecución al abrir un repositorio.
+- **Dominio y aplicación.** En `crates/core`, sin dependencias, modelar la
+  comparación y el mapa entre filas visibles y líneas del documento. Separar
+  lectura, escritura local, publicación y proveedor de PR. Registrar el contexto
+  de cada solicitud y rechazar respuestas tardías de otra selección o proyecto.
+- **Escritura.** En `crates/adapters` separar los comandos explícitos de las
+  lecturas defensivas. Respetar firma y hooks del usuario en repositorios de
+  confianza. Mostrar fallos de identidad, firma, hooks, permisos, conflictos y
+  ramas protegidas. No omitir controles silenciosamente. Evitar operaciones
+  implícitas al navegar, descartar cambios en disco o sustituir el índice completo
+  para preparar un bloque. Ver [semántica de commit](https://git-scm.com/docs/git-commit).
+- **GitHub primero.** Usar la autenticación existente de GitHub CLI para
+  [crear](https://cli.github.com/manual/gh_pr_create) y
+  [listar PR](https://cli.github.com/manual/gh_pr_list). Especificar repositorio,
+  base y origen para separar publicación y creación. Consultar el
+  [commit remoto](https://docs.github.com/en/rest/commits/commits#get-a-commit)
+  para obtener el enlace. Si falta `gh` o la sesión expiró, explicar cómo
+  habilitar GitHub y conservar las funciones locales. Evitar guardar tokens.
+  Empezar con ramas del mismo repositorio. Dejar forks y GitLab para después.
+- **GPUI.** Ampliar `Panel::Git` en `ui/navigation/widgets.rs` y reemplazar
+  el `Preview` de líneas planas de `ui/navigation/mod.rs` por una vista de diff
+  con el editor existente. Las filas de alineación nunca entran en el texto
+  guardado. Calcular comparaciones, sintaxis y operaciones de Git en segundo
+  plano. Virtualizar filas y dar una vista limitada para archivos grandes.
+
+## Entregas y pruebas
+
+- **T0 · Estado real y barra izquierda.** Repositorios desechables con
+  archivos nuevos, borrados, renombrados, binarios, conflictos, primer commit
+  y cambios parciales. Probar rutas con espacios, ramas sin remoto y filtros
+  de Git. Conservar la prueba del diff combinado existente.
+- **T1 · Visor editable.** Dividido y unificado, alineación, sintaxis,
+  navegación y guardado. Probar insertar y borrar líneas, deshacer, pegar,
+  cambiar de archivo, volver desde una terminal y recibir una edición externa.
+  Verificar el archivo guardado byte por byte.
+- **T2 · Preparación y commit local.** Primero por archivo, después por
+  bloque. Validar el caso 10/20/30, índice cambiado por otro proceso y fallo
+  de un hook de prueba. Incluir mensaje recuperable, detalle e historial local.
+- **T3 · Publicación y enlaces.** Con remoto local desechable y GitHub
+  simulado, probar envío aceptado, rechazo y falta de conexión. Verificar que
+  el enlace apunta al SHA correcto y reintentar sin repetir el commit.
+- **T4 · PR e historial de GitHub.** Probar borrador, PR existente, ramas
+  sin diferencias, envío exitoso seguido de fallo, respuesta perdida, enlaces e
+  historial tras reiniciar. Validar el recorrido completo sin publicar en
+  repositorios reales durante la suite habitual.
+
+Cerrar cada entrega con pruebas enfocadas de Flint y `make ci`. Reservar la
+publicación real para una prueba expresamente autorizada. Quedan fuera del
+primer alcance resolver conflictos, hacer merge, rebase o push forzado.
+
+## Log
+- L1: 2026-12-21, el usuario confirmó que no hace falta registrar su petición original: esta propuesta ya expresa lo que quiere implementar. Sus frases son la fuente de las Specs.
+- L2: 2026-12-21, el usuario pidió convertir esta propuesta en documento ODD completo, igual que `workflow-extensions.md`. Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
+- L3: dependencias: depende de `persistent-terminals.md` (barra izquierda y vista activa) y de `workflow-extensions.md` (panel que se oculta temporalmente).
