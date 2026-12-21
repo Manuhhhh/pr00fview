@@ -215,21 +215,26 @@ fn interpret(
             if !(0.0..=1.0).contains(&probability) {
                 return None;
             }
+            // Larger state spaces also report the observed collision estimate.
+            if lines.peek()?.starts_with("  based on the actual ") {
+                let actual =
+                    nonempty_suffix(lines.next()?, "  based on the actual fingerprints:  val = ")?
+                        .parse::<f64>()
+                        .ok()?;
+                if !(0.0..=1.0).contains(&actual) {
+                    return None;
+                }
+            }
         }
         None
     } else {
         let detail = lines.next()?;
-        let name = detail
-            .strip_prefix("Error: Invariant ")?
-            .strip_suffix(" is violated.")?;
-        let mut chars = name.chars();
-        if !chars
-            .next()
-            .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'))
-            || !chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-        {
-            return None;
+        let violated = detail.strip_prefix("Error: Invariant ")?;
+        // TLC stops without statistics when the initial state already fails.
+        if let Some(name) = violated.strip_suffix(" is violated by the initial state:") {
+            return initial_violation(name, detail, lines).map(Some);
         }
+        let name = invariant_name(violated.strip_suffix(" is violated.")?)?;
         exact(lines.next()?, "Error: The behavior up to this point is:")?;
         let mut trace = Vec::new();
         while lines.peek()?.starts_with("State ") {
@@ -261,7 +266,7 @@ fn interpret(
             return None;
         }
         Some((
-            name.into(),
+            name.to_owned(),
             Outcome {
                 status: Status::Counterexample,
                 detail: detail.into(),
@@ -304,13 +309,7 @@ fn interpret(
             "The average outdegree of the complete state graph is ",
         )?;
     }
-    let (duration, time) = lines
-        .next()?
-        .strip_prefix("Finished in ")?
-        .split_once(" at (")?;
-    if duration.is_empty() || time.strip_suffix(')')?.is_empty() {
-        return None;
-    }
+    finished(lines.next()?)?;
     if !success
         && lines
             .peek()
@@ -319,6 +318,52 @@ fn interpret(
         nonempty_suffix(lines.next()?, "Trace exploration spec path: ")?;
     }
     lines.next().is_none().then_some(outcome)
+}
+
+fn initial_violation<'a>(
+    name: &str,
+    detail: &str,
+    mut lines: impl Iterator<Item = &'a str>,
+) -> Option<(String, Outcome)> {
+    let name = invariant_name(name)?;
+    let mut state = Vec::new();
+    loop {
+        let line = lines.next()?;
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with("Error: ") || !line.contains(" = ") && !line.starts_with(' ') {
+            return None;
+        }
+        state.push(line);
+    }
+    if state.is_empty() {
+        return None;
+    }
+    finished(lines.next()?)?;
+    lines.next().is_none().then(|| {
+        (
+            name.into(),
+            Outcome {
+                status: Status::Counterexample,
+                detail: detail.into(),
+                trace: vec![state.join("\n")],
+            },
+        )
+    })
+}
+
+fn invariant_name(name: &str) -> Option<&str> {
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    let valid = (first.is_alphabetic() || matches!(first, '_' | '$'))
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'));
+    valid.then_some(name)
+}
+
+fn finished(line: &str) -> Option<()> {
+    let (duration, time) = line.strip_prefix("Finished in ")?.split_once(" at (")?;
+    (!duration.is_empty() && !time.strip_suffix(')')?.is_empty()).then_some(())
 }
 
 fn number(text: &str) -> Option<u64> {

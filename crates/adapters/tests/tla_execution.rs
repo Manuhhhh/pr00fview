@@ -489,3 +489,44 @@ fn trusted_t0_tla() {
         }
     }
 }
+
+#[test]
+fn success_with_an_actual_fingerprint_estimate_is_evidence() {
+    let fake = Fake::new("src/ok.tla.ts");
+    let marker = "  calculated (optimistic):";
+    assert!(PASS.contains(marker));
+    let output: String = PASS
+        .lines()
+        .map(|line| {
+            if line.starts_with(marker) {
+                format!("{line}\n  based on the actual fingerprints:  val = 1.7E-12\n")
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    fake.output(&output, "", 0);
+    assert_eq!(fake.run().summary, "TLA-ts model exploration completed");
+}
+
+#[test]
+fn initial_state_violation_keeps_its_counterexample() {
+    let fake = Fake::new("src/two.tla.ts");
+    let head: String = VIOLATION
+        .lines()
+        .take_while(|line| !line.starts_with("Error: "))
+        .filter(|line| !line.starts_with("Finished computing"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let output = format!(
+        "{head}Error: Invariant tiny is violated by the initial state:\ncount = 5\n\n\
+         Finished in 00s at (2026-12-21 19:14:24)\n"
+    );
+    fake.output(&output, "", 12);
+    let report = fake.run();
+    assert_eq!(report.summary, "TLA-ts invariant violated");
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].identity.key, "tiny");
+    assert_eq!(report.rows[0].outcome.status, Status::Counterexample);
+    assert_eq!(report.rows[0].outcome.trace, ["count = 5"]);
+}
