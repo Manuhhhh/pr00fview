@@ -26,10 +26,13 @@ use proofview_core::{
         review::Review,
         save::SaveError,
         standing::{ReviewStates, RunSummary, SUFFICIENCY_NOTE, review_states, run_line},
+        statements::StatementCheck,
         workspace::Target,
     },
     domain::{
+        link::Linked,
         standing::{Coverage, FunctionState, Standing, Tally},
+        statement::StatementState,
         verdict::{Status, Verdict},
     },
 };
@@ -49,7 +52,44 @@ pub struct Services {
     /// Writes the edited text over a Rust file if the disk still holds the persisted baseline.
     /// Blocking; never called on the GPUI thread.
     pub save: Save,
+    /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
+    pub statements: StatementServices,
 }
+
+/// The blocking operations on the accepted statements of one target. `root` is the
+/// workspace root; the composition root derives the baseline key from it and the target.
+pub struct StatementServices {
+    pub check: CheckStatements,
+    pub accept: AcceptStatements,
+    pub accept_one: AcceptOneStatement,
+    pub undo: UndoStatements,
+    pub revoke_one: RevokeOneStatement,
+    pub clear_all: ClearStatements,
+}
+
+pub type CheckStatements =
+    Arc<dyn Fn(&Path, &Target) -> Result<StatementCheck, String> + Send + Sync>;
+/// Stores exactly the snapshot the given check compared.
+pub type AcceptStatements =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + Sync>;
+
+/// Accepts only the named theorem (or disappeared name) of the given check; refuses when the
+/// stored baseline is no longer the one the check compared.
+pub type AcceptOneStatement =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck, &str) -> Result<(), String> + Send + Sync>;
+
+/// Takes only the named theorem out of the accepted statements of the given check; refuses
+/// when the stored baseline is no longer the one the check compared. Undone by `undo`.
+pub type RevokeOneStatement =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck, &str) -> Result<(), String> + Send + Sync>;
+
+/// Removes every acceptance of the target, leaving it with no baseline; refuses when the
+/// stored baseline is no longer the one the check compared. Undone by `undo`.
+pub type ClearStatements =
+    Arc<dyn Fn(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + Sync>;
+
+/// Restores what the last acceptance replaced (one level, kept on disk).
+pub type UndoStatements = Arc<dyn Fn(&Path, &Target) -> Result<(), String> + Send + Sync>;
 
 /// What a finished run reports, with the verdicts already judged against the inputs now.
 pub struct Verification {
@@ -145,6 +185,308 @@ impl Evidence {
     }
 }
 
+/// What the accepted statements say about the open file. A dimension of its own: it never
+/// feeds `Standing`, `Coverage` or `review_states`. Computed off the UI thread when a review
+/// is shown or statements are accepted; rendering only reads it.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum StatementsView {
+    /// Not computed yet, being computed, or nothing is open: no badges.
+    #[default]
+    Pending,
+    /// Explicit-files mode: there is no workspace to keep a baseline in.
+    NoWorkspace,
+    /// The check failed; never read as unchanged.
+    Failed(String),
+    Ready(Box<StatementsReady>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StatementsReady {
+    /// What was compared; accepting stores exactly this.
+    check: StatementCheck,
+    states: HashMap<String, StatementState>,
+    summary: StatementSummary,
+}
+
+/// Counters of one check, by state, plus the accepted names that disappeared.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StatementSummary {
+    theorems: usize,
+    no_baseline: usize,
+    changed: usize,
+    new: usize,
+    ambiguous: usize,
+    removed: Vec<String>,
+}
+
+/// State by theorem name. A name that appears more than once cannot be compared, so it is
+/// `Ambiguous` whatever each occurrence said.
+fn statement_states(check: &StatementCheck) -> HashMap<String, StatementState> {
+    let mut states = HashMap::new();
+    for (name, state) in check.names.iter().zip(&check.report.theorems) {
+        states
+            .entry(name.clone())
+            .and_modify(|s| *s = StatementState::Ambiguous)
+            .or_insert(*state);
+    }
+    states
+}
+
+impl StatementSummary {
+    fn of(check: &StatementCheck) -> Self {
+        let mut summary = Self {
+            theorems: check.report.theorems.len(),
+            removed: check.report.removed.clone(),
+            ..Self::default()
+        };
+        for state in &check.report.theorems {
+            match state {
+                StatementState::NoBaseline => summary.no_baseline += 1,
+                StatementState::Changed => summary.changed += 1,
+                StatementState::New => summary.new += 1,
+                StatementState::Ambiguous => summary.ambiguous += 1,
+                StatementState::Unchanged => {}
+            }
+        }
+        summary
+    }
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+impl StatementsView {
+    fn from_result(result: Result<StatementCheck, String>) -> Self {
+        match result {
+            Ok(check) => Self::Ready(Box::new(StatementsReady {
+                states: statement_states(&check),
+                summary: StatementSummary::of(&check),
+                check,
+            })),
+            Err(reason) => Self::Failed(reason),
+        }
+    }
+
+    /// The badge of the theorem called `name`; none while pending or unavailable.
+    fn state_of(&self, name: &str) -> Option<StatementState> {
+        match self {
+            Self::Ready(ready) => ready.states.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    /// Counters for the Lean heading, e.g. `1 cambió · 2 nuevos`.
+    fn heading_note(&self) -> Option<String> {
+        let Self::Ready(ready) = self else {
+            return None;
+        };
+        let s = &ready.summary;
+        if s.theorems == 0 && s.removed.is_empty() {
+            return None;
+        }
+        if s.no_baseline == s.theorems && s.theorems > 0 {
+            return Some("sin base".into());
+        }
+        let parts: Vec<String> = [
+            (s.changed, "cambió", "cambiaron"),
+            (s.new, "nuevo", "nuevos"),
+            (s.removed.len(), "desaparecido", "desaparecidos"),
+            (s.ambiguous, "ambiguo", "ambiguos"),
+        ]
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, one, many)| counted(n, one, many))
+        .collect();
+        Some(if parts.is_empty() {
+            "sin cambios".into()
+        } else {
+            parts.join(" · ")
+        })
+    }
+
+    /// Accepted names with no current theorem, for the block above the Lean list.
+    fn removed_note(&self) -> Option<String> {
+        let Self::Ready(ready) = self else {
+            return None;
+        };
+        removed_text(&ready.summary.removed)
+    }
+
+    /// The disappeared names that offer «Aceptar»; empty unless the check is ready.
+    fn removed_offered(&self) -> Vec<String> {
+        match self {
+            Self::Ready(ready) => removed_shown(&ready.summary.removed).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Footer text when there is nothing to badge: the reason, never "sin cambios".
+    fn footer_note(&self) -> Option<String> {
+        match self {
+            Self::NoWorkspace => Some("Enunciados no disponibles: sin workspace".into()),
+            Self::Failed(reason) => Some(format!("Enunciados: {reason}")),
+            Self::Pending | Self::Ready(_) => None,
+        }
+    }
+}
+
+/// Most disappeared names listed (and given a button); the rest are only counted.
+const REMOVED_SHOWN: usize = 5;
+
+/// The names that get a button.
+fn removed_shown(removed: &[String]) -> &[String] {
+    &removed[..removed.len().min(REMOVED_SHOWN)]
+}
+
+/// `Desaparecidos: a, b, c`, naming at most five.
+fn removed_text(removed: &[String]) -> Option<String> {
+    const SHOWN: usize = REMOVED_SHOWN;
+    if removed.is_empty() {
+        return None;
+    }
+    let names = removed
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(match removed.len().saturating_sub(SHOWN) {
+        0 => format!("Desaparecidos: {names}"),
+        more => format!("Desaparecidos: {names} y {more} más"),
+    })
+}
+
+/// Accepting needs a workspace, a successful check, and no save or run in progress.
+fn may_accept(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
+    has_root && matches!(statements, StatementsView::Ready(_)) && activity == Activity::Idle
+}
+
+/// A theorem offers «Aceptar» when its statement is not the accepted one. An ambiguous name
+/// has no single statement to accept.
+fn offers_accept(state: StatementState) -> bool {
+    matches!(
+        state,
+        StatementState::Changed | StatementState::New | StatementState::NoBaseline
+    )
+}
+
+/// Accepting one needs what accepting all needs, and a name that is pending: a theorem that
+/// offers «Aceptar» or one of the first disappeared names.
+fn may_accept_one(
+    has_root: bool,
+    statements: &StatementsView,
+    activity: Activity,
+    name: &str,
+) -> bool {
+    may_accept(has_root, statements, activity)
+        && (statements.state_of(name).is_some_and(offers_accept)
+            || statements.removed_offered().iter().any(|n| n == name))
+}
+
+fn accepted_one_notice(name: &str) -> String {
+    format!("Aceptado {name}")
+}
+
+fn accept_one_failed_notice(name: &str, reason: &str) -> String {
+    format!("No se pudo aceptar {name}: {reason}")
+}
+
+/// A theorem offers «Quitar» when the baseline holds an entry for it. A new or baseline-less
+/// theorem has nothing to take out, and an ambiguous name has no single entry.
+fn offers_revoke(state: StatementState) -> bool {
+    matches!(state, StatementState::Unchanged | StatementState::Changed)
+}
+
+/// Revoking one needs what accepting needs, and a name that has an accepted entry.
+fn may_revoke(has_root: bool, statements: &StatementsView, activity: Activity, name: &str) -> bool {
+    may_accept(has_root, statements, activity)
+        && statements.state_of(name).is_some_and(offers_revoke)
+}
+
+/// Clearing needs what accepting needs, and a baseline to remove (an empty one counts).
+fn may_clear(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
+    may_accept(has_root, statements, activity)
+        && matches!(statements, StatementsView::Ready(ready) if ready.check.baseline.is_some())
+}
+
+/// What a press of «Quitar todas las aceptaciones» does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClearStep {
+    /// Not available now: nothing happens.
+    Ignore,
+    /// First press: wait for a second one.
+    Arm,
+    /// Second press: remove every acceptance.
+    Run,
+}
+
+fn clear_step(available: bool, armed: bool) -> ClearStep {
+    match (available, armed) {
+        (false, _) => ClearStep::Ignore,
+        (true, false) => ClearStep::Arm,
+        (true, true) => ClearStep::Run,
+    }
+}
+
+fn clear_label(armed: bool) -> &'static str {
+    if armed {
+        "¿Seguro? Quitar todas"
+    } else {
+        "Quitar todas las aceptaciones"
+    }
+}
+
+fn revoked_notice(name: &str) -> String {
+    format!("Aceptación de {name} quitada")
+}
+
+fn revoke_failed_notice(name: &str, reason: &str) -> String {
+    format!("No se pudo quitar la aceptación de {name}: {reason}")
+}
+
+fn cleared_notice() -> String {
+    "Aceptaciones quitadas".into()
+}
+
+fn clear_failed_notice(reason: &str) -> String {
+    format!("No se pudieron quitar las aceptaciones: {reason}")
+}
+
+/// Undoing needs what accepting needs, plus an acceptance to go back from.
+fn may_undo(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
+    has_root
+        && matches!(statements, StatementsView::Ready(ready) if ready.check.can_undo)
+        && activity == Activity::Idle
+}
+
+fn is_undo_key(key: &str) -> bool {
+    key == "z"
+}
+
+fn undone_notice() -> String {
+    "Aceptación deshecha".into()
+}
+
+fn undo_failed_notice(reason: &str) -> String {
+    format!("No se pudo deshacer: {reason}")
+}
+
+fn is_accept_key(key: &str) -> bool {
+    key == "a"
+}
+
+fn accepted_notice(count: usize) -> String {
+    match count {
+        1 => "Aceptado 1 enunciado".into(),
+        n => format!("Aceptados {n} enunciados"),
+    }
+}
+
+fn accept_failed_notice(reason: &str) -> String {
+    format!("No se pudieron aceptar los enunciados: {reason}")
+}
+
 struct ReviewView {
     services: Arc<Services>,
     root: Option<PathBuf>,
@@ -195,6 +537,21 @@ struct ReviewView {
     editing: bool,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
+    /// Statement states of the open file, precomputed; render only reads them.
+    statements: StatementsView,
+    /// Bumped by every statement check or accept so a slow answer cannot replace a newer one.
+    statements_epoch: u64,
+    /// «Quitar todas las aceptaciones» was pressed once and waits for the confirming press.
+    /// Any other action, key, file or workspace change or new check result clears it.
+    confirm_clear: bool,
+    /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
+    statement_filter: StatementFilter,
+    /// Function index shown at each position of the Lean list. Recomputed only when the filter,
+    /// the review or the statements result changes, never per frame; `contracts` has one item
+    /// per entry. Every function while the filter does not act.
+    visible: Vec<usize>,
+    /// `visible` was computed with the pending filter acting (a ready check was in hand).
+    filtered: bool,
 }
 
 /// The editor of one Rust file, with the path it was opened from.
@@ -266,6 +623,91 @@ fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
     index.checked_add_signed(step).filter(|&i| i < count)
 }
 
+/// Which theorems the Lean list shows. It only acts when the statements check is ready and
+/// never persists between sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum StatementFilter {
+    #[default]
+    All,
+    /// Only theorems whose statement is not the accepted one.
+    Pending,
+}
+
+fn filter_label(filter: StatementFilter) -> &'static str {
+    match filter {
+        StatementFilter::All => "Todos",
+        StatementFilter::Pending => "Pendientes",
+    }
+}
+
+const EMPTY_FILTERED: &str = "Nada pendiente de aceptar";
+
+/// With the filter on, a theorem is hidden only when it is known to be unchanged. A theorem
+/// the check has no state for is never hidden.
+fn theorem_shown(filtered: bool, state: Option<StatementState>) -> bool {
+    !(filtered && state == Some(StatementState::Unchanged))
+}
+
+/// Indices of the functions the Lean list shows, in order. `states` is the name → state map of
+/// a ready check, or `None` when there is none (pending, failed, no workspace): then every
+/// function is visible whatever the filter says. Under `Pending` a function is visible iff one
+/// of its linked theorems is not `Unchanged`; functions with no contract are hidden.
+fn visible_functions(
+    filter: StatementFilter,
+    linked: &[Linked],
+    states: Option<&HashMap<String, StatementState>>,
+) -> Vec<usize> {
+    match (filter, states) {
+        (StatementFilter::Pending, Some(states)) => linked
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.contracts
+                    .iter()
+                    .any(|c| theorem_shown(true, states.get(&c.name).copied()))
+            })
+            .map(|(i, _)| i)
+            .collect(),
+        _ => (0..linked.len()).collect(),
+    }
+}
+
+/// The visible function closest to `selected`; the earlier one on a tie. `None` if none is visible.
+fn nearest_visible(visible: &[usize], selected: usize) -> Option<usize> {
+    visible
+        .iter()
+        .copied()
+        .min_by_key(|&f| (f.abs_diff(selected), f))
+}
+
+/// The visible function one step from `selected`. A hidden `selected` (clicked in the Rust
+/// pane) steps to the closest visible function on that side.
+fn step_visible(visible: &[usize], selected: usize, step: isize) -> Option<usize> {
+    match visible.iter().position(|&f| f == selected) {
+        Some(pos) => neighbor(pos, visible.len(), step).map(|p| visible[p]),
+        None if step > 0 => visible.iter().copied().find(|&f| f > selected),
+        None => visible.iter().rev().copied().find(|&f| f < selected),
+    }
+}
+
+/// Footer position: `Función k de n`, or `Función k de n (filtrado)` over the visible functions.
+/// A selected function hidden by the filter has no position (`–`).
+fn selection_text(
+    filtered: bool,
+    visible: &[usize],
+    selected: usize,
+    count: usize,
+) -> Option<String> {
+    if !filtered {
+        return (count > 0).then(|| format!("Función {} de {count}", selected + 1));
+    }
+    let n = visible.len();
+    (n > 0).then(|| match visible.iter().position(|&f| f == selected) {
+        Some(pos) => format!("Función {} de {n} (filtrado)", pos + 1),
+        None => format!("Función – de {n} (filtrado)"),
+    })
+}
+
 /// A run starts only with all its inputs, when neither a save nor a run is in progress.
 fn may_start(has_root: bool, missing: Option<&str>, activity: Activity) -> bool {
     has_root && missing.is_none() && activity == Activity::Idle
@@ -280,20 +722,41 @@ fn unavailable(has_root: bool, missing: Option<&str>) -> Option<String> {
     }
 }
 
-/// `✓2 !1 ✕0 ?3 ○4`: proved, sorry, failed, stale or unverified, without contract.
+/// `✓2 !1 ✕0 ?3 ○4` as (text, color) pieces: proved, sorry, failed, stale or unverified, without contract.
+fn coverage_parts(c: &Coverage) -> [(String, u32); 5] {
+    let part = |state: FunctionState, glyph: &str, n: usize| {
+        (format!("{glyph}{n}"), function_state_color(state))
+    };
+    let has = FunctionState::Contracts;
+    [
+        part(
+            has(Standing::Proved),
+            glyph_text(Standing::Proved),
+            c.proved,
+        ),
+        part(
+            has(Standing::HasSorry),
+            glyph_text(Standing::HasSorry),
+            c.sorry,
+        ),
+        part(
+            has(Standing::Failed),
+            glyph_text(Standing::Failed),
+            c.failed,
+        ),
+        part(
+            has(Standing::Unverified),
+            glyph_text(Standing::Unverified),
+            c.pending,
+        ),
+        part(FunctionState::NoContract, "○", c.uncovered),
+    ]
+}
+
+#[cfg(test)]
 fn coverage_text(c: &Coverage) -> String {
-    format!(
-        "{}{} {}{} {}{} {}{} ○{}",
-        glyph_text(Standing::Proved),
-        c.proved,
-        glyph_text(Standing::HasSorry),
-        c.sorry,
-        glyph_text(Standing::Failed),
-        c.failed,
-        glyph_text(Standing::Unverified),
-        c.pending,
-        c.uncovered
-    )
+    let parts = coverage_parts(c).map(|(text, _)| text);
+    parts.join(" ")
 }
 
 fn is_verify_key(key: &str) -> bool {
@@ -358,6 +821,7 @@ impl ReviewView {
         if self.activity == Activity::Saving {
             return;
         }
+        self.confirm_clear = false;
         self.epoch += 1;
         let epoch = self.epoch;
         let discover = self.services.discover.clone();
@@ -447,6 +911,7 @@ impl ReviewView {
                         }
                         this.show_review(index, review);
                         this.current = Some(index);
+                        this.request_statements(cx);
                         this.selected = 0;
                         this.notice = None;
                         this.drop_draft(cx);
@@ -490,9 +955,319 @@ impl ReviewView {
             self.lines.len(),
             review.linked.iter().map(|l| l.function.line),
         );
+        // The statements of the new review are not known yet: everything is visible until
+        // `request_statements` answers.
+        self.visible = (0..review.linked.len()).collect();
+        self.filtered = false;
         self.contracts
             .splice(0..self.contracts.item_count(), review.linked.len());
         self.review = review;
+    }
+
+    /// Recomputes `visible` from the filter, the review and the statements result, and makes
+    /// the Lean list follow it. Flipping between filtered and unfiltered goes back to the top;
+    /// otherwise the rows before the first change keep their place. A selection the filter
+    /// hides moves to the nearest visible function (it stays if none is visible).
+    fn refresh_visible(&mut self) {
+        let states = match &self.statements {
+            StatementsView::Ready(ready) => Some(&ready.states),
+            _ => None,
+        };
+        let filtered = self.statement_filter == StatementFilter::Pending && states.is_some();
+        let visible = visible_functions(self.statement_filter, &self.review.linked, states);
+        let old = std::mem::replace(&mut self.visible, visible);
+        if filtered != self.filtered {
+            self.filtered = filtered;
+            self.contracts.reset(self.visible.len());
+        } else if old != self.visible {
+            let kept = old
+                .iter()
+                .zip(&self.visible)
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.contracts
+                .splice(kept..old.len(), self.visible.len() - kept);
+        }
+        if self.filtered
+            && !self.visible.contains(&self.selected)
+            && let Some(nearest) = nearest_visible(&self.visible, self.selected)
+        {
+            self.selected = nearest;
+        }
+    }
+
+    fn set_statement_filter(&mut self, filter: StatementFilter, cx: &mut Context<Self>) {
+        if self.statement_filter == filter {
+            return;
+        }
+        self.confirm_clear = false;
+        self.statement_filter = filter;
+        self.refresh_visible();
+        cx.notify();
+    }
+
+    /// Moves the selection one visible function up or down, revealing it on both sides.
+    fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(i) = step_visible(&self.visible, self.selected, step) {
+            self.select(i, View::Both, cx);
+        }
+    }
+
+    /// Compares the statements of the open file with the accepted ones, off the UI thread.
+    /// Run when a review is shown, never per frame. The answer is dropped if anything newer
+    /// was requested or another file or workspace is open by then.
+    fn request_statements(&mut self, cx: &mut Context<Self>) {
+        self.statements_epoch += 1;
+        let epoch = self.statements_epoch;
+        self.confirm_clear = false;
+        self.statements = StatementsView::Pending;
+        let (Some(index), Some(target)) = (self.current, self.target().cloned()) else {
+            return;
+        };
+        let Some(root) = self.root.clone() else {
+            self.statements = StatementsView::NoWorkspace;
+            self.refresh_visible();
+            return;
+        };
+        let workspace = self.workspace;
+        let check = self.services.statements.check.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { check(&root, &target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.statements_epoch == epoch
+                    && this.workspace == workspace
+                    && this.current == Some(index)
+                {
+                    this.statements = StatementsView::from_result(result);
+                    this.refresh_visible();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Key `a` and the toolbar button: writes the baseline at once, with no confirmation, and
+    /// replaces any earlier one. Accepts exactly the statements the last check showed.
+    fn start_accept(&mut self, cx: &mut Context<Self>) {
+        if !may_accept(self.root.is_some(), &self.statements, self.activity) {
+            return;
+        }
+        self.confirm_clear = false;
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        let StatementsView::Ready(ready) = &self.statements else {
+            return;
+        };
+        let check = ready.check.clone();
+        let count = check.snapshot.len();
+        // Supersede any check in flight and block a second accept until this one answers.
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let accept = self.services.statements.accept.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { accept(&root, &target, &check) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(match &result {
+                        Ok(()) => accepted_notice(count),
+                        Err(reason) => accept_failed_notice(reason),
+                    });
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The «Aceptar» button of one theorem or disappeared name: writes only that change.
+    /// Same conditions and stale-answer guard as `start_accept`; afterwards the file is
+    /// checked again. The check shown is what is accepted from, so a baseline that changed
+    /// since is refused by the use case.
+    fn start_accept_one(&mut self, name: String, cx: &mut Context<Self>) {
+        if !may_accept_one(self.root.is_some(), &self.statements, self.activity, &name) {
+            return;
+        }
+        self.confirm_clear = false;
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        let StatementsView::Ready(ready) = &self.statements else {
+            return;
+        };
+        let check = ready.check.clone();
+        // Supersede any check in flight and block a second accept until this one answers.
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let accept_one = self.services.statements.accept_one.clone();
+        let task = cx.background_executor().spawn({
+            let name = name.clone();
+            async move { accept_one(&root, &target, &check, &name) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(match &result {
+                        Ok(()) => accepted_one_notice(&name),
+                        Err(reason) => accept_one_failed_notice(&name, reason),
+                    });
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Runs one statement-changing use case on the background executor with `start_accept_one`'s
+    /// guards: it works from the check shown, supersedes any check in flight, blocks other
+    /// actions until it answers, drops the answer if the workspace changed, and checks the file
+    /// again afterwards. The caller has already verified that the action is available.
+    fn start_statement_change(
+        &mut self,
+        change: impl FnOnce(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + 'static,
+        notice: impl FnOnce(&Result<(), String>) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        let StatementsView::Ready(ready) = &self.statements else {
+            return;
+        };
+        let check = ready.check.clone();
+        self.confirm_clear = false;
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let task = cx
+            .background_executor()
+            .spawn(async move { change(&root, &target, &check) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(notice(&result));
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The «Quitar» button of one theorem: takes only its entry out of the baseline.
+    fn start_revoke(&mut self, name: String, cx: &mut Context<Self>) {
+        if !may_revoke(self.root.is_some(), &self.statements, self.activity, &name) {
+            return;
+        }
+        let revoke_one = self.services.statements.revoke_one.clone();
+        let target = name.clone();
+        self.start_statement_change(
+            move |root, t, check| revoke_one(root, t, check, &target),
+            move |result| match result {
+                Ok(()) => revoked_notice(&name),
+                Err(reason) => revoke_failed_notice(&name, reason),
+            },
+            cx,
+        );
+    }
+
+    /// The «Quitar todas las aceptaciones» button: the first press arms it, the second removes
+    /// every acceptance. Not available, it does nothing and disarms.
+    fn press_clear(&mut self, cx: &mut Context<Self>) {
+        let available = may_clear(self.root.is_some(), &self.statements, self.activity);
+        match clear_step(available, self.confirm_clear) {
+            ClearStep::Ignore => {
+                self.confirm_clear = false;
+                cx.notify();
+            }
+            ClearStep::Arm => {
+                self.confirm_clear = true;
+                cx.notify();
+            }
+            ClearStep::Run => {
+                let clear_all = self.services.statements.clear_all.clone();
+                self.start_statement_change(
+                    move |root, target, check| clear_all(root, target, check),
+                    |result| match result {
+                        Ok(()) => cleared_notice(),
+                        Err(reason) => clear_failed_notice(reason),
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Key `z` and the toolbar button: puts back the statements the last acceptance replaced.
+    /// Same stale-answer guard as accepting; afterwards the file is checked again.
+    fn start_undo(&mut self, cx: &mut Context<Self>) {
+        if !may_undo(self.root.is_some(), &self.statements, self.activity) {
+            return;
+        }
+        self.confirm_clear = false;
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        // Supersede any check in flight and block a second undo until this one answers.
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let undo = self.services.statements.undo.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { undo(&root, &target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(match &result {
+                        Ok(()) => undone_notice(),
+                        Err(reason) => undo_failed_notice(reason),
+                    });
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Capture the compare-before-write baseline and the text to write.
@@ -538,6 +1313,7 @@ impl ReviewView {
                         this.notice = Some(match reloaded {
                             Ok(review) => {
                                 this.show_review(index, review);
+                                this.request_statements(cx);
                                 SAVED_NOTICE.into()
                             }
                             Err(e) => {
@@ -574,6 +1350,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
+        self.confirm_clear = false;
         if !may_start(true, self.missing.as_deref(), self.activity)
             || !self.activity.start(Activity::Verifying)
         {
@@ -643,9 +1420,12 @@ impl ReviewView {
             self.code
                 .scroll_to_item(line.saturating_sub(4), ScrollStrategy::Top);
         }
-        if reveal != View::Rust {
+        // A function the filter hides has no row in the Lean list: nothing to scroll to.
+        if reveal != View::Rust
+            && let Some(position) = self.visible.iter().position(|&f| f == index)
+        {
             self.contracts.scroll_to(ListOffset {
-                item_ix: index,
+                item_ix: position,
                 offset_in_item: px(0.),
             });
         }
@@ -689,6 +1469,9 @@ impl ReviewView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if std::mem::take(&mut self.confirm_clear) {
+            cx.notify();
+        }
         if self.editing {
             if is_save_key(key, &event.keystroke.modifiers) {
                 self.save(cx);
@@ -711,6 +1494,14 @@ impl ReviewView {
                 self.start_verify(cx);
                 return;
             }
+            key if is_accept_key(key) => {
+                self.start_accept(cx);
+                return;
+            }
+            key if is_undo_key(key) => {
+                self.start_undo(cx);
+                return;
+            }
             "c" => {
                 self.colors = !self.colors;
                 cx.notify();
@@ -727,9 +1518,7 @@ impl ReviewView {
             }
             _ => return,
         };
-        if let Some(i) = neighbor(self.selected, self.review.linked.len(), step) {
-            self.select(i, View::Both, cx);
-        }
+        self.move_selection(step, cx);
     }
 
     fn toolbar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -780,6 +1569,9 @@ impl ReviewView {
                     .child("Abrir…"),
             )
             .child(self.verify_button(cx))
+            .child(self.accept_button(cx))
+            .child(self.undo_button(cx))
+            .child(self.clear_button(cx))
             .child(
                 row()
                     .flex_none()
@@ -802,6 +1594,7 @@ impl ReviewView {
                                 el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_clear = false;
                                 this.view = view;
                                 cx.notify();
                             }))
@@ -833,6 +1626,67 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, _, cx| this.start_verify(cx)))
             })
             .child(label)
+    }
+
+    fn accept_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_accept(self.root.is_some(), &self.statements, self.activity);
+        div()
+            .id("accept-statements")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.start_accept(cx)))
+            })
+            .child("Aceptar enunciados (a)")
+    }
+
+    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_undo(self.root.is_some(), &self.statements, self.activity);
+        div()
+            .id("undo-statements")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.start_undo(cx)))
+            })
+            .child("Deshacer aceptación (z)")
+    }
+
+    fn clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_clear(self.root.is_some(), &self.statements, self.activity);
+        let armed = enabled && self.confirm_clear;
+        div()
+            .id("clear-statements")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.press_clear(cx)))
+            })
+            .child(clear_label(armed))
     }
 
     /// One line for the footer: the run outcome or why there is none.
@@ -881,6 +1735,9 @@ impl ReviewView {
                     .truncate()
                     .child(self.verification_line(verdicts)),
             )
+            .when_some(self.statements.footer_note(), |el, note| {
+                el.child(div().min_w_0().flex_shrink().truncate().child(note))
+            })
             .when_some(
                 self.notice.clone(), // Empty workspaces can also discard a draft.
                 |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
@@ -895,13 +1752,16 @@ impl ReviewView {
                 "Sin color (c)"
             })
             .child(div().flex_1())
-            .when(count > 0, |el| {
-                el.child(format!("Función {} de {count}", self.selected + 1))
-            })
-            .when(count > 1, |el| {
+            .children(selection_text(
+                self.filtered,
+                &self.visible,
+                self.selected,
+                count,
+            ))
+            .when(self.visible.len() > 1, |el| {
                 el.child(row().gap(px(4.)).children(nav.into_iter().enumerate().map(
                     |(id, (step, arrow))| {
-                        let target = neighbor(self.selected, count, step);
+                        let target = step_visible(&self.visible, self.selected, step);
                         row()
                             .id(("nav", id))
                             .justify_center()
@@ -1001,12 +1861,16 @@ impl ReviewView {
                     )
                     .when_some(self.row_coverage(index, verdicts), |el, c| {
                         el.child(
-                            div()
-                                .truncate()
+                            row()
+                                .gap(px(5.))
+                                .overflow_hidden()
                                 .font_family(self.mono)
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
-                                .child(coverage_text(&c)),
+                                .children(
+                                    coverage_parts(&c).map(|(text, color)| {
+                                        div().text_color(rgb(color)).child(text)
+                                    }),
+                                ),
                         )
                     })
             }))
@@ -1148,6 +2012,12 @@ pub fn run(mode: Mode, services: Services) {
                             code: UniformListScrollHandle::new(),
                             contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                             function_at: Vec::new(),
+                            statements: StatementsView::default(),
+                            statements_epoch: 0,
+                            confirm_clear: false,
+                            statement_filter: StatementFilter::default(),
+                            visible: Vec::new(),
+                            filtered: false,
                         }
                     })
                 },
@@ -1346,6 +2216,20 @@ mod tests {
     }
 
     #[test]
+    fn coverage_keeps_its_text_and_tints_each_counter() {
+        let c = Coverage {
+            proved: 2,
+            sorry: 1,
+            failed: 0,
+            pending: 3,
+            uncovered: 4,
+        };
+        assert_eq!(coverage_text(&c), "✓2 !1 ✕0 ?3 ○4");
+        let colors = coverage_parts(&c).map(|(_, color)| color);
+        assert_eq!(colors, [GREEN, AMBER, RED, SLATE, MUTED]);
+    }
+
+    #[test]
     fn the_v_key_is_the_only_trigger_besides_the_button() {
         assert!(is_verify_key("v"));
         assert!(!is_verify_key("V1"));
@@ -1425,5 +2309,478 @@ mod tests {
         );
         assert_eq!(neighbor(0, 3, 1), Some(1));
         assert_eq!(neighbor(1, 3, -1), Some(0));
+    }
+
+    fn check_of(names: &[&str], theorems: &[StatementState], removed: &[&str]) -> StatementCheck {
+        StatementCheck {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            report: proofview_core::domain::statement::StatementReport {
+                theorems: theorems.to_vec(),
+                removed: removed.iter().map(|n| n.to_string()).collect(),
+            },
+            snapshot: Vec::new(),
+            baseline: None,
+            can_undo: false,
+        }
+    }
+
+    #[test]
+    fn states_are_looked_up_by_theorem_name_and_duplicates_are_ambiguous() {
+        use StatementState::*;
+        let view = StatementsView::from_result(Ok(check_of(
+            &["a", "b", "dup", "dup"],
+            &[Unchanged, Changed, Changed, Unchanged],
+            &[],
+        )));
+        assert_eq!(view.state_of("a"), Some(Unchanged));
+        assert_eq!(view.state_of("b"), Some(Changed));
+        assert_eq!(view.state_of("dup"), Some(Ambiguous));
+        assert_eq!(view.state_of("missing"), None);
+    }
+
+    #[test]
+    fn no_badge_while_pending_unavailable_or_failed() {
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("corrupt".into()),
+        ] {
+            assert_eq!(view.state_of("a"), None);
+            assert_eq!(view.heading_note(), None);
+            assert_eq!(view.removed_note(), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_check_names_its_reason_and_is_never_unchanged() {
+        assert_eq!(
+            StatementsView::Failed("checksum mismatch".into())
+                .footer_note()
+                .as_deref(),
+            Some("Enunciados: checksum mismatch")
+        );
+        assert_eq!(
+            StatementsView::NoWorkspace.footer_note().as_deref(),
+            Some("Enunciados no disponibles: sin workspace")
+        );
+        assert_eq!(StatementsView::Pending.footer_note(), None);
+        assert_eq!(
+            StatementsView::from_result(Err("x".into())),
+            StatementsView::Failed("x".into())
+        );
+    }
+
+    #[test]
+    fn the_heading_counts_changed_new_and_removed() {
+        use StatementState::*;
+        let note = |theorems: &[StatementState], removed: &[&str]| {
+            let names: Vec<&str> = ["a", "b", "c", "d"][..theorems.len()].to_vec();
+            StatementsView::from_result(Ok(check_of(&names, theorems, removed))).heading_note()
+        };
+        assert_eq!(
+            note(&[Changed, New, New, Unchanged], &["gone"]).as_deref(),
+            Some("1 cambió · 2 nuevos · 1 desaparecido")
+        );
+        assert_eq!(
+            note(&[Changed, Changed], &[]).as_deref(),
+            Some("2 cambiaron")
+        );
+        assert_eq!(note(&[Unchanged], &[]).as_deref(), Some("sin cambios"));
+        assert_eq!(
+            note(&[NoBaseline, NoBaseline], &[]).as_deref(),
+            Some("sin base")
+        );
+        assert_eq!(note(&[Ambiguous], &[]).as_deref(), Some("1 ambiguo"));
+        assert_eq!(note(&[], &[]), None);
+        assert_eq!(note(&[], &["x", "y"]).as_deref(), Some("2 desaparecidos"));
+    }
+
+    #[test]
+    fn removed_names_are_listed_and_capped() {
+        let names = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+        assert_eq!(removed_text(&[]), None);
+        assert_eq!(
+            removed_text(&names(2)).as_deref(),
+            Some("Desaparecidos: t0, t1")
+        );
+        assert_eq!(
+            removed_text(&names(7)).as_deref(),
+            Some("Desaparecidos: t0, t1, t2, t3, t4 y 2 más")
+        );
+    }
+
+    #[test]
+    fn accepting_needs_a_workspace_a_successful_check_and_no_other_activity() {
+        let ready = StatementsView::from_result(Ok(check_of(&[], &[], &[])));
+        assert!(may_accept(true, &ready, Activity::Idle));
+        assert!(!may_accept(false, &ready, Activity::Idle));
+        assert!(!may_accept(true, &ready, Activity::Saving));
+        assert!(!may_accept(true, &ready, Activity::Verifying));
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_accept(true, &view, Activity::Idle), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn the_accept_key_is_a_and_the_notices_count() {
+        assert!(is_accept_key("a"));
+        assert!(!is_accept_key("v"));
+        assert_eq!(accepted_notice(1), "Aceptado 1 enunciado");
+        assert_eq!(accepted_notice(0), "Aceptados 0 enunciados");
+        assert_eq!(accepted_notice(3), "Aceptados 3 enunciados");
+        assert_eq!(
+            accept_failed_notice("disk full"),
+            "No se pudieron aceptar los enunciados: disk full"
+        );
+        assert!(!handled_while_editing("a"));
+    }
+
+    #[test]
+    fn undoing_needs_a_workspace_a_ready_check_with_something_to_undo_and_no_other_activity() {
+        let with = |can_undo| {
+            let mut check = check_of(&[], &[], &[]);
+            check.can_undo = can_undo;
+            StatementsView::from_result(Ok(check))
+        };
+        assert!(may_undo(true, &with(true), Activity::Idle));
+        assert!(!may_undo(true, &with(false), Activity::Idle));
+        assert!(!may_undo(false, &with(true), Activity::Idle));
+        assert!(!may_undo(true, &with(true), Activity::Saving));
+        assert!(!may_undo(true, &with(true), Activity::Verifying));
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_undo(true, &view, Activity::Idle), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn the_undo_key_is_z_and_the_notices_say_what_happened() {
+        assert!(is_undo_key("z"));
+        assert!(!is_undo_key("a"));
+        assert!(
+            !handled_while_editing("z"),
+            "z only undoes outside edit mode"
+        );
+        assert_eq!(undone_notice(), "Aceptación deshecha");
+        assert_eq!(
+            undo_failed_notice("nothing to undo"),
+            "No se pudo deshacer: nothing to undo"
+        );
+    }
+
+    #[test]
+    fn only_pending_states_offer_to_accept_one() {
+        use StatementState::*;
+        for (state, offered) in [
+            (Changed, true),
+            (New, true),
+            (NoBaseline, true),
+            (Unchanged, false),
+            (Ambiguous, false),
+        ] {
+            assert_eq!(offers_accept(state), offered, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn accepting_one_needs_what_accepting_needs_and_a_pending_name() {
+        use StatementState::*;
+        let view = StatementsView::from_result(Ok(check_of(
+            &["c", "u", "amb", "amb"],
+            &[Changed, Unchanged, New, New],
+            &["gone"],
+        )));
+        for name in ["c", "gone"] {
+            assert!(may_accept_one(true, &view, Activity::Idle, name), "{name}");
+            assert!(!may_accept_one(false, &view, Activity::Idle, name));
+            assert!(!may_accept_one(true, &view, Activity::Saving, name));
+            assert!(!may_accept_one(true, &view, Activity::Verifying, name));
+        }
+        for name in ["u", "amb", "missing"] {
+            assert!(!may_accept_one(true, &view, Activity::Idle, name), "{name}");
+        }
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(
+                !may_accept_one(true, &view, Activity::Idle, "c"),
+                "{view:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_five_disappeared_names_get_a_button() {
+        let names = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+        assert_eq!(removed_shown(&names(2)), &names(2)[..]);
+        assert_eq!(removed_shown(&names(5)).len(), 5);
+        assert_eq!(removed_shown(&names(7)), &names(5)[..]);
+        let none = StatementsView::from_result(Ok(check_of(&[], &[], &[])));
+        assert!(none.removed_offered().is_empty());
+        let many =
+            StatementsView::from_result(Ok(check_of(&[], &[], &["a", "b", "c", "d", "e", "f"])));
+        assert_eq!(many.removed_offered(), ["a", "b", "c", "d", "e"]);
+        assert!(StatementsView::Pending.removed_offered().is_empty());
+    }
+
+    #[test]
+    fn the_accept_one_notices_name_the_theorem() {
+        assert_eq!(accepted_one_notice("grid.one"), "Aceptado grid.one");
+        assert_eq!(
+            accept_one_failed_notice("grid.one", "la base cambió"),
+            "No se pudo aceptar grid.one: la base cambió"
+        );
+    }
+
+    #[test]
+    fn only_theorems_with_an_entry_in_the_baseline_offer_to_revoke() {
+        use StatementState::*;
+        for (state, offered) in [
+            (Unchanged, true),
+            (Changed, true),
+            (New, false),
+            (NoBaseline, false),
+            (Ambiguous, false),
+        ] {
+            assert_eq!(offers_revoke(state), offered, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn revoking_one_needs_what_accepting_needs_and_an_accepted_name() {
+        use StatementState::*;
+        let view = StatementsView::from_result(Ok(check_of(
+            &["u", "c", "n", "amb", "amb"],
+            &[Unchanged, Changed, New, Ambiguous, Ambiguous],
+            &["gone"],
+        )));
+        for name in ["u", "c"] {
+            assert!(may_revoke(true, &view, Activity::Idle, name), "{name}");
+            assert!(!may_revoke(false, &view, Activity::Idle, name));
+            assert!(!may_revoke(true, &view, Activity::Saving, name));
+            assert!(!may_revoke(true, &view, Activity::Verifying, name));
+        }
+        for name in ["n", "amb", "gone", "missing"] {
+            assert!(!may_revoke(true, &view, Activity::Idle, name), "{name}");
+        }
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_revoke(true, &view, Activity::Idle, "u"), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_needs_a_ready_check_with_a_baseline_and_no_other_activity() {
+        let with = |baseline: Option<Vec<(String, String)>>| {
+            let mut check = check_of(&[], &[], &[]);
+            check.baseline = baseline;
+            StatementsView::from_result(Ok(check))
+        };
+        let some = with(Some(Vec::new()));
+        assert!(may_clear(true, &some, Activity::Idle), "even an empty one");
+        assert!(!may_clear(false, &some, Activity::Idle));
+        assert!(!may_clear(true, &some, Activity::Saving));
+        assert!(!may_clear(true, &some, Activity::Verifying));
+        assert!(!may_clear(true, &with(None), Activity::Idle));
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_clear(true, &view, Activity::Idle), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_arms_on_the_first_press_and_runs_on_the_second() {
+        assert_eq!(clear_step(true, false), ClearStep::Arm);
+        assert_eq!(clear_step(true, true), ClearStep::Run);
+        assert_eq!(clear_step(false, false), ClearStep::Ignore);
+        assert_eq!(clear_step(false, true), ClearStep::Ignore);
+        assert_eq!(clear_label(false), "Quitar todas las aceptaciones");
+        assert_eq!(clear_label(true), "¿Seguro? Quitar todas");
+    }
+
+    #[test]
+    fn the_revoke_and_clear_notices_say_what_happened() {
+        assert_eq!(revoked_notice("grid.one"), "Aceptación de grid.one quitada");
+        assert_eq!(
+            revoke_failed_notice("grid.one", "la base cambió"),
+            "No se pudo quitar la aceptación de grid.one: la base cambió"
+        );
+        assert_eq!(cleared_notice(), "Aceptaciones quitadas");
+        assert_eq!(
+            clear_failed_notice("nothing to clear"),
+            "No se pudieron quitar las aceptaciones: nothing to clear"
+        );
+    }
+    fn linked_of(contracts: &[&[&str]]) -> Vec<proofview_core::domain::link::Linked> {
+        use proofview_core::domain::{
+            link::Linked,
+            symbols::{RustFn, Theorem},
+        };
+        contracts
+            .iter()
+            .enumerate()
+            .map(|(i, names)| Linked {
+                function: RustFn {
+                    name: format!("f{i}"),
+                    line: i + 1,
+                },
+                contracts: names
+                    .iter()
+                    .map(|n| Theorem {
+                        name: (*n).into(),
+                        line: 1,
+                        statement: "s".into(),
+                        has_sorry: false,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn states_of(pairs: &[(&str, StatementState)]) -> HashMap<String, StatementState> {
+        pairs.iter().map(|(n, s)| ((*n).into(), *s)).collect()
+    }
+
+    #[test]
+    fn all_shows_every_function_and_pending_hides_unchanged_only_and_no_contract() {
+        use StatementState::*;
+        // f0 only unchanged, f1 mixed, f2 no contract, f3 changed, f4 ambiguous, f5 new.
+        let linked = linked_of(&[&["a"], &["b", "c"], &[], &["d"], &["e"], &["f"]]);
+        let states = states_of(&[
+            ("a", Unchanged),
+            ("b", Unchanged),
+            ("c", Changed),
+            ("d", Changed),
+            ("e", Ambiguous),
+            ("f", New),
+        ]);
+        assert_eq!(
+            visible_functions(StatementFilter::All, &linked, Some(&states)),
+            [0, 1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            visible_functions(StatementFilter::Pending, &linked, Some(&states)),
+            [1, 3, 4, 5]
+        );
+        assert!(visible_functions(StatementFilter::All, &[], Some(&states)).is_empty());
+        assert!(visible_functions(StatementFilter::Pending, &[], Some(&states)).is_empty());
+    }
+
+    #[test]
+    fn no_baseline_counts_as_pending_and_an_unknown_name_is_never_hidden() {
+        use StatementState::*;
+        let linked = linked_of(&[&["a"], &["ghost"]]);
+        let states = states_of(&[("a", NoBaseline)]);
+        assert_eq!(
+            visible_functions(StatementFilter::Pending, &linked, Some(&states)),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn without_a_ready_check_the_pending_filter_behaves_as_all() {
+        let linked = linked_of(&[&["a"], &[]]);
+        assert_eq!(
+            visible_functions(StatementFilter::Pending, &linked, None),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn only_a_known_unchanged_theorem_is_hidden_by_the_filter() {
+        use StatementState::*;
+        for (state, shown) in [
+            (Some(Unchanged), false),
+            (Some(Changed), true),
+            (Some(New), true),
+            (Some(NoBaseline), true),
+            (Some(Ambiguous), true),
+            (None, true),
+        ] {
+            assert_eq!(theorem_shown(true, state), shown, "{state:?}");
+            assert!(theorem_shown(false, state), "{state:?} without the filter");
+        }
+    }
+
+    #[test]
+    fn a_hidden_selection_moves_to_the_nearest_visible_function() {
+        assert_eq!(nearest_visible(&[1, 4, 5], 4), Some(4));
+        assert_eq!(nearest_visible(&[1, 4, 5], 0), Some(1));
+        assert_eq!(nearest_visible(&[1, 4, 5], 2), Some(1), "closer one wins");
+        assert_eq!(nearest_visible(&[1, 4, 5], 3), Some(4));
+        assert_eq!(
+            nearest_visible(&[1, 5], 3),
+            Some(1),
+            "a tie goes to the earlier"
+        );
+        assert_eq!(nearest_visible(&[1, 4], 9), Some(4));
+        assert_eq!(nearest_visible(&[], 2), None);
+    }
+
+    #[test]
+    fn arrows_walk_the_visible_functions_and_stop_at_the_ends() {
+        let visible = [1, 3, 4];
+        assert_eq!(step_visible(&visible, 1, 1), Some(3));
+        assert_eq!(step_visible(&visible, 3, 1), Some(4));
+        assert_eq!(step_visible(&visible, 4, 1), None);
+        assert_eq!(step_visible(&visible, 4, -1), Some(3));
+        assert_eq!(step_visible(&visible, 1, -1), None);
+        // A function hidden by the filter (clicked in the Rust pane) steps to its neighbours.
+        assert_eq!(step_visible(&visible, 2, 1), Some(3));
+        assert_eq!(step_visible(&visible, 2, -1), Some(1));
+        assert_eq!(step_visible(&visible, 0, -1), None);
+        assert_eq!(step_visible(&visible, 9, 1), None);
+        assert_eq!(step_visible(&[], 0, 1), None);
+        // Unfiltered it is the same walk as `neighbor`.
+        let all = [0, 1, 2];
+        for selected in 0..3 {
+            for step in [-1, 1] {
+                assert_eq!(
+                    step_visible(&all, selected, step),
+                    neighbor(selected, 3, step)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_position_counts_all_functions_or_the_visible_ones() {
+        assert_eq!(
+            selection_text(false, &[0, 1, 2], 1, 3).as_deref(),
+            Some("Función 2 de 3")
+        );
+        assert_eq!(selection_text(false, &[], 0, 0), None);
+        assert_eq!(
+            selection_text(true, &[1, 4], 4, 6).as_deref(),
+            Some("Función 2 de 2 (filtrado)")
+        );
+        assert_eq!(
+            selection_text(true, &[1, 4], 0, 6).as_deref(),
+            Some("Función – de 2 (filtrado)")
+        );
+        assert_eq!(selection_text(true, &[], 0, 6), None);
+    }
+
+    #[test]
+    fn the_filter_options_have_their_labels() {
+        assert_eq!(filter_label(StatementFilter::All), "Todos");
+        assert_eq!(filter_label(StatementFilter::Pending), "Pendientes");
+        assert_eq!(StatementFilter::default(), StatementFilter::All);
+        assert_eq!(EMPTY_FILTERED, "Nada pendiente de aceptar");
     }
 }

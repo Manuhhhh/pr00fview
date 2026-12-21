@@ -40,3 +40,16 @@ T2's single status is convenient for display, but replacing a verdict with Stale
 ## Consequences
 
 Consumers must handle combinations rather than one badge. Preserve T2's snapshot verdicts during migration. Test that weakening an approved theorem produces NeedsAttention, not inherited approval, even when the new proof is current.
+
+## Implemented so far: statement changes
+
+One part of the Review dimension exists, narrower than `NeedsAttention`: a **statement-change signal**. Proofview stores the statements the user accepted in `.proofview/baseline/` and shows, per theorem, `Sin base`, `Sin cambios`, `Cambió`, `Nuevo` or `Ambiguo`, plus the `Desaparecidos` of the file (odd/tasks/weakened-theorems.md, T7a). It is a separate badge: `Standing`, `Coverage` and the worst-of rule are untouched.
+
+Scope and non-goals:
+
+- It compares normalized text (Lean comments removed, whitespace collapsed). It does not say a theorem got *weaker*. Text cannot decide that; only Lean proving that the new statement implies the old one could, and that backend path does not exist.
+- Accepting a baseline is not an approval of the contract, and a proof is still not a review of sufficiency. There is no `Approved` or `Rejected` state yet, so the test "weakening an approved theorem produces NeedsAttention" above is still open.
+- Names match exactly; a rename is a removal plus a new theorem. Names that repeat are `Ambiguous`.
+- A missing baseline is `Sin base`, never unchanged. A corrupt, unreadable or other-version baseline is an error with its reason.
+- The baseline is trusted like the checkout and the result cache: whoever can write `.proofview/` can hide a change.
+- Not done: a heuristic for probable weakening, the Lean implication check, a baseline from git history or tied to a reviewer's approval, and scanning `example`, `private` or indented declarations.

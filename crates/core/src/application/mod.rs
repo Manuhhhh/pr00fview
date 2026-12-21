@@ -2,5 +2,6 @@
 pub mod review;
 pub mod save;
 pub mod standing;
+pub mod statements;
 pub mod verify;
 pub mod workspace;

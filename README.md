@@ -120,7 +120,41 @@ It is available only when the workspace root holds `src/sim/grid_index.rs`, `ver
 
 A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. Each file in the side panel shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` counters once the file has been analysed: the open file at once, the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.
 
+Glyphs are tinted as a reinforcement only (the glyph and label always say the state): `✓` green, `!` amber, `✕` red, `~` blue, `?` slate, `○` grey, in the footer counters, the file list, the function and theorem rows and the source margin.
+
 The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
+
+## Statement changes
+
+A proof says nothing about whether the contract still says what you reviewed. Proofview keeps a baseline of the statements you accepted and flags every theorem whose statement text no longer matches it. This is **separate from the verification states above**: it never changes `Probada`, `Fallida` or the counters, and it never says a theorem got weaker. Whether a changed statement is weaker, stronger or just different is a judgement for you (or for a Lean check, which this does not run).
+
+Press `a` or **Aceptar enunciados** to accept the statements of the open file. It writes the baseline at once, with no dialog, and replaces any earlier one; the footer says how many were accepted. It accepts exactly the statements the window was showing. It needs a workspace: single-file mode shows `Enunciados no disponibles: sin workspace`.
+
+Each theorem that is `Cambió`, `Nuevo` or `Sin base` has its own small **Aceptar** button, and so does each name under `Desaparecidos` (the first five; the rest are only counted). It accepts just that one: its entry in the baseline is replaced, added or, for a disappeared name, removed, and every other entry stays as it was. Without a baseline it creates one holding only that theorem, so the others stay `Nuevo`. There is no button for `Sin cambios` or `Ambiguo`: a repeated name has no single statement to accept. It is enabled under the same conditions as **Aceptar enunciados**, and it refuses (`No se pudo aceptar <nombre>: la base cambió desde la comprobación; vuelve a comprobar`) when the baseline on disk is no longer the one the window compared. `z` undoes it like any other acceptance.
+
+Press `z` or **Deshacer aceptación (z)** to undo the last acceptance of the open file, one level only. Saving a new baseline keeps the one it replaces next to it as `<sha256 of the Rust path>.prev.txt`, so the undo survives closing the app. Undo puts that copy back and deletes it, so a second undo says `No se pudo deshacer: … nothing to undo`. If the file had never been accepted, undoing the first acceptance deletes the baseline and the file goes back to `Sin base`. If the current baseline was corrupt when you accepted, nothing is kept (accepting is how you recover from it) and there is nothing to undo. A corrupt `.prev` is reported with its reason and leaves the current baseline untouched. The button is enabled only with a workspace, a finished check, an acceptance to undo and nothing else running; the footer says `Aceptación deshecha`.
+
+To take acceptances back, each theorem that is `Sin cambios` or `Cambió` (it has an entry in the baseline) has a small **Quitar** button that removes only its entry, and the toolbar has **Quitar todas las aceptaciones**, which needs confirmation: the first press turns the label into `¿Seguro? Quitar todas`, the second one runs it, and any other action, key, file or workspace change or new check disarms it. Removing the last entry leaves an empty baseline (every theorem `Nuevo`); removing all deletes the baseline and the file goes back to `Sin base`. Both use the same conditions and the same refusal when the baseline changed as **Aceptar**, keep what they removed as the `.prev` copy, and are undone by `z`; the footer says `Aceptación de <nombre> quitada` or `Aceptaciones quitadas`.
+
+| Glyph | Label | Meaning |
+|-------|-------|---------|
+| `∅` | Sin base | Nothing accepted yet for this file. Not the same as unchanged. |
+| `=` | Sin cambios | Same statement as the accepted one. |
+| `≠` | Cambió | The statement changed. |
+| `+` | Nuevo | No accepted theorem has this name. |
+| `≈` | Ambiguo | The name appears more than once, so no single statement can be compared. |
+
+The accepted state `=` is shown in green and the others (`∅`, `≠`, `+`, `≈`) in grey; they stay distinguishable by glyph and label.
+
+A selector under the Lean heading, **Todos** / **Pendientes**, filters the theorem list. A theorem is pending when its statement is anything but `Sin cambios` (`Sin base`, `Cambió`, `Nuevo`, `Ambiguo`). With **Pendientes** the Lean pane lists only the functions with at least one pending theorem (functions with no contract are hidden), and each of those shows only its pending theorems; the function's own state is unchanged. `Desaparecidos` and the Rust pane do not change, and the filter never touches verification states or counters. `↑`/`↓` and the footer arrows walk the visible functions, and the footer reads `Función k de n (filtrado)`; if the selected function drops out (for example after accepting its last pending theorem) the selection moves to the nearest visible one. With nothing pending the pane says `Nada pendiente de aceptar`. The selector is enabled only when the statements check finished (otherwise everything is shown) and the choice is not saved between sessions.
+
+Names that were accepted but are gone are listed as `Desaparecidos`. A rename shows as one disappeared and one new theorem; it is not inferred.
+
+Statements are compared after removing Lean comments (`--` and nested `/- -/`) and collapsing whitespace, so reformatting or commenting never counts as a change. Any other edit does. A block comment that never closes is kept as written. The scanner cuts a statement at the first `:=`, even inside a comment; that limit is not handled here. Only column-0 `theorem` and `lemma` are scanned.
+
+The baseline covers every theorem in the target's Lean files, linked to a function or not, and lives in `<workspace>/.proofview/baseline/<sha256 of the Rust path>.txt` (versioned, checksummed, written atomically, never followed through a symlink). A missing file is `Sin base`; an unreadable, corrupt or other-version one is shown as `Enunciados: <reason>`, never as unchanged. Like the result cache, `.proofview/` is trusted like the checkout: anyone who can write there can hide a change. Add `.proofview/` to the project's ignore file, or commit the baseline if you want to share it.
+
+The comparison lives in `proofview-core` (`domain::statement`, `application::statements`) and the file store in `verify-core` (`baseline`); the window only renders it.
 
 ## Contract verification (`verify`)
 

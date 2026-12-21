@@ -4,7 +4,7 @@ mod cli;
 mod ui;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -13,9 +13,14 @@ use std::{
 use proofview_core::application::{
     review::load_review,
     standing::{CacheNote, RunSummary, missing_input},
-    workspace::discover,
+    statements::{
+        StatementCheck, accept_statement, accept_statements, check_statements, clear_statements,
+        revoke_statement, undo_statements,
+    },
+    workspace::{Target, discover},
 };
 use verify_core::{
+    baseline::FsBaseline,
     files::{FsFiles, save_rust_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
@@ -85,8 +90,79 @@ fn main() {
             }
         }),
         save: Arc::new(save_rust_file),
+        statements: ui::StatementServices {
+            check: Arc::new(check_target_statements),
+            accept: Arc::new(accept_target_statements),
+            accept_one: Arc::new(accept_target_statement),
+            undo: Arc::new(undo_target_statements),
+            revoke_one: Arc::new(revoke_target_statement),
+            clear_all: Arc::new(clear_target_statements),
+        },
     };
     ui::run(mode, services);
+}
+
+/// The baseline key of a target: its Rust path relative to the workspace root.
+fn baseline_key(root: &Path, target: &Target) -> Result<PathBuf, String> {
+    target
+        .rust
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .map_err(|_| format!("{} is outside the workspace", target.rust.display()))
+}
+
+/// Compares the target's theorem statements with the ones accepted in `root`.
+fn check_target_statements(root: &Path, target: &Target) -> Result<StatementCheck, String> {
+    let key = baseline_key(root, target)?;
+    check_statements(&FsFiles, &LeanScanner, &FsBaseline::new(root), target, &key)
+}
+
+/// Stores `check`'s snapshot as the accepted statements of the target.
+fn accept_target_statements(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    accept_statements(&FsBaseline::new(root), &key, check)
+}
+
+/// Stores only `name` from `check`, unless the baseline changed since the check.
+fn accept_target_statement(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+    name: &str,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    accept_statement(&FsBaseline::new(root), &key, check, name)
+}
+
+/// Takes only `name` out of the accepted statements, unless the baseline changed since the check.
+fn revoke_target_statement(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+    name: &str,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    revoke_statement(&FsBaseline::new(root), &key, check, name)
+}
+
+/// Removes every accepted statement of the target, unless the baseline changed since the check.
+fn clear_target_statements(
+    root: &Path,
+    target: &Target,
+    check: &StatementCheck,
+) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    clear_statements(&FsBaseline::new(root), &key, check)
+}
+
+/// Restores the statements accepted before the last acceptance of the target (one level).
+fn undo_target_statements(root: &Path, target: &Target) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    undo_statements(&FsBaseline::new(root), &key)
 }
 
 /// `proofview --install <folder>`: the exit code, with errors on stderr.
@@ -123,6 +199,136 @@ mod tests {
                 ".aeneas"
             ]
         );
+    }
+
+    fn statement_target(root: &Path) -> Target {
+        Target {
+            rust: root.join("src/a.rs"),
+            lean: vec![root.join("verification/Spec.lean")],
+            module: "a".into(),
+        }
+    }
+
+    #[test]
+    fn statements_are_checked_accepted_and_rechecked_through_the_baseline() {
+        use proofview_core::domain::statement::StatementState;
+
+        let root = std::env::temp_dir().join(format!("proofview-stmts-{}", process::id()));
+        std::fs::create_dir_all(root.join("verification")).unwrap();
+        let lean = root.join("verification/Spec.lean");
+        std::fs::write(&lean, "theorem t : 1 = 1 := by rfl\n").unwrap();
+        let target = statement_target(&root);
+        let states =
+            |root: &Path| check_target_statements(root, &target).map(|c| c.report.theorems);
+        let before = states(&root);
+        let check = check_target_statements(&root, &target).unwrap();
+        let accepted = accept_target_statements(&root, &target, &check);
+        let after = states(&root);
+        std::fs::write(&lean, "theorem t : 1 = 2 := by rfl\n").unwrap();
+        let edited = states(&root);
+        let second = check_target_statements(&root, &target).unwrap();
+        let accepted_again = accept_target_statements(&root, &target, &second);
+        let reaccepted = states(&root);
+        let undone = undo_target_statements(&root, &target);
+        let after_undo = states(&root);
+        let undone_again = undo_target_statements(&root, &target);
+        let outside = check_target_statements(&root.join("elsewhere"), &target);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(before, Ok(vec![StatementState::NoBaseline]));
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(after, Ok(vec![StatementState::Unchanged]));
+        assert_eq!(edited, Ok(vec![StatementState::Changed]));
+        assert!(!check.can_undo && second.can_undo);
+        assert_eq!(accepted_again, Ok(()));
+        assert_eq!(reaccepted, Ok(vec![StatementState::Unchanged]));
+        assert_eq!(undone, Ok(()));
+        assert_eq!(after_undo, Ok(vec![StatementState::Changed]));
+        assert!(undone_again.unwrap_err().contains("nothing to undo"));
+        assert!(outside.unwrap_err().contains("outside the workspace"));
+    }
+
+    #[test]
+    fn one_theorem_is_accepted_through_the_baseline_and_a_stale_check_is_refused() {
+        use proofview_core::domain::statement::StatementState;
+
+        let root = std::env::temp_dir().join(format!("proofview-one-{}", process::id()));
+        std::fs::create_dir_all(root.join("verification")).unwrap();
+        let lean = root.join("verification/Spec.lean");
+        std::fs::write(
+            &lean,
+            "theorem a : 1 = 1 := by rfl\ntheorem b : 2 = 2 := by rfl\n",
+        )
+        .unwrap();
+        let target = statement_target(&root);
+        let first = check_target_statements(&root, &target).unwrap();
+        let stale = first.clone();
+        let accepted = accept_target_statement(&root, &target, &first, "a");
+        let after = check_target_statements(&root, &target).map(|c| c.report.theorems);
+        let refused = accept_target_statement(&root, &target, &stale, "b");
+        let unchanged = check_target_statements(&root, &target).map(|c| c.report.theorems);
+        let outside = accept_target_statement(&root.join("elsewhere"), &target, &first, "a");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(
+            after,
+            Ok(vec![StatementState::Unchanged, StatementState::New])
+        );
+        assert!(refused.unwrap_err().contains("la base cambió"));
+        assert_eq!(unchanged, after);
+        assert!(outside.unwrap_err().contains("outside the workspace"));
+    }
+
+    #[test]
+    fn acceptances_are_revoked_and_cleared_through_the_baseline_and_undone() {
+        use proofview_core::domain::statement::StatementState::{New, NoBaseline, Unchanged};
+
+        let root = std::env::temp_dir().join(format!("proofview-revoke-{}", process::id()));
+        std::fs::create_dir_all(root.join("verification")).unwrap();
+        std::fs::write(
+            root.join("verification/Spec.lean"),
+            "theorem a : 1 = 1 := by rfl\ntheorem b : 2 = 2 := by rfl\n",
+        )
+        .unwrap();
+        let target = statement_target(&root);
+        let check = |root: &Path| check_target_statements(root, &target).unwrap();
+        let states = |root: &Path| check(root).report.theorems;
+        accept_target_statements(&root, &target, &check(&root)).unwrap();
+        let both = states(&root);
+        let stale = check(&root);
+        let revoked = revoke_target_statement(&root, &target, &stale, "a");
+        let after_revoke = states(&root);
+        let refused = revoke_target_statement(&root, &target, &stale, "b");
+        let undone_revoke = undo_target_statements(&root, &target);
+        let after_undo = states(&root);
+        let cleared = clear_target_statements(&root, &target, &check(&root));
+        let after_clear = check(&root);
+        let undone_clear = undo_target_statements(&root, &target);
+        let after_undo_clear = states(&root);
+        let cleared_again = clear_target_statements(&root, &target, &check(&root));
+        let none_left = {
+            undo_target_statements(&root, &target).unwrap();
+            // Back to no baseline: clearing is an error.
+            let first = FsBaseline::new(&root);
+            let key = baseline_key(&root, &target).unwrap();
+            proofview_core::ports::statements::StatementBaseline::clear(&first, &key).unwrap();
+            clear_target_statements(&root, &target, &check(&root))
+        };
+        let outside = revoke_target_statement(&root.join("elsewhere"), &target, &stale, "a");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(both, vec![Unchanged, Unchanged]);
+        assert_eq!(revoked, Ok(()));
+        assert_eq!(after_revoke, vec![New, Unchanged]);
+        assert!(refused.unwrap_err().contains("la base cambió"));
+        assert_eq!(undone_revoke, Ok(()));
+        assert_eq!(after_undo, vec![Unchanged, Unchanged]);
+        assert_eq!(cleared, Ok(()));
+        assert_eq!(after_clear.report.theorems, vec![NoBaseline, NoBaseline]);
+        assert!(after_clear.can_undo && after_clear.baseline.is_none());
+        assert_eq!(undone_clear, Ok(()));
+        assert_eq!(after_undo_clear, vec![Unchanged, Unchanged]);
+        assert_eq!(cleared_again, Ok(()));
+        assert_eq!(none_left.unwrap_err(), "no hay aceptaciones que quitar");
+        assert!(outside.unwrap_err().contains("outside the workspace"));
     }
 
     #[test]
