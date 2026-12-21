@@ -9,8 +9,8 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - S5: AGENTS.md: una coincidencia de nombre no es una prueba; evidencia ausente, contradictoria o malformada nunca se convierte en `Proved`. El núcleo no tiene dependencias ni toca el sistema de archivos; la UI no lee archivos ni ejecuta verificación.
 
 ## Tasks
-- [ ] T1 (S3, S5) Normalizar enunciados: quitar comentarios Lean (`--`, `/- -/` anidados) y espacios sobrantes; dominio puro · inline · commit pendiente
-- [ ] T2 (S3, S5) Comparar base y actual por nombre: `Changed`, `New`, `Removed`, `Unchanged` y duplicados · inline · commit pendiente
+- [x] T1 (S3, S5) Normalizar enunciados: quitar comentarios Lean (`--`, `/- -/` anidados) y espacios sobrantes; dominio puro · inline · e2baba3
+- [x] T2 (S3, S5) Comparar base y actual por nombre: `Changed`, `New`, `Removed`, `Unchanged` y duplicados · inline · e2baba3
 - [ ] T3 (S2, S5) Puerto `StatementBaseline`, caso de uso para calcular y aceptar, y adaptador de archivo en `.proofview/baseline/` · worker · commit pendiente
 - [ ] T4 (S4) Insignia en el panel Lean, acción «Aceptar enunciados» y contador en el pie, sin tocar `Standing` ni `Coverage` · worker · commit pendiente
 - [ ] T5 (S2, S3, S4) Documentar: README, ADR 0003 (alcance y no objetivos) y ayuda de la acción · inline · commit pendiente
@@ -45,3 +45,4 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 - L2: Elegida «Teoremas debilitados» para planificar primero.
 - L3: Decisiones del usuario: base «Instantánea en .proofview (recomendado)»; alcance v1 «Solo "el enunciado cambió" (recomendado)»; UI «Dimensión aparte (recomendado)».
 - L4: Exploración de solo lectura: el teorema es `{nombre, línea, enunciado, has_sorry}` con `trim()` como única normalización; nada persiste enunciados; ningún código usa git; el drift por función es código puro no conectado a la app; ADR 0003 (borrador) propone la dimensión de revisión aparte. Preguntas abiertas que esta versión resuelve o excluye: base, alcance semántico, normalización, renombrados, dimensión, escáner, confianza, cableado.
+- L5: T1 y T2 hechas en `crates/core/src/domain/statement.rs` (`normalize_statement`, `snapshot`, `compare_statements`, `StatementState`, `StatementReport`), 9 pruebas en `crates/core/tests/statement.rs`, RED visto (módulo inexistente) y `make ci` verde. Un bloque `/-` sin cerrar se conserva tal cual; `--` y `/-` dentro de cadenas son texto. Hallazgo para T3: `load_review` descarta los teoremas que no enlazan con ninguna función (`Review.linked` solo trae los enlazados), así que la base y la lista de desaparecidos necesitan todos los teoremas de los archivos Lean; T3 debe exponerlos desde `load_review` o leerlos por separado.
