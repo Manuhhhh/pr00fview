@@ -44,7 +44,7 @@ fn span(start: usize, end: usize, color: u32, bold: bool, italic: bool) -> Span 
 }
 
 #[test]
-fn without_extensions_rust_is_colored_and_lean_is_not() {
+fn without_extensions_rust_and_lean_are_colored_and_unknown_languages_stay_plain() {
     let colors = SyntectHighlighter::new(None);
     let rust = colors.highlight("rs", "fn main() {}\n// done\n");
     assert_eq!(rust.len(), 2);
@@ -55,9 +55,23 @@ fn without_extensions_rust_is_colored_and_lean_is_not() {
             .all(|s| s.start < s.end && s.end <= 12)
     );
     assert_eq!(
-        colors.highlight("lean", "theorem a\n\nb"),
+        colors.highlight("unknown-proofview-language", "theorem a\n\nb"),
         vec![vec![], vec![], vec![]]
     );
+    let statement = "(x : I32) : grid.index x ⦃ i => 0 ≤ i.val ∧ i.val < I32.max ⦄";
+    let lean = colors.highlight("lean", statement);
+    assert_eq!(lean.len(), 1);
+    let color = |token: &str| {
+        let offset = statement.find(token).unwrap();
+        lean[0]
+            .iter()
+            .find(|s| (s.start..s.end).contains(&offset))
+            .and_then(|s| s.color)
+    };
+    for token in ["I32", "grid.index", "≤", "0", "∧"] {
+        assert!(color(token).is_some(), "{token}");
+        assert_ne!(color(token), color(" "), "{token} should stand out");
+    }
     assert!(colors.problems().is_empty());
 }
 
@@ -279,4 +293,77 @@ fn the_bundled_lean4_example_extension_loads_and_colors_a_theorem() {
     assert_eq!(lines[0][0].start, 0);
     assert_eq!(lines[0][0].end, 7);
     assert!(lines[1].iter().any(|s| s.color.is_some()));
+}
+
+#[test]
+fn repeated_highlighting_is_remembered_but_never_stale_or_unbounded() {
+    let colors = SyntectHighlighter::new(None);
+    let first = colors.highlight("rs", "fn main() {}\n");
+    assert_eq!(colors.highlight("rs", "fn main() {}\n"), first);
+    assert_eq!(colors.memoized(), 1);
+    // An edited text is a different key and gets its own coloring.
+    let edited = colors.highlight("rs", "// fn main() {}\n");
+    assert_ne!(edited, first);
+    assert_eq!(colors.memoized(), 2);
+    for i in 0..200 {
+        colors.highlight("rs", &format!("fn f{i}() {{}}\n"));
+    }
+    assert!(colors.memoized() <= 64);
+}
+
+fn long_rust(lines: usize) -> String {
+    (0..lines)
+        .map(|i| format!("fn f{i}() {{ let x = \"s{i}\"; }} // note {i}\n"))
+        .collect()
+}
+
+#[test]
+fn an_edited_long_text_is_colored_like_a_fresh_one_with_little_work() {
+    let colors = SyntectHighlighter::new(None);
+    let base = long_rust(200);
+    colors.highlight("rs", &base);
+    let first = colors.parsed_lines();
+    assert_eq!(first, 200);
+
+    let edits = [
+        // One character typed.
+        base.replacen("let x", "let xy", 1),
+        // A line moved.
+        {
+            let mut lines: Vec<&str> = base.split_inclusive('\n').collect();
+            lines.swap(100, 101);
+            lines.concat()
+        },
+        // A block comment opened and later closed: the colors in between change.
+        {
+            let mut lines: Vec<String> = base.split_inclusive('\n').map(str::to_owned).collect();
+            lines[50] = format!("/* {}", lines[50]);
+            lines[60] = format!("*/ {}", lines[60]);
+            lines.concat()
+        },
+        // Lines removed and added, and an edit at the very end.
+        format!(
+            "// top\n{}fn last() {{}}\n",
+            &base[base.find('\n').unwrap() + 1..]
+        ),
+        // An unterminated comment: everything below changes.
+        base.replacen("fn f10()", "/* fn f10()", 1),
+    ];
+    for edited in &edits {
+        let before = colors.parsed_lines();
+        let incremental = colors.highlight("rs", edited);
+        let fresh = SyntectHighlighter::new(None).highlight("rs", edited);
+        assert_eq!(incremental, fresh);
+        assert!(colors.parsed_lines() - before <= 201);
+    }
+
+    // A one-character edit re-parses a handful of lines, not the file.
+    colors.highlight("rs", &base);
+    let before = colors.parsed_lines();
+    colors.highlight("rs", &base.replacen("let x", "let xy", 1));
+    assert!(
+        colors.parsed_lines() - before <= 3,
+        "{} lines",
+        colors.parsed_lines() - before
+    );
 }

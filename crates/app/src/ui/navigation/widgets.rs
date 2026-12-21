@@ -1,0 +1,774 @@
+use super::*;
+use gpui::{AnyElement, relative};
+
+struct Hint(&'static str);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .bg(rgb(SELECTED))
+            .text_color(rgb(WHITE))
+            .text_size(px(12.))
+            .rounded(px(4.))
+            .child(self.0)
+    }
+}
+
+fn note(message: &str) -> Div {
+    div()
+        .px(px(12.))
+        .py(px(6.))
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(message.to_owned())
+}
+
+fn quick_path(path: &Path, query: &str) -> gpui::StyledText {
+    let label = path.to_string_lossy().replace('\\', "/");
+    let spans = files::match_ranges(&label, query).into_iter().map(|range| {
+        (
+            range,
+            gpui::HighlightStyle {
+                color: Some(rgb(0x75caff).into()),
+                font_weight: Some(FontWeight::BOLD),
+                ..Default::default()
+            },
+        )
+    });
+    gpui::StyledText::new(label).with_highlights(spans)
+}
+
+fn path_line(path: &Path) -> Div {
+    row()
+        .min_w_0()
+        .gap(px(8.))
+        .child(
+            div().flex_shrink().truncate().child(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        )
+        .when_some(path.parent(), |el, dir| {
+            el.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child(dir.display().to_string()),
+            )
+        })
+}
+
+impl ReviewView {
+    pub(in crate::ui) fn search_box(
+        &self,
+        field: Field,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let input = self.nav.field(field);
+        let empty = input.read(cx).text().is_empty();
+        let focus = input.focus_handle(cx);
+        row()
+            .id(("search-box", field as usize))
+            .min_w_0()
+            .flex_1()
+            .h(px(30.))
+            .px(px(7.))
+            .gap(px(6.))
+            .border_1()
+            .border_color(rgb(0x404040))
+            .rounded(px(4.))
+            .bg(rgb(PAGE))
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
+            .child(icon(Icon::Search, MUTED))
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .flex_1()
+                    .h(px(20.))
+                    .line_height(px(20.))
+                    .overflow_hidden()
+                    .when(empty, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(2.))
+                                .right_0()
+                                .truncate()
+                                .text_color(rgb(MUTED))
+                                .text_size(px(12.))
+                                .child(label),
+                        )
+                    })
+                    .child(input.clone()),
+            )
+            .when(!empty, |el| {
+                el.child(
+                    row()
+                        .id(("clear", field as usize))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .on_click(cx.listener(move |v, _, _, cx| v.nav.clear(field, cx)))
+                        .child(icon(Icon::Close, TEXT)),
+                )
+            })
+    }
+
+    pub(in crate::ui) fn rail(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .w(px(layout::RAIL))
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .children(
+                [
+                    (Panel::Files, Icon::Files, tr("Explorador", "Explorer")),
+                    (Panel::Git, Icon::Git, tr("Cambios de Git", "Git changes")),
+                    (
+                        Panel::Search,
+                        Icon::Search,
+                        tr("Buscar en el proyecto", "Search project"),
+                    ),
+                ]
+                .map(|(panel, glyph, label)| {
+                    let active = self.nav.panel == Some(panel);
+                    row()
+                        .id(label)
+                        .h(px(44.))
+                        .justify_center()
+                        .border_l_2()
+                        .border_color(rgb(if active { WHITE } else { PANEL }))
+                        .when(active, |el| el.bg(rgb(SELECTED)))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x303030)))
+                        .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            v.nav.panel = (!active).then_some(panel);
+                            window.focus(&v.focus);
+                            match v.nav.panel {
+                                Some(Panel::Git) => v.load_changes(cx),
+                                Some(Panel::Search) => {
+                                    window.focus(&v.nav.field(Field::Code).focus_handle(cx));
+                                    v.search_code(v.nav.query(Field::Code, cx).to_owned(), cx);
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(glyph, if active { WHITE } else { MUTED }))
+                }),
+            )
+            .child(div().flex_1())
+            .child(self.settings_button(cx))
+    }
+
+    pub(in crate::ui) fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .id("settings")
+            .size(px(40.))
+            .flex_none()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(SELECTED)))
+            .tooltip(|_, cx| cx.new(|_| Hint(tr("Configuración", "Settings"))).into())
+            .on_click(cx.listener(|v, _, w, cx| {
+                w.focus(&v.focus);
+                v.nav.settings = true;
+                v.confirm_clear = false;
+                cx.notify();
+            }))
+            .child(icon(Icon::Settings, TEXT))
+    }
+
+    fn language_settings(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .p(px(18.))
+            .gap(px(20.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(icon(Icon::Settings, TEXT))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("Configuración", "Settings")),
+                    )
+                    .child(
+                        row()
+                            .id("close-settings")
+                            .size(px(24.))
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(SELECTED)))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.nav.settings = false;
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::Close, MUTED)),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(px(12.))
+                    .child(div().flex_1().child(tr("Idioma", "Language")))
+                    .child(
+                        row().p(px(3.)).bg(rgb(PAGE)).rounded(px(5.)).children(
+                            [
+                                (Language::Spanish, "Español"),
+                                (Language::English, "English"),
+                            ]
+                            .map(|(lang, name)| {
+                                let selected = Language::current() == lang;
+                                div()
+                                    .id(lang.code())
+                                    .px(px(12.))
+                                    .line_height(px(28.))
+                                    .rounded(px(4.))
+                                    .when(selected, |el| {
+                                        el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                    })
+                                    .when(!selected && !self.saving_language, |el| {
+                                        el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.choose_language(lang, cx)
+                                            }),
+                                        )
+                                    })
+                                    .child(name)
+                            }),
+                        ),
+                    ),
+            )
+    }
+
+    fn choose_language(&mut self, lang: Language, cx: &mut Context<Self>) {
+        lang.select();
+        self.remeasure_theorems();
+        self.saving_language = true;
+        let save = self.services.save_language;
+        let job = cx
+            .background_executor()
+            .spawn(async move { save(lang.code()) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |v, cx| {
+                v.saving_language = false;
+                if let Err(e) = result {
+                    v.notice = Some(localize!(
+                        "No se pudo guardar el idioma: {e}",
+                        "Could not save language: {e}"
+                    ));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn narrow_sidebar(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .left(px(layout::RAIL))
+            .occlude()
+            .flex()
+            .child(self.sidebar(width, cx))
+            .child(
+                div()
+                    .id("hide-panel")
+                    .flex_1()
+                    .bg(rgba(0x00000088))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.nav.panel = None;
+                        w.focus(&v.focus);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    pub(in crate::ui) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let panel = self.nav.panel.unwrap_or(Panel::Files);
+        let label = match panel {
+            Panel::Files => tr("Explorador", "Explorer"),
+            Panel::Git => tr("Cambios de Git", "Git changes"),
+            Panel::Search => tr("Buscar", "Search"),
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .w(px(width))
+            .overflow_hidden()
+            .bg(rgb(PANEL))
+            .child(
+                row()
+                    .px(px(12.))
+                    .flex_none()
+                    .h(px(44.))
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .when(panel == Panel::Files, |el| {
+                        el.child(
+                            small_button("quick-open", tr("Espacio + E", "Space + E").into(), true)
+                                .on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
+                        )
+                    })
+                    .when(panel != Panel::Files, |el| {
+                        el.child(
+                            small_button("refresh", tr("Actualizar", "Refresh").into(), true)
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if panel == Panel::Git {
+                                        v.load_changes(cx);
+                                    } else {
+                                        v.index_files(cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(panel != Panel::Git, |el| {
+                let (field, label) = if panel == Panel::Files {
+                    (Field::Files, tr("Buscar archivos", "Find files"))
+                } else {
+                    (Field::Code, tr("Buscar en el proyecto", "Search project"))
+                };
+                el.child(
+                    row()
+                        .flex_none()
+                        .px(px(10.))
+                        .pb(px(8.))
+                        .child(self.search_box(field, label, cx)),
+                )
+            })
+            .child(match panel {
+                Panel::Files => self.file_tree(cx),
+                Panel::Git => self.changes(cx),
+                Panel::Search => self.hits(cx),
+            })
+    }
+
+    fn file_tree(&self, cx: &mut Context<Self>) -> Div {
+        let verdicts = self
+            .evidence
+            .visible(self.activity, self.draft_modified(cx), self.review_outdated)
+            .into_owned();
+        let filtered = !self.nav.query(Field::Files, cx).trim().is_empty();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(!self.nav.files_note.is_empty(), |el| {
+                el.child(note(&self.nav.files_note))
+            })
+            .when(self.nav.rows.is_empty() && filtered, |el| {
+                el.child(note(tr("Sin coincidencias", "No matches")))
+            })
+            .child(
+                div().flex_1().min_h_0().child(
+                    list(
+                        self.nav.tree_list.clone(),
+                        cx.processor(move |v, i: usize, _, cx| {
+                            let Some(item) = v.nav.rows.get(i) else {
+                                return div().into_any_element();
+                            };
+                            let path = item.path.clone();
+                            let folder = item.folder;
+                            let open = v.nav.expanded.contains(&path);
+                            let index = v.nav.targets.get(&path).copied();
+                            let active = v.editor.as_ref().zip(v.root.as_ref()).is_some_and(
+                                |(draft, root)| {
+                                    draft.path.strip_prefix(root).ok() == Some(path.as_path())
+                                },
+                            );
+                            let coverage = index
+                                .filter(|_| has_contracts(&v.targets))
+                                .and_then(|index| v.row_coverage(index, &verdicts));
+                            let action = path.clone();
+                            div()
+                                .id(("tree", i))
+                                .pl(px(8. + 13. * item.depth.min(8) as f32))
+                                .pr(px(6.))
+                                .py(px(3.))
+                                .when(active, |el| {
+                                    el.bg(rgb(SELECTED))
+                                        .text_color(rgb(WHITE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(0x292929)))
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if folder {
+                                        if !v.nav.expanded.remove(&action) {
+                                            v.nav.expanded.insert(action.clone());
+                                        }
+                                        v.nav.rebuild("", false);
+                                        w.focus(&v.focus);
+                                        cx.notify();
+                                    } else {
+                                        if w.viewport_size().width < px(620.) {
+                                            v.nav.panel = None;
+                                        }
+                                        v.browse(action.clone(), None, cx);
+                                    }
+                                }))
+                                .child(
+                                    row()
+                                        .gap(px(5.))
+                                        .when(folder, |el| {
+                                            el.child(icon(
+                                                if open { Icon::Next } else { Icon::Closed },
+                                                TEXT,
+                                            ))
+                                        })
+                                        .when(!folder && !filtered, |el| el.pl(px(21.)))
+                                        .child(if folder {
+                                            row().child(icon(Icon::Folder, MUTED))
+                                        } else {
+                                            file_icon(&path)
+                                        })
+                                        .when_some(
+                                            coverage.as_ref().and_then(file_tint),
+                                            |el, color| el.text_color(rgb(color)),
+                                        )
+                                        .child(if filtered {
+                                            path_line(&path)
+                                        } else {
+                                            div().min_w_0().truncate().child(
+                                                path.file_name()
+                                                    .unwrap_or_default()
+                                                    .to_string_lossy()
+                                                    .into_owned(),
+                                            )
+                                        }),
+                                )
+                                .into_any_element()
+                        }),
+                    )
+                    .size_full(),
+                ),
+            )
+    }
+
+    fn changes(&self, cx: &mut Context<Self>) -> Div {
+        div().flex_1().min_h_0().child(
+            div()
+                .id("git-files")
+                .size_full()
+                .overflow_y_scroll()
+                .child(note(&match &self.nav.git_status {
+                    None => tr("Consultando Git…", "Checking Git…").into(),
+                    Some(Err(e)) => {
+                        localize!("No se pudo leer Git: {e}", "Could not read Git: {e}")
+                    }
+                    Some(Ok(())) if self.nav.changes.is_empty() => {
+                        tr("Sin cambios", "No changes").into()
+                    }
+                    Some(Ok(())) => tr("Cambios en disco", "Changes on disk").into(),
+                }))
+                .children(self.nav.changes.iter().enumerate().map(|(i, change)| {
+                    let change = change.clone();
+                    row()
+                        .id(("diff", i))
+                        .px(px(12.))
+                        .py(px(4.))
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .child(
+                            div()
+                                .font_family(self.mono)
+                                .text_color(rgb(match change.status {
+                                    'A' | '?' => GREEN,
+                                    'D' => RED,
+                                    _ => AMBER,
+                                }))
+                                .child(change.status.to_string()),
+                        )
+                        .child(file_icon(&change.path))
+                        .child(path_line(&change.path))
+                        .on_click(cx.listener(move |v, _, _, cx| v.show_diff(change.clone(), cx)))
+                })),
+        )
+    }
+
+    fn hits(&self, cx: &mut Context<Self>) -> Div {
+        div().flex_1().min_h_0().child(
+            div()
+                .id("hits")
+                .size_full()
+                .overflow_y_scroll()
+                .child(note(&match self.nav.results.len() {
+                    _ if self.nav.searching => tr("Buscando…", "Searching…").into(),
+                    _ if self.nav.query(Field::Code, cx).is_empty() => tr(
+                        "Buscá texto en los archivos guardados.",
+                        "Search text in saved files.",
+                    )
+                    .into(),
+                    0 => tr("Sin coincidencias", "No matches").into(),
+                    LIMIT => localize!("Primeras {LIMIT} líneas", "First {LIMIT} lines"),
+                    1 => tr("1 línea", "1 line").into(),
+                    n => localize!("{n} líneas", "{n} lines"),
+                }))
+                .children(self.nav.results.iter().enumerate().map(|(i, hit)| {
+                    let hit = hit.clone();
+                    div()
+                        .id(("hit", i))
+                        .px(px(12.))
+                        .py(px(5.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(file_icon(&hit.path))
+                                .child(path_line(&hit.path)),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(MUTED))
+                                .text_size(px(12.))
+                                .font_family(self.mono)
+                                .child(format!("{}  {}", hit.line, hit.snippet)),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if w.viewport_size().width < px(620.) {
+                                v.nav.panel = None;
+                            }
+                            v.browse(hit.path.clone(), Some(hit.line), cx)
+                        }))
+                })),
+        )
+    }
+
+    pub(in crate::ui) fn navigation_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let overlay = div()
+            .id("overlay")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .bg(rgba(0x00000099))
+            .on_click(cx.listener(|v, _, w, cx| {
+                v.nav.settings = false;
+                v.nav.preview = None;
+                v.nav.quick = None;
+                w.focus(&v.focus);
+                cx.notify();
+            }));
+        let surface = div()
+            .id("surface")
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(0x414141))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation());
+        if self.nav.settings {
+            return Some(
+                overlay
+                    .items_center()
+                    .child(
+                        surface
+                            .w(relative(0.90))
+                            .max_w(px(365.))
+                            .child(self.language_settings(cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(paths) = &self.nav.quick {
+            return Some(
+                overlay
+                    .pt(relative(0.08))
+                    .child(
+                        surface
+                            .w(relative(0.9))
+                            .max_w(px(610.))
+                            .h(relative(0.78))
+                            .max_h(px(400.))
+                            .child(row().flex_none().p(px(10.)).child(self.search_box(
+                                Field::Picker,
+                                tr("Buscar por nombre o ruta", "Find by name or path"),
+                                cx,
+                            )))
+                            .when(paths.is_empty(), |el| {
+                                el.child(note(tr("Sin coincidencias", "No matches")))
+                            })
+                            .child(
+                                div().flex_1().min_h_0().child(
+                                    list(
+                                        self.nav.quick_list.clone(),
+                                        cx.processor(|v, i: usize, _, cx| {
+                                            let Some(path) = v
+                                                .nav
+                                                .quick
+                                                .as_ref()
+                                                .and_then(|paths| paths.get(i))
+                                                .cloned()
+                                            else {
+                                                return div().into_any_element();
+                                            };
+                                            row()
+                                                .id(("quick", i))
+                                                .gap(px(8.))
+                                                .px(px(14.))
+                                                .py(px(5.))
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(rgb(SELECTED)))
+                                                .when(v.nav.chosen == i, |el| {
+                                                    el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                                })
+                                                .w_full()
+                                                .child(file_icon(&path))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .font_family(v.mono)
+                                                        .child(quick_path(
+                                                            &path,
+                                                            v.nav.query(Field::Picker, cx),
+                                                        )),
+                                                )
+                                                .on_click(cx.listener(move |v, _, _, cx| {
+                                                    v.browse(path.clone(), None, cx)
+                                                }))
+                                                .into_any_element()
+                                        }),
+                                    )
+                                    .size_full(),
+                                ),
+                            )
+                            .child(note(&localize!(
+                                "{} {}     ↑ ↓  Mover     Enter  Abrir     Esc  Cerrar",
+                                "{} {}     ↑ ↓  Move     Enter  Open     Esc  Close",
+                                paths.len(),
+                                if paths.len() == 1 {
+                                    tr("archivo", "file")
+                                } else {
+                                    tr("archivos", "files")
+                                }
+                            ))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let p = self.nav.preview.as_ref()?;
+        Some(
+            overlay
+                .items_center()
+                .child(
+                    surface
+                        .w(relative(0.9))
+                        .h(relative(0.88))
+                        .child(
+                            row()
+                                .flex_none()
+                                .h(px(44.))
+                                .px(px(14.))
+                                .gap(px(10.))
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .child(file_icon(&p.path))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .child(p.path.display().to_string()),
+                                )
+                                .child(note(tr("Diff de Git", "Git diff")))
+                                .when(!p.deleted, |el| {
+                                    let path = p.path.clone();
+                                    el.child(
+                                        small_button(
+                                            "edit-diff",
+                                            tr("Abrir archivo", "Open file").into(),
+                                            true,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.nav.preview = None;
+                                                v.browse(path.clone(), None, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    small_button(
+                                        "close-preview",
+                                        tr("Cerrar · Esc", "Close · Esc").into(),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |v, _, _, cx| {
+                                            v.nav.preview = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div().flex_1().min_h_0().font_family(self.mono).child(
+                                list(
+                                    p.list.clone(),
+                                    cx.processor(|v, i: usize, _, _| {
+                                        let Some(p) = &v.nav.preview else {
+                                            return div().into_any_element();
+                                        };
+                                        let Some(line) = p.lines.get(i) else {
+                                            return div().into_any_element();
+                                        };
+                                        let color = match line.chars().next() {
+                                            Some('+') => GREEN,
+                                            Some('-') => RED,
+                                            Some('@') => BLUE,
+                                            _ => TEXT,
+                                        };
+                                        row()
+                                            .min_h(px(21.))
+                                            .px(px(12.))
+                                            .gap(px(12.))
+                                            .text_color(rgb(color))
+                                            .child(div().min_w_0().flex_1().child(line.clone()))
+                                            .into_any_element()
+                                    }),
+                                )
+                                .size_full(),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}

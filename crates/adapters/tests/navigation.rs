@@ -1,0 +1,72 @@
+use proofview_core::ports::navigation::Navigation;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use verify_core::navigation::Project;
+
+#[test]
+fn search_is_relative_bounded_and_skips_binary_and_build_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::create_dir(root.join("target")).unwrap();
+    fs::write(root.join("target/x.rs"), "token").unwrap();
+    fs::write(root.join("bin"), "token\0").unwrap();
+    fs::write(root.join("a/b/file.lean"), "first\nToken ∀ n\ntoken").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
+    let files = Project.files(root).unwrap();
+    assert_eq!(files, [PathBuf::from("a/b/file.lean"), "bin".into()]);
+    let hits = Project.search(root, &files, "tokEN", 1);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].line, 2);
+    assert_eq!(hits[0].snippet, "Token ∀ n");
+    assert!(Project.read(root, Path::new("../secret")).is_err());
+    assert!(Project.read(root, Path::new("link/b/file.lean")).is_err());
+    assert!(Project.changes(root).is_err());
+}
+
+#[test]
+fn git_compares_staged_and_unstaged_text_and_previews_new_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null"
+                ])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "--quiet"]);
+    let file = root.join("a file.rs");
+    fs::write(&file, "original\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(&file, "staged\n").unwrap();
+    git(&["add", "."]);
+    fs::write(&file, "edited\n").unwrap();
+    fs::write(root.join("new.rs"), "new\n").unwrap();
+    let changes = Project.changes(root).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].path, Path::new("a file.rs"));
+    let patch = Project.diff(root, &changes[0]).unwrap();
+    assert!(patch.contains("-original\n+edited"));
+    assert_eq!(Project.diff(root, &changes[1]).unwrap(), "+new\n");
+    git(&["config", "filter.example.clean", "false"]);
+    assert!(Project.changes(root).is_err());
+}

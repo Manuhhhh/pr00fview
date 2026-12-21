@@ -145,6 +145,84 @@ impl Buffer {
         self.move_to(target, extend, true);
     }
 
+    /// Ctrl+Left: to the start of the previous word. Whitespace, including line breaks, is
+    /// skipped; a word is a run of letters, digits and `_`, or a run of other symbols.
+    pub fn move_word_left(&mut self, extend: bool) {
+        self.move_to(self.prev_word(self.head), extend, true);
+    }
+
+    /// Ctrl+Right: to the end of the next word, with the same word rules as the left move.
+    pub fn move_word_right(&mut self, extend: bool) {
+        self.move_to(self.next_word(self.head), extend, true);
+    }
+
+    /// Ctrl+Backspace: removes the selection, or else back to the start of the previous word.
+    pub fn delete_word_backward(&mut self) {
+        let range = if self.anchor == self.head {
+            self.prev_word(self.head)..self.head
+        } else {
+            self.selection()
+        };
+        self.edit(range, "");
+    }
+
+    /// Ctrl+Delete: removes the selection, or else up to the end of the next word.
+    pub fn delete_word_forward(&mut self) {
+        let range = if self.anchor == self.head {
+            self.head..self.next_word(self.head)
+        } else {
+            self.selection()
+        };
+        self.edit(range, "");
+    }
+
+    /// Alt+Up / Alt+Down: swaps the lines the selection touches with the line above or below.
+    /// A selection that ends at the very start of a line does not include that line. One undo
+    /// step; the selection moves with the text. Nothing happens at the first or last line.
+    pub fn move_lines(&mut self, up: bool) {
+        let sel = self.selection();
+        let first = self.line_of(sel.start);
+        let mut last = self.line_of(sel.end);
+        if last > first && sel.end == self.line_starts[last] {
+            last -= 1;
+        }
+        let neighbor = if up {
+            match first.checked_sub(1) {
+                Some(n) => n,
+                None => return,
+            }
+        } else if last + 1 < self.line_count() {
+            last + 1
+        } else {
+            return;
+        };
+        let block = self.line_starts[first]..self.line_range(last).end;
+        let other = self.line_range(neighbor);
+        let (block_text, other_text) = (&self.text[block.clone()], &self.text[other.clone()]);
+        let (region, swapped, shift) = if up {
+            (
+                other.start..block.end,
+                format!("{block_text}\n{other_text}"),
+                -((other.len() + 1) as isize),
+            )
+        } else {
+            (
+                block.start..other.end,
+                format!("{other_text}\n{block_text}"),
+                (other.len() + 1) as isize,
+            )
+        };
+        let (anchor, head) = (
+            self.anchor.wrapping_add_signed(shift),
+            self.head.wrapping_add_signed(shift),
+        );
+        self.edit(region, &swapped);
+        (self.anchor, self.head) = (anchor, head);
+        if let Some(edit) = self.undo.last_mut() {
+            edit.after = (anchor, head);
+        }
+    }
+
     pub fn move_up(&mut self, extend: bool) {
         let (line, col) = self.line_col();
         let column = self.goal_column.unwrap_or(col);
@@ -301,6 +379,35 @@ impl Buffer {
         at
     }
 
+    fn prev_word(&self, offset: usize) -> usize {
+        let before = self.text[..offset].trim_end();
+        let Some(last) = before.chars().next_back() else {
+            return 0;
+        };
+        let kind = word_kind(last);
+        let run: usize = before
+            .chars()
+            .rev()
+            .take_while(|&c| !c.is_whitespace() && word_kind(c) == kind)
+            .map(char::len_utf8)
+            .sum();
+        before.len() - run
+    }
+
+    fn next_word(&self, offset: usize) -> usize {
+        let rest = &self.text[offset..];
+        let mut chars = rest.char_indices().peekable();
+        while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
+        let Some(&(_, first)) = chars.peek() else {
+            return self.text.len();
+        };
+        let kind = word_kind(first);
+        let end = chars
+            .find(|&(_, c)| c.is_whitespace() || word_kind(c) != kind)
+            .map_or(rest.len(), |(i, _)| i);
+        offset + end
+    }
+
     fn prev_boundary(&self, offset: usize) -> usize {
         self.text[..offset]
             .char_indices()
@@ -320,4 +427,18 @@ fn line_starts_of(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum WordKind {
+    Word,
+    Symbol,
+}
+
+fn word_kind(c: char) -> WordKind {
+    if c.is_alphanumeric() || c == '_' {
+        WordKind::Word
+    } else {
+        WordKind::Symbol
+    }
 }

@@ -1,4 +1,5 @@
 //! Shared drawing primitives for the review window.
+use super::tr;
 use std::ops::Range;
 
 use gpui::{
@@ -75,11 +76,11 @@ pub fn glyph_text(standing: Standing) -> &'static str {
 
 pub fn standing_label(standing: Standing) -> &'static str {
     match standing {
-        Standing::Proved => "Probada",
-        Standing::HasSorry => "Con sorry",
-        Standing::Failed => "Fallida",
-        Standing::Stale => "Desactualizada",
-        Standing::Unverified => "Sin verificar",
+        Standing::Proved => tr("Probada", "Proved"),
+        Standing::HasSorry => tr("Con sorry", "With sorry"),
+        Standing::Failed => tr("Fallida", "Failed"),
+        Standing::Stale => tr("Desactualizada", "Stale"),
+        Standing::Unverified => tr("Sin verificar", "Unverified"),
     }
 }
 
@@ -96,11 +97,11 @@ pub fn statement_glyph(state: StatementState) -> &'static str {
 
 pub fn statement_label(state: StatementState) -> &'static str {
     match state {
-        StatementState::NoBaseline => "Sin base",
-        StatementState::Unchanged => "Sin cambios",
-        StatementState::Changed => "Cambió",
-        StatementState::New => "Nuevo",
-        StatementState::Ambiguous => "Ambiguo",
+        StatementState::NoBaseline => tr("Sin base", "No baseline"),
+        StatementState::Unchanged => tr("Sin cambios", "Unchanged"),
+        StatementState::Changed => tr("Cambió", "Changed"),
+        StatementState::New => tr("Nuevo", "New"),
+        StatementState::Ambiguous => tr("Ambiguo", "Ambiguous"),
     }
 }
 
@@ -146,7 +147,7 @@ pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> S
 
 pub fn function_label(state: FunctionState) -> &'static str {
     match state {
-        FunctionState::NoContract => "Sin contrato",
+        FunctionState::NoContract => tr("Sin contrato", "No contract"),
         FunctionState::Contracts(standing) => standing_label(standing),
     }
 }
@@ -177,9 +178,21 @@ pub fn marker(state: FunctionState) -> Div {
 }
 
 pub enum Icon {
+    Settings,
     Logo,
     Source,
+    Rust,
+    Toml,
+    Json,
+    Markdown,
     Theorem,
+    Files,
+    File,
+    Folder,
+    Closed,
+    Search,
+    Git,
+    Close,
     Previous,
     Next,
 }
@@ -187,9 +200,76 @@ pub enum Icon {
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
     // Each stroke uses a 16 px grid. The logo pairs two facing pages.
     let lines: &[&[(i8, i8)]] = match icon {
+        Icon::Settings => &[
+            &[
+                (6, 1),
+                (10, 1),
+                (10, 3),
+                (12, 4),
+                (14, 3),
+                (16, 6),
+                (14, 8),
+                (16, 10),
+                (14, 13),
+                (12, 12),
+                (10, 13),
+                (10, 15),
+                (6, 15),
+                (6, 13),
+                (4, 12),
+                (2, 13),
+                (0, 10),
+                (2, 8),
+                (0, 6),
+                (2, 3),
+                (4, 4),
+                (6, 3),
+                (6, 1),
+            ],
+            &[
+                (6, 7),
+                (7, 6),
+                (9, 6),
+                (10, 7),
+                (10, 9),
+                (9, 10),
+                (7, 10),
+                (6, 9),
+                (6, 7),
+            ],
+        ],
         Icon::Logo => &[
             &[(1, 2), (6, 2), (6, 14), (1, 14), (1, 2)],
             &[(10, 2), (15, 2), (15, 10), (10, 10), (10, 2)],
+        ],
+        Icon::Rust => &[
+            &[(4, 5), (10, 5), (11, 6), (11, 7), (10, 8), (6, 8)],
+            &[(6, 5), (6, 11)],
+            &[(4, 11), (8, 11)],
+            &[(9, 8), (11, 11), (12, 11)],
+        ],
+        Icon::Toml => &[
+            &[(4, 2), (1, 2), (1, 14), (4, 14)],
+            &[(12, 2), (15, 2), (15, 14), (12, 14)],
+            &[(4, 5), (12, 5)],
+            &[(8, 5), (8, 12)],
+        ],
+        Icon::Json => &[
+            &[(6, 1), (4, 2), (4, 6), (2, 8), (4, 10), (4, 14), (6, 15)],
+            &[
+                (10, 1),
+                (12, 2),
+                (12, 6),
+                (14, 8),
+                (12, 10),
+                (12, 14),
+                (10, 15),
+            ],
+        ],
+        Icon::Markdown => &[
+            &[(1, 12), (1, 4), (5, 9), (8, 4), (8, 12)],
+            &[(13, 4), (13, 12)],
+            &[(10, 9), (13, 12), (16, 9)],
         ],
         Icon::Source => &[
             &[(5, 4), (1, 8), (5, 12)],
@@ -197,6 +277,40 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
             &[(10, 1), (6, 15)],
         ],
         Icon::Theorem => &[&[(3, 1), (3, 15)], &[(3, 8), (14, 8)]],
+        Icon::Files => &[
+            &[(6, 5), (14, 5), (14, 15), (6, 15), (6, 5)],
+            &[(3, 11), (2, 11), (2, 1), (10, 1), (10, 3)],
+        ],
+        Icon::File => &[
+            &[(3, 1), (9, 1), (13, 5), (13, 15), (3, 15), (3, 1)],
+            &[(9, 1), (9, 5), (13, 5)],
+        ],
+        Icon::Folder => &[&[(1, 3), (6, 3), (8, 5), (15, 5), (15, 14), (1, 14), (1, 3)]],
+        Icon::Closed => &[&[(6, 4), (10, 8), (6, 12)]],
+        Icon::Search => &[
+            &[
+                (6, 1),
+                (9, 2),
+                (11, 5),
+                (11, 8),
+                (9, 10),
+                (6, 11),
+                (3, 10),
+                (1, 7),
+                (1, 5),
+                (3, 2),
+                (6, 1),
+            ],
+            &[(10, 10), (15, 15)],
+        ],
+        Icon::Git => &[
+            &[(2, 1), (5, 1), (5, 4), (2, 4), (2, 1)],
+            &[(2, 12), (5, 12), (5, 15), (2, 15), (2, 12)],
+            &[(11, 2), (14, 2), (14, 5), (11, 5), (11, 2)],
+            &[(4, 4), (4, 12)],
+            &[(4, 11), (6, 9), (10, 9), (12, 7), (12, 5)],
+        ],
+        Icon::Close => &[&[(3, 3), (13, 13)], &[(13, 3), (3, 13)]],
         Icon::Previous => &[&[(4, 10), (8, 6), (12, 10)]],
         Icon::Next => &[&[(4, 6), (8, 10), (12, 6)]],
     };
@@ -209,6 +323,20 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
                 PathBuilder::stroke(px(1.5))
             };
             let at = |(x, y): (i8, i8)| bounds.origin + point(px(x as f32), px(y as f32));
+            if matches!(icon, Icon::Rust) {
+                // The cog and the R share a 16 px grid and need no installed icon font.
+                for i in 0..=32 {
+                    let angle = std::f32::consts::TAU * i as f32 / 32.;
+                    let radius = if i % 2 == 0 { 7.5 } else { 6. };
+                    let p = bounds.origin
+                        + point(px(8. + radius * angle.cos()), px(8. + radius * angle.sin()));
+                    if i == 0 {
+                        path.move_to(p);
+                    } else {
+                        path.line_to(p);
+                    }
+                }
+            }
             for line in lines {
                 path.move_to(at(line[0]));
                 for &p in &line[1..] {
@@ -224,8 +352,75 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
     .flex_none()
 }
 
+/// The same mark in the tree, quick open, results and file headings.
+pub fn file_icon(path: &std::path::Path) -> Div {
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mark = row().size(px(16.)).flex_none().justify_center();
+    let label = |text: &'static str, bg: u32, fg: u32| {
+        row()
+            .size(px(16.))
+            .flex_none()
+            .justify_center()
+            .rounded(px(2.))
+            .bg(rgb(bg))
+            .text_color(rgb(fg))
+            .font_weight(FontWeight::BOLD)
+            .text_size(px(if text.len() == 1 { 13. } else { 10. }))
+            .line_height(px(16.))
+            .child(text)
+    };
+    match ext.as_str() {
+        "rs" => mark.child(icon(Icon::Rust, 0xf3a17e)),
+        "toml" => mark.child(icon(Icon::Toml, 0xf28f79)),
+        "js" | "jsx" | "mjs" | "cjs" => label("JS", 0xf7df1e, PAGE),
+        "ts" | "tsx" | "mts" | "cts" => label("TS", 0x3178c6, WHITE),
+        "c" | "h" => label("C", 0x5886b2, WHITE),
+        "cpp" | "hpp" | "cc" | "cxx" => label("C+", 0x346aac, WHITE),
+        "lean" => mark.child(icon(Icon::Theorem, 0x91bef9)),
+        "json" | "jsonc" => mark.child(icon(Icon::Json, 0xe4c470)),
+        "md" | "mdx" => mark.child(icon(Icon::Markdown, 0x80bfff)),
+        "py" => label("Py", 0x356a98, 0xffdf68),
+        "go" => label("Go", 0x71d7ee, PAGE),
+        "css" => label("#", 0x7651b0, WHITE),
+        "html" | "htm" => mark.child(icon(Icon::Source, 0xff8259)),
+        "yml" | "yaml" => label("Y", 0xbd405b, WHITE),
+        "sh" | "bash" | "zsh" => label("$", 0x408153, WHITE),
+        "lock" => label("L", 0x565656, WHITE),
+        _ => mark.child(icon(Icon::File, MUTED)),
+    }
+}
+
 /// GPUI highlights for one line. Only color, bold and italic are used.
 pub type Highlights = Vec<(Range<usize>, HighlightStyle)>;
+
+// In declaration order. Separate from the verdict palette so a variable's
+// color cannot be mistaken for a change in proof status.
+const VARIABLES: [u32; 8] = [
+    0x82caff, 0xffbd87, 0xceabff, 0x79e1d2, 0xffda79, 0xff9fc7, 0xa6d693, 0xabbaff,
+];
+
+pub fn variable_highlights(
+    spans: &[(Range<usize>, usize)],
+    fragment: &Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> {
+    let start = spans.partition_point(|(r, _)| r.start < fragment.start);
+    let end = spans.partition_point(|(r, _)| r.end <= fragment.end);
+    let offset = fragment.start;
+    spans[start..end].iter().map(move |(range, id)| {
+        (
+            range.start - offset..range.end - offset,
+            HighlightStyle {
+                color: Some(rgb(VARIABLES[id % VARIABLES.len()]).into()),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            },
+        )
+    })
+}
 
 pub fn line_highlights(spans: &LineSpans) -> Highlights {
     spans
@@ -373,6 +568,14 @@ mod tests {
     fn contrast(a: u32, b: u32) -> f64 {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn variable_colors_are_distinct_and_readable_on_the_theorem_background() {
+        for (i, color) in VARIABLES.iter().enumerate() {
+            assert!(!VARIABLES[..i].contains(color));
+            assert!(contrast(*color, 0x0d0d0d) >= 4.5);
+        }
     }
 
     #[test]

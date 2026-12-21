@@ -67,5 +67,22 @@ fn a_folder_without_rust_sources_is_not_a_workspace() {
     let files = MemFiles::default().with("ws/verification/A.lean", "");
     let err = discover(&files, &path("ws")).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
-    assert_eq!(err.to_string(), "no Rust files under ws/src");
+    assert_eq!(err.to_string(), "no Rust files under ws");
+}
+
+#[test]
+fn a_workspace_without_src_lists_the_rust_files_of_its_folder() {
+    let files = MemFiles::default()
+        .with("ws/crates/a/src/lib.rs", "")
+        .with("ws/tools/build.rs", "")
+        .with("ws/target/debug/gen.rs", "")
+        .with("ws/.git/hook.rs", "")
+        .with("ws/notes.txt", "");
+    let targets = discover(&files, &path("ws")).unwrap();
+    let rust: Vec<_> = targets.iter().map(|t| t.rust.clone()).collect();
+    assert_eq!(
+        rust,
+        vec![path("ws/crates/a/src/lib.rs"), path("ws/tools/build.rs")]
+    );
+    assert!(targets.iter().all(|t| t.lean.is_empty()));
 }

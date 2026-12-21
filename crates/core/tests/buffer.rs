@@ -325,3 +325,83 @@ fn line_range_excludes_the_newline_and_line_of_inverts_it() {
         assert_eq!(b.line_of(range.end), line);
     }
 }
+
+#[test]
+fn word_moves_skip_spaces_then_one_run_of_the_same_kind() {
+    let text = "let foo_bar = a.b;";
+    let mut b = at(text, 0);
+    let mut stops = Vec::new();
+    for _ in 0..7 {
+        b.move_word_right(false);
+        stops.push(b.cursor());
+    }
+    // let | foo_bar | = | a | . | b | ;
+    assert_eq!(stops, [3, 11, 13, 15, 16, 17, 18]);
+    let mut back = Vec::new();
+    for _ in 0..7 {
+        b.move_word_left(false);
+        back.push(b.cursor());
+    }
+    assert_eq!(back, [17, 16, 15, 14, 12, 4, 0]);
+}
+
+#[test]
+fn word_moves_cross_line_breaks_and_can_extend_the_selection() {
+    let mut b = at("ab\n  cd", 2);
+    b.move_word_right(false);
+    assert_eq!(b.cursor(), 7);
+    b.move_word_left(true);
+    assert_eq!(b.selection(), 5..7);
+    b.move_word_left(false);
+    assert_eq!((b.cursor(), b.selection()), (0, 0..0));
+}
+
+#[test]
+fn ctrl_backspace_and_delete_remove_a_word_or_the_selection() {
+    let mut b = at("foo bar  baz", 8);
+    b.delete_word_backward();
+    assert_eq!((b.text(), b.cursor()), ("foo  baz", 4));
+    let mut b = at("foo bar", 0);
+    b.delete_word_forward();
+    assert_eq!(b.text(), " bar");
+    let mut b = Buffer::new("foo bar");
+    b.select(2..5);
+    b.delete_word_backward();
+    assert_eq!(b.text(), "foar");
+    let mut b = at("foo", 0);
+    b.delete_word_backward();
+    assert_eq!(b.text(), "foo");
+}
+
+#[test]
+fn moving_lines_swaps_with_the_neighbor_keeps_the_selection_and_is_one_undo() {
+    let mut b = Buffer::new("a\nb\nc\nd");
+    b.select(2..5); // "b\nc"
+    b.move_lines(false);
+    assert_eq!(b.text(), "a\nd\nb\nc");
+    assert_eq!(b.selection(), 4..7);
+    b.move_lines(true);
+    b.move_lines(true);
+    assert_eq!(b.text(), "b\nc\na\nd");
+    assert_eq!(b.selection(), 0..3);
+    // Already at the top: nothing happens.
+    b.move_lines(true);
+    assert_eq!(b.text(), "b\nc\na\nd");
+    assert!(b.undo());
+    assert_eq!(b.text(), "a\nb\nc\nd");
+}
+
+#[test]
+fn moving_a_single_line_uses_the_cursor_and_stops_at_the_ends() {
+    let mut b = at("one\ntwo\nthree", 5);
+    b.move_lines(true);
+    assert_eq!((b.text(), b.cursor()), ("two\none\nthree", 1));
+    let mut b = at("one\ntwo", 5);
+    b.move_lines(false);
+    assert_eq!(b.text(), "one\ntwo");
+    // A selection ending at the start of a line does not take that line.
+    let mut b = Buffer::new("a\nb\nc");
+    b.select(0..2);
+    b.move_lines(false);
+    assert_eq!(b.text(), "b\na\nc");
+}

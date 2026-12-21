@@ -1,0 +1,554 @@
+//! Workspace tree, quick open, project search and Git diff.
+mod files;
+mod layout;
+mod widgets;
+
+use super::*;
+use files::{Row, Tree, ranked};
+use gpui::{KeystrokeEvent, MouseButton, list};
+pub(super) use layout::{Divider, Layout};
+use proofview_core::ports::navigation::{Change, Hit};
+use std::{collections::HashSet, time::Duration};
+
+const LIMIT: usize = 300;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Files,
+    Git,
+    Search,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field {
+    Files,
+    Code,
+    Theorems,
+    Picker,
+}
+
+impl Field {
+    const ALL: [Self; 4] = [Self::Files, Self::Code, Self::Theorems, Self::Picker];
+}
+
+struct Preview {
+    path: PathBuf,
+    deleted: bool,
+    lines: Vec<SharedString>,
+    list: ListState,
+}
+
+pub(super) struct Navigator {
+    settings: bool,
+    panel: Option<Panel>,
+    inputs: [Entity<Editor>; 4],
+    pub(super) files: Arc<Vec<PathBuf>>,
+    pub(super) catalog: catalog::Catalog,
+    pub(super) has_lean: bool,
+    targets: HashMap<PathBuf, usize>,
+    tree: Tree,
+    expanded: HashSet<PathBuf>,
+    rows: Vec<Row>,
+    tree_list: ListState,
+    results: Vec<Hit>,
+    changes: Vec<Change>,
+    searching: bool,
+    git_status: Option<Result<(), String>>,
+    files_note: String,
+    quick: Option<Vec<PathBuf>>,
+    quick_list: ListState,
+    chosen: usize,
+    preview: Option<Preview>,
+    space: Option<bool>,
+    search_epoch: u64,
+    git_epoch: u64,
+    preview_epoch: u64,
+    pub(super) theorem_query: String,
+}
+
+fn list_state() -> ListState {
+    ListState::new(0, ListAlignment::Top, px(160.))
+}
+
+impl Navigator {
+    pub fn new(cx: &mut Context<ReviewView>) -> Self {
+        let inputs = Field::ALL.map(|field| {
+            let input = cx.new(Editor::search_input);
+            cx.subscribe(&input, move |view, input, _: &editor::TextChanged, cx| {
+                let query = input.read(cx).text().to_string();
+                match field {
+                    Field::Files => view.nav.rebuild(&query, true),
+                    Field::Code => view.search_code(query, cx),
+                    Field::Theorems => view.search_theorems(&query, cx),
+                    Field::Picker if view.nav.quick.is_some() => view.nav.rank(&query),
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .detach();
+            input
+        });
+        Self {
+            settings: false,
+            panel: Some(Panel::Files),
+            inputs,
+            files: Arc::default(),
+            catalog: catalog::Catalog::default(),
+            has_lean: false,
+            targets: HashMap::new(),
+            tree: Tree::default(),
+            expanded: HashSet::new(),
+            rows: vec![],
+            tree_list: list_state(),
+            results: vec![],
+            changes: vec![],
+            searching: false,
+            git_status: None,
+            files_note: String::new(),
+            quick: None,
+            quick_list: list_state(),
+            chosen: 0,
+            preview: None,
+            space: None,
+            search_epoch: 0,
+            git_epoch: 0,
+            preview_epoch: 0,
+            theorem_query: String::new(),
+        }
+    }
+
+    fn field(&self, field: Field) -> &Entity<Editor> {
+        &self.inputs[field as usize]
+    }
+    fn query<'a>(&self, field: Field, cx: &'a App) -> &'a str {
+        self.field(field).read(cx).text()
+    }
+    fn focused(&self, window: &Window, cx: &App) -> Option<Field> {
+        Field::ALL
+            .into_iter()
+            .find(|f| self.field(*f).focus_handle(cx).is_focused(window))
+    }
+    fn clear(&mut self, field: Field, cx: &mut App) {
+        self.field(field)
+            .update(cx, |input, cx| input.clear_query(cx));
+    }
+
+    fn rebuild(&mut self, query: &str, reset: bool) {
+        self.rows.clear();
+        if query.trim().is_empty() {
+            self.tree.rows(&self.expanded, 0, &mut self.rows);
+        } else {
+            self.rows = ranked(&self.files, query)
+                .into_iter()
+                .map(|path| Row {
+                    path,
+                    depth: 0,
+                    folder: false,
+                })
+                .collect();
+        }
+        if reset {
+            self.tree_list.reset(self.rows.len());
+        } else {
+            let top = self.tree_list.logical_scroll_top();
+            self.tree_list
+                .splice(0..self.tree_list.item_count(), self.rows.len());
+            self.tree_list.scroll_to(top);
+        }
+    }
+
+    pub fn reveal(&mut self, path: &Path, cx: &App) {
+        self.expanded
+            .extend(path.ancestors().skip(1).map(Path::to_owned));
+        let query = self.query(Field::Files, cx);
+        self.rebuild(query, false);
+        if let Some(row) = self.rows.iter().position(|r| r.path == path) {
+            self.tree_list.scroll_to_reveal_item(row);
+        }
+    }
+
+    fn rank(&mut self, query: &str) {
+        let paths = ranked(&self.files, query);
+        self.quick_list.reset(paths.len());
+        self.chosen = 0;
+        self.quick = Some(paths);
+    }
+
+    pub fn captures(&self, window: &Window, cx: &App) -> bool {
+        self.settings
+            || self.quick.is_some()
+            || self.preview.is_some()
+            || self.focused(window, cx).is_some()
+    }
+}
+
+impl ReviewView {
+    pub(super) fn setup_navigation(&mut self, cx: &mut Context<Self>) {
+        self.nav = Navigator::new(cx);
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.nav.targets = self
+            .targets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| Some((t.rust.strip_prefix(&root).ok()?.to_owned(), i)))
+            .collect();
+        self.nav.files_note = tr("Leyendo archivos…", "Reading files…").into();
+        self.index_files(cx);
+    }
+
+    fn index_files(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let ws = self.workspace;
+        let service = self.services.navigation.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.files(&root) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws {
+                    return;
+                }
+                let mut paths = match result {
+                    Ok(paths) => {
+                        v.nav.files_note.clear();
+                        paths
+                    }
+                    Err(e) => {
+                        v.nav.files_note = localize!(
+                            "No se pudo listar el proyecto: {e}",
+                            "Could not list project files: {e}"
+                        );
+                        vec![]
+                    }
+                };
+                paths.extend(v.nav.targets.keys().cloned());
+                // Discovered review inputs remain navigable even when ignored by Git.
+                if let (Some(root), Some(target)) = (&v.root, v.targets.first()) {
+                    paths.extend(
+                        target
+                            .lean
+                            .iter()
+                            .filter_map(|path| path.strip_prefix(root).ok().map(Path::to_owned)),
+                    );
+                }
+                paths.sort();
+                paths.dedup();
+                v.nav.tree = Tree::new(&paths);
+                v.nav.has_lean = paths
+                    .iter()
+                    .any(|p| p.extension().is_some_and(|e| e == "lean"));
+                v.nav.files = Arc::new(paths);
+                if v.nav.has_lean && v.using_catalog() {
+                    v.load_catalog(cx);
+                }
+                v.nav.rebuild(v.nav.query(Field::Files, cx), true);
+                if v.nav.quick.is_some() {
+                    v.nav.rank(v.nav.query(Field::Picker, cx));
+                }
+                if !v.nav.query(Field::Code, cx).is_empty() {
+                    v.search_code(v.nav.query(Field::Code, cx).to_owned(), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn search_code(&mut self, query: String, cx: &mut Context<Self>) {
+        self.nav.search_epoch += 1;
+        let epoch = self.nav.search_epoch;
+        self.nav.results.clear();
+        self.nav.searching = false;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if query.is_empty() {
+            return;
+        }
+        self.nav.searching = true;
+        let ws = self.workspace;
+        let service = self.services.navigation.clone();
+        let files = self.nav.files.clone();
+        let timer = cx.background_executor().timer(Duration::from_millis(180));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            if this
+                .read_with(cx, |v, _| v.workspace == ws && v.nav.search_epoch == epoch)
+                .ok()
+                != Some(true)
+            {
+                return;
+            }
+            let results = cx
+                .background_executor()
+                .spawn(async move { service.search(&root, &files, &query, LIMIT) })
+                .await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws || v.nav.search_epoch != epoch {
+                    return;
+                }
+                v.nav.searching = false;
+                v.nav.results = results;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let ws = self.workspace;
+        self.nav.git_epoch += 1;
+        let epoch = self.nav.git_epoch;
+        self.nav.changes.clear();
+        self.nav.git_status = None;
+        let service = self.services.navigation.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.changes(&root) });
+        cx.spawn(async move |this, cx| {
+            let changes = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws || v.nav.git_epoch != epoch {
+                    return;
+                }
+                v.nav.git_status = Some(
+                    changes
+                        .map(|list| v.nav.changes = list)
+                        .map_err(|e| e.to_string()),
+                );
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn refresh_navigation(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if path.extension().is_some_and(|e| e == "lean") && self.using_catalog() {
+            self.load_catalog(cx);
+        }
+        match self.nav.panel {
+            Some(Panel::Git) => self.load_changes(cx),
+            Some(Panel::Search) => self.search_code(self.nav.query(Field::Code, cx).to_owned(), cx),
+            _ => {}
+        }
+    }
+
+    fn show_diff(&mut self, change: Change, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.nav.preview_epoch += 1;
+        let epoch = self.nav.preview_epoch;
+        let ws = self.workspace;
+        let service = self.services.navigation.clone();
+        self.nav.preview = Some(Preview {
+            path: change.path.clone(),
+            deleted: change.status == 'D',
+            lines: vec![tr("Cargando…", "Loading…").into()],
+            list: ListState::new(1, ListAlignment::Top, px(100.)),
+        });
+        self.refocus = true;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            service
+                .diff(&root, &change)
+                .map(|text| text.lines().map(SharedString::new).collect::<Vec<_>>())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws || v.nav.preview_epoch != epoch {
+                    return;
+                }
+                let Some(p) = &mut v.nav.preview else { return };
+                p.lines = match result {
+                    Ok(lines) if lines.is_empty() => vec![tr("Sin contenido", "Empty file").into()],
+                    Ok(lines) => lines,
+                    Err(e) => {
+                        vec![localize!("No se pudo abrir: {e}", "Could not open: {e}").into()]
+                    }
+                };
+                p.list.reset(p.lines.len());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn browse(&mut self, path: PathBuf, line: Option<usize>, cx: &mut Context<Self>) {
+        self.nav.quick = None;
+        self.refocus = true;
+        cx.notify();
+        let Some(&index) = self.nav.targets.get(&path) else {
+            let Some(root) = self.root.as_ref() else {
+                return;
+            };
+            let full = root.join(&path);
+            if self.editor.as_ref().is_some_and(|d| d.path == full)
+                && (line.is_some() || self.draft_modified(cx))
+            {
+                self.reveal_line(line, cx);
+                self.nav.reveal(&path, cx);
+            } else if self.draft_modified(cx) {
+                self.ask(Pending::OpenText(full, line), cx);
+            } else {
+                self.open_document(None, full, line.map(Jump::Line), cx);
+            }
+            return;
+        };
+        if self.current == Some(index) && (line.is_some() || self.draft_modified(cx)) {
+            self.reveal_line(line, cx);
+            self.nav.reveal(&path, cx);
+        } else if let Some(line) = line {
+            if self.draft_modified(cx) {
+                self.ask(Pending::GoTo(index, Jump::Line(line)), cx);
+            } else {
+                self.open_at(index, Some(Jump::Line(line)), cx);
+            }
+        } else {
+            self.request_open_target(index, cx);
+        }
+    }
+
+    pub(super) fn reveal_line(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
+        if self.view == View::Lean {
+            self.view = View::Both;
+        }
+        if let Some(line) = line
+            && let Some(draft) = &self.editor
+        {
+            draft
+                .editor
+                .update(cx, |e, cx| e.go_to(line.saturating_sub(1), cx));
+        }
+    }
+
+    fn show_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refocus = false;
+        self.nav.clear(Field::Picker, cx);
+        self.nav.rank("");
+        window.focus(&self.nav.field(Field::Picker).focus_handle(cx));
+        cx.notify();
+    }
+
+    pub(super) fn release_space(&mut self, cx: &mut Context<Self>) {
+        if self.nav.space.take() == Some(true)
+            && let Some(d) = &self.editor
+        {
+            d.editor.update(cx, |ed, cx| ed.type_text(" ", cx));
+        }
+    }
+
+    // Run before GPUI resolves Editor actions, so even Space followed by an arrow
+    // inserts the space at the original cursor, and picker arrows never move it.
+    pub(super) fn intercept(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let plain = event.keystroke.modifiers == Modifiers::default();
+        if self.discard.is_some() {
+            return;
+        }
+        let field = self.nav.focused(window, cx);
+        if self.nav.settings {
+            if key != "escape" {
+                return;
+            }
+            self.nav.settings = false;
+        } else if self.nav.quick.is_some() && matches!(key, "up" | "down" | "enter" | "escape") {
+            let files = self.nav.quick.as_ref().unwrap();
+            match key {
+                "escape" => {
+                    self.nav.quick = None;
+                    window.focus(&self.focus);
+                }
+                "enter" => {
+                    if let Some(path) = files.get(self.nav.chosen).cloned() {
+                        self.browse(path, None, cx);
+                    }
+                }
+                _ => {
+                    let step = if key == "up" { -1 } else { 1 };
+                    if let Some(i) = neighbor(self.nav.chosen, files.len(), step) {
+                        self.nav.chosen = i;
+                        self.nav.quick_list.scroll_to_reveal_item(i);
+                    }
+                }
+            }
+        } else if let Some(field) = field {
+            match key {
+                "escape" => {
+                    self.nav.clear(field, cx);
+                    window.focus(&self.focus);
+                }
+                "enter" => match field {
+                    Field::Files => {
+                        if let Some(row) = self.nav.rows.iter().find(|r| !r.folder) {
+                            self.browse(row.path.clone(), None, cx);
+                        }
+                    }
+                    Field::Code => {
+                        if let Some(hit) = self.nav.results.first() {
+                            self.browse(hit.path.clone(), Some(hit.line), cx);
+                        }
+                    }
+                    Field::Theorems => {
+                        window.focus(&self.focus);
+                        if self.using_catalog() {
+                            self.open_declaration(self.nav.catalog.selected, cx);
+                        } else if let Some(&i) = self.visible.first() {
+                            self.select(i, View::Both, cx);
+                        }
+                    }
+                    Field::Picker => {}
+                },
+                _ => return,
+            }
+        } else if self.nav.preview.is_some() {
+            if key != "escape" {
+                return;
+            }
+            self.nav.preview = None;
+        } else {
+            let selected = self
+                .editor
+                .as_ref()
+                .is_some_and(|d| d.editor.read(cx).has_selection());
+            if key == "escape" && selected {
+                if let Some(d) = &self.editor {
+                    d.editor.update(cx, |ed, cx| ed.deselect(cx));
+                }
+            } else if self.root.is_some() && plain && !selected && key == "space" {
+                self.nav.space = Some(
+                    self.editor
+                        .as_ref()
+                        .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window)),
+                );
+            } else if self.nav.space.is_some() && plain && !selected && key == "e" {
+                self.nav.space = None;
+                self.show_picker(window, cx);
+            } else {
+                self.release_space(cx);
+                return;
+            }
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+}

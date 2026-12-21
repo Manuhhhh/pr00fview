@@ -1,6 +1,8 @@
 //! Composition root: parses the command line, wires the adapters into the use cases,
 //! and opens the window. Holds no logic of its own.
 mod cli;
+mod language;
+mod reading;
 mod ui;
 
 use std::{
@@ -19,9 +21,13 @@ use proofview_core::application::{
     },
     workspace::{Target, discover},
 };
+use proofview_core::{
+    domain::highlight::{LineSpans, fit},
+    ports::highlight::Highlighter,
+};
 use verify_core::{
     baseline::FsBaseline,
-    files::{FsFiles, save_rust_file},
+    files::{FsFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
     rust::RustScanner,
@@ -43,6 +49,32 @@ const REQUIRED: [&str; 5] = [
     ".aeneas",
 ];
 
+/// Lines of Rust source colored before a file is shown; the window colors the rest afterwards.
+/// A screenful and some margin: the file opens at its top.
+const FIRST_SCREEN_LINES: usize = 120;
+
+/// Colors only the first `lines` lines of any text but Lean statements, which are short. The
+/// grammar state of that prefix is remembered, so coloring the whole file next costs only the
+/// remaining lines.
+struct TopOnly<'a> {
+    inner: &'a dyn Highlighter,
+    lines: usize,
+}
+
+impl Highlighter for TopOnly<'_> {
+    fn highlight(&self, extension: &str, text: &str) -> Vec<LineSpans> {
+        if extension == "lean" {
+            return self.inner.highlight(extension, text);
+        }
+        let end = text
+            .split_inclusive('\n')
+            .take(self.lines)
+            .map(str::len)
+            .sum();
+        self.inner.highlight(extension, &text[..end])
+    }
+}
+
 /// The last run, with the workspace root it ran in.
 type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
 
@@ -56,12 +88,35 @@ fn main() {
     }
     // Grammars load on the first review, on the background executor, not here.
     let colors = Arc::new(SyntectHighlighter::new(extensions_dir()));
+    // Load the grammars while the window opens: the first file then waits less for them.
+    // `OnceLock` makes a review that arrives meanwhile wait for the same load, not repeat it.
+    let warm = colors.clone();
+    std::thread::spawn(move || {
+        warm.highlight("rs", "");
+    });
+    let typing_colors = colors.clone();
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
-        discover: Arc::new(|root| discover(&FsFiles, root)),
-        load: Arc::new(move |target| {
-            load_review(&FsFiles, &RustScanner, &LeanScanner, &*colors, target)
+        save_language: verify_core::preferences::save_language,
+        navigation: Arc::new(verify_core::navigation::Project),
+        declarations: verify_core::lean::parse_theorems,
+        functions: verify_core::rust::parse_functions,
+        explain: |text| verify_core::reading::parse_reading(text).map(reading::describe),
+        discover: Arc::new(|root| match discover(&FsFiles, root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => Ok(Vec::new()),
+            result => result,
+        }),
+        load: Arc::new({
+            let colors = colors.clone();
+            move |target| load_review(&FsFiles, &RustScanner, &LeanScanner, &*colors, target)
+        }),
+        load_first: Arc::new(move |target| {
+            let top = TopOnly {
+                inner: &*colors,
+                lines: FIRST_SCREEN_LINES,
+            };
+            load_review(&FsFiles, &RustScanner, &LeanScanner, &top, target)
         }),
         availability: Arc::new(|root| missing_input(&REQUIRED, |rel| root.join(rel).exists())),
         verify: Arc::new(move |root| {
@@ -89,7 +144,13 @@ fn main() {
                 _ => None,
             }
         }),
-        save: Arc::new(save_rust_file),
+        save: Arc::new(|root, path, opened, edited| match root {
+            Some(root) => save_workspace_file(root, path, opened, edited),
+            None => save_rust_file(None, path, opened, edited),
+        }),
+        highlight: Arc::new(move |extension, text| {
+            fit(text, typing_colors.highlight(extension, text))
+        }),
         statements: ui::StatementServices {
             check: Arc::new(check_target_statements),
             accept: Arc::new(accept_target_statements),
@@ -99,6 +160,9 @@ fn main() {
             clear_all: Arc::new(clear_target_statements),
         },
     };
+    if let Ok(code) = verify_core::preferences::language() {
+        language::Language::from_code(&code).select();
+    }
     ui::run(mode, services);
 }
 
