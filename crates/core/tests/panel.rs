@@ -1,16 +1,59 @@
 //! The review panel groups what providers discover by category. Providers are fakes here.
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 use proofview_core::{
-    application::panel::{Layout, PanelState, gather},
-    domain::panel::{Category, Declaration, Identity, Relation, Scope},
-    ports::extension::{Discovery, Provider, ProviderError},
+    application::panel::{Gathered, Layout, PanelState, Settings, gather},
+    domain::panel::{Category, Declaration, Identity, Mode, Relation, Scope, relation},
+    ports::{
+        extension::{Detection, Discovery, Inventory, Provider, ProviderError},
+        files::FileReader,
+    },
 };
+
+struct NoFiles;
+
+impl FileReader for NoFiles {
+    fn read(&self, _path: &Path) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+fn detection(root: &str) -> Detection {
+    Detection {
+        root: PathBuf::from(root),
+        reason: "test".into(),
+        files: vec![],
+    }
+}
 
 struct Fake {
     id: &'static str,
     category: Category,
     result: Result<Vec<Declaration>, String>,
+    /// `None`: one detection at the workspace root.
+    detected: Option<Result<Vec<Detection>, String>>,
+}
+
+fn run(providers: &[Box<dyn Provider>], settings: &[(&str, Settings)]) -> Gathered {
+    let settings: HashMap<String, Settings> = settings
+        .iter()
+        .map(|(id, s)| ((*id).to_string(), s.clone()))
+        .collect();
+    let inventory = Inventory {
+        root: Path::new("."),
+        files: &[],
+    };
+    gather(
+        providers,
+        &settings,
+        &inventory,
+        Path::new("src/counter.ts"),
+        &NoFiles,
+    )
 }
 
 impl Provider for Fake {
@@ -20,7 +63,19 @@ impl Provider for Fake {
     fn category(&self) -> Category {
         self.category
     }
-    fn discover(&self, _file: &Path) -> Result<Discovery, ProviderError> {
+    fn detect(&self, _inventory: &Inventory) -> Result<Vec<Detection>, ProviderError> {
+        match &self.detected {
+            None => Ok(vec![detection("")]),
+            Some(Ok(found)) => Ok(found.clone()),
+            Some(Err(message)) => Err(ProviderError(message.clone())),
+        }
+    }
+    fn discover(
+        &self,
+        _detection: &Detection,
+        _file: &Path,
+        _reader: &dyn FileReader,
+    ) -> Result<Discovery, ProviderError> {
         match &self.result {
             Ok(found) => Ok(Discovery {
                 declarations: found.clone(),
@@ -42,6 +97,7 @@ fn decl(provider: &str, key: &str, relation: Relation) -> Declaration {
         label: key.into(),
         line: 1,
         relation,
+        links: vec![],
     }
 }
 
@@ -50,6 +106,7 @@ fn fake(id: &'static str, category: Category, found: Vec<Declaration>) -> Box<dy
         id,
         category,
         result: Ok(found),
+        detected: None,
     })
 }
 
@@ -92,7 +149,7 @@ fn two_test_providers_share_one_tab_and_keep_their_provider() {
             vec![decl("jest", "b", Relation::DeclaredHere)],
         ),
     ];
-    let gathered = gather(&providers, Path::new("src/counter.ts"));
+    let gathered = run(&providers, &[]);
     assert_eq!(gathered.categories(), vec![Category::Tests]);
     let tests = gathered.declarations(Category::Tests);
     let from: Vec<_> = tests.iter().map(|d| d.identity.provider.as_str()).collect();
@@ -106,6 +163,7 @@ fn a_failing_provider_does_not_hide_the_others() {
             id: "vitest",
             category: Category::Tests,
             result: Err("cannot read config".into()),
+            detected: None,
         }) as Box<dyn Provider>,
         fake(
             "tla",
@@ -113,7 +171,7 @@ fn a_failing_provider_does_not_hide_the_others() {
             vec![decl("tla", "small", Relation::DeclaredHere)],
         ),
     ];
-    let gathered = gather(&providers, Path::new("src/counter.ts"));
+    let gathered = run(&providers, &[]);
     assert_eq!(
         gathered.categories(),
         vec![Category::Tests, Category::Properties]
@@ -207,7 +265,7 @@ fn a_provider_that_finds_nothing_adds_no_category() {
             vec![decl("tla", "small", Relation::DeclaredHere)],
         ),
     ];
-    let gathered = gather(&providers, Path::new("src/counter.ts"));
+    let gathered = run(&providers, &[]);
     assert_eq!(gathered.categories(), vec![Category::Properties]);
     assert!(gathered.failures.is_empty());
 }
@@ -218,7 +276,196 @@ fn a_failing_provider_alone_keeps_its_category() {
         id: "vitest",
         category: Category::Tests,
         result: Err("boom".into()),
+        detected: None,
     }) as Box<dyn Provider>];
-    let gathered = gather(&providers, Path::new("src/counter.ts"));
+    let gathered = run(&providers, &[]);
     assert_eq!(gathered.categories(), vec![Category::Tests]);
+}
+
+fn fake_with(
+    detected: Result<Vec<Detection>, String>,
+    found: Vec<Declaration>,
+) -> Box<dyn Provider> {
+    Box::new(Fake {
+        id: "vitest",
+        category: Category::Tests,
+        result: Ok(found),
+        detected: Some(detected),
+    })
+}
+
+fn settings(mode: Mode, manual: Vec<Detection>) -> [(&'static str, Settings); 1] {
+    [("vitest", Settings { mode, manual })]
+}
+
+#[test]
+fn off_skips_the_provider_without_a_category_or_a_failure() {
+    let providers = [Box::new(Fake {
+        id: "vitest",
+        category: Category::Tests,
+        result: Err("must not run".into()),
+        detected: Some(Err("must not detect".into())),
+    }) as Box<dyn Provider>];
+    let gathered = run(&providers, &settings(Mode::Off, vec![]));
+    assert!(gathered.categories().is_empty());
+    assert!(gathered.failures.is_empty());
+}
+
+#[test]
+fn off_wins_over_manual_files_and_detections() {
+    let providers = [fake_with(
+        Ok(vec![detection("")]),
+        vec![decl("vitest", "a", Relation::DeclaredHere)],
+    )];
+    let gathered = run(&providers, &settings(Mode::Off, vec![detection("manual")]));
+    assert!(gathered.categories().is_empty());
+    assert!(gathered.failures.is_empty());
+}
+
+#[test]
+fn on_runs_manual_detections_when_auto_finds_nothing() {
+    let providers = [fake_with(
+        Ok(vec![]),
+        vec![decl("vitest", "a", Relation::DeclaredHere)],
+    )];
+    let gathered = run(&providers, &settings(Mode::On, vec![detection("manual")]));
+    assert_eq!(gathered.categories(), vec![Category::Tests]);
+    assert_eq!(gathered.declarations(Category::Tests).len(), 1);
+}
+
+#[test]
+fn manual_detections_are_ignored_unless_the_mode_is_on() {
+    let providers = [fake_with(
+        Ok(vec![]),
+        vec![decl("vitest", "a", Relation::DeclaredHere)],
+    )];
+    let gathered = run(&providers, &settings(Mode::Auto, vec![detection("manual")]));
+    assert!(gathered.categories().is_empty());
+}
+
+#[test]
+fn auto_is_silent_when_nothing_is_detected() {
+    let providers = [fake_with(
+        Ok(vec![]),
+        vec![decl("vitest", "a", Relation::DeclaredHere)],
+    )];
+    let gathered = run(&providers, &[]);
+    assert!(gathered.categories().is_empty());
+    assert!(gathered.failures.is_empty());
+    assert!(gathered.warnings.is_empty());
+}
+
+#[test]
+fn a_detect_error_is_that_providers_failure_and_hides_no_other() {
+    let providers = [
+        fake_with(Err("bad manifest".into()), vec![]),
+        fake(
+            "tla",
+            Category::Properties,
+            vec![decl("tla", "small", Relation::DeclaredHere)],
+        ),
+    ];
+    let gathered = run(&providers, &[]);
+    assert_eq!(
+        gathered.categories(),
+        vec![Category::Tests, Category::Properties]
+    );
+    assert_eq!(gathered.declarations(Category::Properties).len(), 1);
+    assert_eq!(gathered.failures.len(), 1);
+    assert_eq!(gathered.failures[0].provider, "vitest");
+    assert_eq!(gathered.failures[0].message, "bad manifest");
+}
+
+fn rel(declared: &str, links: &[&str], open: &str) -> Relation {
+    let links: Vec<PathBuf> = links.iter().map(PathBuf::from).collect();
+    relation(Path::new(declared), &links, Path::new(open))
+}
+
+#[test]
+fn a_declaration_in_the_open_file_is_declared_here() {
+    assert_eq!(
+        rel("src/counter.ts", &[], "src/counter.ts"),
+        Relation::DeclaredHere
+    );
+}
+
+#[test]
+fn an_explicit_link_to_the_open_file_is_explicit() {
+    assert_eq!(
+        rel("tests/model.ts", &["src/counter.ts"], "src/counter.ts"),
+        Relation::Explicit
+    );
+    assert_eq!(
+        rel("tests/model.ts", &["src/other.ts"], "src/counter.ts"),
+        Relation::Unlinked
+    );
+}
+
+#[test]
+fn a_shared_name_is_only_possible() {
+    for declared in [
+        "src/counter.test.ts",
+        "src/counter.spec.ts",
+        "src/counter.tla.ts",
+        "src/__tests__/counter.test.ts",
+        "tests/counter.test.ts",
+    ] {
+        assert_eq!(
+            rel(declared, &[], "src/counter.ts"),
+            Relation::Possible,
+            "{declared}"
+        );
+    }
+}
+
+#[test]
+fn unrelated_names_and_places_are_unlinked() {
+    assert_eq!(
+        rel("src/other.test.ts", &[], "src/counter.ts"),
+        Relation::Unlinked
+    );
+    assert_eq!(
+        rel("lib/counter.test.ts", &[], "src/counter.ts"),
+        Relation::Unlinked
+    );
+}
+
+#[test]
+fn gather_recomputes_relations_so_a_provider_cannot_assert_explicit() {
+    let mut stale = decl("vitest", "a", Relation::Explicit);
+    stale.identity.path = PathBuf::from("src/counter.test.ts");
+    let mut linked = decl("vitest", "b", Relation::Unlinked);
+    linked.identity.path = PathBuf::from("src/model.ts");
+    linked.links = vec![PathBuf::from("src/counter.ts")];
+    let mut far = decl("vitest", "c", Relation::DeclaredHere);
+    far.identity.path = PathBuf::from("src/zzz.ts");
+    let providers = [fake("vitest", Category::Tests, vec![stale, linked, far])];
+    let gathered = run(&providers, &[]);
+    let found: Vec<_> = gathered
+        .declarations(Category::Tests)
+        .iter()
+        .map(|d| (d.label.as_str(), d.relation))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("a", Relation::Possible),
+            ("b", Relation::Explicit),
+            ("c", Relation::Unlinked)
+        ]
+    );
+}
+
+#[test]
+fn a_declaration_root_is_part_of_its_workspace_path() {
+    let mut d = decl("vitest", "a", Relation::Unlinked);
+    d.identity.root = PathBuf::from("pkg");
+    d.identity.path = PathBuf::from("src/counter.ts");
+    let providers = [fake("vitest", Category::Tests, vec![d])];
+    let gathered = run(&providers, &[]);
+    // `pkg/src/counter.ts` is not the open `src/counter.ts`, and it sits elsewhere.
+    assert_eq!(
+        gathered.declarations(Category::Tests)[0].relation,
+        Relation::Unlinked
+    );
 }

@@ -1,7 +1,10 @@
 //! What a review extension offers the panel. Reading only: running tools is a separate port.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::domain::panel::{Category, Declaration};
+use crate::{
+    domain::panel::{Category, Declaration},
+    ports::files::FileReader,
+};
 
 /// A provider failed to read; the message is shown as is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,9 +17,35 @@ pub struct Discovery {
     pub warnings: Vec<String>,
 }
 
+/// Workspace files known without reading any of them. `files` are relative to `root`.
+#[derive(Debug, Clone, Copy)]
+pub struct Inventory<'a> {
+    pub root: &'a Path,
+    pub files: &'a [PathBuf],
+}
+
+/// Where a provider applies: a package root and why it was detected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detection {
+    /// Package root, relative to the workspace.
+    pub root: PathBuf,
+    /// Shown to the user: the signal that matched, or why it was added by hand.
+    pub reason: String,
+    /// Files the provider will read, relative to the workspace. May be empty.
+    pub files: Vec<PathBuf>,
+}
+
 pub trait Provider: Send + Sync {
     fn id(&self) -> &str;
     fn category(&self) -> Category;
-    /// Declarations for the open `file`, relative to the workspace.
-    fn discover(&self, file: &Path) -> Result<Discovery, ProviderError>;
+    /// Applicable package roots. Pure over the inventory: no reads, no processes.
+    fn detect(&self, inventory: &Inventory) -> Result<Vec<Detection>, ProviderError>;
+    /// Declarations for the open `file` (relative to the workspace) within one detection.
+    /// `reader` gives saved text.
+    fn discover(
+        &self,
+        detection: &Detection,
+        file: &Path,
+        reader: &dyn FileReader,
+    ) -> Result<Discovery, ProviderError>;
 }

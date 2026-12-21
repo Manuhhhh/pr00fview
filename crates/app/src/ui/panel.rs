@@ -5,7 +5,18 @@ use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rg
 use proofview_core::{
     application::panel::{Gathered, Layout as PanelLayout, gather},
     domain::panel::{Category, Declaration, Relation, Scope},
+    ports::{extension::Inventory, files::FileReader},
 };
+use std::collections::HashMap;
+
+/// Placeholder until a file adapter is injected from `main`: the UI never reads files itself.
+struct NoReader;
+
+impl FileReader for NoReader {
+    fn read(&self, _path: &Path) -> std::io::Result<Vec<u8>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
 
 fn category_name(category: Category) -> &'static str {
     match category {
@@ -465,9 +476,16 @@ impl ReviewView {
             Some(root) => file.strip_prefix(root).map_or(file.clone(), Path::to_owned),
             None => file,
         };
-        let job = cx
-            .background_executor()
-            .spawn(async move { gather(&providers, &file) });
+        // Detection from the file inventory arrives with the settings slice; until then
+        // providers see an empty inventory and every preference is `Auto`.
+        let root = self.root.clone().unwrap_or_default();
+        let job = cx.background_executor().spawn(async move {
+            let inventory = Inventory {
+                root: &root,
+                files: &[],
+            };
+            gather(&providers, &HashMap::new(), &inventory, &file, &NoReader)
+        });
         cx.spawn(async move |this, cx| {
             let gathered = job.await;
             this.update(cx, |v, cx| {

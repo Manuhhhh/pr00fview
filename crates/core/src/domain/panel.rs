@@ -1,5 +1,5 @@
 //! What the review panel lists: declarations grouped by category. Pure: no I/O.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Kind of content a provider contributes. Declaration order is the tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,10 +48,55 @@ pub struct Declaration {
     /// 1-based line to navigate to.
     pub line: usize,
     pub relation: Relation,
+    /// Explicit source links, relative to the workspace. Empty unless the format declares them.
+    pub links: Vec<PathBuf>,
 }
 
 impl Declaration {
     pub fn in_scope(&self, scope: Scope) -> bool {
         scope == Scope::Project || self.relation != Relation::Unlinked
     }
+}
+
+/// Per-project preference of one integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Use what detection finds.
+    #[default]
+    Auto,
+    /// Detection plus files the user pointed at.
+    On,
+    /// Never runs; wins over everything else.
+    Off,
+}
+
+/// Relation of a declaration at `declaration_path` (workspace-relative) to `open_file`.
+/// A shared name only suggests `Possible`; `Explicit` needs the open file in `links`.
+pub fn relation(declaration_path: &Path, links: &[PathBuf], open_file: &Path) -> Relation {
+    if declaration_path == open_file {
+        return Relation::DeclaredHere;
+    }
+    if links.iter().any(|link| link == open_file) {
+        return Relation::Explicit;
+    }
+    let same_dir = declaration_path.parent() == open_file.parent();
+    let in_tests = declaration_path
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .any(|c| c.as_os_str() == "__tests__" || c.as_os_str() == "tests");
+    match (base_name(declaration_path), base_name(open_file)) {
+        (Some(a), Some(b)) if a == b && (same_dir || in_tests) => Relation::Possible,
+        _ => Relation::Unlinked,
+    }
+}
+
+/// File stem without a trailing `.test`, `.spec` or `.tla`: `counter.test.ts` -> `counter`.
+fn base_name(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    let base = [".test", ".spec", ".tla"]
+        .iter()
+        .find_map(|suffix| stem.strip_suffix(suffix))
+        .unwrap_or(stem);
+    Some(base)
 }

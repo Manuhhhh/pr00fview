@@ -2,8 +2,11 @@
 use std::{collections::HashMap, path::Path};
 
 use crate::{
-    domain::panel::{Category, Declaration, Scope},
-    ports::extension::Provider,
+    domain::panel::{Category, Declaration, Mode, Scope, relation},
+    ports::{
+        extension::{Detection, Inventory, Provider},
+        files::FileReader,
+    },
 };
 
 /// What the panel shows for the open file: none, one list, or tabs.
@@ -53,6 +56,14 @@ impl Gathered {
             .map_or(&[], |(_, found)| found.as_slice())
     }
 
+    fn fail(&mut self, provider: &dyn Provider, message: String) {
+        self.slot(provider.category());
+        self.failures.push(Failure {
+            provider: provider.id().to_string(),
+            message,
+        });
+    }
+
     fn slot(&mut self, category: Category) -> &mut Vec<Declaration> {
         let at = self.by_category.iter().position(|(c, _)| *c >= category);
         let at = match at {
@@ -70,28 +81,59 @@ impl Gathered {
     }
 }
 
+/// One integration's local preference. `manual` is only used in `Mode::On`: roots the user
+/// added for files outside the conventions, run in addition to what detection finds.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    pub mode: Mode,
+    pub manual: Vec<Detection>,
+}
+
 /// Asks every provider about `file`. One that fails is reported and never hides the others.
-/// A provider that finds nothing adds no category; one that fails keeps its own.
-pub fn gather(providers: &[Box<dyn Provider>], file: &Path) -> Gathered {
+/// `Off` skips a provider entirely, even before detection; no setting means `Auto`. A provider
+/// with no detections adds nothing. Relations are always computed here, never taken from the
+/// provider, so only declared `links` can make one `Explicit`.
+pub fn gather(
+    providers: &[Box<dyn Provider>],
+    settings: &HashMap<String, Settings>,
+    inventory: &Inventory,
+    file: &Path,
+    reader: &dyn FileReader,
+) -> Gathered {
     let mut gathered = Gathered::default();
     for provider in providers {
-        match provider.discover(file) {
-            Ok(found) => {
-                if !found.declarations.is_empty() {
-                    gathered
-                        .slot(provider.category())
-                        .extend(found.declarations);
-                }
-                for warning in found.warnings {
-                    gathered.warnings.push((provider.id().to_string(), warning));
-                }
-            }
+        let setting = settings.get(provider.id()).cloned().unwrap_or_default();
+        if setting.mode == Mode::Off {
+            continue;
+        }
+        let mut detections = match provider.detect(inventory) {
+            Ok(found) => found,
             Err(error) => {
-                gathered.slot(provider.category());
-                gathered.failures.push(Failure {
-                    provider: provider.id().to_string(),
-                    message: error.0,
-                });
+                gathered.fail(provider.as_ref(), error.0);
+                continue;
+            }
+        };
+        if setting.mode == Mode::On {
+            detections.extend(setting.manual);
+        }
+        for detection in &detections {
+            match provider.discover(detection, file, reader) {
+                Ok(found) => {
+                    if !found.declarations.is_empty() {
+                        let relate = |mut d: Declaration| {
+                            let path = d.identity.root.join(&d.identity.path);
+                            d.relation = relation(&path, &d.links, file);
+                            d
+                        };
+                        gathered
+                            .slot(provider.category())
+                            .extend(found.declarations.into_iter().map(relate));
+                    }
+                    for warning in found.warnings {
+                        gathered.warnings.push((provider.id().to_string(), warning));
+                    }
+                }
+                Err(error) => gathered.fail(provider.as_ref(), error.0),
             }
         }
     }

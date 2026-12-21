@@ -1353,7 +1353,10 @@ mod gathered_panel {
     use proofview_core::{
         application::panel::Layout as PanelLayout,
         domain::panel::{Category, Declaration, Identity, Relation, Scope},
-        ports::extension::{Discovery, Provider, ProviderError},
+        ports::{
+            extension::{Detection, Discovery, Inventory, Provider, ProviderError},
+            files::FileReader,
+        },
     };
 
     struct Fake {
@@ -1370,16 +1373,45 @@ mod gathered_panel {
         fn category(&self) -> Category {
             self.category
         }
-        fn discover(&self, _file: &Path) -> Result<Discovery, ProviderError> {
+        fn detect(&self, _inventory: &Inventory) -> Result<Vec<Detection>, ProviderError> {
+            Ok(vec![Detection {
+                root: PathBuf::new(),
+                reason: "test".into(),
+                files: vec![],
+            }])
+        }
+        fn discover(
+            &self,
+            _detection: &Detection,
+            file: &Path,
+            _reader: &dyn FileReader,
+        ) -> Result<Discovery, ProviderError> {
             std::thread::sleep(Duration::from_millis(self.delay));
             match &self.result {
                 Ok(found) => Ok(Discovery {
-                    declarations: found.clone(),
+                    declarations: found.iter().map(|d| place(d.clone(), file)).collect(),
                     warnings: vec![],
                 }),
                 Err(message) => Err(ProviderError(message.clone())),
             }
         }
+    }
+
+    /// `gather` derives relations from paths and links, so the fake places each declaration
+    /// where the relation it was written with comes out the same for the open `file`.
+    fn place(mut d: Declaration, file: &Path) -> Declaration {
+        let sibling = |name: String| file.with_file_name(name);
+        let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        match d.relation {
+            Relation::DeclaredHere => d.identity.path = file.to_path_buf(),
+            Relation::Explicit => {
+                d.identity.path = sibling("linked-model.rs".into());
+                d.links = vec![file.to_path_buf()];
+            }
+            Relation::Possible => d.identity.path = sibling(format!("{stem}.test.rs")),
+            Relation::Unlinked => d.identity.path = PathBuf::from("elsewhere/unrelated.rs"),
+        }
+        d
     }
 
     fn found(id: &'static str, category: Category) -> Box<dyn Provider> {
@@ -1393,6 +1425,7 @@ mod gathered_panel {
             label: "k".into(),
             line: 1,
             relation: Relation::DeclaredHere,
+            links: vec![],
         };
         Box::new(Fake {
             id,
@@ -1520,6 +1553,7 @@ mod gathered_panel {
                 label: format!("k{i}"),
                 line: i + 1,
                 relation: Relation::DeclaredHere,
+                links: vec![],
             })
             .collect();
         Box::new(Fake {
@@ -1819,6 +1853,7 @@ mod gathered_panel {
                 label: (*label).into(),
                 line: i + 1,
                 relation: *relation,
+                links: vec![],
             })
             .collect();
         Box::new(Fake {
@@ -2065,7 +2100,7 @@ mod gathered_panel {
                         report.borrow_mut().push((
                             v.editor
                                 .as_ref()
-                                .is_some_and(|d| d.path.ends_with("src/b.rs")),
+                                .is_some_and(|d| d.path.ends_with("src/a.test.rs")),
                             v.current_category(),
                             v.panel.scope(),
                             v.panel.query(Category::Tests).to_string(),
