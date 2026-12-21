@@ -1,0 +1,203 @@
+# Proofview · Extensiones de revisión
+Propuesta para ampliar el [MVP](proofview-mvp.md). El primer proyecto nuevo será
+TypeScript con Vitest y TLA-ts. Primero se integrarán las extensiones en Proofview.
+Después se podrán instalar por separado.
+
+Este panel comparte la ventana con las [terminales persistentes](persistent-terminals.md).
+Al seleccionar una terminal se ocultan el editor y el panel. Al volver al código
+se restaura la disposición de revisión sin perder el borrador ni los filtros.
+
+## Specs
+Texto citado literalmente de esta propuesta. La petición original del usuario no quedó registrada (ver L1).
+- S1: "Al revisar una función, quiero ver qué casos la ejercitan, qué propiedades se verifican y qué evidencia existe para la versión que estoy leyendo."
+- S2: "Quiero llegar desde el código a la declaración y volver sin perder el contexto."
+- S3: "**Automática** usa señales de archivos y manifiestos, **Activada** permite indicar archivos fuera de las convenciones y **Desactivada** tiene prioridad." (preferencia local por proyecto en Configuración → Extensiones)
+- S4: "Con cero categorías activas queda el editor. Con una se muestra directamente su lista. Con varias aparecen pestañas **Tests**, **Propiedades** y **Teoremas** según corresponda."
+- S5: "Mantener los atajos 1/2/3 para código, ambos y panel. Mantener las acciones específicas de Lean, incluidos resumen, comparación de enunciados y aceptación de la base."
+- S6: "Un resultado global jamás se reparte entre las filas."
+- S7: "Solo el evaluador de evidencia Lean puede otorgar `Proved`."
+- S8: "La ejecución requiere una acción explícita sobre un proyecto de confianza."
+- S9: "Ante un borrador modificado o entradas cambiadas mostrar el resultado anterior como desactualizado."
+
+## Tasks
+Detalle y criterios de cierre en «Etapas y criterios de cierre». Ruta: parent inline salvo disparador de writer.
+- [ ] T0 (S1, S6): validar Vitest y TLA-ts con muestras reales. Route: inline. Commit: pending.
+- [ ] T1 (S4, S5, S7): panel común con proveedores simulados y Lean adaptado. Route: inline o un writer. Commit: pending.
+- [ ] T2 (S1-S4): activación por proyecto, descubrimiento de Vitest y TLA-ts, lectura parcial. Route: pending. Commit: pending.
+- [ ] T3 (S6, S8, S9): ejecutar y explicar, Vitest y luego TLA-ts. Route: pending. Commit: pending. Alto riesgo (ítem 4, procesos y concurrencia): commit propio.
+- [ ] T4 (S2, S7): Lean nativo como integración independiente. Route: pending. Commit: pending.
+- [ ] T5: extensiones instalables, manifiesto y protocolo por stdio. Route: pending. Commit: pending. Alto riesgo (ítems 2 y 3): commit propio.
+
+## Diseño
+
+## Qué debería poder hacer
+
+Al revisar una función, quiero ver qué casos la ejercitan, qué propiedades se
+verifican y qué evidencia existe para la versión que estoy leyendo. Quiero
+llegar desde el código a la declaración y volver sin perder el contexto.
+
+Ejemplo de aceptación con tres archivos guardados y resultados ilustrativos
+
+```text
+src/counter.ts                 │ [ Tests 1 ]   Propiedades 1      ⚙
+                              │ Solo este archivo  ✓     Buscar…
+export function increment() { │
+  count += 1                  │ Vitest · counter.test.ts
+}                             │ ✓ incrementa de 0 a 1
+                              │   Abrir test       Ejecutar archivo
+```
+
+Al elegir «Propiedades», el editor conserva el archivo, el cursor y el borrador.
+
+```text
+src/counter.ts                 │   Tests 1   [ Propiedades 1 ]    ⚙
+                              │ Solo este archivo  ✓     Buscar…
+export function increment() { │
+  count += 1                  │ TLA-ts · counter.tla.ts · modelo separado
+}                             │ × count < 3   ·   Contraejemplo
+                              │   0 → 1 → 2 → 3    Ver pasos
+                              │   Abrir modelo     Comprobar modelo
+```
+
+El test comprueba una llamada. La propiedad falla tras tres llamadas en el modelo.
+Si el modelo está separado, hay que mostrarlo incluso cuando se haya asociado
+explícitamente al código. La asociación por sí sola no demuestra equivalencia.
+
+## Comportamiento del panel
+
+- En **Configuración → Extensiones** cada integración tiene una preferencia local
+  por proyecto. **Automática** usa señales de archivos y manifiestos, **Activada**
+  permite indicar archivos fuera de las convenciones y **Desactivada** tiene prioridad.
+  Mostrar la razón de la detección y si falta una herramienta para ejecutar.
+- Con cero categorías activas queda el editor. Con una se muestra directamente
+  su lista. Con varias aparecen pestañas **Tests**, **Propiedades** y **Teoremas**
+  según corresponda. Dos librerías de tests comparten pestaña y se distinguen por
+  proveedor. Los números cuentan declaraciones en el alcance elegido.
+- Mantener la pestaña elegida al cambiar de archivo. Si queda vacía, ofrecer
+  «Ver todo el proyecto». Conservar la búsqueda y la selección por pestaña.
+  Recordar la última pestaña por proyecto mientras siga disponible.
+- **Solo este archivo** incluye declaraciones locales y relaciones conocidas con
+  el archivo abierto. **Proyecto** incluye también declaraciones sin vínculo.
+  La primera vista usa el archivo, candidatos directos y el índice disponible.
+  Evitar recorrer el proyecto completo en cada apertura.
+- Distinguir **declarado aquí**, **vínculo explícito**, **posible relación** y
+  **sin vínculo**. El mismo nombre de archivo sugiere una relación. Mostrarla
+  aparte y permitir confirmarla localmente. Saltar automáticamente a la definición
+  solo con un vínculo inequívoco. Admitir varios archivos por test y viceversa.
+- Mantener los atajos 1/2/3 para código, ambos y panel. Mantener las acciones
+  específicas de Lean, incluidos resumen, comparación de enunciados y aceptación
+  de la base. No mezclar sus contadores con los de tests.
+
+## Qué aporta cada extensión
+
+| Integración | Detección y lectura inicial | Acción y evidencia |
+| --- | --- | --- |
+| Rust + Aeneas + Lean | Conservar los contratos enlazados actuales | Mantener Verificar, diagnósticos, política de axiomas y vigencia |
+| Vitest | Señal de Vitest en el paquete o configuración. Leer casos literales de `test` e `it` y grupos `describe` en `*.test.ts` y `*.spec.ts` | Ejecutar el archivo de tests. Mostrar pasó, falló, omitido o pendiente por caso |
+| TLA-ts | Detectar `*.tla.ts` y permitir elegir un `.ts` como modelo. Identificar las propiedades admitidas por la versión elegida | Comprobar el modelo. Mostrar contraejemplo con pasos, exploración completa dentro de los límites o resultado inconcluso |
+| Lean nativo | Reutilizar el catálogo de teoremas y lemas de `.lean`, incluso sin Rust | Primero navegar. Añadir verificación por declaración cuando haya evidencia suficiente |
+
+Conservar un único registro por declaración Lean aunque aparezca en el catálogo
+y como contrato. Aeneas aporta el enlace y la evidencia específicos. Detectar
+Vitest por paquete en un monorepo. Un archivo TypeScript común no activa TLA-ts.
+
+## Contrato interno propuesto
+
+El panel agrupa por tipo de contenido. El proveedor conoce el formato y las
+acciones. Por ejemplo, se podría incorporar otra librería de tests sin añadir
+una pestaña ni cambiar el editor.
+
+| Operación | Responsabilidad |
+| --- | --- |
+| `detect` | Recibir el inventario y señales de configuración. Devolver raíces aplicables, motivo y capacidades disponibles |
+| `discover` | Recibir el alcance y textos guardados. Devolver declaraciones, ubicaciones, vínculos y avisos de lectura parcial |
+| `run` opcional | Recibir una selección explícita y su alcance real (archivo, modelo o proyecto). Entregar resultados identificables y diagnósticos |
+
+Cada declaración tiene una identidad compuesta por proveedor, raíz de paquete,
+ruta relativa y clave local (p. ej. suite y caso). La línea sirve para navegar.
+Ante nombres duplicados sin identificación fiable, conservar las filas y dejar
+el resultado sin asignar. Un resultado global jamás se reparte entre las filas.
+
+Separar el descubrimiento, el resultado original, su vigencia y la revisión
+humana, como propone el [ADR 0003](../../docs/adr/0003-evidence-and-review.md).
+Conservar evidencia específica de cada flujo. Solo el evaluador de evidencia
+Lean puede otorgar `Proved`. Una salida exitosa sin datos válidos, un tiempo
+agotado o un informe incompleto deben dejar visible qué falta comprobar.
+
+### Distribución en el código actual
+
+- **`crates/core`**. Agregar tipos de catálogo y relaciones en `domain/`, puertos
+  de lectura y ejecución independientes en `ports/` y coordinación en
+  `application/`. Mantener el núcleo sin dependencias. Conservar `Target` y
+  `Review` para el flujo Rust/Lean y adaptar sus datos. Un proyecto TypeScript
+  debe abrirse sin construir un `Target` Rust ficticio.
+- **`crates/adapters`**. Implementar los analizadores, preferencias locales y
+  ejecución de cada herramienta en módulos. Mantener las rutas públicas de
+  `verify-core` y separar las [extensiones de coloreado](syntax-highlight.md).
+- **`crates/app`**. Registrar proveedores en `main.rs`. En `ui/catalog.rs`,
+  `ui/mod.rs` y `ui/panes.rs` generalizar la selección de vista, el filtro y la
+  disponibilidad que hoy dependen de `has_theorems`. Conservar los detalles
+  especializados de Lean. La interfaz recibe datos y acciones disponibles.
+
+## Etapas y criterios de cierre
+
+- **T0 · Validar las herramientas.** Preparar un proyecto mínimo propio con
+  los tres archivos del ejemplo. Fijar versiones para la prueba. Guardar muestras
+  de éxito, fallo, ejecución parcial y error de herramienta. Verificar qué
+  identificadores, ubicaciones, límites y pasos expone cada una. Si falta
+  atribución por propiedad, presentar el resultado a nivel de modelo.
+- **T1 · Panel común.** Probar primero con proveedores simulados y adaptar
+  Lean. Verificar cero, una y varias categorías, cambios de pestaña con borrador,
+  búsqueda, navegación y una extensión que falla sin ocultar las demás. Preservar
+  la CLI, el catálogo Lean sin Rust y la revisión Aeneas existente.
+- **T2 · Primer corte usable en TypeScript.** Integrar activación por proyecto
+  y descubrimiento de Vitest y TLA-ts. Al abrir el ejemplo sin Node instalado
+  se puede alternar, buscar y abrir las declaraciones compatibles. Marcar casos
+  dinámicos o sintaxis no soportada como lectura parcial. Desactivar Vitest deja
+  solo Propiedades. Reabrir respeta la preferencia.
+- **T3 · Ejecutar y explicar.** Primero Vitest, después TLA-ts. Reproducir el
+  ejemplo con resultados reales en un proyecto de confianza. Probar además
+  duplicados, salida malformada, cancelación, cambio de herramienta y respuestas
+  tardías al cambiar de proyecto. Aquí termina el primer MVP con ejecución.
+- **T4 · Lean nativo.** Exponerlo como integración independiente con el
+  lector existente. Validar proyectos Lean puros y mixtos sin duplicar filas.
+  Definir por separado el alcance de ejecución y las reglas de evidencia.
+- **T5 · Extensiones instalables.** Publicar un manifiesto versionado, un
+  protocolo de mensajes por entrada y salida estándar y un ejemplo de proveedor.
+  Probar que una librería de tests adicional se instala, activa, falla y se
+  desactiva sin recompilar Proofview. Tratar instalación, compatibilidad y permiso
+  de ejecución por separado. Un proceso externo también tiene acceso al sistema.
+
+## Ejecución y validación
+
+Abrir, guardar y cambiar de pestaña solo usan lectores internos. La ejecución
+requiere una acción explícita sobre un proyecto de confianza. Mostrar herramienta
+y alcance, usar la versión local y evitar descargas automáticas. Ejecutar fuera
+del hilo GPUI con cancelación y límite de tiempo. Ignorar respuestas de sesiones
+o proveedores desactivados. Conservar la exclusión entre guardado y ejecución.
+
+Asociar cada corrida a sus entradas, configuración, proveedor y herramientas.
+Ante un borrador modificado o entradas cambiadas mostrar el resultado anterior
+como desactualizado. Si no se pueden identificar las dependencias, evitar
+reutilizar el resultado como vigente. Empezar sin caché persistente para los
+flujos nuevos.
+
+Usar dobles y muestras locales en las pruebas habituales. Reservar las pruebas
+con procesos reales para proyectos explícitamente autorizados. Probar los
+adaptadores por su API pública, ejecutar la suite enfocada con Flint y cerrar
+cada entrega con `make ci`.
+
+### Referencias para T0
+
+- [Vitest CLI](https://vitest.dev/guide/cli.html#vitest-list) documenta el
+  listado y sus diferencias entre versiones. Para ejecutar, contrastar los
+  resultados con el [informe JSON](https://vitest.dev/guide/reporters.html#json-reporter)
+  de la corrida actual en un archivo nuevo.
+- [TLA-ts](https://github.com/aidenybai/tla-ts#cli) distingue la comprobación
+  de modelos TypeScript y la demostración de módulos TLA+. La primera entrega
+  cubre la comprobación de modelos. El formato de los resultados y el detalle
+  de las trazas quedan por validar en T0.
+
+## Log
+- L1: la petición original del usuario que originó esta propuesta no se encuentra en el repositorio ni en la memoria; pendiente de pegarla aquí literal.
+- L2: 2026-12-21, el usuario pidió revisar ODD y eligió convertir esta propuesta en documento ODD completo («Vamos con 4», opción «workflow-extensions»). Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
