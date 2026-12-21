@@ -6041,7 +6041,9 @@ dependencies = [
 name = "verify-core"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "proofview-core",
+ "serde_json",
  "smol",
  "syntect",
  "tempfile",

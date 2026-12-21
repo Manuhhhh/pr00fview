@@ -13,6 +13,7 @@ pub mod reading;
 mod runner;
 pub mod rust;
 pub mod sha256;
+pub mod supervisor;
 pub mod tla;
 pub mod verify;
 pub mod vitest;
