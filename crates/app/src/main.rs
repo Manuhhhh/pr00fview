@@ -460,14 +460,15 @@ mod tests {
     }
 }
 
-/// What the T2 acceptance tests in `ui` need from the outside world, so that `ui` itself
+/// What the TypeScript acceptance tests in `ui` need from the outside world, so that `ui` itself
 /// stays free of the filesystem and the adapters: a copy of the TypeScript sample project in a
 /// temporary directory, the real providers and the real per-project preference store over a
-/// temporary configuration directory. No process is started.
+/// temporary configuration directory. Only T3 installs executable test doubles.
 #[cfg(test)]
 mod t2_support {
     use super::*;
     use proofview_core::domain::panel::Mode;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::sync::atomic::{AtomicU32, Ordering};
     use verify_core::project_prefs::ProviderPrefs;
 
@@ -488,6 +489,10 @@ mod t2_support {
             ));
             let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../adapters/tests/fixtures/typescript-t0/project");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&base)
+                .unwrap();
             copy_tree(&sample, &base.join("project"));
             std::fs::create_dir_all(base.join("config")).unwrap();
             Self { base }
@@ -517,6 +522,41 @@ mod t2_support {
             let mut all = self.read(rel);
             all.push_str(text);
             std::fs::write(self.root().join(rel), all).unwrap();
+        }
+
+        /// Exercise both real adapters without Node or a package installation.
+        pub(crate) fn install_replay_tools(&self, services: &mut ui::Services) {
+            let bin = self.root().join("node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let vitest = include_str!("../../adapters/tests/fixtures/typescript-t0/captured/vitest-run-partial-one-file.json")
+                .replace("<project>", self.root().canonicalize().unwrap().to_str().unwrap());
+            let tla = include_str!(
+                "../../adapters/tests/fixtures/typescript-t0/captured/tla-invariant-violated.txt"
+            )
+            .replace("<project>/", "");
+            for (name, output, destination, code) in [
+                ("vitest", vitest, r#"> "${3#--outputFile=}""#, 0),
+                ("tla", tla, "", 12),
+            ] {
+                let tool = bin.join(name);
+                let output = output.trim_end_matches('\n');
+                let script = format!(
+                    "#!/bin/sh\necho run >> \"$0.calls\"\n/bin/cat {destination} <<'REPORT'\n{output}\nREPORT\nexit {code}\n"
+                );
+                std::fs::write(tool.with_extension("calls"), "").unwrap();
+                std::fs::write(&tool, script).unwrap();
+                std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            services.execution = Some(Arc::new(verify_core::execution::LocalExecution));
+        }
+
+        pub(crate) fn launches(&self) -> (usize, usize) {
+            let count = |name| {
+                self.read(&format!("node_modules/.bin/{name}.calls"))
+                    .lines()
+                    .count()
+            };
+            (count("vitest"), count("tla"))
         }
 
         /// `base` with the real providers, preference store, tool check, file reader and

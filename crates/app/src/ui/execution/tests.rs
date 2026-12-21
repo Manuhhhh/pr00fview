@@ -409,3 +409,119 @@ fn late_run(cancel: fn(Entity<ReviewView>, Arc<Fake>, &mut App)) {
         );
     });
 }
+
+/// Start at the same TypeScript source as the user. Discovery, the execution
+/// adapter and attribution are real. Only the two local executables are doubles.
+fn t3_acceptance(category: Category, query: &'static str, path: &'static str) {
+    use crate::t2_support::Example;
+    use proofview_core::domain::panel::Scope;
+
+    let example = Example::new();
+    let mut services = example.services(services_with(
+        Arc::new(|_| unreachable!()),
+        Arc::new(|_, _| unreachable!()),
+        Arc::new(|_, _, _| unreachable!()),
+        Arc::new(|_, _| unreachable!()),
+    ));
+    let root = example.root();
+    let files = example.files();
+    example.install_replay_tools(&mut services);
+    Application::headless().run(move |cx| {
+        let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+        view.update(cx, |v, cx| {
+            v.nav.files = Arc::new(files);
+            v.load_extension_prefs(cx);
+            v.open_document(None, root.join("src/counter.ts"), None, cx);
+        });
+        until(
+            cx,
+            view.clone(),
+            |v| v.tab_count(Category::Tests) == 3 && v.tab_count(Category::Properties) == 1,
+            move |cx| {
+                let selected = view.update(cx, |v, cx| {
+                    v.choose_tab(category, cx);
+                    v.choose_scope(Scope::Project, cx);
+                    v.panel.set_query(category, query);
+                    assert_eq!(v.rows(category).len(), 1);
+                    let row = v.rows(category)[0].identity.clone();
+                    assert_eq!(row.path, Path::new(path));
+                    v.request_execution(category, &row, cx);
+                    assert!(v.discard.as_ref().unwrap().body("").contains(path));
+                    assert_eq!(v.activity, Activity::Idle);
+                    assert_eq!(example.launches(), (0, 0));
+                    v.confirm_discard(cx);
+                    assert_eq!(v.activity, Activity::Executing);
+                    row
+                });
+                until(
+                    cx,
+                    view.clone(),
+                    |v| v.activity == Activity::Idle,
+                    move |cx| {
+                        view.update(cx, |v, cx| {
+                            assert_eq!(
+                                v.editor.as_ref().unwrap().path,
+                                root.join("src/counter.ts")
+                            );
+                            assert_eq!(v.execution_error(&selected), None);
+                            v.panel.set_query(category, "");
+                            check_replayed_report(v, category, &selected, &example, cx);
+                            v.request_execution(category, &selected, cx);
+                            assert!(matches!(v.discard, Some(Pending::Run(_))));
+                            assert_eq!(v.activity, Activity::Idle);
+                        });
+                        cx.quit();
+                    },
+                );
+            },
+        );
+    });
+}
+
+fn check_replayed_report(
+    v: &ReviewView,
+    category: Category,
+    selected: &Identity,
+    example: &crate::t2_support::Example,
+    cx: &App,
+) {
+    let report = v.execution_report(selected).unwrap();
+    assert!(!v.execution_current(selected, cx));
+    assert!(report.diagnostics.iter().any(|s| s.contains("not pinned")));
+    let rows: Vec<_> = v
+        .rows(category)
+        .into_iter()
+        .filter(|row| row.identity.path == selected.path)
+        .map(|row| v.execution_outcome(&row.identity).map(|o| o.status))
+        .collect();
+    if category == Category::Tests {
+        assert_eq!(example.launches(), (1, 0));
+        assert_eq!(report.summary, "Vitest passed");
+        assert_eq!(
+            rows,
+            [
+                Some(Status::Passed),
+                Some(Status::Skipped),
+                Some(Status::Pending)
+            ]
+        );
+    } else {
+        assert_eq!(example.launches(), (0, 1));
+        assert_eq!(report.summary, "TLA-ts invariant violated");
+        assert_eq!(rows, [None, None, Some(Status::Counterexample)]);
+        let trace = &v.execution_outcome(selected).unwrap().trace;
+        assert_eq!(trace.len(), 2);
+        assert!(trace[0].ends_with("count = 0"));
+        assert!(trace[1].ends_with("count = 1"));
+    }
+}
+
+#[test]
+fn t3_acceptance_vitest_runs_the_entire_filtered_file_after_confirmation() {
+    t3_acceptance(Category::Tests, "omitido", "src/counter.test.ts");
+}
+
+#[test]
+fn t3_acceptance_tla_attributes_only_the_violated_invariant() {
+    t3_acceptance(Category::Properties, "tiny", "src/two.tla.ts");
+}
