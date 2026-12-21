@@ -11,6 +11,7 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - S6: «Falta una forma de retroceder si aceptas enunciados sin querer o si aceptas todos» — decisión: «Deshacer la última, guardada en disco (recomendado)»; «No, solo deshacer por ahora (recomendado)» (sin aceptar por teorema).
 - S7: «Como acepto uno solo» — decisión: «Sí, ambas cosas (recomendado)»: aceptar de a un teorema, junto con el filtro.
 - S8: «Quiero poder filtrar los teoremas, para ver solo los que estan pendientes por aceptar. Quizas con un selector en la parte superior del recuadro de teoremas» — decisiones: «Todos / Pendientes de aceptar (recomendado)» y «Solo lista Lean; flechas recorren lo visible (recomendado)».
+- S9: «Usa colores para los iconos, los aceptados en verde, los no aceptados en gris. Los iconos de la barra inferior tambien quiero que tengan colores» (con captura del pie: «0 probadas», «0 con sorry», «0 fallidas», «4 pendientes», «2 sin contrato»).
 
 ## Tasks
 - [x] T1 (S3, S5) Normalizar enunciados: quitar comentarios Lean (`--`, `/- -/` anidados) y espacios sobrantes; dominio puro · inline · e2baba3
@@ -21,6 +22,7 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - [x] T6 (S6, S2, S5) Deshacer la última aceptación: la base anterior se conserva en disco (`.prev`), tecla `z` y botón, un solo nivel · worker · f14a0c3
 - [ ] T7 (S7, S2, S5) Aceptar un solo teorema (y aceptar un desaparecido): dominio puro `accept_theorem`, caso de uso con comprobación de que la base no cambió desde la comprobación, botón por teorema pendiente · worker · commit pendiente
 - [ ] T8 (S8) Filtro «Todos / Pendientes de aceptar» arriba del recuadro de teoremas, flechas sobre lo visible, pie «(filtrado)» · worker · commit pendiente
+- [ ] T9 (S9) Colores en los iconos: insignias de enunciado (aceptados en verde, no aceptados en gris) y contadores/estados del pie y de los teoremas (probada, sorry, fallida, pendiente, sin contrato); la forma del glifo se conserva, el color es un refuerzo · worker · commit pendiente
 
 ## Diseño y criterios de aceptación
 
@@ -61,6 +63,12 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 - El filtro no persiste entre sesiones. No cambia `Standing`, `Coverage` ni los contadores.
 - Orden: T7 antes que T8 (tocan los mismos archivos de la UI).
 
+### T9 — Colores (S9)
+- Enunciados: `= Sin cambios` en verde; `∅ Sin base`, `≠ Cambió`, `+ Nuevo` y `≈ Ambiguo` en gris, como pidió el usuario (no se distinguen por color entre sí: siguen distinguiéndose por glifo y etiqueta).
+- Estados de prueba, en el pie y en cada teorema/función/fila de archivo: `✓ Probada` verde, `! Con sorry` ámbar, `✕ Fallida` rojo, `~ Desactualizada` y `? Sin verificar` tonos propios apagados, `○ Sin contrato` gris. Paleta nueva en `style.rs` con contraste suficiente sobre el fondo oscuro (probar contra `PAGE`/`PANEL`).
+- La forma del glifo y la etiqueta de texto se conservan: el color solo refuerza (accesibilidad); ningún estado depende únicamente del color.
+- Sin cambios de comportamiento ni de datos; pruebas unitarias del mapeo estado → color y una prueba de que cada estado conserva su glifo y etiqueta. Se hace después de T7 y antes de T8 (mismos archivos de UI).
+
 ## Log
 - L1: «Perfecto, ahora del resto de odd quedan cosas pendientes?» → «dale» (tildar T6 de proofview-mvp y planificar T7).
 - L2: Elegida «Teoremas debilitados» para planificar primero.
@@ -78,3 +86,4 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 
 
 - L14: El usuario preguntó «Como acepto uno solo» (hoy imposible) y pidió el filtro; decisiones S7 y S8. Diseño en «T7» y «T8». Riesgo T7: ítem 1 (escribe datos) con verificación independiente.
+- L15: Petición del usuario: «Usa colores para los iconos, los aceptados en verde, los no aceptados en gris. Los iconos de la barra inferior tambien quiero que tengan colores». Se planifica como T9 (S9) y se ejecuta después de T7 para no pisar los mismos archivos de UI.
