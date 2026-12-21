@@ -157,9 +157,10 @@ a temporary directory is not a sandbox. Cancellation cannot undo side effects.
 TLA-ts runs against a private temporary copy of the sources. The copy leaves
 out `.git`, secret files (`.env*`, `.npmrc`, `.netrc`, `.ssh`, `.gnupg`, `*.pem`,
 `*.key`, `*.p12`, `*.pfx`), `target` next to a `Cargo.toml` and `dist` next to a
-`package.json`, so a model cannot read them by relative path. `node_modules` is
-not copied but linked, so imports work and anything written there changes your
-project. Proofview keeps
+`package.json`, so they are not in the copy. `node_modules` is not copied but
+linked to your project: imports work, anything written there changes your
+project, and a path that climbs back out through the link reaches the original
+files, including the ones left out. Proofview keeps
 the diagnostics if the tool reports inconsistent state counts and leaves the
 model and its properties unchecked.
 
