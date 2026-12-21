@@ -575,6 +575,25 @@ fn anchor_does_not_hold_cloexec_fd_above_lowered_limit() {
             reader
                 .set_read_timeout(Some(Duration::from_millis(300)))
                 .unwrap();
+            // Keep more descriptors than Darwin's batch capacity, all above
+            // the lowered limit so low slots remain available for the launch.
+            #[cfg(target_os = "macos")]
+            let copies = unsafe {
+                // SAFETY: This isolated fixture owns each new descriptor and
+                // changes only its own soft limit.
+                let mut limits = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, limits.as_mut_ptr()), 0);
+                let mut limits = limits.assume_init();
+                limits.rlim_cur = limits.rlim_max.min(8192);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limits), 0);
+                (0..4096)
+                    .map(|_| {
+                        let fd = libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 128);
+                        assert!(fd >= 128, "could not prepare a full Darwin FD batch");
+                        OwnedFd::from_raw_fd(fd)
+                    })
+                    .collect::<Vec<_>>()
+            };
             // SAFETY: Duplicate a live descriptor above the new soft limit and
             // uniquely own the result. Limit changes apply only to this fixture.
             let high = unsafe {
@@ -599,6 +618,8 @@ fn anchor_does_not_hold_cloexec_fd_above_lowered_limit() {
                 });
                 wait_for_fake(dir.path());
                 drop(high);
+                #[cfg(target_os = "macos")]
+                drop(copies);
                 let read = reader.read(&mut [0]);
                 cancelled.store(true, Ordering::Release);
                 (read, worker.join().unwrap().unwrap())

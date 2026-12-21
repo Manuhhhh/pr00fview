@@ -331,29 +331,41 @@ fn park_anchor(ready: libc::c_int) -> ! {
 
 #[cfg(target_os = "macos")]
 fn close_anchor_fds() -> bool {
-    // Darwin has no closefrom. Query this single-threaded fork's actual FD
-    // table through libproc's proc_info wrapper. A full/incomplete list is
-    // unsafe to use, so refuse readiness rather than guessing from rlimits.
+    // Darwin has no closefrom. Drain libproc's FD list in place, querying
+    // again after every batch (even a short one). fd 0 is the readiness socket.
     let mut fds = [MaybeUninit::<libc::proc_fdinfo>::uninit(); 4096];
     let capacity = size_of_val(&fds) as libc::c_int;
     let entry = size_of::<libc::proc_fdinfo>() as libc::c_int;
     // SAFETY: The buffer is writable and only complete reported entries
     // are read. There is no other thread to open or reuse these FDs.
     unsafe {
-        let bytes = libc::proc_pidinfo(
-            libc::getpid(),
-            libc::PROC_PIDLISTFDS,
-            0,
-            fds.as_mut_ptr().cast(),
-            capacity,
-        );
-        bytes > 0
-            && bytes < capacity
-            && bytes % entry == 0
-            && fds[..(bytes / entry) as usize].iter().all(|item| {
+        loop {
+            let bytes = libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr().cast(),
+                capacity,
+            );
+            if bytes <= 0 || bytes > capacity || bytes % entry != 0 {
+                return false;
+            }
+            let mut closed = false;
+            for item in &fds[..(bytes / entry) as usize] {
                 let fd = item.assume_init_ref().proc_fd;
-                fd == 0 || libc::close(fd) == 0
-            })
+                if fd != 0 {
+                    if libc::close(fd) != 0 {
+                        return false;
+                    }
+                    closed = true;
+                }
+            }
+            // Stop only at the readiness socket. Every other successful
+            // pass closes at least one descriptor; the child opens none.
+            if !closed {
+                return bytes == entry;
+            }
+        }
     }
 }
 
