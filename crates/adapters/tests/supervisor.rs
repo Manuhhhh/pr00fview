@@ -1,9 +1,19 @@
 use std::{
-    fs, io,
-    os::unix::process::ExitStatusExt,
+    fs,
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
     path::Path,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -168,6 +178,74 @@ fn normal_exit_does_not_wait_for_descendant_pipes_and_cleans_up_group() {
     assert!(!output.stdout.truncated && !output.stderr.truncated);
     thread::sleep(Duration::from_millis(2200));
     assert!(!dir.path().join("survived").exists());
+}
+
+#[test]
+fn blocked_launch_returns_on_stop_and_the_late_child_is_reaped() {
+    for expected in [Termination::Cancelled, Termination::TimedOut] {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, hook) = UnixStream::pair().unwrap();
+        gate.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+        let mut cmd = fake(dir.path(), "exec /bin/sleep 10");
+        // SAFETY: Between fork and exec the hook uses only async-signal-safe
+        // syscalls, local bytes, and stack storage. The socket is close-on-exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                let fd = hook.as_raw_fd();
+                let pid = libc::getpid().to_ne_bytes();
+                let mut release = 0u8;
+                if libc::write(fd, pid.as_ptr().cast(), pid.len()) != pid.len() as isize
+                    || libc::read(fd, (&mut release as *mut u8).cast(), 1) != 1
+                {
+                    return Err(io::Error::from_raw_os_error(libc::EIO));
+                }
+                Ok(())
+            });
+        }
+        let cancelled = AtomicBool::new(false);
+        let (finished, result) = mpsc::channel();
+        let pid = thread::scope(|scope| {
+            let mut gate = gate;
+            let flag = &cancelled;
+            scope.spawn(move || {
+                let deadline = if expected == Termination::TimedOut {
+                    Duration::from_secs(1)
+                } else {
+                    TEST_TIMEOUT
+                };
+                finished.send(run(cmd, b"", flag, deadline)).unwrap();
+            });
+            let mut pid = [0; size_of::<libc::pid_t>()];
+            gate.read_exact(&mut pid).unwrap();
+            if expected == Termination::Cancelled {
+                cancelled.store(true, Ordering::Release);
+            }
+            let output = result.recv_timeout(Duration::from_secs(3));
+            // Release even on RED so the old synchronous spawn cannot hang the test.
+            gate.write_all(b"!").unwrap();
+            let output = output.expect("run waited for the blocked launch").unwrap();
+            assert_eq!(output.termination, expected);
+            assert!(output.status.is_none());
+            assert!(output.stdout.bytes.is_empty() && output.stderr.bytes.is_empty());
+            assert!(!output.stdout.truncated && !output.stderr.truncated);
+            libc::pid_t::from_ne_bytes(pid)
+        });
+
+        let start = Instant::now();
+        loop {
+            // SAFETY: signal 0 is a non-mutating existence check on the reported PID.
+            if unsafe { libc::kill(pid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "late child not reaped"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[test]

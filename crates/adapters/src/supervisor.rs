@@ -7,7 +7,10 @@ use std::{
     os::{fd::AsRawFd, unix::process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -15,6 +18,7 @@ use std::{
 /// Maximum number of bytes retained independently for each output stream.
 pub const OUTPUT_LIMIT: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const REAP_GRACE: Duration = Duration::from_millis(100);
 const IO_BATCH: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +39,8 @@ pub struct CapturedOutput {
 #[derive(Debug)]
 pub struct ProcessOutput {
     pub termination: Termination,
-    /// The leader's actual wait status. Absent when stopped before launch.
+    /// The actual wait status, if observed before returning. A cancelled or
+    /// timed-out run may still be awaiting launch or reaping in the background.
     pub status: Option<ExitStatus>,
     pub stdout: CapturedOutput,
     pub stderr: CapturedOutput,
@@ -49,7 +54,8 @@ pub struct ProcessOutput {
 /// The group is killed even on normal exit so descendants cannot hold the run
 /// open. This function owns reaping of the leader; descendants that leave the
 /// group are not contained. Final capture reads only available bytes, without
-/// waiting for EOF. OS spawn, filesystem, and reaping operations remain synchronous.
+/// waiting for EOF. Cancellation or timeout does not wait for a stalled launch;
+/// after launch it waits at most 100 ms for cleanup before returning.
 pub fn run(
     mut command: Command,
     stdin: &[u8],
@@ -102,13 +108,41 @@ pub fn run(
         return Ok(not_started(termination));
     }
 
-    let child = command
+    command
         .process_group(0)
         .stdin(input)
         .stdout(out_writer)
-        .stderr(err_writer)
-        .spawn()?;
-    drop(command); // Close the parent's copies of the child's stdio descriptors.
+        .stderr(err_writer);
+    let (launch, launched) = mpsc::sync_channel(0);
+    let (cleanup, pending) = mpsc::sync_channel(1);
+    let (report, reaped) = mpsc::sync_channel(1);
+    thread::Builder::new().spawn(move || {
+        let result = command.spawn();
+        drop(command); // Close the worker's copies of the child's stdio descriptors.
+        let child = match launch.send(result) {
+            // Only a rendezvous transfers ownership. Otherwise this worker
+            // still owns a late child and must clean it up.
+            Err(mpsc::SendError(Ok(child))) => child,
+            Err(_) => return,
+            Ok(()) => match pending.recv() {
+                Ok(child) => child,
+                Err(_) => return,
+            },
+        };
+        let _ = report.send(kill_and_reap(child));
+    })?;
+    let child = loop {
+        if let Some(termination) = stop() {
+            return Ok(not_started(termination));
+        }
+        match launched.recv_timeout(POLL_INTERVAL.min(deadline.saturating_sub(start.elapsed()))) {
+            Ok(result) => break result?,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("process launch worker disconnected"));
+            }
+        }
+    };
 
     let outcome: io::Result<_> = (|| loop {
         if leader_exited(&child)? {
@@ -124,11 +158,26 @@ pub fn run(
         }
     })();
     // Always clean up after a successful spawn, including on a capture error.
-    let status = kill_and_reap(child)?;
+    let status = if matches!(outcome, Ok(Termination::Exited)) {
+        // The leader is already waitable (observed with WNOWAIT), so reaping
+        // here cannot wait for a live or I/O-stalled process.
+        Some(kill_and_reap(child)?)
+    } else {
+        cleanup
+            .send(child)
+            .map_err(|_| io::Error::other("process cleanup worker disconnected"))?;
+        match reaped.recv_timeout(REAP_GRACE) {
+            Ok(result) => Some(result?),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("process cleanup worker disconnected"));
+            }
+        }
+    };
     let termination = outcome?;
     Ok(ProcessOutput {
         termination,
-        status: Some(status),
+        status,
         stdout: stdout.finish()?,
         stderr: stderr.finish()?,
     })
