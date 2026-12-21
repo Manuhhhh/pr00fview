@@ -19,8 +19,9 @@ pub(super) const ID: &str = "vitest";
 const REPORT_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub(super) fn fingerprint(target: &Target) -> Result<String, String> {
-    // Inspect but never execute a tool for freshness. A PATH/env-selected
-    // interpreter (such as npm Vitest's `env node`) is not a pinned toolchain.
+    // Inspect but never execute a tool for freshness. A shell wrapper can
+    // select another runtime even when its own shell path is absolute.
+    const UNPINNED: &str = "Vitest runtime or dependency closure is not pinned";
     let mut header = Vec::new();
     BufReader::new(
         fingerprint::regular_file(&target.executable).map_err(|error| error.to_string())?,
@@ -30,12 +31,27 @@ pub(super) fn fingerprint(target: &Target) -> Result<String, String> {
     .map_err(|error| error.to_string())?;
     let runtime = std::str::from_utf8(&header)
         .ok()
-        .and_then(|line| line.strip_prefix("#!"))
-        .and_then(|line| line.split_whitespace().next())
+        .and_then(|line| line.strip_suffix('\n')?.strip_prefix("#!"))
+        .filter(|path| !path.bytes().any(|byte| byte.is_ascii_whitespace()))
         .map(Path::new)
-        .filter(|path| *path == Path::new("/bin/sh"))
-        .ok_or("Vitest runtime or dependency closure is not pinned")?;
-    fingerprint::snapshot(ID, target, &resolve(runtime)?)
+        .filter(|path| path.is_absolute() && path.file_name().is_some_and(|name| name == "node"))
+        .ok_or(UNPINNED)?;
+    let runtime = resolve(runtime)?;
+    if !runtime.starts_with(&target.workspace) {
+        return Err(UNPINNED.into());
+    }
+    // A script called `node` could itself dispatch through PATH. Only accept
+    // a direct native interpreter that is included in the saved inputs.
+    let mut interpreter = fingerprint::regular_file(&runtime).map_err(|error| error.to_string())?;
+    let mode = interpreter.metadata().map_err(|error| error.to_string())?.mode();
+    let mut magic = [0; 4];
+    if mode & 0o111 == 0
+        || interpreter.read_exact(&mut magic).is_err()
+        || !matches!(&magic, b"\x7fELF" | b"\xcf\xfa\xed\xfe" | b"\xca\xfe\xba\xbe")
+    {
+        return Err(UNPINNED.into());
+    }
+    fingerprint::snapshot(ID, target, &runtime)
 }
 
 pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport, String> {
@@ -43,7 +59,7 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
         return Ok(report("Vitest cancelled", Vec::new()));
     }
     let target = Target::resolve(request, ID)?;
-    let filter = file_filter(&target.package, &target.file)?;
+    let filter = file_filter(&target.workspace, &target.file)?;
     let before = fingerprint(&target);
     let scratch = tempfile::Builder::new()
         .prefix("proofview-vitest-")
@@ -133,16 +149,16 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
     })
 }
 
-fn file_filter<'a>(package: &Path, file: &'a Path) -> Result<&'a str, String> {
+fn file_filter<'a>(workspace: &Path, file: &'a Path) -> Result<&'a str, String> {
     let filter = file
         .to_str()
         .filter(|path| !path.contains(['\\', ':']))
         .ok_or("selected file cannot be represented by an exact Vitest filter")?;
     // Vitest's positional filter is a case-insensitive substring. Use an
-    // absolute path, and refuse a case-folded sibling directory or a sibling
-    // whose name has the selected filename as a prefix.
+    // absolute path, and refuse case-folded siblings up to the workspace,
+    // or a sibling whose name has the selected filename as a prefix.
     let mut path = file;
-    while path != package {
+    while path != workspace {
         let parent = path.parent().ok_or("selected file has no parent")?;
         let name = path.file_name().ok_or("selected file has no name")?;
         let folded = name.to_string_lossy().to_lowercase();

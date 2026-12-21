@@ -4,7 +4,7 @@ mod fingerprint;
 mod vitest;
 
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -61,14 +61,12 @@ impl Target {
         if resolve(&file)? != file || !file.is_file() {
             return Err("selected file is not a regular file confined to the package".into());
         }
-        let bin = package.join("node_modules/.bin");
-        let launcher = bin.join(tool);
-        if !bin.is_dir() || resolve(&bin)? != bin {
-            return Err(format!(
-                "missing or unconfined local tool: {}",
-                launcher.display()
-            ));
+        let launcher = match local_launcher(&package, tool)? {
+            Some(path) => Some(path),
+            None if package != workspace => local_launcher(&workspace, tool)?,
+            None => None,
         }
+        .ok_or_else(|| format!("missing local tool: {tool}"))?;
         let executable = resolve(&launcher)?;
         if !executable.starts_with(&workspace)
             || !fs::metadata(&executable)
@@ -87,6 +85,22 @@ impl Target {
             executable,
         })
     }
+}
+
+// Only an absent entry allows fallback. In particular, a broken launcher
+// symlink is present and must be rejected when its target is resolved.
+fn local_launcher(root: &Path, tool: &str) -> Result<Option<PathBuf>, String> {
+    let mut path = root.to_path_buf();
+    for name in ["node_modules", ".bin", tool] {
+        path.push(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if name == tool || meta.is_dir() => {}
+            Ok(_) => return Err(format!("unconfined tool directory: {}", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+    Ok(Some(path))
 }
 
 fn resolve(path: &Path) -> Result<PathBuf, String> {

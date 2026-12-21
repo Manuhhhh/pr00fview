@@ -92,6 +92,49 @@ impl Fake {
         fs::set_permissions(tool, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn pinned(&self, json: &str, code: i32) {
+        let dir = self.dir.path().canonicalize().unwrap();
+        let node = dir.join("node");
+        if !node.exists() {
+            let source = dir.join("node.rs");
+            let fake_node = r#"
+use std::{env, fs, path::Path};
+fn main() {
+    let args: Vec<_> = env::args().collect();
+    if args.len() != 6 {
+        fs::write(env::current_exe().unwrap().with_file_name("launched"), "").unwrap();
+        std::process::exit(99);
+    }
+    let source = fs::read_to_string(&args[1]).unwrap();
+    let mut lines = source.splitn(5, '\n').skip(1);
+    let code = lines.next().unwrap().parse().unwrap();
+    assert_eq!(env::current_dir().unwrap().to_str(), lines.next());
+    assert_eq!(Some(args[5].as_str()), lines.next());
+    assert_eq!(&args[2..4], ["run", "--reporter=json"]);
+    let output = Path::new(args[4].strip_prefix("--outputFile=").unwrap());
+    assert!(output.is_absolute() && !output.exists());
+    fs::write(output, lines.next().unwrap()).unwrap();
+    print!("tool stdout"); eprint!("tool stderr");
+    std::process::exit(code);
+}
+"#;
+            fs::write(&source, fake_node).unwrap();
+            let status = std::process::Command::new("rustc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&node)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let json = json.replace("<project>", self.package.to_str().unwrap());
+        let (node, cwd) = (node.display(), self.package.display());
+        let file = self.package.join(&self.request.file.path);
+        let launcher = format!("#!{node}\n{code}\n{cwd}\n{}\n{json}", file.display());
+        fs::write(self.tool(), launcher).unwrap();
+        fs::set_permissions(self.tool(), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn report(&self, json: &str, code: i32) {
         let json = json.replace(
             "<project>",
@@ -128,7 +171,7 @@ fn diagnostics(report: &RunReport) -> String {
 #[test]
 fn t0_report_attributes_literal_pass_skip_todo_in_declaration_order() {
     let fake = Fake::counter();
-    fake.report(PASS, 0);
+    fake.pinned(PASS, 0);
     let report = fake.run();
     assert_eq!(report.summary, "Vitest passed");
     assert_eq!(
@@ -204,7 +247,7 @@ fn unique_failed_assertion_retains_its_failure() {
     value["testResults"][0]["assertionResults"][0]["status"] = json!("failed");
     value["testResults"][0]["assertionResults"][0]["failureMessages"] =
         json!(["expected 0 to equal 1"]);
-    fake.report(&value.to_string(), 1);
+    fake.pinned(&value.to_string(), 1);
     let report = fake.run();
     assert_eq!(report.summary, "Vitest failed");
     assert_eq!(report.rows.len(), 3);
@@ -283,6 +326,61 @@ fn does_not_run_an_absolute_but_ambiguous_vitest_filter() {
 }
 
 #[test]
+fn does_not_launch_with_case_folded_sibling_package() {
+    let fake = Fake::counter();
+    fake.install(": > launched");
+    let sibling = fake.dir.path().join("packages/MY PACKAGE");
+    if sibling.exists() {
+        return; // The fixture requires a case-sensitive filesystem.
+    }
+    fs::create_dir_all(sibling.join("src")).unwrap();
+    fs::write(sibling.join(COUNTER), "").unwrap();
+    assert_eq!(
+        LocalExecution.run(&fake.request, &AtomicBool::new(false)),
+        Err("selected file would also match another path in Vitest".into())
+    );
+    assert!(!fake.package.join("launched").exists());
+}
+
+#[test]
+fn hoisted_launcher_runs_in_package_but_does_not_override_local_entries() {
+    let fake = Fake::counter();
+    fake.pinned(PASS, 0);
+    let bin = fake.dir.path().join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    let executable = bin.with_file_name("vitest");
+    fs::rename(fake.tool(), executable).unwrap();
+    symlink("../vitest", bin.join("vitest")).unwrap();
+    let report = fake.run();
+    assert_eq!(report.summary, "Vitest passed");
+    assert_eq!(report.rows.len(), 3);
+    let current = LocalExecution.fingerprint(&fake.request).unwrap();
+    assert!(report.is_current(Some(&current), false));
+    fake.install(": > local");
+    assert_eq!(fake.run().summary, "Vitest evidence unavailable");
+    assert!(fake.package.join("local").exists());
+}
+
+#[test]
+fn invalid_launcher_never_falls_back() {
+    for target_exists in [false, true] {
+        let fake = Fake::counter();
+        let outside = Fake::counter();
+        if target_exists {
+            outside.install(": > launched");
+        }
+        let bin = fake.dir.path().join("node_modules/.bin");
+        fs::create_dir_all(&bin).unwrap();
+        fake.install(": > launched");
+        fs::rename(fake.tool(), bin.join("vitest")).unwrap();
+        symlink(outside.tool(), fake.tool()).unwrap();
+        let result = LocalExecution.run(&fake.request, &AtomicBool::new(false));
+        assert!(result.is_err());
+        assert!(!fake.package.join("launched").exists());
+    }
+}
+
+#[test]
 fn global_errors_preserve_diagnostics_without_granting_row_evidence() {
     let fake = Fake::counter();
     let mut value: Value = serde_json::from_str(PASS).unwrap();
@@ -319,10 +417,9 @@ fn missing_or_oversized_current_report_cannot_reuse_evidence() {
 #[test]
 fn fingerprints_tool_contents_project_inputs_and_config_without_running() {
     let fake = Fake::counter();
-    fake.install(": > launched");
+    fake.pinned(PASS, 0);
     let first = LocalExecution.fingerprint(&fake.request).unwrap();
-    assert!(!fake.package.join("launched").exists());
-    fake.install(": > modified");
+    fake.pinned(PASS, 1);
     let tool = LocalExecution.fingerprint(&fake.request).unwrap();
     assert_ne!(first, tool);
     fs::write(
@@ -338,7 +435,25 @@ fn fingerprints_tool_contents_project_inputs_and_config_without_running() {
     )
     .unwrap();
     assert_ne!(config, LocalExecution.fingerprint(&fake.request).unwrap());
-    assert!(!fake.package.join("modified").exists());
+    assert!(!fake.dir.path().join("launched").exists());
+}
+
+#[test]
+fn shell_wrapper_using_path_has_rows_but_no_freshness() {
+    let fake = Fake::counter();
+    fake.report(PASS, 0);
+    let node = fake.tool().with_file_name("node");
+    fs::rename(fake.tool(), node).unwrap();
+    fake.install("PATH=\"$PWD/node_modules/.bin\" exec node \"$@\"");
+    assert_eq!(
+        LocalExecution.fingerprint(&fake.request),
+        Err("Vitest runtime or dependency closure is not pinned".into())
+    );
+    let report = fake.run();
+    assert_eq!(report.summary, "Vitest passed");
+    assert_eq!(report.rows.len(), 3);
+    assert!(report.fingerprint.is_none());
+    assert!(!report.is_current(None, false));
 }
 
 #[test]
@@ -346,7 +461,7 @@ fn unknown_external_dependency_makes_evidence_stale_without_losing_rows() {
     let fake = Fake::counter();
     let external = tempfile::NamedTempFile::new().unwrap();
     symlink(external.path(), fake.package.join("src/dependency.ts")).unwrap();
-    fake.report(PASS, 0);
+    fake.pinned(PASS, 0);
     assert!(LocalExecution.fingerprint(&fake.request).is_err());
     let report = fake.run();
     assert_eq!(report.rows.len(), 3);
