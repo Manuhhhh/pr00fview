@@ -146,6 +146,8 @@ To take acceptances back, each theorem that is `Sin cambios` or `Cambió` (it ha
 
 The accepted state `=` is shown in green and the others (`∅`, `≠`, `+`, `≈`) in grey; they stay distinguishable by glyph and label.
 
+A selector under the Lean heading, **Todos** / **Pendientes**, filters the theorem list. A theorem is pending when its statement is anything but `Sin cambios` (`Sin base`, `Cambió`, `Nuevo`, `Ambiguo`). With **Pendientes** the Lean pane lists only the functions with at least one pending theorem (functions with no contract are hidden), and each of those shows only its pending theorems; the function's own state is unchanged. `Desaparecidos` and the Rust pane do not change, and the filter never touches verification states or counters. `↑`/`↓` and the footer arrows walk the visible functions, and the footer reads `Función k de n (filtrado)`; if the selected function drops out (for example after accepting its last pending theorem) the selection moves to the nearest visible one. With nothing pending the pane says `Nada pendiente de aceptar`. The selector is enabled only when the statements check finished (otherwise everything is shown) and the choice is not saved between sessions.
+
 Names that were accepted but are gone are listed as `Desaparecidos`. A rename shows as one disappeared and one new theorem; it is not inferred.
 
 Statements are compared after removing Lean comments (`--` and nested `/- -/`) and collapsing whitespace, so reformatting or commenting never counts as a change. Any other edit does. A block comment that never closes is kept as written. The scanner cuts a statement at the first `:=`, even inside a comment; that limit is not handled here. Only column-0 `theorem` and `lemma` are scanned.

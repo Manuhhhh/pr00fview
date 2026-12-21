@@ -30,6 +30,7 @@ use proofview_core::{
         workspace::Target,
     },
     domain::{
+        link::Linked,
         standing::{Coverage, FunctionState, Standing, Tally},
         statement::StatementState,
         verdict::{Status, Verdict},
@@ -543,6 +544,14 @@ struct ReviewView {
     /// «Quitar todas las aceptaciones» was pressed once and waits for the confirming press.
     /// Any other action, key, file or workspace change or new check result clears it.
     confirm_clear: bool,
+    /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
+    statement_filter: StatementFilter,
+    /// Function index shown at each position of the Lean list. Recomputed only when the filter,
+    /// the review or the statements result changes, never per frame; `contracts` has one item
+    /// per entry. Every function while the filter does not act.
+    visible: Vec<usize>,
+    /// `visible` was computed with the pending filter acting (a ready check was in hand).
+    filtered: bool,
 }
 
 /// The editor of one Rust file, with the path it was opened from.
@@ -612,6 +621,91 @@ fn discarded_notice(rust: &Path) -> String {
 
 fn neighbor(index: usize, count: usize, step: isize) -> Option<usize> {
     index.checked_add_signed(step).filter(|&i| i < count)
+}
+
+/// Which theorems the Lean list shows. It only acts when the statements check is ready and
+/// never persists between sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum StatementFilter {
+    #[default]
+    All,
+    /// Only theorems whose statement is not the accepted one.
+    Pending,
+}
+
+fn filter_label(filter: StatementFilter) -> &'static str {
+    match filter {
+        StatementFilter::All => "Todos",
+        StatementFilter::Pending => "Pendientes",
+    }
+}
+
+const EMPTY_FILTERED: &str = "Nada pendiente de aceptar";
+
+/// With the filter on, a theorem is hidden only when it is known to be unchanged. A theorem
+/// the check has no state for is never hidden.
+fn theorem_shown(filtered: bool, state: Option<StatementState>) -> bool {
+    !(filtered && state == Some(StatementState::Unchanged))
+}
+
+/// Indices of the functions the Lean list shows, in order. `states` is the name → state map of
+/// a ready check, or `None` when there is none (pending, failed, no workspace): then every
+/// function is visible whatever the filter says. Under `Pending` a function is visible iff one
+/// of its linked theorems is not `Unchanged`; functions with no contract are hidden.
+fn visible_functions(
+    filter: StatementFilter,
+    linked: &[Linked],
+    states: Option<&HashMap<String, StatementState>>,
+) -> Vec<usize> {
+    match (filter, states) {
+        (StatementFilter::Pending, Some(states)) => linked
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.contracts
+                    .iter()
+                    .any(|c| theorem_shown(true, states.get(&c.name).copied()))
+            })
+            .map(|(i, _)| i)
+            .collect(),
+        _ => (0..linked.len()).collect(),
+    }
+}
+
+/// The visible function closest to `selected`; the earlier one on a tie. `None` if none is visible.
+fn nearest_visible(visible: &[usize], selected: usize) -> Option<usize> {
+    visible
+        .iter()
+        .copied()
+        .min_by_key(|&f| (f.abs_diff(selected), f))
+}
+
+/// The visible function one step from `selected`. A hidden `selected` (clicked in the Rust
+/// pane) steps to the closest visible function on that side.
+fn step_visible(visible: &[usize], selected: usize, step: isize) -> Option<usize> {
+    match visible.iter().position(|&f| f == selected) {
+        Some(pos) => neighbor(pos, visible.len(), step).map(|p| visible[p]),
+        None if step > 0 => visible.iter().copied().find(|&f| f > selected),
+        None => visible.iter().rev().copied().find(|&f| f < selected),
+    }
+}
+
+/// Footer position: `Función k de n`, or `Función k de n (filtrado)` over the visible functions.
+/// A selected function hidden by the filter has no position (`–`).
+fn selection_text(
+    filtered: bool,
+    visible: &[usize],
+    selected: usize,
+    count: usize,
+) -> Option<String> {
+    if !filtered {
+        return (count > 0).then(|| format!("Función {} de {count}", selected + 1));
+    }
+    let n = visible.len();
+    (n > 0).then(|| match visible.iter().position(|&f| f == selected) {
+        Some(pos) => format!("Función {} de {n} (filtrado)", pos + 1),
+        None => format!("Función – de {n} (filtrado)"),
+    })
 }
 
 /// A run starts only with all its inputs, when neither a save nor a run is in progress.
@@ -861,9 +955,62 @@ impl ReviewView {
             self.lines.len(),
             review.linked.iter().map(|l| l.function.line),
         );
+        // The statements of the new review are not known yet: everything is visible until
+        // `request_statements` answers.
+        self.visible = (0..review.linked.len()).collect();
+        self.filtered = false;
         self.contracts
             .splice(0..self.contracts.item_count(), review.linked.len());
         self.review = review;
+    }
+
+    /// Recomputes `visible` from the filter, the review and the statements result, and makes
+    /// the Lean list follow it. Flipping between filtered and unfiltered goes back to the top;
+    /// otherwise the rows before the first change keep their place. A selection the filter
+    /// hides moves to the nearest visible function (it stays if none is visible).
+    fn refresh_visible(&mut self) {
+        let states = match &self.statements {
+            StatementsView::Ready(ready) => Some(&ready.states),
+            _ => None,
+        };
+        let filtered = self.statement_filter == StatementFilter::Pending && states.is_some();
+        let visible = visible_functions(self.statement_filter, &self.review.linked, states);
+        let old = std::mem::replace(&mut self.visible, visible);
+        if filtered != self.filtered {
+            self.filtered = filtered;
+            self.contracts.reset(self.visible.len());
+        } else if old != self.visible {
+            let kept = old
+                .iter()
+                .zip(&self.visible)
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.contracts
+                .splice(kept..old.len(), self.visible.len() - kept);
+        }
+        if self.filtered
+            && !self.visible.contains(&self.selected)
+            && let Some(nearest) = nearest_visible(&self.visible, self.selected)
+        {
+            self.selected = nearest;
+        }
+    }
+
+    fn set_statement_filter(&mut self, filter: StatementFilter, cx: &mut Context<Self>) {
+        if self.statement_filter == filter {
+            return;
+        }
+        self.confirm_clear = false;
+        self.statement_filter = filter;
+        self.refresh_visible();
+        cx.notify();
+    }
+
+    /// Moves the selection one visible function up or down, revealing it on both sides.
+    fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(i) = step_visible(&self.visible, self.selected, step) {
+            self.select(i, View::Both, cx);
+        }
     }
 
     /// Compares the statements of the open file with the accepted ones, off the UI thread.
@@ -879,6 +1026,7 @@ impl ReviewView {
         };
         let Some(root) = self.root.clone() else {
             self.statements = StatementsView::NoWorkspace;
+            self.refresh_visible();
             return;
         };
         let workspace = self.workspace;
@@ -894,6 +1042,7 @@ impl ReviewView {
                     && this.current == Some(index)
                 {
                     this.statements = StatementsView::from_result(result);
+                    this.refresh_visible();
                     cx.notify();
                 }
             })
@@ -1271,9 +1420,12 @@ impl ReviewView {
             self.code
                 .scroll_to_item(line.saturating_sub(4), ScrollStrategy::Top);
         }
-        if reveal != View::Rust {
+        // A function the filter hides has no row in the Lean list: nothing to scroll to.
+        if reveal != View::Rust
+            && let Some(position) = self.visible.iter().position(|&f| f == index)
+        {
             self.contracts.scroll_to(ListOffset {
-                item_ix: index,
+                item_ix: position,
                 offset_in_item: px(0.),
             });
         }
@@ -1366,9 +1518,7 @@ impl ReviewView {
             }
             _ => return,
         };
-        if let Some(i) = neighbor(self.selected, self.review.linked.len(), step) {
-            self.select(i, View::Both, cx);
-        }
+        self.move_selection(step, cx);
     }
 
     fn toolbar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -1602,13 +1752,16 @@ impl ReviewView {
                 "Sin color (c)"
             })
             .child(div().flex_1())
-            .when(count > 0, |el| {
-                el.child(format!("Función {} de {count}", self.selected + 1))
-            })
-            .when(count > 1, |el| {
+            .children(selection_text(
+                self.filtered,
+                &self.visible,
+                self.selected,
+                count,
+            ))
+            .when(self.visible.len() > 1, |el| {
                 el.child(row().gap(px(4.)).children(nav.into_iter().enumerate().map(
                     |(id, (step, arrow))| {
-                        let target = neighbor(self.selected, count, step);
+                        let target = step_visible(&self.visible, self.selected, step);
                         row()
                             .id(("nav", id))
                             .justify_center()
@@ -1862,6 +2015,9 @@ pub fn run(mode: Mode, services: Services) {
                             statements: StatementsView::default(),
                             statements_epoch: 0,
                             confirm_clear: false,
+                            statement_filter: StatementFilter::default(),
+                            visible: Vec::new(),
+                            filtered: false,
                         }
                     })
                 },
@@ -2469,5 +2625,162 @@ mod tests {
             clear_failed_notice("nothing to clear"),
             "No se pudieron quitar las aceptaciones: nothing to clear"
         );
+    }
+    fn linked_of(contracts: &[&[&str]]) -> Vec<proofview_core::domain::link::Linked> {
+        use proofview_core::domain::{
+            link::Linked,
+            symbols::{RustFn, Theorem},
+        };
+        contracts
+            .iter()
+            .enumerate()
+            .map(|(i, names)| Linked {
+                function: RustFn {
+                    name: format!("f{i}"),
+                    line: i + 1,
+                },
+                contracts: names
+                    .iter()
+                    .map(|n| Theorem {
+                        name: (*n).into(),
+                        line: 1,
+                        statement: "s".into(),
+                        has_sorry: false,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn states_of(pairs: &[(&str, StatementState)]) -> HashMap<String, StatementState> {
+        pairs.iter().map(|(n, s)| ((*n).into(), *s)).collect()
+    }
+
+    #[test]
+    fn all_shows_every_function_and_pending_hides_unchanged_only_and_no_contract() {
+        use StatementState::*;
+        // f0 only unchanged, f1 mixed, f2 no contract, f3 changed, f4 ambiguous, f5 new.
+        let linked = linked_of(&[&["a"], &["b", "c"], &[], &["d"], &["e"], &["f"]]);
+        let states = states_of(&[
+            ("a", Unchanged),
+            ("b", Unchanged),
+            ("c", Changed),
+            ("d", Changed),
+            ("e", Ambiguous),
+            ("f", New),
+        ]);
+        assert_eq!(
+            visible_functions(StatementFilter::All, &linked, Some(&states)),
+            [0, 1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            visible_functions(StatementFilter::Pending, &linked, Some(&states)),
+            [1, 3, 4, 5]
+        );
+        assert!(visible_functions(StatementFilter::All, &[], Some(&states)).is_empty());
+        assert!(visible_functions(StatementFilter::Pending, &[], Some(&states)).is_empty());
+    }
+
+    #[test]
+    fn no_baseline_counts_as_pending_and_an_unknown_name_is_never_hidden() {
+        use StatementState::*;
+        let linked = linked_of(&[&["a"], &["ghost"]]);
+        let states = states_of(&[("a", NoBaseline)]);
+        assert_eq!(
+            visible_functions(StatementFilter::Pending, &linked, Some(&states)),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn without_a_ready_check_the_pending_filter_behaves_as_all() {
+        let linked = linked_of(&[&["a"], &[]]);
+        assert_eq!(
+            visible_functions(StatementFilter::Pending, &linked, None),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn only_a_known_unchanged_theorem_is_hidden_by_the_filter() {
+        use StatementState::*;
+        for (state, shown) in [
+            (Some(Unchanged), false),
+            (Some(Changed), true),
+            (Some(New), true),
+            (Some(NoBaseline), true),
+            (Some(Ambiguous), true),
+            (None, true),
+        ] {
+            assert_eq!(theorem_shown(true, state), shown, "{state:?}");
+            assert!(theorem_shown(false, state), "{state:?} without the filter");
+        }
+    }
+
+    #[test]
+    fn a_hidden_selection_moves_to_the_nearest_visible_function() {
+        assert_eq!(nearest_visible(&[1, 4, 5], 4), Some(4));
+        assert_eq!(nearest_visible(&[1, 4, 5], 0), Some(1));
+        assert_eq!(nearest_visible(&[1, 4, 5], 2), Some(1), "closer one wins");
+        assert_eq!(nearest_visible(&[1, 4, 5], 3), Some(4));
+        assert_eq!(
+            nearest_visible(&[1, 5], 3),
+            Some(1),
+            "a tie goes to the earlier"
+        );
+        assert_eq!(nearest_visible(&[1, 4], 9), Some(4));
+        assert_eq!(nearest_visible(&[], 2), None);
+    }
+
+    #[test]
+    fn arrows_walk_the_visible_functions_and_stop_at_the_ends() {
+        let visible = [1, 3, 4];
+        assert_eq!(step_visible(&visible, 1, 1), Some(3));
+        assert_eq!(step_visible(&visible, 3, 1), Some(4));
+        assert_eq!(step_visible(&visible, 4, 1), None);
+        assert_eq!(step_visible(&visible, 4, -1), Some(3));
+        assert_eq!(step_visible(&visible, 1, -1), None);
+        // A function hidden by the filter (clicked in the Rust pane) steps to its neighbours.
+        assert_eq!(step_visible(&visible, 2, 1), Some(3));
+        assert_eq!(step_visible(&visible, 2, -1), Some(1));
+        assert_eq!(step_visible(&visible, 0, -1), None);
+        assert_eq!(step_visible(&visible, 9, 1), None);
+        assert_eq!(step_visible(&[], 0, 1), None);
+        // Unfiltered it is the same walk as `neighbor`.
+        let all = [0, 1, 2];
+        for selected in 0..3 {
+            for step in [-1, 1] {
+                assert_eq!(
+                    step_visible(&all, selected, step),
+                    neighbor(selected, 3, step)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_position_counts_all_functions_or_the_visible_ones() {
+        assert_eq!(
+            selection_text(false, &[0, 1, 2], 1, 3).as_deref(),
+            Some("Función 2 de 3")
+        );
+        assert_eq!(selection_text(false, &[], 0, 0), None);
+        assert_eq!(
+            selection_text(true, &[1, 4], 4, 6).as_deref(),
+            Some("Función 2 de 2 (filtrado)")
+        );
+        assert_eq!(
+            selection_text(true, &[1, 4], 0, 6).as_deref(),
+            Some("Función – de 2 (filtrado)")
+        );
+        assert_eq!(selection_text(true, &[], 0, 6), None);
+    }
+
+    #[test]
+    fn the_filter_options_have_their_labels() {
+        assert_eq!(filter_label(StatementFilter::All), "Todos");
+        assert_eq!(filter_label(StatementFilter::Pending), "Pendientes");
+        assert_eq!(StatementFilter::default(), StatementFilter::All);
+        assert_eq!(EMPTY_FILTERED, "Nada pendiente de aceptar");
     }
 }

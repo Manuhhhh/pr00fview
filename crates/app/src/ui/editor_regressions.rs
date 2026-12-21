@@ -108,6 +108,9 @@ fn test_view(
         statements: StatementsView::default(),
         statements_epoch: 0,
         confirm_clear: false,
+        statement_filter: StatementFilter::default(),
+        visible: Vec::new(),
+        filtered: false,
     }
 }
 
@@ -434,6 +437,9 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 statements: StatementsView::default(),
                 statements_epoch: 0,
                 confirm_clear: false,
+                statement_filter: StatementFilter::default(),
+                visible: Vec::new(),
+                filtered: false,
             }
         });
         let timeout = cx.background_executor().timer(Duration::from_secs(5));
@@ -781,4 +787,158 @@ fn clearing_needs_two_presses_and_both_removals_are_undone_by_start_undo() {
         "the first press only arms; nothing is written until the second"
     );
     assert_eq!(total.load(Ordering::SeqCst), 1, "cleared exactly once");
+}
+
+/// Four functions: `f0` has only `a` (unchanged), `f1` has `b` (changed) and `c` (unchanged),
+/// `f2` has `d` (new), `f3` has no contract.
+fn review_for_filter() -> Review {
+    let theorem = |name: &str| Theorem {
+        name: name.into(),
+        line: 1,
+        statement: "stmt".into(),
+        has_sorry: false,
+    };
+    let function = |i: usize| RustFn {
+        name: format!("f{i}"),
+        line: i + 1,
+    };
+    let contracts: [Vec<Theorem>; 4] = [
+        vec![theorem("a")],
+        vec![theorem("b"), theorem("c")],
+        vec![theorem("d")],
+        vec![],
+    ];
+    Review {
+        source: "fn f0() {}\nfn f1() {}\nfn f2() {}\nfn f3() {}".into(),
+        source_spans: vec![Default::default(); 4],
+        statement_spans: contracts.iter().map(|c| vec![vec![]; c.len()]).collect(),
+        linked: contracts
+            .into_iter()
+            .enumerate()
+            .map(|(i, contracts)| Linked {
+                function: function(i),
+                contracts,
+            })
+            .collect(),
+    }
+}
+
+fn filter_check(b: StatementState) -> StatementCheck {
+    use StatementState::*;
+    let mut check = statement_check("a", Unchanged);
+    check.names = ["a", "b", "c", "d"].map(String::from).to_vec();
+    check.report.theorems = vec![Unchanged, b, Unchanged, New];
+    check.snapshot = check
+        .names
+        .iter()
+        .map(|n| (n.clone(), "stmt".to_string()))
+        .collect();
+    check.baseline = Some(Vec::new());
+    check
+}
+
+#[test]
+fn the_pending_filter_shows_only_pending_functions_follows_accepts_and_leaves_states_alone() {
+    let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let accepted = Arc::new(AtomicBool::new(false));
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-filter-workspace");
+        let flag = accepted.clone();
+        let mut services = services_with(
+            Arc::new(|_| Ok(review_for_filter())),
+            Arc::new(move |_, _| {
+                Ok(filter_check(if flag.load(Ordering::SeqCst) {
+                    StatementState::Unchanged
+                } else {
+                    StatementState::Changed
+                }))
+            }),
+            Arc::new(|_, _, _| Err("not under test".into())),
+            Arc::new(|_, _| Err("not under test".into())),
+        );
+        let done = accepted.clone();
+        services.statements.accept_one = Arc::new(move |_, _, _, _| {
+            done.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let targets = vec![target_at(&root, "src/a.rs")];
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let mut stage = 0;
+        let mut states_before = None;
+        let record = log.clone();
+        cx.observe(&view, move |entity, cx| {
+            let line = |v: &ReviewView, what: &str| {
+                format!(
+                    "{what}: visible={:?} items={} selected={} footer={:?}",
+                    v.visible,
+                    v.contracts.item_count(),
+                    v.selected,
+                    selection_text(v.filtered, &v.visible, v.selected, v.review.linked.len()),
+                )
+            };
+            let v = entity.read(cx);
+            match stage {
+                0 if v.statements.state_of("b") == Some(StatementState::Changed) => {
+                    stage = 1;
+                    states_before = Some(review_states(&v.review, &[]));
+                    record.borrow_mut().push(line(v, "all"));
+                    entity.update(cx, |v, cx| {
+                        v.set_statement_filter(StatementFilter::Pending, cx)
+                    });
+                }
+                1 if v.statement_filter == StatementFilter::Pending => {
+                    stage = 2;
+                    record.borrow_mut().push(line(v, "pending"));
+                    entity.update(cx, |v, cx| {
+                        v.move_selection(1, cx);
+                        v.move_selection(1, cx); // at the end: stays
+                    });
+                    record.borrow_mut().push(line(entity.read(cx), "down"));
+                    entity.update(cx, |v, cx| v.move_selection(-1, cx));
+                    record.borrow_mut().push(line(entity.read(cx), "up"));
+                    // A function the filter hides can still be selected, e.g. from the Rust pane.
+                    entity.update(cx, |v, cx| v.select(0, View::Lean, cx));
+                    record.borrow_mut().push(line(entity.read(cx), "hidden"));
+                    entity.update(cx, |v, cx| v.select(1, View::Rust, cx));
+                    entity.update(cx, |v, cx| v.start_accept_one("b".into(), cx));
+                }
+                2 if v.statements.state_of("b") == Some(StatementState::Unchanged) => {
+                    stage = 3;
+                    record.borrow_mut().push(line(v, "accepted"));
+                    record.borrow_mut().push(format!(
+                        "states untouched: {}",
+                        states_before.take() == Some(review_states(&v.review, &[]))
+                    ));
+                    entity.update(cx, |v, cx| v.set_statement_filter(StatementFilter::All, cx));
+                    record.borrow_mut().push(line(entity.read(cx), "all again"));
+                    cx.quit();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        [
+            "all: visible=[0, 1, 2, 3] items=4 selected=0 footer=Some(\"Función 1 de 4\")",
+            // `f0` is hidden, so the selection moves to the nearest visible function.
+            "pending: visible=[1, 2] items=2 selected=1 footer=Some(\"Función 1 de 2 (filtrado)\")",
+            "down: visible=[1, 2] items=2 selected=2 footer=Some(\"Función 2 de 2 (filtrado)\")",
+            "up: visible=[1, 2] items=2 selected=1 footer=Some(\"Función 1 de 2 (filtrado)\")",
+            "hidden: visible=[1, 2] items=2 selected=0 footer=Some(\"Función – de 2 (filtrado)\")",
+            // `b` was accepted: `f1` has nothing pending any more and the selection moves on.
+            "accepted: visible=[2] items=1 selected=2 footer=Some(\"Función 1 de 1 (filtrado)\")",
+            "states untouched: true",
+            "all again: visible=[0, 1, 2, 3] items=4 selected=2 footer=Some(\"Función 3 de 4\")",
+        ]
+    );
 }

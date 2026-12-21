@@ -1,7 +1,8 @@
 //! The source and contract panes share the same selected function index.
 use super::{
-    ReviewView, View, may_accept_one, may_revoke, offers_accept, offers_revoke, source_detail,
-    style::*,
+    EMPTY_FILTERED, ReviewView, StatementFilter, StatementsView, View, filter_label,
+    may_accept_one, may_revoke, offers_accept, offers_revoke, source_detail, style::*,
+    theorem_shown,
 };
 use gpui::{
     Context, Div, FontWeight, Pixels, SharedString, Stateful, StyledText, div, list, prelude::*,
@@ -253,15 +254,27 @@ impl ReviewView {
                             ),
                     ),
             )
-            .children(linked.contracts.iter().enumerate().map(|(i, contract)| {
-                let state = self
-                    .states
+            // Under the filter only the pending theorems are listed; the header above keeps the
+            // function's real state. `i` stays the contract's own index for its highlights.
+            .children(
+                linked
                     .contracts
-                    .get(index)
-                    .and_then(|c| c.get(i))
-                    .cloned();
-                self.theorem(contract, state, index, i, cx)
-            }))
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, contract)| {
+                        theorem_shown(self.filtered, self.statements.state_of(&contract.name))
+                    })
+                    .enumerate()
+                    .map(|(shown, (i, contract))| {
+                        let state = self
+                            .states
+                            .contracts
+                            .get(index)
+                            .and_then(|c| c.get(i))
+                            .cloned();
+                        self.theorem(contract, state, index, i, shown == 0, cx)
+                    }),
+            )
     }
 
     pub(super) fn lean(&self, stacked: bool, cx: &mut Context<Self>) -> Div {
@@ -272,17 +285,29 @@ impl ReviewView {
                     .text_color(rgb(MUTED))
                     .child("No se encontraron funciones en Rust."),
             )
+        } else if self.visible.is_empty() {
+            // Only reachable with the filter on: nothing is pending.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(20.))
+                .text_color(rgb(MUTED))
+                .child(EMPTY_FILTERED)
         } else {
             div().flex_1().min_h_0().child(
                 list(
                     self.contracts.clone(),
-                    cx.processor(|this, index: usize, _, cx| {
-                        if index < this.review.linked.len() {
-                            this.group(index, cx).into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }
-                    }),
+                    cx.processor(
+                        |this, position: usize, _, cx| match this.visible.get(position) {
+                            Some(&index) if index < this.review.linked.len() => {
+                                this.group(index, cx).into_any_element()
+                            }
+                            _ => div().into_any_element(),
+                        },
+                    ),
                 )
                 .size_full(),
             )
@@ -306,6 +331,7 @@ impl ReviewView {
             .border_color(rgb(LINE))
             .bg(rgb(0x0d0d0d))
             .child(self.heading(Icon::Theorem, &self.lean_label(), detail))
+            .child(self.filter_selector(cx))
             .when_some(self.statements.removed_note(), |el, removed| {
                 el.child(
                     div()
@@ -350,6 +376,57 @@ impl ReviewView {
             .child(body)
     }
 
+    /// «Todos | Pendientes» under the Lean heading. Enabled only with a ready check; otherwise
+    /// the list shows everything.
+    fn filter_selector(&self, cx: &mut Context<Self>) -> Div {
+        let enabled = matches!(self.statements, StatementsView::Ready(_));
+        row()
+            .flex_none()
+            .px(px(20.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .flex_none()
+                    .p(px(2.))
+                    .rounded(px(6.))
+                    .bg(rgb(0x171717))
+                    .children(
+                        [StatementFilter::All, StatementFilter::Pending].map(|filter| {
+                            let selected = filter == self.statement_filter;
+                            div()
+                                .id(SharedString::from(format!(
+                                    "filter-{}",
+                                    filter_label(filter)
+                                )))
+                                .px(px(10.))
+                                .line_height(px(20.))
+                                .rounded(px(4.))
+                                .text_size(px(11.))
+                                .text_color(rgb(if !enabled {
+                                    0x606060
+                                } else if selected {
+                                    WHITE
+                                } else {
+                                    MUTED
+                                }))
+                                .when(selected, |el| el.bg(rgb(0x363636)))
+                                .when(enabled, |el| {
+                                    el.cursor_pointer()
+                                        .when(!selected, |el| {
+                                            el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_statement_filter(filter, cx)
+                                        }))
+                                })
+                                .child(filter_label(filter))
+                        }),
+                    ),
+            )
+    }
+
     /// «Aceptar» for one theorem or disappeared name. Enabled state is read at render time.
     fn accept_one_button(&self, name: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = may_accept_one(self.root.is_some(), &self.statements, self.activity, name);
@@ -386,6 +463,7 @@ impl ReviewView {
         state: Option<ContractState>,
         function: usize,
         index: usize,
+        first: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let name = div()
@@ -439,7 +517,7 @@ impl ReviewView {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .when(index > 0, |el| el.border_t_1().border_color(rgb(LINE)))
+            .when(!first, |el| el.border_t_1().border_color(rgb(LINE)))
             .child(label)
             .when_some(state.filter(|s| !s.detail.is_empty()), |el, state| {
                 el.child(
