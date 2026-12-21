@@ -22,7 +22,7 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - [x] T3 Hash por función + caché en disco para drift (S2) · worker · 290b869, bfb21c3 · ver t3-drift-cache.md
 - [x] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6) · worker · ver verification-ui.md
 - [x] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4) · inline · docs/adr/0004-editing-surface.md · recomienda editor mínimo; tiempo de build NO medido
-- [ ] T6 Edición + re-chequeo incremental al guardar (S1,S4)
+- [x] T6 Edición + re-chequeo incremental al guardar (S1,S4) · ver editor-buffer.md (T6a–T6e)
 - [ ] T7 Post-MVP: diff semántico, teoremas debilitados, ingesta de agentes, checklist (S3)
 
 ## Log
