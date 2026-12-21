@@ -22,7 +22,7 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 ## Tasks
 Detalle y criterios de cierre en «Etapas y criterios de cierre». Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S6): validar Vitest y TLA-ts con muestras reales. Route: inline. Commit: ver Log L3 (hallazgos en «Resultados de T0»).
-- [ ] T1 (S4, S5, S7): panel común con proveedores simulados y Lean adaptado. Route: inline o un writer. Commit: pending.
+- [ ] T1 (S4, S5, S7): panel común con proveedores simulados y Lean adaptado. Route: inline. Corte A (núcleo: `domain/panel`, `ports/extension`, `application/panel`, `tests/panel.rs`): hecho. Corte B (integración en `crates/app`, Lean adaptado): pending. Commit: A en Log L4.
 - [ ] T2 (S1-S4): activación por proyecto, descubrimiento de Vitest y TLA-ts, lectura parcial. Route: pending. Commit: pending.
 - [ ] T3 (S6, S8, S9): ejecutar y explicar, Vitest y luego TLA-ts. Route: pending. Commit: pending. Alto riesgo (ítem 4, procesos y concurrencia): commit propio.
 - [ ] T4 (S2, S7): Lean nativo como integración independiente. Route: pending. Commit: pending.
@@ -238,3 +238,4 @@ cada entrega con `make ci`.
 - L1: 2026-12-21, el usuario confirmó que no hace falta registrar su petición original: esta propuesta ya expresa lo que quiere implementar. Sus frases son la fuente de las Specs.
 - L2: 2026-12-21, el usuario pidió revisar ODD y eligió convertir esta propuesta en documento ODD completo («Vamos con 4», opción «workflow-extensions»). Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
 - L3: 2026-12-21, T0 completada inline en la rama `feat/workflow-extensions`: muestras reales guardadas como fixtures; hallazgos en «Resultados de T0».
+- L4: 2026-12-21, T1 corte A: tipos, puerto `Provider`, `gather` con aislamiento de fallos, `Layout` (cero/una/varias categorías) y `PanelState` (pestaña, ámbito, búsqueda y selección por pestaña). 11 tests nuevos en `crates/core/tests/panel.rs`, RED observado antes (módulos inexistentes). `make test` y `make lint` verdes.

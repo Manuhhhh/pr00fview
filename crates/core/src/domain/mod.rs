@@ -4,6 +4,7 @@ pub mod drift;
 pub mod freshness;
 pub mod highlight;
 pub mod link;
+pub mod panel;
 pub mod standing;
 pub mod statement;
 pub mod symbols;
