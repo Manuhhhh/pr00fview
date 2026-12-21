@@ -219,3 +219,43 @@ fn only_files_below_proofview_baseline_are_written_even_for_hostile_keys() {
             .all(|p| p.extension().is_some_and(|e| e == "txt"))
     );
 }
+
+#[test]
+fn roundtrips_trailing_space_empty_name_and_empty_statement() {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    let odd: Vec<(String, String)> = vec![
+        ("a ".into(), "x".into()),
+        ("".into(), "y".into()),
+        ("b".into(), "".into()),
+    ];
+    store.save(Path::new(KEY), &odd).unwrap();
+    assert_eq!(store.load(Path::new(KEY)).unwrap(), Some(odd));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_place_of_the_baseline_file_is_an_error_and_save_replaces_it() {
+    let (dir, store, valid) = saved();
+    let path = file(dir.path(), KEY);
+    let target = dir.path().join("elsewhere.txt");
+    fs::write(&target, &valid).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(store.load(Path::new(KEY)).is_err());
+
+    let fresh = vec![("only".to_string(), "p".to_string())];
+    store.save(Path::new(KEY), &fresh).unwrap();
+    assert!(
+        !fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        valid,
+        "the target was not touched"
+    );
+    assert_eq!(store.load(Path::new(KEY)).unwrap(), Some(fresh));
+}
