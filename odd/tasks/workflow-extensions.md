@@ -21,7 +21,7 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 
 ## Tasks
 Detalle y criterios de cierre en «Etapas y criterios de cierre». Ruta: parent inline salvo disparador de writer.
-- [ ] T0 (S1, S6): validar Vitest y TLA-ts con muestras reales. Route: inline. Commit: pending.
+- [x] T0 (S1, S6): validar Vitest y TLA-ts con muestras reales. Route: inline. Commit: ver Log L3 (hallazgos en «Resultados de T0»).
 - [ ] T1 (S4, S5, S7): panel común con proveedores simulados y Lean adaptado. Route: inline o un writer. Commit: pending.
 - [ ] T2 (S1-S4): activación por proyecto, descubrimiento de Vitest y TLA-ts, lectura parcial. Route: pending. Commit: pending.
 - [ ] T3 (S6, S8, S9): ejecutar y explicar, Vitest y luego TLA-ts. Route: pending. Commit: pending. Alto riesgo (ítem 4, procesos y concurrencia): commit propio.
@@ -168,6 +168,42 @@ agotado o un informe incompleto deben dejar visible qué falta comprobar.
   desactiva sin recompilar Proofview. Tratar instalación, compatibilidad y permiso
   de ejecución por separado. Un proceso externo también tiene acceso al sistema.
 
+### Resultados de T0
+
+Muestras en `crates/adapters/tests/fixtures/typescript-t0/` (`project/` con versiones
+fijas y `captured/` con salidas reales, rutas normalizadas). Versiones: vitest 5.1.2,
+tla-ts 0.0.24, typescript 7.1.2, Node 26.15.1.
+
+**Vitest**
+- `vitest list --json` da `name` («suite > caso»), `file` y `location` (línea y columna),
+  pero **omite `skip` y `todo`** y devuelve los casos dinámicos con el texto literal de la
+  plantilla (`dinamico ${n}`). Un archivo con error de sintaxis sale con código 1, sin salida JSON y el error en stderr.
+  La lectura propia de Proofview debe cubrir `skip`/`todo` y marcar lo dinámico como parcial.
+- `run --reporter=json --outputFile` da por caso `ancestorTitles`, `title`, `fullName`,
+  `status` (`passed`, `failed`, `skipped`, `todo`) y `failureMessages`, **sin ubicación**.
+  Código de salida 1 si algo falla. Con `-t` sin coincidencias sale 0 y sin casos.
+- Duplicados: `igual`/`igual` llegan como dos entradas con el mismo `fullName`; solo el orden
+  las distingue. Según la spec, quedan sin asignar. Los dinámicos corren como `dinamico 1`,
+  `dinamico 2` y no casan con la declaración leída.
+- Un error de archivo (sintaxis) aparece como `status: failed`, `assertionResults: []` y un
+  `message`: es un resultado del archivo, no de un caso.
+- Ejecutar un archivo concreto limita `testResults` a ese archivo (resultado parcial).
+
+**TLA-ts**
+- Sin salida estructurada: texto de TLC. Estados por código de salida: `0` sin error,
+  `12` invariante violado, `75` inconcluso (modelo sin fin; el mensaje dice que comprobó
+  hasta 20 pasos), `255` error de herramienta o de TypeScript (`TlaTypeScriptError`).
+- Violación: `Error: Invariant <nombre> is violated.` seguido de `State N:` con el valor de
+  cada variable y la acción (`<increment line …>`). Es la traza para «Ver pasos».
+- **Solo se informa la primera propiedad violada** (con `small`, `positive` y `tiny` salió
+  solo `tiny`): las demás quedan sin comprobar. Hay que mostrarlas así, no como pasadas.
+  Sin atribución fiable por propiedad cuando pasa: «sin error» es a nivel de modelo.
+- Efecto lateral: al fallar escribe `Program_TTrace_<n>.tla` (y `.bin`) junto al modelo.
+  T3 debe ejecutar en un directorio controlado o limpiar esos archivos y no tratarlos como
+  parte del proyecto.
+- No hay `--help` (se interpreta como opción de TLC). Las propiedades son las `export const`
+  que devuelven booleano.
+
 ## Ejecución y validación
 
 Abrir, guardar y cambiar de pestaña solo usan lectores internos. La ejecución
@@ -201,3 +237,4 @@ cada entrega con `make ci`.
 ## Log
 - L1: 2026-12-21, el usuario confirmó que no hace falta registrar su petición original: esta propuesta ya expresa lo que quiere implementar. Sus frases son la fuente de las Specs.
 - L2: 2026-12-21, el usuario pidió revisar ODD y eligió convertir esta propuesta en documento ODD completo («Vamos con 4», opción «workflow-extensions»). Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
+- L3: 2026-12-21, T0 completada inline en la rama `feat/workflow-extensions`: muestras reales guardadas como fixtures; hallazgos en «Resultados de T0».

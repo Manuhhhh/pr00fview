@@ -1,0 +1,85 @@
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 6 and seed N with 1 worker on 16 cores with 4288MB heap and 64MB offheap memory [pid: N] (Linux 7.3.6-17-omarchy x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <project>/src/unbounded.tla.ts
+Starting... (2026-12-21 hh:mm:ss)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 hh:mm:ss.
+Error: The first argument of Assert evaluated to FALSE; the second argument was:
+"tla-ts can't check a model whose states never end: an action counts n on at each step, and the check stopped after every state within 20 steps"
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+n = 0
+
+State 2: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 1
+
+State 3: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 2
+
+State 4: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 3
+
+State 5: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 4
+
+State 6: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 5
+
+State 7: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 6
+
+State 8: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 7
+
+State 9: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 8
+
+State 10: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 9
+
+State 11: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 10
+
+State 12: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 11
+
+State 13: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 12
+
+State 14: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 13
+
+State 15: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 14
+
+State 16: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 15
+
+State 17: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 16
+
+State 18: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 17
+
+State 19: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 18
+
+State 20: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 19
+
+State 21: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 20
+
+State 22: <inc line 765, col 8 to line 765, col 49 of module ProgramCode>
+n = 21
+
+Error: The error occurred when TLC was evaluating the nested
+expressions at the following positions:
+0. Line 787, column 17 to line 787, column 200 in ProgramCode
+1. Line 787, column 42 to line 787, column 200 in ProgramCode
+
+
+22 states generated, 21 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 21.
+Finished in 00s at (2026-12-21 hh:mm:ss)
+Trace exploration spec path: ./Program_TTrace_N.tla

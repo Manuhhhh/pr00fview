@@ -1,0 +1,14 @@
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 73 and seed N with 1 worker on 16 cores with 4288MB heap and 64MB offheap memory [pid: N] (Linux 7.3.6-17-omarchy x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file <project>/src/ok.tla.ts
+Starting... (2026-12-21 hh:mm:ss)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 hh:mm:ss.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 0.0
+4 states generated, 4 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-21 hh:mm:ss)

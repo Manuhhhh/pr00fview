@@ -1,0 +1,1 @@
+TlaTypeScriptError: bad.tla.ts:1:19 Expression expected.
