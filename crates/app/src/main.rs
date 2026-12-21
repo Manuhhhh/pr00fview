@@ -23,13 +23,14 @@ use proofview_core::application::{
 };
 use proofview_core::{
     domain::highlight::{LineSpans, fit},
-    ports::highlight::Highlighter,
+    ports::{files::FileReader, highlight::Highlighter},
 };
 use verify_core::{
     baseline::FsBaseline,
-    files::{FsFiles, save_rust_file, save_workspace_file},
+    files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
+    project_prefs,
     rust::RustScanner,
     verify::{
         CHECK_SCRIPT, CacheOutcome, EXTRACT_SCRIPT, LEAN_SPEC, RUST_SOURCE, Run,
@@ -98,7 +99,23 @@ fn main() {
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
-        providers: Arc::default(),
+        providers: Arc::new(vec![
+            Box::new(verify_core::vitest::Vitest),
+            Box::new(verify_core::tla::TlaTs),
+        ]),
+        load_prefs: Arc::new(load_prefs),
+        save_prefs: Arc::new(|root, provider, mode, manual| {
+            project_prefs::save(
+                root,
+                provider,
+                &project_prefs::ProviderPrefs {
+                    mode,
+                    manual_files: manual.to_vec(),
+                },
+            )
+        }),
+        tool_status: Arc::new(tool_status),
+        read_text: Arc::new(|root, rel| ProjectFiles::new(root).read(rel)),
         save_language: verify_core::preferences::save_language,
         navigation: Arc::new(verify_core::navigation::Project),
         declarations: verify_core::lean::parse_theorems,
@@ -165,6 +182,35 @@ fn main() {
         language::Language::from_code(&code).select();
     }
     ui::run(mode, services);
+}
+
+/// The stored extension preferences of `root`, with the reasons part of them was ignored.
+fn load_prefs(root: &Path) -> (ui::Prefs, Vec<String>) {
+    let stored = project_prefs::load(root);
+    let prefs = stored
+        .settings
+        .into_iter()
+        .map(|(id, p)| (id, (p.mode, p.manual_files)))
+        .collect();
+    (prefs, stored.problems)
+}
+
+/// Why `provider`'s local tool is missing under the package `root`, if it is. Only looks for
+/// `node_modules/.bin/<tool>`: never PATH, never a download, never a process.
+fn tool_status(root: &Path, provider: &str) -> Option<String> {
+    let tool = match provider {
+        "vitest" => "vitest",
+        "tla-ts" => "tla",
+        _ => return None,
+    };
+    let bin = root.join("node_modules/.bin").join(tool);
+    (!bin.exists()).then(|| {
+        language::localize!(
+            "falta {tool} local: no está en {}",
+            "local {tool} not found: not in {}",
+            bin.display()
+        )
+    })
 }
 
 /// The baseline key of a target: its Rust path relative to the workspace root.

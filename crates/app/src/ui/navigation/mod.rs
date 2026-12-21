@@ -267,6 +267,8 @@ impl ReviewView {
                 if !v.nav.query(Field::Code, cx).is_empty() {
                     v.search_code(v.nav.query(Field::Code, cx).to_owned(), cx);
                 }
+                // Detection reads the inventory, which is only complete now.
+                v.load_panel(cx);
                 cx.notify();
             })
             .ok();

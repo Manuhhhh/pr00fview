@@ -3,6 +3,8 @@ mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
+mod extensions;
+pub use extensions::Prefs;
 mod navigation;
 mod panel;
 mod panes;
@@ -77,7 +79,25 @@ pub struct Services {
     pub statements: StatementServices,
     /// Review extensions that feed the panel. Shared with the background gather.
     pub providers: Arc<Vec<Box<dyn proofview_core::ports::extension::Provider>>>,
+    /// Stored extension preferences of a project, and the reasons part of them was ignored.
+    pub load_prefs: LoadPrefs,
+    /// Stores one integration's mode and manual files. Blocking.
+    pub save_prefs: SavePrefs,
+    /// Why the local tool of a provider cannot run under a package root; `None` when it can.
+    /// Looks only at the project; never starts anything.
+    pub tool_status: ToolStatus,
+    /// Reads a workspace-relative file for the providers. Blocking.
+    pub read_text: ReadText,
 }
+
+pub type LoadPrefs = Arc<dyn Fn(&Path) -> (extensions::Prefs, Vec<String>) + Send + Sync>;
+pub type SavePrefs = Arc<
+    dyn Fn(&Path, &str, proofview_core::domain::panel::Mode, &[PathBuf]) -> io::Result<()>
+        + Send
+        + Sync,
+>;
+pub type ToolStatus = Arc<dyn Fn(&Path, &str) -> Option<String> + Send + Sync>;
+pub type ReadText = Arc<dyn Fn(&Path, &Path) -> io::Result<Vec<u8>> + Send + Sync>;
 
 /// The blocking operations on the accepted statements of one target. `root` is the
 /// workspace root; the composition root derives the baseline key from it and the target.
@@ -560,6 +580,7 @@ struct ReviewView {
     /// What the providers found for the open file, and the epoch that guards its arrival.
     gathered: proofview_core::application::panel::Gathered,
     gather_epoch: u64,
+    ext: extensions::Extensions,
     saving_language: bool,
     readings: Readings,
     nav: Navigator,
@@ -1179,6 +1200,8 @@ impl ReviewView {
                         // Late answers for the old project must not reach the new one.
                         this.gather_epoch += 1;
                         this.gathered = Default::default();
+                        this.ext = Default::default();
+                        this.load_extension_prefs(cx);
                         this.setup_navigation(cx);
                         this.verdict_epoch += 1;
                         this.analysed.clear();
@@ -2711,6 +2734,7 @@ pub fn run(mode: Mode, services: Services) {
                             panel: Default::default(),
                             gathered: Default::default(),
                             gather_epoch: 0,
+                            ext: Default::default(),
                             nav: Navigator::new(cx),
                             saving_language: false,
                             readings: Vec::new(),

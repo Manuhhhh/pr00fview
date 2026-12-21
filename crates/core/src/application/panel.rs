@@ -41,6 +41,8 @@ pub struct Gathered {
     by_category: Vec<(Category, Vec<Declaration>)>,
     pub warnings: Vec<(String, String)>,
     pub failures: Vec<Failure>,
+    /// What detection found per provider that ran (not `Off`), before manual files are added.
+    pub detections: Vec<(String, Vec<Detection>)>,
 }
 
 impl Gathered {
@@ -113,6 +115,9 @@ pub fn gather(
                 continue;
             }
         };
+        gathered
+            .detections
+            .push((provider.id().to_string(), detections.clone()));
         if setting.mode == Mode::On {
             detections.extend(setting.manual);
         }

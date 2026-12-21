@@ -9,12 +9,15 @@ use proofview_core::{
 };
 use std::collections::HashMap;
 
-/// Placeholder until a file adapter is injected from `main`: the UI never reads files itself.
-struct NoReader;
+/// Reads workspace-relative files through the injected service: the UI never reads files.
+struct ServiceReader {
+    root: PathBuf,
+    read: ReadText,
+}
 
-impl FileReader for NoReader {
-    fn read(&self, _path: &Path) -> std::io::Result<Vec<u8>> {
-        Err(std::io::ErrorKind::Unsupported.into())
+impl FileReader for ServiceReader {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        (self.read)(&self.root, path)
     }
 }
 
@@ -476,22 +479,50 @@ impl ReviewView {
             Some(root) => file.strip_prefix(root).map_or(file.clone(), Path::to_owned),
             None => file,
         };
-        // Detection from the file inventory arrives with the settings slice; until then
-        // providers see an empty inventory and every preference is `Auto`.
+        if self.ext.pending {
+            // Stored preferences are not known yet; an `Off` must not flash a tab.
+            self.gathered = Gathered::default();
+            return;
+        }
         let root = self.root.clone().unwrap_or_default();
+        let files = self.nav.files.clone();
+        let settings = super::extensions::core_settings(&self.ext.settings);
+        let (read, tool_status) = (
+            self.services.read_text.clone(),
+            self.services.tool_status.clone(),
+        );
         let job = cx.background_executor().spawn(async move {
             let inventory = Inventory {
                 root: &root,
-                files: &[],
+                files: &files,
             };
-            gather(&providers, &HashMap::new(), &inventory, &file, &NoReader)
+            let reader = ServiceReader {
+                root: root.clone(),
+                read,
+            };
+            let mut gathered = gather(&providers, &settings, &inventory, &file, &reader);
+            // The first package root whose local tool is missing explains the row.
+            let tools: HashMap<String, String> = gathered
+                .detections
+                .iter()
+                .filter_map(|(id, found)| {
+                    let why = found
+                        .iter()
+                        .find_map(|d| tool_status(&root.join(&d.root), id))?;
+                    Some((id.clone(), why))
+                })
+                .collect();
+            let detections = std::mem::take(&mut gathered.detections);
+            (gathered, detections, tools)
         });
         cx.spawn(async move |this, cx| {
-            let gathered = job.await;
+            let (gathered, detections, tools) = job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.gather_epoch != epoch {
                     return;
                 }
+                v.ext.detections = detections.into_iter().collect();
+                v.ext.tools = tools;
                 v.gathered = gathered;
                 v.sync_search(cx);
                 cx.notify();

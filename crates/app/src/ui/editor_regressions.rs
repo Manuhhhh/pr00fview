@@ -78,6 +78,7 @@ fn test_view(
         panel: Default::default(),
         gathered: Default::default(),
         gather_epoch: 0,
+        ext: Default::default(),
         nav: Navigator::new(cx),
         saving_language: false,
         readings: Vec::new(),
@@ -129,6 +130,10 @@ fn services_with(
 ) -> Services {
     Services {
         providers: Arc::default(),
+        load_prefs: Arc::new(|_| Default::default()),
+        save_prefs: Arc::new(|_, _, _, _| Ok(())),
+        tool_status: Arc::new(|_, _| None),
+        read_text: Arc::new(|_, _| Err(io::ErrorKind::NotFound.into())),
         declarations: |_| vec![],
         functions: |_| vec![],
         explain: |_| None,
@@ -385,6 +390,10 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
         });
         let services = Arc::new(Services {
             providers: Arc::default(),
+            load_prefs: Arc::new(|_| Default::default()),
+            save_prefs: Arc::new(|_, _, _, _| Ok(())),
+            tool_status: Arc::new(|_, _| None),
+            read_text: Arc::new(|_, _| Err(io::ErrorKind::NotFound.into())),
             declarations: |_| vec![],
             functions: |_| vec![],
             explain: |_| None,
@@ -431,6 +440,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 panel: Default::default(),
                 gathered: Default::default(),
                 gather_epoch: 0,
+                ext: Default::default(),
                 nav: Navigator::new(cx),
                 saving_language: false,
                 readings: Vec::new(),
@@ -2169,5 +2179,281 @@ mod gathered_panel {
             *seen.borrow(),
             vec![(Scope::Project, "p".into(), "k".into(), "k".into(), 1)]
         );
+    }
+
+    // ── Settings → Extensions ──────────────────────────────────────────────────────────
+    use super::super::extensions::{Prefs, integration_rows};
+    use proofview_core::domain::panel::Mode;
+
+    type SaveLog = Arc<std::sync::Mutex<Vec<(String, Mode, Vec<PathBuf>)>>>;
+
+    thread_local! {
+        /// What `save_prefs` received in the test running on this thread.
+        static SAVES: SaveLog = Arc::default();
+    }
+
+    fn prefs_services(
+        providers: Vec<Box<dyn Provider>>,
+        prefs: Prefs,
+        fail_save: bool,
+    ) -> Services {
+        let log = SAVES.with(|s| s.clone());
+        Services {
+            load_prefs: Arc::new(move |_| (prefs.clone(), vec![])),
+            save_prefs: Arc::new(move |_, id, mode, manual| {
+                log.lock()
+                    .unwrap()
+                    .push((id.to_owned(), mode, manual.to_vec()));
+                if fail_save {
+                    Err(io::Error::other("disk full"))
+                } else {
+                    Ok(())
+                }
+            }),
+            tool_status: Arc::new(|_, id| Some(format!("local {id} not found"))),
+            ..with_providers(providers)
+        }
+    }
+
+    /// Opens `src/a.rs` like a workspace does (prefs first), then runs `script` at 500 ms.
+    fn drive(
+        services: Services,
+        lean: bool,
+        quit: u64,
+        script: impl FnOnce(&Entity<ReviewView>, &mut App) + 'static,
+    ) {
+        Application::headless().run(move |cx| {
+            let root = PathBuf::from("gathered-panel-workspace");
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, cx| {
+                v.nav.has_lean = lean;
+                v.load_extension_prefs(cx);
+                v.new_draft(root.join("src/a.rs"), cx);
+                v.load_panel(cx);
+            });
+            let scripted = view.clone();
+            later(cx, 500, move |cx| script(&scripted, cx));
+            stop_after(cx, quit, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    fn off() -> Prefs {
+        Prefs::from([("vitest".to_string(), (Mode::Off, vec![]))])
+    }
+
+    fn observe<T: 'static>(
+        services: Services,
+        lean: bool,
+        read: impl Fn(&ReviewView) -> T + 'static,
+    ) -> T {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        drive(services, lean, 700, move |view, cx| {
+            *report.borrow_mut() = Some(read(view.read(cx)));
+        });
+        seen.borrow_mut().take().expect("observed")
+    }
+
+    fn vitest() -> Vec<Box<dyn Provider>> {
+        vec![found("vitest", Category::Tests)]
+    }
+
+    fn saves() -> Vec<(String, Mode, Vec<PathBuf>)> {
+        SAVES.with(|s| s.lock().unwrap().clone())
+    }
+
+    #[test]
+    fn a_stored_off_removes_the_tab_and_the_layout_returns_to_lean() {
+        let on = observe(prefs_services(vitest(), Prefs::new(), false), true, |v| {
+            v.panel_layout()
+        });
+        let disabled = observe(prefs_services(vitest(), off(), false), true, |v| {
+            v.panel_layout()
+        });
+        assert_eq!(
+            on,
+            PanelLayout::Tabs(vec![Category::Tests, Category::Theorems])
+        );
+        assert_eq!(disabled, PanelLayout::List(Category::Theorems));
+    }
+
+    #[test]
+    fn switching_off_then_auto_takes_the_tab_away_and_brings_it_back() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let report = seen.clone();
+        drive(
+            prefs_services(vitest(), Prefs::new(), false),
+            false,
+            1800,
+            move |view, cx| {
+                report.borrow_mut().push(view.read(cx).panel_layout());
+                view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Off, cx));
+                let (view, report) = (view.clone(), report.clone());
+                later(cx, 400, move |cx| {
+                    report.borrow_mut().push(view.read(cx).panel_layout());
+                    view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Auto, cx));
+                    later(cx, 500, move |cx| {
+                        report.borrow_mut().push(view.read(cx).panel_layout());
+                    });
+                });
+            },
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                PanelLayout::List(Category::Tests),
+                PanelLayout::Editor,
+                PanelLayout::List(Category::Tests)
+            ]
+        );
+        assert_eq!(
+            saves(),
+            vec![
+                ("vitest".into(), Mode::Off, vec![]),
+                ("vitest".into(), Mode::Auto, vec![])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_manual_file_is_saved_with_the_mode_and_can_be_removed() {
+        drive(
+            prefs_services(vitest(), Prefs::new(), false),
+            false,
+            1500,
+            |view, cx| {
+                view.update(cx, |v, cx| {
+                    v.set_extension_mode("vitest", Mode::On, cx);
+                    v.use_open_file("vitest", cx);
+                });
+                let view = view.clone();
+                later(cx, 300, move |cx| {
+                    view.update(cx, |v, cx| v.drop_manual_file("vitest", 0, cx));
+                });
+            },
+        );
+        let manual = vec![PathBuf::from("src/a.rs")];
+        let last = saves().last().cloned();
+        assert!(saves().contains(&("vitest".into(), Mode::On, manual)));
+        assert_eq!(last, Some(("vitest".into(), Mode::On, vec![])));
+    }
+
+    #[test]
+    fn a_failing_save_keeps_the_choice_and_shows_a_notice() {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        drive(
+            prefs_services(vitest(), Prefs::new(), true),
+            false,
+            1200,
+            move |view, cx| {
+                view.update(cx, |v, cx| v.set_extension_mode("vitest", Mode::Off, cx));
+                let view = view.clone();
+                later(cx, 300, move |cx| {
+                    let v = view.read(cx);
+                    *report.borrow_mut() = Some((v.ext.settings["vitest"].0, v.notice.clone()));
+                });
+            },
+        );
+        let (mode, notice) = seen.borrow_mut().take().expect("observed");
+        assert_eq!(mode, Mode::Off);
+        assert!(notice.unwrap().contains("disk full"));
+    }
+
+    #[test]
+    fn an_answer_from_before_a_mode_change_is_dropped() {
+        let slow: Vec<Box<dyn Provider>> = vec![many("vitest", Category::Tests, 1, 300)];
+        let layout = observe(prefs_services(slow, Prefs::new(), false), false, |v| {
+            v.panel_layout()
+        });
+        // The slow gather started before the change below; its late answer must not win.
+        assert_eq!(layout, PanelLayout::List(Category::Tests));
+        let slow: Vec<Box<dyn Provider>> = vec![many("vitest", Category::Tests, 1, 600)];
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        drive(
+            prefs_services(slow, Prefs::new(), false),
+            false,
+            1800,
+            move |view, cx| {
+                view.update(cx, |v, cx| {
+                    v.load_panel(cx);
+                    v.set_extension_mode("vitest", Mode::Off, cx);
+                });
+                let view = view.clone();
+                later(cx, 900, move |cx| {
+                    *report.borrow_mut() = Some(view.read(cx).panel_layout());
+                });
+            },
+        );
+        assert_eq!(seen.borrow_mut().take(), Some(PanelLayout::Editor));
+    }
+
+    #[test]
+    fn auto_without_detections_shows_no_tab() {
+        /// Detects nothing: Auto must add no tab.
+        struct NoSignals;
+        impl Provider for NoSignals {
+            fn id(&self) -> &str {
+                "vitest"
+            }
+            fn category(&self) -> Category {
+                Category::Tests
+            }
+            fn detect(&self, _: &Inventory) -> Result<Vec<Detection>, ProviderError> {
+                Ok(vec![])
+            }
+            fn discover(
+                &self,
+                _: &Detection,
+                _: &Path,
+                _: &dyn FileReader,
+            ) -> Result<Discovery, ProviderError> {
+                unreachable!("nothing was detected")
+            }
+        }
+        let none: Vec<Box<dyn Provider>> = vec![Box::new(NoSignals)];
+        let layout = observe(prefs_services(none, Prefs::new(), false), false, |v| {
+            v.panel_layout()
+        });
+        assert_eq!(layout, PanelLayout::Editor);
+    }
+
+    #[test]
+    fn the_rows_show_the_detection_reason_and_the_missing_tool() {
+        let rows = observe(prefs_services(vitest(), Prefs::new(), false), false, |v| {
+            integration_rows(
+                &["vitest".to_string()],
+                &v.ext.settings,
+                &v.ext.detections,
+                &v.ext.tools,
+            )
+        });
+        assert_eq!(rows[0].reason.as_deref(), Some("test"));
+        assert_eq!(
+            rows[0].tool_missing.as_deref(),
+            Some("local vitest not found")
+        );
+    }
+
+    #[test]
+    fn the_extensions_section_is_offered_with_a_workspace_open() {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        drive(
+            prefs_services(vitest(), Prefs::new(), false),
+            false,
+            700,
+            move |view, cx| {
+                *report.borrow_mut() =
+                    Some(view.update(cx, |v, cx| v.extensions_section(cx).is_some()));
+            },
+        );
+        assert_eq!(seen.borrow_mut().take(), Some(true));
     }
 }

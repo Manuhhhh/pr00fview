@@ -469,3 +469,30 @@ fn a_declaration_root_is_part_of_its_workspace_path() {
         Relation::Unlinked
     );
 }
+
+#[test]
+fn gather_reports_the_detections_of_providers_that_ran_and_none_for_off() {
+    let providers: Vec<Box<dyn Provider>> = vec![
+        Box::new(Fake {
+            id: "a",
+            category: Category::Tests,
+            result: Ok(vec![]),
+            detected: Some(Ok(vec![detection("pkg")])),
+        }),
+        Box::new(Fake {
+            id: "b",
+            category: Category::Properties,
+            result: Ok(vec![]),
+            detected: None,
+        }),
+    ];
+    let off = Settings {
+        mode: Mode::Off,
+        manual: vec![],
+    };
+    let gathered = run(&providers, &[("b", off)]);
+    assert_eq!(
+        gathered.detections,
+        vec![("a".to_string(), vec![detection("pkg")])]
+    );
+}

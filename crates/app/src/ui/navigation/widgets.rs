@@ -252,6 +252,7 @@ impl ReviewView {
                         ),
                     ),
             )
+            .children(self.extensions_section(cx))
     }
 
     fn choose_language(&mut self, lang: Language, cx: &mut Context<Self>) {
@@ -601,7 +602,7 @@ impl ReviewView {
                     .child(
                         surface
                             .w(relative(0.90))
-                            .max_w(px(365.))
+                            .max_w(px(480.))
                             .child(self.language_settings(cx)),
                     )
                     .into_any_element(),
