@@ -398,6 +398,219 @@ fn signals_permitted_group() {
     assert!(pid_gone(pid), "signalled child not reaped");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn unreaped_zombie_pins_group_after_leader_is_reaped() {
+    isolated("unreaped_zombie_pins_group_after_leader_is_reaped", || {
+        let mut leader = Command::new("/bin/sleep")
+            .arg("5")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = leader.id() as libc::pid_t;
+        // SAFETY: the new child executes no Rust or user-space cleanup after fork.
+        let anchor = unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::_exit(0);
+            }
+            assert!(pid > 0);
+            pid
+        };
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+        // SAFETY: both child PIDs are ours; keep the anchor waitable throughout.
+        let (observed, joined) = unsafe {
+            let observed = libc::waitid(
+                libc::P_PID,
+                anchor as libc::id_t,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            );
+            (observed, libc::setpgid(anchor, pgid))
+        };
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        // SAFETY: read the group without sending a signal, then reap the anchor.
+        let (retained, exists, reaped) = unsafe {
+            (
+                libc::getpgid(anchor),
+                libc::kill(-pgid, 0),
+                libc::waitpid(anchor, std::ptr::null_mut(), 0),
+            )
+        };
+        assert_eq!(observed, 0);
+        assert_eq!(joined, 0);
+        assert_eq!(retained, pgid);
+        assert_eq!(exists, 0);
+        assert_eq!(reaped, anchor);
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn deny_syscall(number: libc::c_long) {
+    let instruction = |code, k, jt, jf| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let mut filter = [
+        instruction(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        instruction(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            number as u32,
+            0,
+            1,
+        ),
+        instruction(
+            libc::BPF_RET | libc::BPF_K,
+            libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            0,
+            0,
+        ),
+        instruction(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW, 0, 0),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: Apply an additional syscall restriction in the isolated fixture.
+    // The kernel copies the filter before prctl returns.
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                &raw const program
+            ),
+            0
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_fake(dir: &Path) {
+    let start = Instant::now();
+    while !dir.join("ready").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "fake did not start"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exit_probe_error_still_kills_and_reaps() {
+    isolated("exit_probe_error_still_kills_and_reaps", || {
+        let dir = tempfile::tempdir().unwrap();
+        let (_peer, socket) = UnixStream::pair().unwrap();
+        let (release_cleanup, cleanup_gate) = UnixStream::pair().unwrap();
+        cleanup_gate.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+        let hook = LaunchHook {
+            socket,
+            cleanup_gate,
+        };
+        let mut cmd = fake(
+            dir.path(),
+            "( /bin/sleep 1; printf escaped > escaped ) & \
+             printf '%s\\n' \"$$\" > pid; : > ready; exec /bin/sleep 2",
+        );
+        // SAFETY: The hook only reads its descriptor. The parent-only Drop
+        // holds spawn handoff until the fake has executed.
+        unsafe {
+            cmd.pre_exec(move || {
+                let _ = hook.as_raw_fd();
+                Ok(())
+            });
+        }
+        let (pid, result) = thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                deny_syscall(libc::SYS_waitid);
+                run(cmd, b"", &AtomicBool::new(false), TEST_TIMEOUT)
+            });
+            wait_for_fake(dir.path());
+            let pid = fs::read_to_string(dir.path().join("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            drop(release_cleanup);
+            (pid, worker.join().unwrap())
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EPERM));
+        let start = Instant::now();
+        while !pid_gone(pid) && start.elapsed() < Duration::from_millis(500) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let reaped = pid_gone(pid);
+        if !reaped {
+            // SAFETY: Reap our bounded fixture on RED, when the supervisor
+            // has already returned but left the child waitable.
+            unsafe {
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+        assert!(reaped, "waitid failure left the leader unreaped");
+        thread::sleep(Duration::from_millis(1200));
+        assert!(
+            !dir.path().join("escaped").exists(),
+            "waitid failure left a descendant running"
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn anchor_does_not_hold_cloexec_fd_above_lowered_limit() {
+    isolated(
+        "anchor_does_not_hold_cloexec_fd_above_lowered_limit",
+        || {
+            use std::os::fd::{FromRawFd, OwnedFd};
+
+            let dir = tempfile::tempdir().unwrap();
+            let (mut reader, writer) = UnixStream::pair().unwrap();
+            reader
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            // SAFETY: Duplicate a live descriptor above the new soft limit and
+            // uniquely own the result. Limit changes apply only to this fixture.
+            let high = unsafe {
+                let high = libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 128);
+                assert!(high >= 128);
+                let mut limits = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, limits.as_mut_ptr()), 0);
+                let mut limits = limits.assume_init();
+                limits.rlim_cur = 64;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limits), 0);
+                OwnedFd::from_raw_fd(high)
+            };
+            drop(writer);
+            let cancelled = AtomicBool::new(false);
+            let cmd = fake(dir.path(), ": > ready; exec /bin/sleep 10");
+            let (read, output) = thread::scope(|scope| {
+                let flag = &cancelled;
+                let worker = scope.spawn(move || {
+                    deny_syscall(libc::SYS_close_range);
+                    run(cmd, b"", flag, TEST_TIMEOUT)
+                });
+                wait_for_fake(dir.path());
+                drop(high);
+                let read = reader.read(&mut [0]);
+                cancelled.store(true, Ordering::Release);
+                (read, worker.join().unwrap().unwrap())
+            });
+            assert_eq!(output.termination, Termination::Cancelled);
+            assert_eq!(
+                read.expect("anchor retained the high CLOEXEC descriptor"),
+                0
+            );
+        },
+    );
+}
+
 fn pid_gone(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 is a non-mutating existence check on the reported PID.
     (unsafe { libc::kill(pid, 0) }) == -1

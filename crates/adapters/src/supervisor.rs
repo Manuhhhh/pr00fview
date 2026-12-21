@@ -121,6 +121,7 @@ pub fn run(
     let (gate, mut hook) = LaunchGate::new()?;
     let (reserve, reserved) = mpsc::sync_channel(0);
     let (launch, launched) = mpsc::sync_channel(0);
+    let (pin, pinned) = mpsc::sync_channel(1);
     let (cleanup, pending) = mpsc::sync_channel(1);
     let (report, reaped) = mpsc::sync_channel(1);
     thread::Builder::new().spawn(move || {
@@ -147,7 +148,7 @@ pub fn run(
                 Ok(()) => pending.recv().ok(),
             };
             if let Some(child) = child {
-                let _ = report.send(kill_and_reap(child));
+                let _ = report.send(kill_and_reap(child, pinned.try_recv().ok()));
             }
             // Keep the anchor unreaped until the caller releases its ability
             // to signal the group, even if Command::spawn reaped the tool.
@@ -190,9 +191,16 @@ pub fn run(
             if unsafe { libc::setpgid(anchor, pgid) } == -1 {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: The anchor is still owned by the worker and cannot be
+            // recycled. Never permit exec without a confirmed reservation.
+            if unsafe { libc::getpgid(anchor) } != pgid {
+                return Err(io::Error::other("cannot pin tool process group"));
+            }
             if stop().is_some() {
                 continue;
             }
+            pin.send(pgid)
+                .map_err(|_| io::Error::other("process group reservation worker disconnected"))?;
             gate.permit()?;
             permitted = Some(pgid);
         }
@@ -223,7 +231,7 @@ pub fn run(
     let status = if matches!(outcome, Ok(Termination::Exited)) {
         // The leader is already waitable (observed with WNOWAIT), so reaping
         // here cannot wait for a live or I/O-stalled process.
-        Some(kill_and_reap(child)?)
+        Some(kill_and_reap(child, permitted)?)
     } else {
         cleanup
             .send(child)
@@ -245,17 +253,14 @@ pub fn run(
     })
 }
 
-// A shell-free child joins the tool's own group before exec is permitted,
-// keeping the PGID reserved even if Command::spawn reaps the tool on error.
+// Linux retains group membership for an unreaped child even after exit.
+// Exit immediately to release every inherited FD, regardless of CLOEXEC or
+// resource limits. Keep the zombie until the caller releases its PGID lease.
 fn reserve_group() -> io::Result<libc::pid_t> {
-    // SAFETY: Mask signals on this worker across fork. The child never runs
-    // Rust destructors or inherited signal handlers; it only closes FDs and
-    // waits for SIGKILL. The parent restores its own mask before spawning.
+    // SAFETY: Mask signals on this worker across fork. The child only calls
+    // _exit, with no inherited signal handlers or Rust destructors. The
+    // parent restores its own mask before spawning the tool.
     unsafe {
-        let max_fd = libc::c_int::try_from(libc::sysconf(libc::_SC_OPEN_MAX)).unwrap_or(-1);
-        if max_fd <= 0 {
-            return Err(io::Error::other("cannot bound anchor descriptors"));
-        }
         let mut mask = MaybeUninit::uninit();
         let mut previous = MaybeUninit::uninit();
         libc::sigfillset(mask.as_mut_ptr());
@@ -265,18 +270,7 @@ fn reserve_group() -> io::Result<libc::pid_t> {
         }
         let pid = libc::fork();
         if pid == 0 {
-            #[cfg(target_os = "linux")]
-            if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) == 0 {
-                loop {
-                    libc::pause();
-                }
-            }
-            for fd in 0..max_fd {
-                libc::close(fd);
-            }
-            loop {
-                libc::pause();
-            }
+            libc::_exit(0);
         }
         let result = if pid < 0 {
             Err(io::Error::last_os_error())
@@ -284,6 +278,16 @@ fn reserve_group() -> io::Result<libc::pid_t> {
             Ok(pid)
         };
         libc::pthread_sigmask(libc::SIG_SETMASK, previous.as_ptr(), std::ptr::null_mut());
+        // On other kernels, only attempt the group assignment after the
+        // anchor is already waitable. If they do not allow moving a zombie,
+        // setpgid will fail without opening the exec gate.
+        #[cfg(not(target_os = "linux"))]
+        if let Ok(pid) = result
+            && let Err(err) = observe_exit(pid as libc::id_t, 0)
+        {
+            reap_anchor(pid);
+            return Err(err);
+        }
         result
     }
 }
@@ -291,7 +295,6 @@ fn reserve_group() -> io::Result<libc::pid_t> {
 fn reap_anchor(anchor: libc::pid_t) {
     // SAFETY: The worker is the sole owner of this unreaped child PID.
     unsafe {
-        libc::kill(anchor, libc::SIGKILL);
         while libc::waitpid(anchor, std::ptr::null_mut(), 0) == -1
             && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
         {}
@@ -436,6 +439,10 @@ impl Capture {
 }
 
 fn leader_exited(child: &Child) -> io::Result<bool> {
+    observe_exit(child.id() as libc::id_t, libc::WNOHANG)
+}
+
+fn observe_exit(pid: libc::id_t, flags: libc::c_int) -> io::Result<bool> {
     loop {
         // Zero for platforms that leave siginfo untouched when no child is ready.
         let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
@@ -444,9 +451,9 @@ fn leader_exited(child: &Child) -> io::Result<bool> {
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
-                child.id() as libc::id_t,
+                pid,
                 info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                libc::WEXITED | libc::WNOWAIT | flags,
             )
         };
         if result == 0 {
@@ -462,7 +469,7 @@ fn leader_exited(child: &Child) -> io::Result<bool> {
 }
 
 fn signal_group(pgid: libc::pid_t) -> io::Result<()> {
-    // SAFETY: The positive PGID is pinned by the anchor or an unreaped leader.
+    // SAFETY: The worker keeps the positive PGID pinned by the anchor.
     if unsafe { libc::kill(-pgid, libc::SIGKILL) } == -1 {
         let err = io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::ESRCH) {
@@ -472,9 +479,12 @@ fn signal_group(pgid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
-fn kill_and_reap(mut child: Child) -> io::Result<ExitStatus> {
-    leader_exited(&child)?;
-    if let Err(err) = signal_group(child.id() as libc::pid_t) {
+fn kill_and_reap(mut child: Child, pinned: Option<libc::pid_t>) -> io::Result<ExitStatus> {
+    // Do not depend on the exit probe for cleanup. Only signal a group with
+    // an acknowledged anchor; an unpermitted child cannot reach exec.
+    if let Some(pgid) = pinned
+        && let Err(err) = signal_group(pgid)
+    {
         child.kill()?;
         child.wait()?;
         return Err(err);
