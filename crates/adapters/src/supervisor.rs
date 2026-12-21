@@ -113,7 +113,11 @@ pub fn run(
         return Ok(not_started(termination));
     }
 
-    command.stdin(input).stdout(out_writer).stderr(err_writer);
+    command
+        .process_group(0)
+        .stdin(input)
+        .stdout(out_writer)
+        .stderr(err_writer);
     let (gate, mut hook) = LaunchGate::new()?;
     let (reserve, reserved) = mpsc::sync_channel(0);
     let (launch, launched) = mpsc::sync_channel(0);
@@ -127,13 +131,11 @@ pub fn run(
                 return;
             }
         };
-        let pgid = anchor.id() as libc::pid_t;
-        if reserve.send(Ok(pgid)).is_ok() {
-            command.process_group(pgid);
+        if reserve.send(Ok(anchor)).is_ok() {
             // SAFETY: The last hook uses only async-signal-safe socket and
             // process-group syscalls. It runs after cwd and group setup.
             unsafe {
-                command.pre_exec(move || hook.await_permit(pgid));
+                command.pre_exec(move || hook.await_permit());
             }
             let result = command.spawn();
             drop(command); // Close the worker's copies of the child's stdio descriptors.
@@ -145,16 +147,16 @@ pub fn run(
                 Ok(()) => pending.recv().ok(),
             };
             if let Some(child) = child {
-                let _ = report.send(kill_and_reap(child, pgid));
+                let _ = report.send(kill_and_reap(child));
             }
             // Keep the anchor unreaped until the caller releases its ability
             // to signal the group, even if Command::spawn reaped the tool.
             let _ = pending.recv();
         }
-        let _ = kill_and_reap(anchor, pgid);
+        reap_anchor(anchor);
     })?;
     let remaining = || POLL_INTERVAL.min(deadline.saturating_sub(start.elapsed()));
-    let pgid = loop {
+    let anchor = loop {
         if let Some(termination) = stop() {
             return Ok(not_started(termination));
         }
@@ -168,22 +170,31 @@ pub fn run(
             }
         }
     };
-    let mut permitted = false;
+    let mut permitted = None;
     let child = loop {
         if let Some(termination) = stop() {
-            if permitted {
-                // The tool reached the final hook in this group. Even if its
-                // exec call is now stalled, queue SIGKILL while the PGID is reserved.
+            if let Some(pgid) = permitted {
+                // The anchor pins this PGID even if spawn has reaped the tool.
                 signal_group(pgid)?;
             }
             return Ok(not_started(termination));
         }
-        if !permitted && gate.ready()? {
+        if permitted.is_none()
+            && let Some(pgid) = gate.ready()?
+        {
+            if stop().is_some() {
+                continue;
+            }
+            // SAFETY: The tool is blocked in the gate, and the worker owns
+            // the unreaped anchor. Both are children in our session.
+            if unsafe { libc::setpgid(anchor, pgid) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
             if stop().is_some() {
                 continue;
             }
             gate.permit()?;
-            permitted = true;
+            permitted = Some(pgid);
         }
         match launched.recv_timeout(remaining()) {
             Ok(result) => break result?,
@@ -212,7 +223,7 @@ pub fn run(
     let status = if matches!(outcome, Ok(Termination::Exited)) {
         // The leader is already waitable (observed with WNOWAIT), so reaping
         // here cannot wait for a live or I/O-stalled process.
-        Some(kill_and_reap(child, pgid)?)
+        Some(kill_and_reap(child)?)
     } else {
         cleanup
             .send(child)
@@ -234,19 +245,57 @@ pub fn run(
     })
 }
 
-// An independently waitable group leader pins the PGID during Command::spawn,
-// which can reap the tool itself on exec failure. Use only a fixed system shell
-// builtin, with no caller arguments, environment, or workspace access.
-fn reserve_group() -> io::Result<Child> {
-    Command::new("/bin/sh")
-        .args(["-c", "IFS= read -r hold"])
-        .env_clear()
-        .current_dir("/")
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+// A shell-free child joins the tool's own group before exec is permitted,
+// keeping the PGID reserved even if Command::spawn reaps the tool on error.
+fn reserve_group() -> io::Result<libc::pid_t> {
+    // SAFETY: Mask signals on this worker across fork. The child never runs
+    // Rust destructors or inherited signal handlers; it only closes FDs and
+    // waits for SIGKILL. The parent restores its own mask before spawning.
+    unsafe {
+        let max_fd = libc::c_int::try_from(libc::sysconf(libc::_SC_OPEN_MAX)).unwrap_or(-1);
+        if max_fd <= 0 {
+            return Err(io::Error::other("cannot bound anchor descriptors"));
+        }
+        let mut mask = MaybeUninit::uninit();
+        let mut previous = MaybeUninit::uninit();
+        libc::sigfillset(mask.as_mut_ptr());
+        let err = libc::pthread_sigmask(libc::SIG_SETMASK, mask.as_ptr(), previous.as_mut_ptr());
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err));
+        }
+        let pid = libc::fork();
+        if pid == 0 {
+            #[cfg(target_os = "linux")]
+            if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) == 0 {
+                loop {
+                    libc::pause();
+                }
+            }
+            for fd in 0..max_fd {
+                libc::close(fd);
+            }
+            loop {
+                libc::pause();
+            }
+        }
+        let result = if pid < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(pid)
+        };
+        libc::pthread_sigmask(libc::SIG_SETMASK, previous.as_ptr(), std::ptr::null_mut());
+        result
+    }
+}
+
+fn reap_anchor(anchor: libc::pid_t) {
+    // SAFETY: The worker is the sole owner of this unreaped child PID.
+    unsafe {
+        libc::kill(anchor, libc::SIGKILL);
+        while libc::waitpid(anchor, std::ptr::null_mut(), 0) == -1
+            && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+        {}
+    }
 }
 
 struct LaunchGate(UnixStream);
@@ -259,22 +308,34 @@ impl LaunchGate {
         Ok((Self(parent), LaunchHook(child)))
     }
 
-    fn ready(&self) -> io::Result<bool> {
-        let mut ready = [0];
-        match (&self.0).read(&mut ready) {
-            Ok(0) => Ok(false),
-            Ok(_) if ready == [b'?'] => Ok(true),
-            Ok(_) => Err(io::Error::other("invalid process launch handshake")),
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(false)
+    fn ready(&self) -> io::Result<Option<libc::pid_t>> {
+        let mut ready = [0; size_of::<libc::pid_t>()];
+        // SAFETY: Peek into valid stack storage; partial PID bytes stay queued.
+        let n = unsafe {
+            libc::recv(
+                self.0.as_raw_fd(),
+                ready.as_mut_ptr().cast(),
+                ready.len(),
+                libc::MSG_PEEK,
+            )
+        };
+        if n == ready.len() as isize {
+            let pgid = libc::pid_t::from_ne_bytes(ready);
+            if pgid <= 0 {
+                return Err(io::Error::other("invalid process launch handshake"));
             }
-            Err(err) => Err(err),
+            return Ok(Some(pgid));
         }
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if !matches!(
+                err.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                return Err(err);
+            }
+        }
+        Ok(None)
     }
 
     fn permit(&self) -> io::Result<()> {
@@ -291,15 +352,18 @@ impl Drop for LaunchGate {
 }
 
 impl LaunchHook {
-    fn await_permit(&mut self, pgid: libc::pid_t) -> io::Result<()> {
+    fn await_permit(&mut self) -> io::Result<()> {
         let fd = self.0.as_raw_fd();
         let mut permit = 0u8;
         // SAFETY: The socket and single-byte buffers are valid. These syscalls
         // do not acquire Rust locks. Anything other than an explicit permit
         // fails closed (including interrupted or closed sockets).
         unsafe {
-            if libc::getpgrp() == pgid
-                && libc::send(fd, b"?".as_ptr().cast(), 1, libc::MSG_NOSIGNAL) == 1
+            let pid = libc::getpid();
+            let ready = pid.to_ne_bytes();
+            if libc::getpgrp() == pid
+                && libc::send(fd, ready.as_ptr().cast(), ready.len(), libc::MSG_NOSIGNAL)
+                    == ready.len() as isize
                 && libc::read(fd, (&raw mut permit).cast(), 1) == 1
                 && permit == b'!'
             {
@@ -398,8 +462,7 @@ fn leader_exited(child: &Child) -> io::Result<bool> {
 }
 
 fn signal_group(pgid: libc::pid_t) -> io::Result<()> {
-    // SAFETY: The worker retains the unreaped anchor for this positive PGID
-    // until the caller has returned its lease and stopped signaling it.
+    // SAFETY: The positive PGID is pinned by the anchor or an unreaped leader.
     if unsafe { libc::kill(-pgid, libc::SIGKILL) } == -1 {
         let err = io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::ESRCH) {
@@ -409,8 +472,9 @@ fn signal_group(pgid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
-fn kill_and_reap(mut child: Child, pgid: libc::pid_t) -> io::Result<ExitStatus> {
-    if let Err(err) = signal_group(pgid) {
+fn kill_and_reap(mut child: Child) -> io::Result<ExitStatus> {
+    leader_exited(&child)?;
+    if let Err(err) = signal_group(child.id() as libc::pid_t) {
         child.kill()?;
         child.wait()?;
         return Err(err);

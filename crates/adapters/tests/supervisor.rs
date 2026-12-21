@@ -311,6 +311,20 @@ fn cancellation_signals_the_permitted_group_before_spawn_handoff() {
     );
 }
 
+#[test]
+#[ignore = "subprocess fixture"]
+fn setpgid_fake() {
+    // SAFETY: Both zero arguments designate this process and its own PID.
+    assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
+    fs::write("pid", std::process::id().to_string()).unwrap();
+    fs::write("ready", b"").unwrap();
+    while !Path::new("release").exists() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    fs::write("survived", b"").unwrap();
+    thread::sleep(TEST_TIMEOUT);
+}
+
 fn signals_permitted_group() {
     let dir = tempfile::tempdir().unwrap();
     let (_gate, socket) = UnixStream::pair().unwrap();
@@ -320,11 +334,9 @@ fn signals_permitted_group() {
         socket,
         cleanup_gate,
     };
-    let mut cmd = fake(
-        dir.path(),
-        "printf '%s\\n' \"$$\" > pid; : > ready; while test ! -f release; do /bin/sleep 0.01; done; \
-         printf survived > survived; exec /bin/sleep 10",
-    );
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.current_dir(dir.path())
+        .args(["--ignored", "--exact", "setpgid_fake"]);
     // SAFETY: The hook only accesses the stored file descriptor, without I/O.
     unsafe {
         cmd.pre_exec(move || {
