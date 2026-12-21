@@ -13,7 +13,7 @@ use std::{
 use proofview_core::application::{
     review::load_review,
     standing::{CacheNote, RunSummary, missing_input},
-    statements::{StatementCheck, accept_statements, check_statements},
+    statements::{StatementCheck, accept_statements, check_statements, undo_statements},
     workspace::{Target, discover},
 };
 use verify_core::{
@@ -90,6 +90,7 @@ fn main() {
         statements: ui::StatementServices {
             check: Arc::new(check_target_statements),
             accept: Arc::new(accept_target_statements),
+            undo: Arc::new(undo_target_statements),
         },
     };
     ui::run(mode, services);
@@ -118,6 +119,12 @@ fn accept_target_statements(
 ) -> Result<(), String> {
     let key = baseline_key(root, target)?;
     accept_statements(&FsBaseline::new(root), &key, check)
+}
+
+/// Restores the statements accepted before the last acceptance of the target (one level).
+fn undo_target_statements(root: &Path, target: &Target) -> Result<(), String> {
+    let key = baseline_key(root, target)?;
+    undo_statements(&FsBaseline::new(root), &key)
 }
 
 /// `proofview --install <folder>`: the exit code, with errors on stderr.
@@ -181,12 +188,24 @@ mod tests {
         let after = states(&root);
         std::fs::write(&lean, "theorem t : 1 = 2 := by rfl\n").unwrap();
         let edited = states(&root);
+        let second = check_target_statements(&root, &target).unwrap();
+        let accepted_again = accept_target_statements(&root, &target, &second);
+        let reaccepted = states(&root);
+        let undone = undo_target_statements(&root, &target);
+        let after_undo = states(&root);
+        let undone_again = undo_target_statements(&root, &target);
         let outside = check_target_statements(&root.join("elsewhere"), &target);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(before, Ok(vec![StatementState::NoBaseline]));
         assert_eq!(accepted, Ok(()));
         assert_eq!(after, Ok(vec![StatementState::Unchanged]));
         assert_eq!(edited, Ok(vec![StatementState::Changed]));
+        assert!(!check.can_undo && second.can_undo);
+        assert_eq!(accepted_again, Ok(()));
+        assert_eq!(reaccepted, Ok(vec![StatementState::Unchanged]));
+        assert_eq!(undone, Ok(()));
+        assert_eq!(after_undo, Ok(vec![StatementState::Changed]));
+        assert!(undone_again.unwrap_err().contains("nothing to undo"));
         assert!(outside.unwrap_err().contains("outside the workspace"));
     }
 

@@ -24,6 +24,17 @@ fn file(root: &Path, key: &str) -> PathBuf {
     ))
 }
 
+fn prev(root: &Path, key: &str) -> PathBuf {
+    root.join(format!(
+        ".proofview/baseline/{}.prev.txt",
+        sha256_hex(key.as_bytes())
+    ))
+}
+
+fn one(name: &str) -> Vec<(String, String)> {
+    vec![(name.to_string(), "True".to_string())]
+}
+
 fn saved() -> (TempDir, FsBaseline, Vec<u8>) {
     let dir = TempDir::new().unwrap();
     let store = FsBaseline::new(dir.path());
@@ -210,7 +221,8 @@ fn only_files_below_proofview_baseline_are_written_even_for_hostile_keys() {
     }
     let mut found = Vec::new();
     files_below(dir.path(), &mut found);
-    assert_eq!(found.len(), 4);
+    // Each key leaves its baseline and the `.prev` marker of "nothing before".
+    assert_eq!(found.len(), 8);
     let allowed = root.join(".proofview/baseline");
     assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
     assert!(
@@ -258,4 +270,173 @@ fn a_symlink_in_place_of_the_baseline_file_is_an_error_and_save_replaces_it() {
         "the target was not touched"
     );
     assert_eq!(store.load(Path::new(KEY)).unwrap(), Some(fresh));
+}
+
+const NONE_MARKER: &[u8] = b"proofview-baseline none\n";
+
+#[test]
+fn nothing_is_undoable_before_any_save() {
+    let dir = TempDir::new().unwrap();
+    let store = FsBaseline::new(dir.path());
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(false));
+    let err = store.undo(Path::new(KEY)).unwrap_err();
+    assert!(err.contains("nothing to undo"), "{err}");
+}
+
+#[test]
+fn the_first_save_keeps_a_none_marker_as_previous() {
+    let (dir, store, _) = saved();
+    assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), NONE_MARKER);
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(true));
+}
+
+#[test]
+fn a_second_save_keeps_the_exact_bytes_of_the_first_as_previous() {
+    let (dir, store, first) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), first);
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(true));
+}
+
+#[test]
+fn undo_after_two_accepts_restores_the_first_and_forgets_the_previous() {
+    let (dir, store, first) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    // A new store on the same folder: the previous lives on disk, not in memory.
+    let reopened = FsBaseline::new(dir.path());
+    reopened.undo(Path::new(KEY)).unwrap();
+    assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), first);
+    assert_eq!(reopened.load(Path::new(KEY)), Ok(Some(entries())));
+    assert!(!prev(dir.path(), KEY).exists());
+    assert_eq!(reopened.has_previous(Path::new(KEY)), Ok(false));
+}
+
+#[test]
+fn undoing_the_first_accept_returns_to_no_baseline() {
+    let (dir, store, _) = saved();
+    store.undo(Path::new(KEY)).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(None));
+    assert!(!file(dir.path(), KEY).exists());
+    assert!(!prev(dir.path(), KEY).exists());
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(false));
+}
+
+#[test]
+fn only_one_level_can_be_undone() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    store.undo(Path::new(KEY)).unwrap();
+    let current = fs::read(file(dir.path(), KEY)).unwrap();
+    let err = store.undo(Path::new(KEY)).unwrap_err();
+    assert!(err.contains("nothing to undo"), "{err}");
+    assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), current);
+}
+
+#[test]
+fn a_corrupt_previous_is_an_error_and_undo_leaves_the_current_untouched() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    let current = fs::read(file(dir.path(), KEY)).unwrap();
+    for bad in [
+        b"garbage".to_vec(),
+        Vec::new(),
+        b"proofview-baseline none".to_vec(),
+        b"proofview-baseline none\nextra".to_vec(),
+        vec![0xff, 0xfe],
+    ] {
+        fs::write(prev(dir.path(), KEY), &bad).unwrap();
+        assert!(store.has_previous(Path::new(KEY)).is_err(), "{bad:?}");
+        assert!(store.undo(Path::new(KEY)).is_err(), "{bad:?}");
+        assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), current);
+        assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), bad);
+    }
+}
+
+#[test]
+fn a_previous_stored_for_another_key_is_rejected() {
+    let (dir, store, _) = saved();
+    let body = "proofview-baseline v1\nsrc/other.rs\na\tb\n";
+    fs::write(prev(dir.path(), KEY), sealed(body)).unwrap();
+    assert!(store.has_previous(Path::new(KEY)).is_err());
+    assert!(store.undo(Path::new(KEY)).is_err());
+}
+
+#[test]
+fn a_refused_save_keeps_the_current_and_the_previous_byte_identical() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    let (current, before) = (
+        fs::read(file(dir.path(), KEY)).unwrap(),
+        fs::read(prev(dir.path(), KEY)).unwrap(),
+    );
+    assert!(
+        store
+            .save(Path::new(KEY), &[("a\nb".into(), "s".into())])
+            .is_err()
+    );
+    assert!(store.save(Path::new("a\nb.rs"), &entries()).is_err());
+    assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), current);
+    assert_eq!(fs::read(prev(dir.path(), KEY)).unwrap(), before);
+}
+
+#[test]
+fn saving_over_a_corrupt_current_works_and_leaves_nothing_to_undo() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    fs::write(file(dir.path(), KEY), b"corrupt").unwrap();
+    store.save(Path::new(KEY), &one("recovered")).unwrap();
+    assert_eq!(store.load(Path::new(KEY)), Ok(Some(one("recovered"))));
+    assert!(
+        !prev(dir.path(), KEY).exists(),
+        "the old previous is dropped"
+    );
+    assert_eq!(store.has_previous(Path::new(KEY)), Ok(false));
+}
+
+#[test]
+fn hostile_keys_keep_their_previous_below_the_baseline_folder_and_undo_there() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("ws");
+    fs::create_dir(&root).unwrap();
+    let store = FsBaseline::new(&root);
+    for key in ["../../escape.rs", "/abs/path.rs", "a/../../b.rs"] {
+        store.save(Path::new(key), &entries()).unwrap();
+        store.save(Path::new(key), &one("later")).unwrap();
+        assert_eq!(store.has_previous(Path::new(key)), Ok(true));
+        store.undo(Path::new(key)).unwrap();
+        assert_eq!(store.load(Path::new(key)), Ok(Some(entries())));
+    }
+    let mut found = Vec::new();
+    files_below(dir.path(), &mut found);
+    let allowed = root.join(".proofview/baseline");
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_place_of_the_previous_is_an_error_and_nothing_is_followed() {
+    let (dir, store, _) = saved();
+    store.save(Path::new(KEY), &one("later")).unwrap();
+    let current = fs::read(file(dir.path(), KEY)).unwrap();
+    let path = prev(dir.path(), KEY);
+    let target = dir.path().join("elsewhere.txt");
+    fs::write(&target, NONE_MARKER).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(store.has_previous(Path::new(KEY)).is_err());
+    assert!(store.undo(Path::new(KEY)).is_err());
+    assert_eq!(fs::read(file(dir.path(), KEY)).unwrap(), current);
+    assert_eq!(fs::read(&target).unwrap(), NONE_MARKER);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_baseline_folder_refuses_has_previous_and_undo() {
+    let (dir, store, _) = saved();
+    let real = dir.path().join(".proofview/baseline-real");
+    fs::rename(dir.path().join(".proofview/baseline"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join(".proofview/baseline")).unwrap();
+    assert!(store.has_previous(Path::new(KEY)).is_err());
+    assert!(store.undo(Path::new(KEY)).is_err());
 }

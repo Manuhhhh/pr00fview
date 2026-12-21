@@ -19,6 +19,7 @@ fn no_statements() -> StatementServices {
     StatementServices {
         check: Arc::new(|_, _| Err("not under test".into())),
         accept: Arc::new(|_, _, _| Err("not under test".into())),
+        undo: Arc::new(|_, _| Err("not under test".into())),
     }
 }
 
@@ -30,6 +31,7 @@ fn statement_check(name: &str, state: StatementState) -> StatementCheck {
             removed: Vec::new(),
         },
         snapshot: vec![(name.into(), "stmt".into())],
+        can_undo: false,
     }
 }
 
@@ -104,7 +106,12 @@ fn test_view(
     }
 }
 
-fn services_with(load: Load, check: CheckStatements, accept: AcceptStatements) -> Services {
+fn services_with(
+    load: Load,
+    check: CheckStatements,
+    accept: AcceptStatements,
+    undo: UndoStatements,
+) -> Services {
     Services {
         discover: Arc::new(|_| Ok(vec![])),
         load,
@@ -112,7 +119,11 @@ fn services_with(load: Load, check: CheckStatements, accept: AcceptStatements) -
         verify: Arc::new(|_| unreachable!("verification is not under test")),
         refresh: Arc::new(|_| None),
         save: Arc::new(|_, _, _, _| Ok(())),
-        statements: StatementServices { check, accept },
+        statements: StatementServices {
+            check,
+            accept,
+            undo,
+        },
     }
 }
 
@@ -150,6 +161,7 @@ fn a_slow_statement_answer_never_replaces_a_newer_file() {
                 }
             }),
             Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
         );
         let view = cx.new(|cx| test_view(services, &root, targets, cx));
         let mut switched = false;
@@ -208,6 +220,7 @@ fn accepting_writes_the_shown_snapshot_rechecks_and_leaves_review_states_alone()
                 accepted.store(true, Ordering::SeqCst);
                 Ok(())
             }),
+            Arc::new(|_, _| Err("not under test".into())),
         );
         let targets = vec![target_at(&root, "src/a.rs")];
         let view = cx.new(|cx| test_view(services, &root, targets, cx));
@@ -246,6 +259,76 @@ fn accepting_writes_the_shown_snapshot_rechecks_and_leaves_review_states_alone()
         vec![statement_check("t", StatementState::New)],
         "accept stores exactly the check that was shown"
     );
+}
+
+#[test]
+fn undoing_returns_to_the_pre_accept_states_rechecks_and_leaves_review_states_alone() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    let accepted = Arc::new(AtomicBool::new(false));
+    let undone = Arc::new(AtomicUsize::new(0));
+    let undo_calls = undone.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("statements-undo-workspace");
+        let (on_check, on_accept, on_undo) = (accepted.clone(), accepted.clone(), accepted);
+        let services = services_with(
+            Arc::new(|_| Ok(review_with("t"))),
+            Arc::new(move |_, _| {
+                let mut check = statement_check("t", StatementState::New);
+                if on_check.load(Ordering::SeqCst) {
+                    check = statement_check("t", StatementState::Unchanged);
+                    check.can_undo = true;
+                }
+                Ok(check)
+            }),
+            Arc::new(move |_, _, _| {
+                on_accept.store(true, Ordering::SeqCst);
+                Ok(())
+            }),
+            Arc::new(move |_, _| {
+                undo_calls.fetch_add(1, Ordering::SeqCst);
+                on_undo.store(false, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let targets = vec![target_at(&root, "src/a.rs")];
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        let (mut before, mut accepting, mut undoing) = (None, false, false);
+        let record = report.clone();
+        cx.observe(&view, move |entity, cx| {
+            let v = entity.read(cx);
+            let states = review_states(&v.review, &[]);
+            match v.statements.state_of("t") {
+                Some(StatementState::New) if before.is_none() => {
+                    before = Some(states);
+                    entity.update(cx, |v, cx| v.start_accept(cx));
+                }
+                Some(StatementState::Unchanged) if before.is_some() && !accepting => {
+                    accepting = true;
+                    entity.update(cx, |v, cx| v.start_undo(cx));
+                }
+                Some(StatementState::New) if accepting && !undoing => {
+                    undoing = true;
+                    *record.borrow_mut() = Some((before.take() == Some(states), v.notice.clone()));
+                    cx.quit();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        Some((true, Some("Aceptación deshecha".to_string())))
+    );
+    assert_eq!(undone.load(Ordering::SeqCst), 1);
 }
 
 #[test]

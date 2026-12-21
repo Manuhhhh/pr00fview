@@ -16,6 +16,8 @@ pub struct StatementCheck {
     pub report: StatementReport,
     /// The `(name, normalized statement)` pairs of the current theorems.
     pub snapshot: Vec<(String, String)>,
+    /// The last acceptance can be undone.
+    pub can_undo: bool,
 }
 
 /// Compares every theorem in the target's Lean files (linked to a function or not) with the
@@ -38,10 +40,12 @@ pub fn check_statements(
         found.extend(theorems.theorems(&text));
     }
     let baseline = store.load(key)?;
+    let can_undo = store.has_previous(key)?;
     Ok(StatementCheck {
         names: found.iter().map(|t| t.name.clone()).collect(),
         report: compare_statements(baseline.as_deref(), &found),
         snapshot: snapshot(&found),
+        can_undo,
     })
 }
 
@@ -53,4 +57,9 @@ pub fn accept_statements(
     check: &StatementCheck,
 ) -> Result<(), String> {
     store.save(key, &check.snapshot)
+}
+
+/// Restores the baseline the last acceptance replaced (one level).
+pub fn undo_statements(store: &dyn StatementBaseline, key: &Path) -> Result<(), String> {
+    store.undo(key)
 }

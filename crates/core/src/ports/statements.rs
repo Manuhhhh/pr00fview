@@ -11,4 +11,13 @@ pub trait StatementBaseline {
     /// Replaces what was accepted for `key` with `entries`. An interrupted save must leave
     /// the previous baseline intact.
     fn save(&self, key: &Path, entries: &[(String, String)]) -> Result<(), String>;
+
+    /// Whether `undo` has something to restore: the last `save` for `key` kept what was there
+    /// before it. `Err(reason)` when that kept copy exists but cannot be used.
+    fn has_previous(&self, key: &Path) -> Result<bool, String>;
+
+    /// Puts back what `key` held before the last `save` (including "nothing accepted") and
+    /// forgets it, so only one level can be undone. `Err` when there is nothing to undo or the
+    /// kept copy is unusable; the current baseline is then left untouched.
+    fn undo(&self, key: &Path) -> Result<(), String>;
 }

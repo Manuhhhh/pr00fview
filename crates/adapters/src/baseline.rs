@@ -9,6 +9,10 @@
 //! sha256 <hex of every byte above>
 //! ```
 //!
+//! Saving keeps what was there in `<hash>.prev.txt` so the last acceptance can be undone, one
+//! level: either the exact previous baseline bytes or the marker `proofview-baseline none\n`
+//! ("there was nothing"). Undo restores it and deletes the `.prev`.
+//!
 //! A file that is missing means nothing was accepted. A file that is unreadable, truncated,
 //! altered, for another key or of another version is an error with its reason, never a
 //! baseline. `.proofview/` is trusted like the checkout: whoever can write there can hide a
@@ -27,6 +31,8 @@ use crate::sha256::sha256_hex;
 const HEADER: &str = "proofview-baseline v1";
 const PREFIX: &str = "proofview-baseline v";
 const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// Content of a `.prev` that records "no baseline existed before the save".
+const NONE_MARKER: &[u8] = b"proofview-baseline none\n";
 
 pub struct FsBaseline {
     root: PathBuf,
@@ -44,6 +50,11 @@ impl FsBaseline {
     fn path(&self, key: &str) -> PathBuf {
         self.dir()
             .join(format!("{}.txt", sha256_hex(key.as_bytes())))
+    }
+
+    fn prev_path(&self, key: &str) -> PathBuf {
+        self.dir()
+            .join(format!("{}.prev.txt", sha256_hex(key.as_bytes())))
     }
 
     /// Neither reads nor writes follow a symlinked `.proofview` or `baseline`.
@@ -65,6 +76,54 @@ fn key_text(key: &Path) -> Result<&str, String> {
         return Err("baseline key contains a line break".into());
     }
     Ok(text)
+}
+
+/// What the previous baseline of a key was, as kept in its `.prev`.
+enum Previous {
+    /// No baseline existed.
+    Nothing,
+    /// A valid baseline; its exact bytes.
+    Baseline(Vec<u8>),
+}
+
+/// Reads a `.prev`: `Ok(None)` when absent; `Err` for a symlink, a non-regular or oversized
+/// file, or content that is neither the none marker nor a valid baseline for `key`.
+fn read_previous(path: &Path, key: &str) -> Result<Option<Previous>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("previous baseline unreadable: {e}")),
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Err("previous baseline is not a regular file of acceptable size".into());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("previous baseline unreadable: {e}"))?;
+    if bytes == NONE_MARKER {
+        return Ok(Some(Previous::Nothing));
+    }
+    decode(key, &bytes)
+        .map(|_| Some(Previous::Baseline(bytes)))
+        .map_err(|e| format!("previous baseline rejected: {e}"))
+}
+
+/// Writes `bytes` to a temporary file in `dir`, syncs it and renames it over `dest`.
+fn write_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".tmp-")
+        .tempfile_in(dir)
+        .map_err(|e| io::Error::new(e.kind(), e))?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dest).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Removes `path` (a file or a symlink, never followed); absent is fine.
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn encode(key: &str, entries: &[(String, String)]) -> Result<Vec<u8>, String> {
@@ -154,13 +213,50 @@ impl StatementBaseline for FsBaseline {
             .mode(0o700)
             .create(&dir)
             .map_err(|e| fail(&e))?;
-        let mut tmp = tempfile::Builder::new()
-            .prefix(".tmp-")
-            .tempfile_in(&dir)
-            .map_err(|e| fail(&e))?;
-        tmp.write_all(&bytes).map_err(|e| fail(&e))?;
-        tmp.as_file().sync_all().map_err(|e| fail(&e))?;
-        tmp.persist(self.path(key)).map_err(|e| fail(&e.error))?;
+        // Keep what is being replaced, before replacing it.
+        //  - no current file: the "nothing" marker;
+        //  - a valid current file: its exact bytes;
+        //  - a current file that is corrupt, unreadable or not a regular file: NO previous
+        //    (any old one is deleted). Accepting is the user's way to recover from a bad
+        //    baseline, so it must not be blocked, and an unverified copy is never kept as
+        //    something undo could restore.
+        let path = self.path(key);
+        let prev_path = self.prev_path(key);
+        let previous = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(NONE_MARKER.to_vec()),
+            Ok(m) if m.is_file() && m.len() <= MAX_FILE => {
+                fs::read(&path).ok().filter(|old| decode(key, old).is_ok())
+            }
+            _ => None,
+        };
+        match previous {
+            Some(old) => write_atomic(&dir, &prev_path, &old).map_err(|e| fail(&e))?,
+            None => remove_if_present(&prev_path).map_err(|e| fail(&e))?,
+        }
+        write_atomic(&dir, &path, &bytes).map_err(|e| fail(&e))?;
         Ok(())
+    }
+
+    fn has_previous(&self, key: &Path) -> Result<bool, String> {
+        let key = key_text(key).map_err(|e| format!("previous baseline not read: {e}"))?;
+        self.refuse_symlinked_dirs()
+            .map_err(|e| format!("previous baseline not read: {e}"))?;
+        Ok(read_previous(&self.prev_path(key), key)?.is_some())
+    }
+
+    fn undo(&self, key: &Path) -> Result<(), String> {
+        let fail = |e: &dyn std::fmt::Display| format!("undo failed: {e}");
+        let key = key_text(key).map_err(|e| fail(&e))?;
+        self.refuse_symlinked_dirs().map_err(|e| fail(&e))?;
+        let prev_path = self.prev_path(key);
+        let path = self.path(key);
+        match read_previous(&prev_path, key).map_err(|e| fail(&e))? {
+            None => return Err(fail(&"nothing to undo")),
+            Some(Previous::Nothing) => remove_if_present(&path).map_err(|e| fail(&e))?,
+            Some(Previous::Baseline(bytes)) => {
+                write_atomic(&self.dir(), &path, &bytes).map_err(|e| fail(&e))?;
+            }
+        }
+        remove_if_present(&prev_path).map_err(|e| fail(&e))
     }
 }

@@ -55,11 +55,12 @@ pub struct Services {
     pub statements: StatementServices,
 }
 
-/// The two blocking operations on the accepted statements of one target. `root` is the
+/// The blocking operations on the accepted statements of one target. `root` is the
 /// workspace root; the composition root derives the baseline key from it and the target.
 pub struct StatementServices {
     pub check: CheckStatements,
     pub accept: AcceptStatements,
+    pub undo: UndoStatements,
 }
 
 pub type CheckStatements =
@@ -67,6 +68,9 @@ pub type CheckStatements =
 /// Stores exactly the snapshot the given check compared.
 pub type AcceptStatements =
     Arc<dyn Fn(&Path, &Target, &StatementCheck) -> Result<(), String> + Send + Sync>;
+
+/// Restores what the last acceptance replaced (one level, kept on disk).
+pub type UndoStatements = Arc<dyn Fn(&Path, &Target) -> Result<(), String> + Send + Sync>;
 
 /// What a finished run reports, with the verdicts already judged against the inputs now.
 pub struct Verification {
@@ -321,6 +325,25 @@ fn removed_text(removed: &[String]) -> Option<String> {
 /// Accepting needs a workspace, a successful check, and no save or run in progress.
 fn may_accept(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
     has_root && matches!(statements, StatementsView::Ready(_)) && activity == Activity::Idle
+}
+
+/// Undoing needs what accepting needs, plus an acceptance to go back from.
+fn may_undo(has_root: bool, statements: &StatementsView, activity: Activity) -> bool {
+    has_root
+        && matches!(statements, StatementsView::Ready(ready) if ready.check.can_undo)
+        && activity == Activity::Idle
+}
+
+fn is_undo_key(key: &str) -> bool {
+    key == "z"
+}
+
+fn undone_notice() -> String {
+    "Aceptación deshecha".into()
+}
+
+fn undo_failed_notice(reason: &str) -> String {
+    format!("No se pudo deshacer: {reason}")
 }
 
 fn is_accept_key(key: &str) -> bool {
@@ -772,6 +795,45 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Key `z` and the toolbar button: puts back the statements the last acceptance replaced.
+    /// Same stale-answer guard as accepting; afterwards the file is checked again.
+    fn start_undo(&mut self, cx: &mut Context<Self>) {
+        if !may_undo(self.root.is_some(), &self.statements, self.activity) {
+            return;
+        }
+        let (Some(root), Some(index), Some(target)) =
+            (self.root.clone(), self.current, self.target().cloned())
+        else {
+            return;
+        };
+        // Supersede any check in flight and block a second undo until this one answers.
+        self.statements_epoch += 1;
+        self.statements = StatementsView::Pending;
+        let workspace = self.workspace;
+        let undo = self.services.statements.undo.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { undo(&root, &target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace == workspace {
+                    this.notice = Some(match &result {
+                        Ok(()) => undone_notice(),
+                        Err(reason) => undo_failed_notice(reason),
+                    });
+                    if this.current == Some(index) {
+                        this.request_statements(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Capture the compare-before-write baseline and the text to write.
     /// A successful write invalidates the last run even if it cannot be read back.
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -993,6 +1055,10 @@ impl ReviewView {
                 self.start_accept(cx);
                 return;
             }
+            key if is_undo_key(key) => {
+                self.start_undo(cx);
+                return;
+            }
             "c" => {
                 self.colors = !self.colors;
                 cx.notify();
@@ -1063,6 +1129,7 @@ impl ReviewView {
             )
             .child(self.verify_button(cx))
             .child(self.accept_button(cx))
+            .child(self.undo_button(cx))
             .child(
                 row()
                     .flex_none()
@@ -1136,6 +1203,26 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, _, cx| this.start_accept(cx)))
             })
             .child("Aceptar enunciados (a)")
+    }
+
+    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = may_undo(self.root.is_some(), &self.statements, self.activity);
+        div()
+            .id("undo-statements")
+            .flex_none()
+            .px(px(13.))
+            .line_height(px(30.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(px(12.))
+            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _, _, cx| this.start_undo(cx)))
+            })
+            .child("Deshacer aceptación (z)")
     }
 
     /// One line for the footer: the run outcome or why there is none.
@@ -1743,6 +1830,7 @@ mod tests {
                 removed: removed.iter().map(|n| n.to_string()).collect(),
             },
             snapshot: Vec::new(),
+            can_undo: false,
         }
     }
 
@@ -1859,5 +1947,41 @@ mod tests {
             "No se pudieron aceptar los enunciados: disk full"
         );
         assert!(!handled_while_editing("a"));
+    }
+
+    #[test]
+    fn undoing_needs_a_workspace_a_ready_check_with_something_to_undo_and_no_other_activity() {
+        let with = |can_undo| {
+            let mut check = check_of(&[], &[], &[]);
+            check.can_undo = can_undo;
+            StatementsView::from_result(Ok(check))
+        };
+        assert!(may_undo(true, &with(true), Activity::Idle));
+        assert!(!may_undo(true, &with(false), Activity::Idle));
+        assert!(!may_undo(false, &with(true), Activity::Idle));
+        assert!(!may_undo(true, &with(true), Activity::Saving));
+        assert!(!may_undo(true, &with(true), Activity::Verifying));
+        for view in [
+            StatementsView::Pending,
+            StatementsView::NoWorkspace,
+            StatementsView::Failed("x".into()),
+        ] {
+            assert!(!may_undo(true, &view, Activity::Idle), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn the_undo_key_is_z_and_the_notices_say_what_happened() {
+        assert!(is_undo_key("z"));
+        assert!(!is_undo_key("a"));
+        assert!(
+            !handled_while_editing("z"),
+            "z only undoes outside edit mode"
+        );
+        assert_eq!(undone_notice(), "Aceptación deshecha");
+        assert_eq!(
+            undo_failed_notice("nothing to undo"),
+            "No se pudo deshacer: nothing to undo"
+        );
     }
 }

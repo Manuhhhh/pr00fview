@@ -128,6 +128,8 @@ A proof says nothing about whether the contract still says what you reviewed. Pr
 
 Press `a` or **Aceptar enunciados** to accept the statements of the open file. It writes the baseline at once, with no dialog, and replaces any earlier one; the footer says how many were accepted. It accepts exactly the statements the window was showing. It needs a workspace: single-file mode shows `Enunciados no disponibles: sin workspace`.
 
+Press `z` or **Deshacer aceptación (z)** to undo the last acceptance of the open file, one level only. Saving a new baseline keeps the one it replaces next to it as `<sha256 of the Rust path>.prev.txt`, so the undo survives closing the app. Undo puts that copy back and deletes it, so a second undo says `No se pudo deshacer: … nothing to undo`. If the file had never been accepted, undoing the first acceptance deletes the baseline and the file goes back to `Sin base`. If the current baseline was corrupt when you accepted, nothing is kept (accepting is how you recover from it) and there is nothing to undo. A corrupt `.prev` is reported with its reason and leaves the current baseline untouched. The button is enabled only with a workspace, a finished check, an acceptance to undo and nothing else running; the footer says `Aceptación deshecha`.
+
 | Glyph | Label | Meaning |
 |-------|-------|---------|
 | `∅` | Sin base | Nothing accepted yet for this file. Not the same as unchanged. |

@@ -8,7 +8,7 @@ use std::{
 
 use proofview_core::{
     application::{
-        statements::{StatementCheck, accept_statements, check_statements},
+        statements::{StatementCheck, accept_statements, check_statements, undo_statements},
         workspace::Target,
     },
     domain::statement::StatementState,
@@ -23,6 +23,9 @@ struct MemStore {
     saved: RefCell<Option<Entries>>,
     load_error: Option<String>,
     save_error: Option<String>,
+    previous: Option<Result<bool, String>>,
+    undo_error: Option<String>,
+    undone: RefCell<Vec<PathBuf>>,
     keys: RefCell<Vec<PathBuf>>,
 }
 
@@ -43,6 +46,20 @@ impl StatementBaseline for MemStore {
                 *self.saved.borrow_mut() = Some(entries.to_vec());
                 Ok(())
             }
+        }
+    }
+
+    fn has_previous(&self, key: &Path) -> Result<bool, String> {
+        self.keys.borrow_mut().push(key.to_path_buf());
+        self.previous.clone().unwrap_or(Ok(false))
+    }
+
+    fn undo(&self, key: &Path) -> Result<(), String> {
+        self.keys.borrow_mut().push(key.to_path_buf());
+        self.undone.borrow_mut().push(key.to_path_buf());
+        match &self.undo_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
         }
     }
 }
@@ -167,5 +184,42 @@ fn a_failing_save_is_reported_with_its_reason() {
     assert_eq!(
         accept_statements(&store, Path::new("src/grid.rs"), &checked).unwrap_err(),
         "disk full"
+    );
+}
+
+#[test]
+fn a_check_says_whether_there_is_an_acceptance_to_undo() {
+    let with = MemStore {
+        previous: Some(Ok(true)),
+        ..MemStore::default()
+    };
+    assert!(check(&files(A, B), &with).unwrap().can_undo);
+    assert!(!check(&files(A, B), &MemStore::default()).unwrap().can_undo);
+}
+
+#[test]
+fn a_failing_previous_lookup_is_an_error_with_its_reason() {
+    let store = MemStore {
+        previous: Some(Err("previous baseline rejected: checksum mismatch".into())),
+        ..MemStore::default()
+    };
+    assert_eq!(
+        check(&files(A, B), &store).unwrap_err(),
+        "previous baseline rejected: checksum mismatch"
+    );
+}
+
+#[test]
+fn undoing_asks_the_store_under_the_same_key_and_reports_its_reason() {
+    let store = MemStore::default();
+    undo_statements(&store, Path::new("src/grid.rs")).unwrap();
+    assert_eq!(*store.undone.borrow(), [PathBuf::from("src/grid.rs")]);
+    let failing = MemStore {
+        undo_error: Some("nothing to undo".into()),
+        ..MemStore::default()
+    };
+    assert_eq!(
+        undo_statements(&failing, Path::new("src/grid.rs")).unwrap_err(),
+        "nothing to undo"
     );
 }
