@@ -95,8 +95,8 @@ pub struct Settings {
 /// `Off` skips a provider entirely, even before detection; no setting means `Auto`. A provider
 /// with no detections adds nothing. Relations are always computed here, never taken from the
 /// provider, so only declared `links` can make one `Explicit`.
-pub fn gather(
-    providers: &[Box<dyn Provider>],
+pub fn gather<P: std::ops::Deref<Target = dyn Provider>>(
+    providers: &[P],
     settings: &HashMap<String, Settings>,
     inventory: &Inventory,
     file: &Path,
@@ -111,7 +111,7 @@ pub fn gather(
         let mut detections = match provider.detect(inventory) {
             Ok(found) => found,
             Err(error) => {
-                gathered.fail(provider.as_ref(), error.0);
+                gathered.fail(&**provider, error.0);
                 continue;
             }
         };
@@ -138,7 +138,7 @@ pub fn gather(
                         gathered.warnings.push((provider.id().to_string(), warning));
                     }
                 }
-                Err(error) => gathered.fail(provider.as_ref(), error.0),
+                Err(error) => gathered.fail(&**provider, error.0),
             }
         }
     }

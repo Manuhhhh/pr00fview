@@ -27,6 +27,7 @@ use proofview_core::{
 };
 use verify_core::{
     baseline::FsBaseline,
+    external,
     files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
@@ -105,6 +106,7 @@ fn main() {
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
+        external: external_services(),
         execution: Some(Arc::new(verify_core::execution::LocalExecution)),
         providers: Arc::new(vec![
             Box::new(verify_core::vitest::Vitest),
@@ -283,8 +285,66 @@ fn undo_target_statements(root: &Path, target: &Target) -> Result<(), String> {
     undo_statements(&FsBaseline::new(root), &key)
 }
 
+/// The providers installed by the user. Listing them runs nothing from them.
+fn external_services() -> ui::External {
+    let Ok(directory) = external::directory() else {
+        return ui::External::default();
+    };
+    let (installed, problems) = external::installed(&directory);
+    for problem in problems {
+        eprintln!("proofview: ignored extension: {problem}");
+    }
+    let installed = Arc::new(installed);
+    let names = installed
+        .iter()
+        .map(|i| (i.id.clone(), i.name.clone()))
+        .collect();
+    let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);
+    ui::External {
+        names,
+        bind: Arc::new(move |root, cancel| {
+            let grants = external::grants(root);
+            bound
+                .iter()
+                .map(|i| {
+                    let grant = grants.get(&i.id).map(String::as_str);
+                    external::bind(i, root, grant, cancel.clone())
+                })
+                .collect()
+        }),
+        allowed: Arc::new(move |root| {
+            let grants = external::grants(root);
+            checked
+                .iter()
+                .filter(|i| grants.get(&i.id) == external::digest(i).ok().as_ref())
+                .map(|i| i.id.clone())
+                .collect()
+        }),
+        allow: Arc::new(move |root, id, allow| {
+            let digest = granted
+                .iter()
+                .find(|i| i.id == id && allow)
+                .map(external::digest)
+                .transpose()?;
+            external::set_grant(root, id, digest.as_deref())
+        }),
+    }
+}
+
 /// `proofview --install <folder>`: the exit code, with errors on stderr.
 fn install_extension(folder: &std::path::Path) -> i32 {
+    if folder.join(external::MANIFEST).exists() {
+        return match external::directory().and_then(|dir| external::install(folder, &dir)) {
+            Ok(installed) => {
+                println!("Installed {}", installed.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("proofview: cannot install {}: {e}", folder.display());
+                1
+            }
+        };
+    }
     let Some(dir) = extensions_dir() else {
         eprintln!("proofview: cannot find the extensions directory; set PROOFVIEW_EXTENSIONS");
         return 1;

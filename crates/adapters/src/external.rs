@@ -1,0 +1,456 @@
+//! Installable providers: a folder with a manifest and a program that speaks a versioned
+//! line of JSON over stdin and stdout. Installing, compatibility and permission to run are
+//! separate: installing only copies, the manifest decides compatibility and detection, and
+//! the program starts only with a per-project grant for its exact installed files.
+//!
+//! The program runs with the user's permissions. This is not a sandbox.
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Component, Path, PathBuf},
+    process::Command,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+
+use proofview_core::{
+    domain::panel::{Category, Declaration, Identity, Relation},
+    ports::{
+        extension::{Detection, Discovery, Inventory, Provider, ProviderError},
+        files::FileReader,
+    },
+};
+use serde_json::{Value, json};
+
+use crate::{
+    preferences,
+    sha256::{Sha256, sha256_hex},
+    supervisor::{self, Termination},
+};
+
+/// File that marks a folder as an installable provider.
+pub const MANIFEST: &str = "proofview-extension.json";
+const VERSION: u64 = 1;
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_FILES: usize = 64;
+const MAX_SENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DECLARATIONS: usize = 10_000;
+const DEADLINE: Duration = Duration::from_secs(10);
+const RESERVED: [&str; 3] = ["vitest", "tla-ts", "lean"];
+
+/// An installed provider, as read from its manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    pub id: String,
+    pub name: String,
+    pub category: Category,
+    pub folder: PathBuf,
+    suffixes: Vec<String>,
+    command: Vec<String>,
+}
+
+/// Where providers are installed, under the user configuration.
+pub fn directory() -> io::Result<PathBuf> {
+    Ok(preferences::config_dir()?.join("proofview/providers"))
+}
+
+fn refuse(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+/// The regular files of a provider folder, by name. Anything else is refused.
+fn files(folder: &Path) -> io::Result<BTreeMap<String, fs::Metadata>> {
+    let mut out = BTreeMap::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|name| refuse(format!("{name:?} is not a text file name")))?;
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            return Err(refuse(format!(
+                "{name} must be a regular file of at most {MAX_FILE_BYTES} bytes"
+            )));
+        }
+        out.insert(name, meta);
+        if out.len() > MAX_FILES {
+            return Err(refuse(format!("more than {MAX_FILES} files")));
+        }
+    }
+    Ok(out)
+}
+
+fn manifest(folder: &Path) -> io::Result<Installed> {
+    let entries = files(folder)?;
+    if !entries.contains_key(MANIFEST) {
+        return Err(refuse(format!("no {MANIFEST}")));
+    }
+    let value: Value = serde_json::from_slice(&fs::read(folder.join(MANIFEST))?)
+        .map_err(|error| refuse(format!("invalid {MANIFEST}: {error}")))?;
+    for field in ["manifest", "protocol"] {
+        if value[field].as_u64() != Some(VERSION) {
+            return Err(refuse(format!(
+                "unsupported {field} version; this Proofview supports {VERSION}"
+            )));
+        }
+    }
+    let text = |value: &Value| value.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+    let list = |value: &Value| {
+        value
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .and_then(|items| items.iter().map(text).collect::<Option<Vec<_>>>())
+    };
+    let id = text(&value["id"])
+        .filter(|id| {
+            id.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        .ok_or_else(|| refuse("id must use a-z, 0-9 and -"))?;
+    if RESERVED.contains(&id.as_str()) {
+        return Err(refuse(format!("id {id} is built in")));
+    }
+    let category = match value["category"].as_str() {
+        Some("tests") => Category::Tests,
+        Some("properties") => Category::Properties,
+        _ => return Err(refuse("category must be \"tests\" or \"properties\"")),
+    };
+    let command = list(&value["command"]).ok_or_else(|| refuse("command is missing"))?;
+    let program = entries
+        .get(&command[0])
+        .ok_or_else(|| refuse("command must name a file of the folder"))?;
+    if program.permissions().mode() & 0o111 == 0 {
+        return Err(refuse(format!("{} is not executable", command[0])));
+    }
+    Ok(Installed {
+        name: text(&value["name"]).ok_or_else(|| refuse("name is missing"))?,
+        suffixes: list(&value["detect"]["file_suffixes"])
+            .ok_or_else(|| refuse("detect.file_suffixes is missing"))?,
+        folder: folder.to_owned(),
+        id,
+        category,
+        command,
+    })
+}
+
+/// Copies a provider folder to `providers/<id>`. Runs nothing from it.
+pub fn install(source: &Path, providers: &Path) -> io::Result<PathBuf> {
+    let found = manifest(source)?;
+    let names = files(source)?;
+    fs::create_dir_all(providers)?;
+    let destination = providers.join(&found.id);
+    fs::create_dir(&destination).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => refuse(format!("{} already exists", destination.display())),
+        _ => error,
+    })?;
+    let copied = names
+        .keys()
+        .try_for_each(|name| fs::copy(source.join(name), destination.join(name)).map(drop));
+    if let Err(error) = copied {
+        // The folder was created by this call, so it holds nothing else.
+        fs::remove_dir_all(&destination).ok();
+        return Err(error);
+    }
+    Ok(destination)
+}
+
+/// Every installed provider by id, and why any folder was left out.
+pub fn installed(providers: &Path) -> (Vec<Installed>, Vec<String>) {
+    let (mut found, mut problems) = (Vec::new(), Vec::new());
+    let entries = match fs::read_dir(providers) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                problems.push(format!("{}: {error}", providers.display()));
+            }
+            return (found, problems);
+        }
+    };
+    for entry in entries.flatten() {
+        let folder = entry.path();
+        match manifest(&folder) {
+            Ok(one) if folder.file_name().is_some_and(|n| n == one.id.as_str()) => found.push(one),
+            Ok(one) => problems.push(format!(
+                "{}: folder does not match id {}",
+                folder.display(),
+                one.id
+            )),
+            Err(error) => problems.push(format!("{}: {error}", folder.display())),
+        }
+    }
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    (found, problems)
+}
+
+/// Identifies the installed bytes a permission is given to. It does not cover what the
+/// program loads from elsewhere.
+pub fn digest(installed: &Installed) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    for (name, meta) in files(&installed.folder)? {
+        let bytes = fs::read(installed.folder.join(&name))?;
+        for field in [
+            name.as_bytes(),
+            &meta.permissions().mode().to_le_bytes(),
+            &bytes,
+        ] {
+            hash.update(&(field.len() as u64).to_le_bytes());
+            hash.update(field);
+        }
+    }
+    Ok(hash.finalize_hex())
+}
+
+fn grant_path(config: &Path, root: &Path) -> PathBuf {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = sha256_hex(root.as_os_str().as_encoded_bytes());
+    config.join("proofview/grants").join(format!("{key}.txt"))
+}
+
+/// Provider ids allowed to run in `root`, with the digest each permission was given to.
+pub fn grants_in(config: &Path, root: &Path) -> HashMap<String, String> {
+    fs::read_to_string(grant_path(config, root))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(id, digest)| (id.to_owned(), digest.to_owned()))
+        .collect()
+}
+
+/// Gives (`Some`) or takes back (`None`) the permission of `id` in `root`.
+pub fn set_grant_in(config: &Path, root: &Path, id: &str, digest: Option<&str>) -> io::Result<()> {
+    let mut grants: BTreeMap<_, _> = grants_in(config, root).into_iter().collect();
+    match digest {
+        Some(digest) => grants.insert(id.to_owned(), digest.to_owned()),
+        None => grants.remove(id),
+    };
+    let text: String = grants
+        .iter()
+        .map(|(id, digest)| format!("{id} {digest}\n"))
+        .collect();
+    preferences::write_atomic(&grant_path(config, root), text.as_bytes())
+}
+
+/// [`grants_in`] the user configuration.
+pub fn grants(root: &Path) -> HashMap<String, String> {
+    preferences::config_dir()
+        .map(|config| grants_in(&config, root))
+        .unwrap_or_default()
+}
+
+/// [`set_grant_in`] the user configuration.
+pub fn set_grant(root: &Path, id: &str, digest: Option<&str>) -> io::Result<()> {
+    set_grant_in(&preferences::config_dir()?, root, id, digest)
+}
+
+/// The provider for one workspace. `grant` is the stored permission, if any, and `cancel`
+/// stops a read whose answer is no longer wanted.
+pub fn bind(
+    installed: &Installed,
+    workspace: &Path,
+    grant: Option<&str>,
+    cancel: Arc<AtomicBool>,
+) -> Box<dyn Provider> {
+    Box::new(External {
+        installed: installed.clone(),
+        workspace: workspace.to_owned(),
+        grant: grant.map(str::to_owned),
+        cancel,
+    })
+}
+
+struct External {
+    installed: Installed,
+    workspace: PathBuf,
+    grant: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Provider for External {
+    fn id(&self) -> &str {
+        &self.installed.id
+    }
+
+    fn category(&self) -> Category {
+        self.installed.category
+    }
+
+    fn detect(&self, inventory: &Inventory) -> Result<Vec<Detection>, ProviderError> {
+        let files: Vec<PathBuf> = inventory
+            .files
+            .iter()
+            .filter(|path| {
+                let name = path.as_os_str().as_encoded_bytes();
+                self.installed
+                    .suffixes
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix.as_bytes()))
+            })
+            .cloned()
+            .collect();
+        Ok(if files.is_empty() {
+            Vec::new()
+        } else {
+            vec![Detection {
+                root: PathBuf::new(),
+                reason: format!("files ending in {}", self.installed.suffixes.join(", ")),
+                files,
+            }]
+        })
+    }
+
+    fn discover(
+        &self,
+        detection: &Detection,
+        file: &Path,
+        reader: &dyn FileReader,
+    ) -> Result<Discovery, ProviderError> {
+        self.request(detection, file, reader).map_err(ProviderError)
+    }
+}
+
+impl External {
+    fn request(
+        &self,
+        detection: &Detection,
+        file: &Path,
+        reader: &dyn FileReader,
+    ) -> Result<Discovery, String> {
+        let name = &self.installed.name;
+        let grant = self.grant.as_deref().ok_or_else(|| {
+            format!(
+                "{name} is not allowed to run in this project. Allow it in Settings → Extensions."
+            )
+        })?;
+        if digest(&self.installed).map_err(|e| format!("{name}: {e}"))? != grant {
+            return Err(format!(
+                "{name} changed since it was allowed. Allow it again in Settings → Extensions."
+            ));
+        }
+        let mut warnings = Vec::new();
+        let mut sent = Vec::new();
+        let mut size = 0;
+        for path in &detection.files {
+            let relative = detection.root.join(path);
+            let text = reader
+                .read(&relative)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
+            let (Some(text_path), Some(text)) = (path.to_str(), text) else {
+                warnings.push(format!("{}: not read", relative.display()));
+                continue;
+            };
+            size += text.len();
+            if size > MAX_SENT_BYTES {
+                warnings.push("some files were not sent: size limit".into());
+                break;
+            }
+            sent.push(json!({ "path": text_path, "text": text }));
+        }
+        let mut request = serde_json::to_vec(&json!({
+            "protocol": VERSION,
+            "method": "discover",
+            "root": detection.root,
+            "file": file,
+            "files": sent,
+        }))
+        .map_err(|e| format!("{name}: {e}"))?;
+        request.push(b'\n');
+        let mut command = Command::new(self.installed.folder.join(&self.installed.command[0]));
+        command
+            .args(&self.installed.command[1..])
+            .current_dir(&self.workspace);
+        let output = supervisor::run(command, &request, &self.cancel, DEADLINE)
+            .map_err(|e| format!("{name} could not start: {e}"))?;
+        match output.termination {
+            Termination::Cancelled => return Err(format!("{name} cancelled")),
+            Termination::TimedOut => return Err(format!("{name} timed out")),
+            Termination::Exited => {}
+        }
+        if !output.status.is_some_and(|status| status.success()) {
+            let stderr = String::from_utf8_lossy(&output.stderr.bytes);
+            let first: String = stderr.trim().chars().take(200).collect();
+            return Err(format!("{name} failed: {first}"));
+        }
+        if output.stdout.truncated {
+            return Err(format!("{name}: invalid answer, output too long"));
+        }
+        let known: Vec<&str> = sent.iter().filter_map(|f| f["path"].as_str()).collect();
+        let mut discovery = answer(
+            &self.installed.id,
+            &detection.root,
+            &known,
+            &output.stdout.bytes,
+        )
+        .map_err(|problem| format!("{name}: {problem}"))?;
+        discovery.warnings.extend(warnings);
+        Ok(discovery)
+    }
+}
+
+/// One malformed entry rejects the whole answer: a partial list would read as complete.
+fn answer(id: &str, root: &Path, known: &[&str], bytes: &[u8]) -> Result<Discovery, String> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid answer: {error}"))?;
+    if value["protocol"].as_u64() != Some(VERSION) {
+        return Err(format!(
+            "answered with another protocol, expected {VERSION}"
+        ));
+    }
+    if let Some(error) = value["error"].as_str() {
+        return Err(error.to_owned());
+    }
+    let listed = value["declarations"]
+        .as_array()
+        .filter(|list| list.len() <= MAX_DECLARATIONS)
+        .ok_or("invalid answer: declarations missing or too many")?;
+    let mut declarations = Vec::new();
+    for item in listed {
+        let text = |field: &str| {
+            item[field]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| format!("invalid answer: {field} is missing"))
+        };
+        let path = text("path")?;
+        if !known.contains(&path) {
+            return Err(format!("invalid answer: {path} was not sent"));
+        }
+        let line = item["line"]
+            .as_u64()
+            .filter(|line| *line > 0)
+            .ok_or("invalid answer: line must be 1 or more")?;
+        let links = item["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|p| p.components().all(|c| matches!(c, Component::Normal(_))))
+            .collect();
+        declarations.push(Declaration {
+            identity: Identity {
+                provider: id.to_owned(),
+                root: root.to_owned(),
+                path: path.into(),
+                key: text("key")?.to_owned(),
+            },
+            label: text("label")?.to_owned(),
+            line: line as usize,
+            relation: Relation::Unlinked,
+            links,
+        });
+    }
+    let warnings = value["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    Ok(Discovery {
+        declarations,
+        warnings,
+    })
+}

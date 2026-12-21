@@ -1,0 +1,9 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "node-test",
+  "name": "node:test",
+  "category": "tests",
+  "detect": { "file_suffixes": [".test.mjs"] },
+  "command": ["provider.mjs"]
+}

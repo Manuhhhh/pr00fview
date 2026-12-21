@@ -177,6 +177,35 @@ native Node executable inside the workspace by absolute path. Shell wrappers
 and `#!/usr/bin/env node` still run after confirmation, but their results
 are marked stale.
 
+## Installed providers
+
+A provider adds a test or property library without rebuilding Proofview. It is a
+folder with `proofview-extension.json` and an executable:
+
+    proofview --install extensions/node-test
+
+Installing copies the folder into `$CONFIG/proofview/providers/<id>/` and runs
+nothing. Restart Proofview, then use **Settings → Extensions** to **Allow…** it
+and confirm, once per project. **From then on it runs, with your permissions,
+when you open files. It is not a sandbox.** Changing its installed files takes the
+permission away; code it loads from elsewhere is not covered. To remove it, delete
+its folder.
+
+The manifest (version 1) has `manifest`, `protocol`, `id`, `name`, `category`
+(`tests` or `properties`), `detect.file_suffixes` and `command` (an executable
+file of the folder, then its arguments). Protocol 1 is one JSON request on stdin
+and one response on stdout:
+
+    {"protocol":1,"method":"discover","root":"","file":"open.ts",
+     "files":[{"path":"a.test.mjs","text":"…"}]}
+    {"protocol":1,"declarations":[{"path":"a.test.mjs","key":"suite > case",
+     "label":"case","line":3,"links":["src/a.mjs"]}],"warnings":[]}
+
+`{"protocol":1,"error":"…"}` reports a failure. `text` is the saved file, `path`
+must be one that was sent and `links` is optional. A read has 10 seconds and 4 MiB
+of sources; any malformed entry rejects the whole answer. Installed providers only
+list declarations: Proofview does not run their tests yet.
+
 ## Native Lean theorems
 
 **Settings → Extensions** also lists **Lean**, the theorem list read from `.lean`

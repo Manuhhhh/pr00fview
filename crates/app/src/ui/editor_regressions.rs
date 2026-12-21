@@ -132,6 +132,7 @@ fn services_with(
     undo: UndoStatements,
 ) -> Services {
     Services {
+        external: Default::default(),
         execution: None,
         providers: Arc::default(),
         load_prefs: Arc::new(|_| Default::default()),
@@ -393,6 +394,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             })
         });
         let services = Arc::new(Services {
+            external: Default::default(),
             execution: None,
             providers: Arc::default(),
             load_prefs: Arc::new(|_| Default::default()),
@@ -3029,5 +3031,113 @@ mod native_lean {
         assert_eq!(lean.name, "Lean");
         assert!(lean.reason.as_deref().is_some_and(|r| r.contains(".lean")));
         assert_eq!(lean.tool_missing, None);
+    }
+}
+
+mod installed_providers {
+    use super::super::extensions::External;
+    use super::gathered_panel::{later, many};
+    use super::*;
+    use proofview_core::{
+        application::panel::Layout as PanelLayout,
+        domain::panel::{Category, Mode},
+    };
+    use std::sync::Mutex;
+
+    type Log = Arc<Mutex<Vec<(String, bool)>>>;
+
+    /// One installed provider that lists a test only once it is allowed.
+    fn services(log: Log) -> Services {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("no Rust target"))),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
+        );
+        let (bound, allowed) = (log.clone(), log.clone());
+        let granted = |log: &Log| log.lock().unwrap().last().is_some_and(|l| l.1);
+        services.external = External {
+            names: vec![("demo".into(), "Demo tests".into())],
+            bind: Arc::new(move |_, _| {
+                let rows = usize::from(granted(&bound));
+                vec![many("demo", Category::Tests, rows, 0)]
+            }),
+            allowed: Arc::new(move |_| {
+                granted(&allowed)
+                    .then(|| "demo".to_string())
+                    .into_iter()
+                    .collect()
+            }),
+            allow: Arc::new(move |_, id, allow| {
+                log.lock().unwrap().push((id.to_owned(), allow));
+                Ok(())
+            }),
+        };
+        services
+    }
+
+    fn state(v: &ReviewView) -> (PanelLayout, Option<bool>) {
+        let row = v.extension_rows().into_iter().find(|r| r.id == "demo");
+        let row = row.expect("installed row");
+        assert_eq!(row.name, "Demo tests");
+        (v.panel_layout(), row.permission)
+    }
+
+    #[test]
+    fn permission_takes_two_presses_and_revoking_or_off_removes_the_tab() {
+        let log = Log::default();
+        let seen = Rc::new(RefCell::new(vec![]));
+        let (report, calls) = (seen.clone(), log.clone());
+        Application::headless().run(move |cx| {
+            let root = PathBuf::from("installed-provider-workspace");
+            let view = cx.new(|cx| test_view(services(log), &root, vec![], cx));
+            view.update(cx, |v, cx| {
+                v.load_extension_prefs(cx);
+                v.new_draft(root.join("src/a.rs"), cx);
+                v.load_panel(cx);
+            });
+            type Step = Box<dyn FnOnce(&mut ReviewView, &mut Context<ReviewView>)>;
+            let steps: Vec<Step> = vec![
+                Box::new(|v, cx| v.set_permission("demo", true, cx)),
+                Box::new(|v, cx| v.set_permission("demo", true, cx)),
+                Box::new(|v, cx| v.set_extension_mode("demo", Mode::Off, cx)),
+                Box::new(|v, cx| v.set_extension_mode("demo", Mode::Auto, cx)),
+                Box::new(|v, cx| v.set_permission("demo", false, cx)),
+            ];
+            for (i, step) in steps.into_iter().enumerate() {
+                let (view, report) = (view.clone(), report.clone());
+                later(cx, 200 * (i as u64 + 1), move |cx| {
+                    report.borrow_mut().push(state(view.read(cx)));
+                    view.update(cx, step);
+                });
+            }
+            let finished = view.clone();
+            stop_after(cx, 1400, move |cx| {
+                report.borrow_mut().push(state(finished.read(cx)));
+            });
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        let tab = PanelLayout::List(Category::Tests);
+        let none = PanelLayout::Editor;
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                (none.clone(), Some(false)),
+                // The first press only asks for confirmation.
+                (none.clone(), Some(false)),
+                (tab.clone(), Some(true)),
+                (none.clone(), Some(true)),
+                (tab, Some(true)),
+                (none, Some(false)),
+            ]
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![("demo".to_string(), true), ("demo".to_string(), false)]
+        );
     }
 }

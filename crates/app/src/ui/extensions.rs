@@ -2,12 +2,47 @@
 use super::*;
 use gpui::{SharedString, Stateful};
 use proofview_core::{
-    application::panel::Settings, domain::panel::Mode, ports::extension::Detection,
+    application::panel::Settings,
+    domain::panel::Mode,
+    ports::extension::{Detection, Provider},
 };
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 /// The native Lean integration. It has no provider: the theorem catalog is its reader.
 pub(super) const LEAN: &str = "lean";
+
+pub type Bind = Arc<dyn Fn(&Path, Arc<AtomicBool>) -> Vec<Box<dyn Provider>> + Send + Sync>;
+pub type Allowed = Arc<dyn Fn(&Path) -> HashSet<String> + Send + Sync>;
+pub type Allow = Arc<dyn Fn(&Path, &str, bool) -> std::io::Result<()> + Send + Sync>;
+
+/// Installed providers and their per-project permission to run.
+#[derive(Clone)]
+pub struct External {
+    /// Id and display name of each one.
+    pub names: Vec<(String, String)>,
+    /// The providers for a workspace; the flag cancels their running reads.
+    pub bind: Bind,
+    /// Ids allowed to run their current files in a workspace.
+    pub allowed: Allowed,
+    pub allow: Allow,
+}
+
+impl Default for External {
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            bind: Arc::new(|_, _| Vec::new()),
+            allowed: Arc::new(|_| HashSet::new()),
+            allow: Arc::new(|_, _, _| Ok(())),
+        }
+    }
+}
 
 /// Stored choice of every integration: its mode and the files picked by hand.
 pub type Prefs = HashMap<String, (Mode, Vec<PathBuf>)>;
@@ -18,6 +53,12 @@ pub(super) struct Extensions {
     pub settings: Prefs,
     /// What detection found, per provider that ran in the last gather.
     pub detections: HashMap<String, Vec<Detection>>,
+    /// Installed providers allowed to run here, as of the last gather.
+    pub allowed: HashSet<String>,
+    /// The provider whose permission waits for a second press.
+    pub confirming: Option<String>,
+    /// Stops the reads of the last gather.
+    pub cancel: Arc<AtomicBool>,
     /// A provider's missing local tool, as text.
     pub tools: HashMap<String, String>,
     /// Stored preferences are still being read; the panel waits so an `Off` never flashes.
@@ -35,6 +76,8 @@ pub(super) struct IntegrationRow {
     pub reason: Option<String>,
     pub tool_missing: Option<String>,
     pub manual: Vec<PathBuf>,
+    /// Whether an installed provider may run here; `None` for built-in integrations.
+    pub permission: Option<bool>,
 }
 
 pub(super) fn mode_label(mode: Mode) -> &'static str {
@@ -81,6 +124,7 @@ pub(super) fn integration_rows(
                 }),
                 tool_missing: tools.get(id).cloned().filter(|_| ran),
                 manual,
+                permission: None,
             }
         })
         .collect()
@@ -113,7 +157,12 @@ pub(super) fn core_settings(prefs: &Prefs) -> HashMap<String, Settings> {
 impl ReviewView {
     fn provider_ids(&self) -> Vec<String> {
         let providers = &self.services.providers;
-        providers.iter().map(|p| p.id().to_owned()).collect()
+        let installed = self.services.external.names.iter();
+        providers
+            .iter()
+            .map(|p| p.id().to_owned())
+            .chain(installed.map(|(id, _)| id.clone()))
+            .collect()
     }
 
     /// False while the preference is unknown, so an `Off` never flashes, and when it is `Off`.
@@ -152,7 +201,14 @@ impl ReviewView {
                 }],
             );
         }
-        integration_rows(&ids, &self.ext.settings, &detections, &self.ext.tools)
+        let mut rows = integration_rows(&ids, &self.ext.settings, &detections, &self.ext.tools);
+        for row in &mut rows {
+            if let Some((_, name)) = self.services.external.names.iter().find(|n| n.0 == row.id) {
+                row.name = name.clone();
+                row.permission = Some(self.ext.allowed.contains(&row.id));
+            }
+        }
+        rows
     }
 
     /// Reads the stored preferences off the GPUI thread; the panel waits for them so a
@@ -161,7 +217,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if self.services.providers.is_empty() {
+        if self.provider_ids().is_empty() {
             return;
         }
         self.ext.pending = true;
@@ -194,6 +250,7 @@ impl ReviewView {
     /// A choice changed: ask the providers again (an older answer is dropped by the epoch)
     /// and store it. The gathered tabs go at once, so an `Off` shows no stale tab.
     fn extension_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.ext.confirming = None;
         self.cancel_execution(Some(id));
         self.invalidate_execution();
         self.gathered = Default::default();
@@ -208,6 +265,88 @@ impl ReviewView {
     pub(super) fn set_extension_mode(&mut self, id: &str, mode: Mode, cx: &mut Context<Self>) {
         self.ext.settings.entry(id.to_owned()).or_default().0 = mode;
         self.extension_changed(id, cx);
+    }
+
+    /// Allowing takes two presses, since the program runs with the user's permissions;
+    /// taking the permission back takes one.
+    pub(super) fn set_permission(&mut self, id: &str, allow: bool, cx: &mut Context<Self>) {
+        if allow && self.ext.confirming.as_deref() != Some(id) {
+            self.ext.confirming = Some(id.to_owned());
+            cx.notify();
+            return;
+        }
+        self.ext.confirming = None;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        // Stop what is running before the permission changes.
+        self.ext.cancel.store(true, Ordering::Relaxed);
+        self.gathered = Default::default();
+        let (store, id) = (self.services.external.allow.clone(), id.to_owned());
+        let job = cx
+            .background_executor()
+            .spawn(async move { store(&root, &id, allow) });
+        let ws = self.workspace;
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws {
+                    return;
+                }
+                if let Err(e) = result {
+                    v.notice = Some(localize!(
+                        "No se pudo guardar el permiso: {e}",
+                        "Could not save the permission: {e}"
+                    ));
+                }
+                v.load_panel(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn permission_line(&self, id: &str, allowed: bool, cx: &mut Context<Self>) -> Div {
+        let confirming = self.ext.confirming.as_deref() == Some(id);
+        let (state, action) = match (allowed, confirming) {
+            (true, _) => (
+                tr(
+                    "Puede ejecutarse en este proyecto",
+                    "Can run in this project",
+                ),
+                tr("Quitar permiso", "Revoke"),
+            ),
+            (false, false) => (
+                tr(
+                    "No se ejecuta en este proyecto",
+                    "Does not run in this project",
+                ),
+                tr("Permitir…", "Allow…"),
+            ),
+            (false, true) => (
+                tr(
+                    "Correrá con tus permisos al abrir archivos; no es un sandbox",
+                    "It will run with your permissions when files open; it is not a sandbox",
+                ),
+                tr("Confirmar", "Confirm"),
+            ),
+        };
+        let id = id.to_owned();
+        row()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(state),
+            )
+            .child(
+                self.small_button(SharedString::from(format!("ext-allow-{id}")), action)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_permission(&id, !allowed, cx))),
+            )
     }
 
     /// The open file, relative to the workspace, becomes one of the integration's files.
@@ -319,6 +458,12 @@ impl ReviewView {
             )
             .children(row_model.reason.clone().map(muted))
             .children(row_model.tool_missing.clone().map(muted))
+            .children(
+                row_model
+                    .permission
+                    .filter(|_| row_model.mode != Mode::Off)
+                    .map(|allowed| self.permission_line(&row_model.id, allowed, cx)),
+            )
             .when(row_model.mode == Mode::On, |el| {
                 el.children(row_model.manual.iter().enumerate().map(|(i, file)| {
                     let id = id.clone();
@@ -361,7 +506,7 @@ impl ReviewView {
 
     /// The «Extensiones» block of the settings overlay; empty without providers.
     pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.services.providers.is_empty() {
+        if self.provider_ids().is_empty() {
             return None;
         }
         let rows = self.extension_rows();

@@ -2,12 +2,14 @@
 //! with none, only the editor remains.
 use super::*;
 use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rgb};
+use proofview_core::ports::extension::Provider;
 use proofview_core::{
     application::panel::{Gathered, Layout as PanelLayout, gather},
     domain::panel::{Category, Declaration, Relation, Scope},
     ports::{extension::Inventory, files::FileReader},
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 
 /// Reads workspace-relative files through the injected service: the UI never reads files.
 struct ServiceReader {
@@ -483,12 +485,17 @@ impl ReviewView {
         let epoch = self.gather_epoch;
         let ws = self.workspace;
         let providers = self.services.providers.clone();
+        let external = self.services.external.clone();
+        // The reads of an older gather are no longer wanted.
+        self.ext.cancel.store(true, Ordering::Relaxed);
+        self.ext.cancel = Arc::default();
+        let cancel = self.ext.cancel.clone();
         let Some(file) = self.editor.as_ref().map(|d| d.path.clone()) else {
             self.gathered = Gathered::default();
             self.sync_search(cx);
             return;
         };
-        if providers.is_empty() {
+        if providers.is_empty() && external.names.is_empty() {
             self.gathered = Gathered::default();
             return;
         }
@@ -517,7 +524,14 @@ impl ReviewView {
                 root: root.clone(),
                 read,
             };
-            let mut gathered = gather(&providers, &settings, &inventory, &file, &reader);
+            let installed = (external.bind)(&root, cancel);
+            let all: Vec<&dyn Provider> = providers
+                .iter()
+                .chain(&installed)
+                .map(|p| p.as_ref())
+                .collect();
+            let mut gathered = gather(&all, &settings, &inventory, &file, &reader);
+            let allowed = (external.allowed)(&root);
             // The first package root whose local tool is missing explains the row.
             let tools: HashMap<String, String> = gathered
                 .detections
@@ -530,16 +544,17 @@ impl ReviewView {
                 })
                 .collect();
             let detections = std::mem::take(&mut gathered.detections);
-            (gathered, detections, tools)
+            (gathered, detections, tools, allowed)
         });
         cx.spawn(async move |this, cx| {
-            let (gathered, detections, tools) = job.await;
+            let (gathered, detections, tools, allowed) = job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.gather_epoch != epoch {
                     return;
                 }
                 v.ext.detections = detections.into_iter().collect();
                 v.ext.tools = tools;
+                v.ext.allowed = allowed;
                 v.gathered = gathered;
                 v.refresh_execution(cx);
                 v.sync_search(cx);

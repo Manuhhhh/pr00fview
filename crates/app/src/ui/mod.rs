@@ -5,7 +5,7 @@ mod editor;
 mod editor_regressions;
 mod execution;
 mod extensions;
-pub use extensions::Prefs;
+pub use extensions::{External, Prefs};
 mod navigation;
 mod panel;
 mod panes;
@@ -54,6 +54,8 @@ use style::*;
 /// Blocking capabilities supplied by the composition root. The window runs them on the
 /// background executor and never touches the filesystem itself.
 pub struct Services {
+    /// Installed providers; empty when none are installed.
+    pub external: extensions::External,
     pub functions: fn(&str) -> Vec<proofview_core::domain::symbols::RustFn>,
     pub declarations: fn(&str) -> Vec<proofview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
