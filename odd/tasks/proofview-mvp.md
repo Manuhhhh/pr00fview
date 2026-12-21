@@ -23,7 +23,7 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - [x] T4 UI de contratos: estados reales, arreglar indentación/fuente mono/línea larga, app_id Wayland, clic fn↔teorema, vista de cobertura (S2,S6) · worker · ver verification-ui.md
 - [x] T5 Spike de decisión: crates de Zed vs editor mínimo (licencia, tiempo de build) (S4) · inline · docs/adr/0004-editing-surface.md · recomienda editor mínimo; tiempo de build NO medido
 - [x] T6 Edición + re-chequeo incremental al guardar (S1,S4) · ver editor-buffer.md (T6a–T6e)
-- [ ] T7 Post-MVP: diff semántico, teoremas debilitados, ingesta de agentes, checklist (S3)
+- [~] T7 Post-MVP: diff semántico, teoremas debilitados, ingesta de agentes, checklist (S3) · teoremas debilitados planificado en weakened-theorems.md (T7a); el resto sin planificar
 
 ## Log
 - L1: "Quiero inventar una aplicacion con GPUI que sea una especie de editor de codigo, pensado para verificacion humana, que me permita visualizar y editar el codigo y revisar las propiedades declaradas con lean y compararlas con el codigo. La idea es integrar al humano de la mejor manera en el desarrollo hecho por IA. Y optimizar el proceso de revision de codigo"

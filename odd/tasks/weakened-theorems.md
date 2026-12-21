@@ -1,0 +1,47 @@
+# Proofview T7a — detectar que el enunciado de un teorema cambió
+Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versión: avisar que un enunciado cambió respecto de una base aceptada; no afirma que el teorema se debilitó.
+
+## Specs
+- S1: «Teoremas debilitados» — elegido entre diff semántico, teoremas debilitados, ingesta de cambios de agentes y checklist, para planificar primero.
+- S2: «Instantánea en .proofview (recomendado)» — la base es una instantánea de enunciados que un adaptador guarda en `.proofview/` y el usuario acepta; no usa git ni el estado aprobado del revisor.
+- S3: «Solo "el enunciado cambió" (recomendado)» — compara texto normalizado y marca cambiado, nuevo o desaparecido, sin afirmar que se debilitó. La heurística de debilitamiento y la comprobación con Lean quedan fuera de esta versión.
+- S4: «Dimensión aparte (recomendado)» — una insignia propia junto al teorema, separada de Probada/Fallida; no se agrega un valor a `Standing`.
+- S5: AGENTS.md: una coincidencia de nombre no es una prueba; evidencia ausente, contradictoria o malformada nunca se convierte en `Proved`. El núcleo no tiene dependencias ni toca el sistema de archivos; la UI no lee archivos ni ejecuta verificación.
+
+## Tasks
+- [ ] T1 (S3, S5) Normalizar enunciados: quitar comentarios Lean (`--`, `/- -/` anidados) y espacios sobrantes; dominio puro · inline · commit pendiente
+- [ ] T2 (S3, S5) Comparar base y actual por nombre: `Changed`, `New`, `Removed`, `Unchanged` y duplicados · inline · commit pendiente
+- [ ] T3 (S2, S5) Puerto `StatementBaseline`, caso de uso para calcular y aceptar, y adaptador de archivo en `.proofview/baseline/` · worker · commit pendiente
+- [ ] T4 (S4) Insignia en el panel Lean, acción «Aceptar enunciados» y contador en el pie, sin tocar `Standing` ni `Coverage` · worker · commit pendiente
+- [ ] T5 (S2, S3, S4) Documentar: README, ADR 0003 (alcance y no objetivos) y ayuda de la acción · inline · commit pendiente
+
+## Diseño y criterios de aceptación
+
+### T1 — Normalización
+`crates/core/src/domain/` (nuevo módulo junto a `symbols.rs`). Entrada: `Theorem.statement`. Reglas: quita comentarios de línea y de bloque anidados, colapsa cualquier secuencia de espacios en blanco a uno y recorta los extremos. Conserva todo lo demás, incluidas mayúsculas y símbolos. Debe distinguir el texto de dos enunciados que solo difieren en comentarios o espacios (iguales) de los que difieren en un token (distintos). Pruebas: comentario dentro de binder, bloque anidado, `--` dentro de un bloque, Unicode, cadena vacía.
+Fuera de alcance de T1: el escáner (`crates/adapters/src/lean.rs`) corta el enunciado en el primer `:=` aunque esté en un comentario. Documentarlo como limitación conocida; corregirlo es un cambio de contrato del escáner y requiere su propia tarea con pruebas de preservación.
+
+### T2 — Comparación
+Dominio puro, estilo `drift.rs`: recibe la base `[(nombre, enunciado normalizado)]` y los teoremas actuales; devuelve por nombre `Unchanged | Changed | New` y la lista de `Removed`. Nombres duplicados en cualquiera de los dos lados: marcar `Ambiguous` en vez de elegir uno. Un renombrado aparece como `Removed` más `New`; no se infiere. Sin base para ese archivo es un estado propio (`NoBaseline`), nunca `Unchanged`.
+
+### T3 — Base y adaptador
+- Puerto en `crates/core/src/ports/` con `load(lean_path)` y `save(lean_path, entries)`; el caso de uso en `application/` compone escáner, normalización y comparación.
+- Adaptador en `crates/adapters/`: archivo versionado por cada Lean (ruta relativa al workspace), escritura atómica, formato simple con versión y suma de verificación como la caché. Base ausente → `NoBaseline`; base corrupta, de otra versión o ilegible → estado de error visible con el motivo, nunca «sin cambios».
+- Confianza: `.proofview/` se confía como el checkout, igual que la caché; quien pueda escribir allí puede ocultar un cambio. Decirlo en el README.
+- Modo de archivos sin workspace: la función queda deshabilitada con un mensaje, como «Verificar».
+- Risk: item 1 (escribe datos del usuario) y item 3 si se toca el contrato del escáner. Verificación independiente de T3.
+
+### T4 — UI
+Insignia separada junto al nombre del teorema: «Sin base», «Sin cambios», «Cambió», «Nuevo», «Ambiguo»; los `Removed` se listan en un resumen del archivo. Acción «Aceptar enunciados» (tecla y botón) que guarda la base del archivo abierto tras confirmar; aceptar no cambia ningún veredicto. `Standing`, `Coverage` y el peor-caso quedan intactos (prueba de preservación). Debe seguir las reglas de rendimiento de `ui-performance.md`: nada de recálculo por cuadro, solo al cargar, guardar o aceptar.
+
+### T5 — Documentación
+README (qué hace, qué no: no demuestra debilitamiento ni suficiencia), ADR 0003 con alcance y no objetivos, y el texto de ayuda de la acción.
+
+## Fuera de alcance (futuro)
+Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo implica el viejo, base desde git, base ligada al estado aprobado del revisor (ADR 0003), inferir renombrados, escáner para `example`, `private` y declaraciones indentadas.
+
+## Log
+- L1: «Perfecto, ahora del resto de odd quedan cosas pendientes?» → «dale» (tildar T6 de proofview-mvp y planificar T7).
+- L2: Elegida «Teoremas debilitados» para planificar primero.
+- L3: Decisiones del usuario: base «Instantánea en .proofview (recomendado)»; alcance v1 «Solo "el enunciado cambió" (recomendado)»; UI «Dimensión aparte (recomendado)».
+- L4: Exploración de solo lectura: el teorema es `{nombre, línea, enunciado, has_sorry}` con `trim()` como única normalización; nada persiste enunciados; ningún código usa git; el drift por función es código puro no conectado a la app; ADR 0003 (borrador) propone la dimensión de revisión aparte. Preguntas abiertas que esta versión resuelve o excluye: base, alcance semántico, normalización, renombrados, dimensión, escáner, confianza, cableado.
