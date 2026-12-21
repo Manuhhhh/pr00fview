@@ -6,8 +6,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-fn path() -> io::Result<PathBuf> {
-    let config = env::var_os("XDG_CONFIG_HOME")
+/// The absolute per-user configuration directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
+pub(crate) fn config_dir() -> io::Result<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
@@ -16,8 +17,11 @@ fn path() -> io::Result<PathBuf> {
                 .filter(|p| p.is_absolute())
                 .map(|p| p.join(".config"))
         })
-        .ok_or_else(|| io::Error::other("No user configuration directory"))?;
-    Ok(config.join("proofview/language"))
+        .ok_or_else(|| io::Error::other("No user configuration directory"))
+}
+
+fn path() -> io::Result<PathBuf> {
+    Ok(config_dir()?.join("proofview/language"))
 }
 
 pub fn language() -> io::Result<String> {
@@ -29,12 +33,17 @@ pub fn save_language(code: &str) -> io::Result<()> {
 }
 
 fn save(path: &Path, code: &str) -> io::Result<()> {
+    write_atomic(path, format!("{code}\n").as_bytes())
+}
+
+/// Replaces `path` with `bytes` through a temporary file in the same directory.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Missing configuration directory"))?;
     fs::create_dir_all(parent)?;
     let mut file = NamedTempFile::new_in(parent)?;
-    writeln!(file, "{code}")?;
+    file.write_all(bytes)?;
     file.persist(path)?;
     Ok(())
 }
