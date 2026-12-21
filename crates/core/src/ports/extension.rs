@@ -38,7 +38,9 @@ pub struct Detection {
 pub trait Provider: Send + Sync {
     fn id(&self) -> &str;
     fn category(&self) -> Category;
-    /// Applicable package roots. Pure over the inventory: no reads, no processes.
+    /// Applicable package roots, found from the inventory's file names. It may read small
+    /// manifests below `inventory.root` (such as `package.json`) but never starts a process or
+    /// walks the project. Callers run it off the UI thread.
     fn detect(&self, inventory: &Inventory) -> Result<Vec<Detection>, ProviderError>;
     /// Declarations for the open `file` (relative to the workspace) within one detection.
     /// `reader` gives saved text.
