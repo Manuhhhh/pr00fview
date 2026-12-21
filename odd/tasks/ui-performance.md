@@ -1,5 +1,5 @@
 # Proofview — rendimiento de la UI
-Implementado y mergeado en `master` (ramas `perf/ui-performance` y `perf/linear-scan-link`). Abierto: la verificación visual de T4 y T5 por el usuario. Medir primero; el orden de las tareas es tentativo.
+Implementado y mergeado en `master` (ramas `perf/ui-performance` y `perf/linear-scan-link`). Plan cerrado: verificación visual de T4 y T5 confirmada por el usuario. Medir primero; el orden de las tareas es tentativo.
 
 ## Specs
 - S1: «Me da la sensacion de que el programa rinde mal, lee el codigo e investiga por optimizaciones de la UI o posibles calculos innecesarios.»
@@ -9,8 +9,8 @@ Implementado y mergeado en `master` (ramas `perf/ui-performance` y `perf/linear-
 - [x] T1 (S1, S2) Establecer una referencia reproducible de rendimiento · inline · 586ebbb (ver L10)
 - [x] T2 (S1, S2) Separar las notificaciones del editor y de la vista principal · inline · 768866c
 - [x] T3 (S1, S2) Reutilizar estados, cobertura, contadores y evidencia visible · inline · 768866c (ver L10)
-- [~] T4 (S1, S2) Virtualizar el visor Rust y los grupos Lean · worker · 0b25955 (ver L9, L10)
-- [~] T5 (S1, S2) Limitar la preparación y el dibujo del editor a las líneas visibles · inline · b9c8efd (ver L7)
+- [x] T4 (S1, S2) Virtualizar el visor Rust y los grupos Lean · worker · 0b25955 (ver L9, L10, L13)
+- [x] T5 (S1, S2) Limitar la preparación y el dibujo del editor a las líneas visibles · inline · b9c8efd (ver L7, L13)
 - [x] T6 (S1, S2) Indexar veredictos por nombre exacto · inline · b7cb9c7
 - [x] T7 (S1, S2) Evitar recorridos repetidos del buffer · inline · c838d28 (ver L10)
 - [-] T8 (S1, S2) Reducir copias y memoria retenida por archivo · no implementada (ver L10)
@@ -89,3 +89,4 @@ Comparar asignaciones y memoria retenida al abrir varios archivos, analizar el w
 - L10: Cierre del plan por evidencia. Medido en release con 5.000 funciones y 1.000 contratos: durante el scroll la vista hace 26–46 renders/s y construir su árbol tarda 0,25 ms de media (0,75 ms máx.), incluido `review_states`; CPU 18–29 % de un núcleo y memoria estable (~144 MB). Con un archivo de 100 funciones el consumo es igual (CPU 26–27 %, GPU 42–45 %), así que ya no depende del tamaño del archivo; en reposo 0 %. El usuario confirmó que la app corre en las GPU integradas y que rinde bien. Por eso no se implementan: resto de T3 (caché de cobertura por archivo y de evidencia visible; el coste medido es < 1 % del cuadro), conversiones UTF-16 de T7 (0,28 ms por llamada con 240 KB, 1–1,5 ms por tecla en el peor caso) y T8 (memoria 144 MB sin crecer al hacer scroll; no se midió por archivo abierto). T1 se da por cumplido con los benchmarks `ui_model` y `contracts` más estas mediciones manuales; no se añadieron contadores de `shape_line`. Reabrir cualquiera si una medición futura lo justifica. Sigue abierta la verificación visual de T4/T5 por el usuario y el candidato no planificado: `scan` y `link` superlineales (L8).
 - L11: `scan` y `link` lineales (rama `perf/linear-scan-link`). `scan` ya no cuenta saltos de línea desde el inicio por cada función (`end_line = i + 1 + saltos del extent`); `link` parte cada enunciado en corridas maximales de caracteres de identificador (una aparición como palabra completa es exactamente una corrida) y resuelve cada función con un `HashMap`; un nombre con caracteres fuera de ese conjunto conserva la búsqueda directa. Tests de equivalencia contra la definición (prefijos `f`/`f1`/`f10`, continuación con `.`, pegado, comillas, Unicode, repetidos, nombres duplicados, módulo no tokenizable) y de `end_line` (multilínea, CRLF, declaración sin cuerpo) pasaron antes y después del cambio. Medición (`contracts`, release, rustc 1.99.1): `rust_parse` 2.048 fn 45,7 ms → 0,57 ms (512 fn 2,9 ms → 0,14 ms); `link` 2.048 fn 25,6 ms → 0,48 ms (512 fn 1,6 ms → 0,10 ms).
 - L12: Verificación visual parcial por el usuario (release, 5.000 funciones, 1.000 contratos): scroll fluido, marcadores y función activa correctos en ambos paneles. Las funciones sin teorema muestran «Sin contrato» (fixture con 1.000 contratos, no un fallo). «Verificar» queda deshabilitado en modo archivos por diseño: «Verificación no disponible: sin workspace». Pendiente de comprobar: saltos Rust↔Lean, redimensionado, estados vacíos y el editor (T5) sobre el archivo grande.
+- L13: El usuario verificó a mano T4 y T5 (saltos, redimensionado, estados vacíos y editor sobre el archivo grande) y confirmó que todo se ve bien. T1–T7 cerradas; T8 y el resto de T3/T7 descartadas por medición (L10).
