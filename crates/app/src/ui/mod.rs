@@ -643,7 +643,8 @@ impl ReviewView {
             let text = self.review.source.clone();
             let rust = self.target().map(|t| t.rust.clone()).unwrap_or_default();
             let editor = cx.new(|cx| Editor::new(text, cx));
-            let observation = cx.observe(&editor, |_, _, cx| cx.notify());
+            let observation =
+                cx.subscribe(&editor, |_, _, _: &editor::SummaryChanged, cx| cx.notify());
             self.editor = Some(Draft {
                 rust,
                 editor,
@@ -935,9 +936,12 @@ impl ReviewView {
 
     /// Counters for a file row; `None` while the file has not been analysed.
     fn row_coverage(&self, index: usize, verdicts: &[Verdict]) -> Option<Coverage> {
-        self.analysed
-            .get(&index)
-            .map(|review| review_states(review, verdicts).coverage())
+        let analysed = self.analysed.get(&index)?;
+        // The open file already has its states for these verdicts: `render` just computed them.
+        if self.current == Some(index) {
+            return Some(Coverage::of(&self.states.functions));
+        }
+        Some(review_states(analysed, verdicts).coverage())
     }
 
     fn file_list(&self, verdicts: &[Verdict], cx: &mut Context<Self>) -> impl IntoElement {

@@ -5,11 +5,12 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, Render, ScrollHandle, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgba, size,
+    App, Application, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
+    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollHandle, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
+    point, prelude::*, px, relative, rgba, size,
 };
 use proofview_core::domain::buffer::Buffer;
 
@@ -90,7 +91,14 @@ struct Laid {
     line_height: Pixels,
 }
 
+/// Emitted when something the parent view shows changed: the line count or the draft flag.
+/// Cursor, selection and scroll changes stay inside the editor.
+pub struct SummaryChanged;
+
+impl EventEmitter<SummaryChanged> for Editor {}
+
 pub struct Editor {
+    shown: (usize, bool),
     buffer: Buffer,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -101,8 +109,10 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
+        let buffer = Buffer::new(text);
         Self {
-            buffer: Buffer::new(text),
+            shown: (buffer.line_count(), buffer.modified()),
+            buffer,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             marked: None,
@@ -125,7 +135,7 @@ impl Editor {
 
     pub fn mark_persisted(&mut self, written: String, cx: &mut Context<Self>) {
         self.buffer.mark_persisted(written);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn line_count(&self) -> usize {
@@ -137,7 +147,17 @@ impl Editor {
         edit(&mut self.buffer);
         self.marked = None;
         self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    /// Repaints the editor and tells the parent only when what it shows changed.
+    fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        let summary = (self.buffer.line_count(), self.buffer.modified());
+        if summary != self.shown {
+            self.shown = summary;
+            cx.emit(SummaryChanged);
+        }
     }
 
     fn reveal_cursor(&mut self) {
@@ -327,7 +347,7 @@ impl EntityInputHandler for Editor {
             let (a, b) = (start + to_bytes(sel.start), start + to_bytes(sel.end));
             self.buffer.select(a..b);
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn bounds_for_range(
@@ -619,5 +639,47 @@ impl Element for EditorElement {
             line_height: prepaint.line_height,
         };
         self.editor.update(cx, |editor, _| editor.laid = laid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, cell::RefCell, rc::Rc};
+
+    use super::*;
+
+    #[test]
+    fn only_a_change_the_parent_shows_is_emitted() {
+        let events = Rc::new(Cell::new(0));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (counted, record) = (events.clone(), seen.clone());
+        Application::headless().run(move |cx| {
+            let editor = cx.new(|cx| Editor::new("a\nb".into(), cx));
+            cx.subscribe(&editor, move |_, _: &SummaryChanged, _| {
+                counted.set(counted.get() + 1)
+            })
+            .detach();
+            let steps: [fn(&mut Buffer); 6] = [
+                |b| b.move_down(false),
+                |b| b.select_all(),
+                |b| b.insert("x"),
+                |b| b.insert("y"),
+                |b| b.insert("\n"),
+                |b| _ = b.undo(),
+            ];
+            for edit in steps {
+                editor.update(cx, |e, cx| e.apply(cx, edit));
+                record.borrow_mut().push(events.get());
+            }
+            editor.update(cx, |e, cx| e.mark_persisted(e.text().to_string(), cx));
+            record.borrow_mut().push(events.get());
+            // Quitting needs a turn of the loop, like the workspace regression test.
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        // cursor move, selection, becomes modified, same summary, new line, line removed, saved
+        assert_eq!(*seen.borrow(), [0, 0, 1, 1, 2, 3, 4]);
     }
 }
