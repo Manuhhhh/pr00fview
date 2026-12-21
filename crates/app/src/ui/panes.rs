@@ -243,7 +243,11 @@ impl ReviewView {
                             .gap(px(8.))
                             .text_size(px(12.))
                             .child(marker(mark))
-                            .child(function_label(mark)),
+                            .child(
+                                div()
+                                    .text_color(rgb(function_state_color(mark)))
+                                    .child(function_label(mark)),
+                            ),
                     ),
             )
             .children(linked.contracts.iter().enumerate().map(|(i, contract)| {
@@ -383,7 +387,11 @@ impl ReviewView {
                         .gap(px(6.))
                         .text_size(px(12.))
                         .child(standing_marker(state.standing))
-                        .child(standing_label(state.standing)),
+                        .child(
+                            div()
+                                .text_color(rgb(standing_color(state.standing)))
+                                .child(standing_label(state.standing)),
+                        ),
                 )
             })
             .when_some(self.statements.state_of(&contract.name), |el, state| {

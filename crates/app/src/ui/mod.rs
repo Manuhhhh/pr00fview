@@ -552,20 +552,41 @@ fn unavailable(has_root: bool, missing: Option<&str>) -> Option<String> {
     }
 }
 
-/// `✓2 !1 ✕0 ?3 ○4`: proved, sorry, failed, stale or unverified, without contract.
+/// `✓2 !1 ✕0 ?3 ○4` as (text, color) pieces: proved, sorry, failed, stale or unverified, without contract.
+fn coverage_parts(c: &Coverage) -> [(String, u32); 5] {
+    let part = |state: FunctionState, glyph: &str, n: usize| {
+        (format!("{glyph}{n}"), function_state_color(state))
+    };
+    let has = FunctionState::Contracts;
+    [
+        part(
+            has(Standing::Proved),
+            glyph_text(Standing::Proved),
+            c.proved,
+        ),
+        part(
+            has(Standing::HasSorry),
+            glyph_text(Standing::HasSorry),
+            c.sorry,
+        ),
+        part(
+            has(Standing::Failed),
+            glyph_text(Standing::Failed),
+            c.failed,
+        ),
+        part(
+            has(Standing::Unverified),
+            glyph_text(Standing::Unverified),
+            c.pending,
+        ),
+        part(FunctionState::NoContract, "○", c.uncovered),
+    ]
+}
+
+#[cfg(test)]
 fn coverage_text(c: &Coverage) -> String {
-    format!(
-        "{}{} {}{} {}{} {}{} ○{}",
-        glyph_text(Standing::Proved),
-        c.proved,
-        glyph_text(Standing::HasSorry),
-        c.sorry,
-        glyph_text(Standing::Failed),
-        c.failed,
-        glyph_text(Standing::Unverified),
-        c.pending,
-        c.uncovered
-    )
+    let parts = coverage_parts(c).map(|(text, _)| text);
+    parts.join(" ")
 }
 
 fn is_verify_key(key: &str) -> bool {
@@ -1492,12 +1513,16 @@ impl ReviewView {
                     )
                     .when_some(self.row_coverage(index, verdicts), |el, c| {
                         el.child(
-                            div()
-                                .truncate()
+                            row()
+                                .gap(px(5.))
+                                .overflow_hidden()
                                 .font_family(self.mono)
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
-                                .child(coverage_text(&c)),
+                                .children(
+                                    coverage_parts(&c).map(|(text, color)| {
+                                        div().text_color(rgb(color)).child(text)
+                                    }),
+                                ),
                         )
                     })
             }))
@@ -1836,6 +1861,20 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), glyphs.len(), "{glyphs:?}");
         assert!(glyphs.iter().all(|g| !g.is_empty()));
+    }
+
+    #[test]
+    fn coverage_keeps_its_text_and_tints_each_counter() {
+        let c = Coverage {
+            proved: 2,
+            sorry: 1,
+            failed: 0,
+            pending: 3,
+            uncovered: 4,
+        };
+        assert_eq!(coverage_text(&c), "✓2 !1 ✕0 ?3 ○4");
+        let colors = coverage_parts(&c).map(|(_, color)| color);
+        assert_eq!(colors, [GREEN, AMBER, RED, SLATE, MUTED]);
     }
 
     #[test]

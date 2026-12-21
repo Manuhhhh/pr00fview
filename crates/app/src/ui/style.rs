@@ -18,6 +18,41 @@ pub const SELECTED: u32 = 0x222222;
 pub const TEXT: u32 = 0xd4d4d4;
 pub const WHITE: u32 = 0xf6f6f6;
 pub const MUTED: u32 = 0x999999;
+// State colors. They only reinforce the glyph and label; each reads at >= 4.5:1 on PAGE and PANEL.
+pub const GREEN: u32 = 0x4ade80;
+pub const AMBER: u32 = 0xfbbf24;
+pub const RED: u32 = 0xf87171;
+pub const BLUE: u32 = 0x60a5fa;
+pub const SLATE: u32 = 0x94a3b8;
+
+/// Color of a theorem state. Exhaustive: a new state must pick a color.
+pub fn standing_color(standing: Standing) -> u32 {
+    match standing {
+        Standing::Proved => GREEN,
+        Standing::HasSorry => AMBER,
+        Standing::Failed => RED,
+        Standing::Stale => BLUE,
+        Standing::Unverified => SLATE,
+    }
+}
+
+pub fn function_state_color(state: FunctionState) -> u32 {
+    match state {
+        FunctionState::NoContract => MUTED,
+        FunctionState::Contracts(standing) => standing_color(standing),
+    }
+}
+
+/// Accepted statements are green; every other state is grey (told apart by glyph and label).
+pub fn statement_color(state: StatementState) -> u32 {
+    match state {
+        StatementState::Unchanged => GREEN,
+        StatementState::NoBaseline
+        | StatementState::Changed
+        | StatementState::New
+        | StatementState::Ambiguous => MUTED,
+    }
+}
 
 pub fn row() -> Div {
     div().flex().items_center()
@@ -80,11 +115,15 @@ pub fn statement_badge(state: StatementState) -> Div {
                 .flex_none()
                 .justify_center()
                 .w(px(12.))
-                .text_color(rgb(WHITE))
+                .text_color(rgb(statement_color(state)))
                 .font_weight(FontWeight::BOLD)
                 .child(statement_glyph(state)),
         )
-        .child(statement_label(state))
+        .child(
+            div()
+                .text_color(rgb(statement_color(state)))
+                .child(statement_label(state)),
+        )
 }
 
 /// A small bordered button; the caller adds the click handler when `enabled`.
@@ -117,7 +156,7 @@ pub fn standing_marker(standing: Standing) -> Div {
         .flex_none()
         .justify_center()
         .w(px(12.))
-        .text_color(rgb(WHITE))
+        .text_color(rgb(standing_color(standing)))
         .font_weight(FontWeight::BOLD)
         .child(glyph_text(standing))
 }
@@ -309,5 +348,100 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), glyphs.len(), "{glyphs:?}");
         assert!(glyphs.iter().all(|g| !g.is_empty()));
+    }
+
+    const STANDINGS: [Standing; 5] = [
+        Standing::Proved,
+        Standing::HasSorry,
+        Standing::Failed,
+        Standing::Stale,
+        Standing::Unverified,
+    ];
+
+    fn luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let c = ((color >> shift) & 0xff) as f64 / 255.;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn every_state_color_is_readable_on_page_and_panel() {
+        let mut colors: Vec<u32> = STANDINGS.map(standing_color).to_vec();
+        colors.push(function_state_color(FunctionState::NoContract));
+        colors.extend(STATES.map(statement_color));
+        for color in colors {
+            for background in [PAGE, PANEL] {
+                let ratio = contrast(color, background);
+                assert!(ratio >= 4.5, "{color:06x} on {background:06x}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn standing_colors_follow_the_agreed_palette() {
+        assert_eq!(standing_color(Standing::Proved), GREEN);
+        assert_eq!(standing_color(Standing::HasSorry), AMBER);
+        assert_eq!(standing_color(Standing::Failed), RED);
+        assert_eq!(standing_color(Standing::Stale), BLUE);
+        assert_eq!(standing_color(Standing::Unverified), SLATE);
+        assert_eq!(function_state_color(FunctionState::NoContract), MUTED);
+        for s in STANDINGS {
+            assert_eq!(
+                function_state_color(FunctionState::Contracts(s)),
+                standing_color(s)
+            );
+        }
+        let mut distinct: Vec<_> = STANDINGS.map(standing_color).to_vec();
+        distinct.push(MUTED);
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 6);
+    }
+
+    #[test]
+    fn only_accepted_statements_are_green_and_the_rest_are_grey() {
+        assert_eq!(statement_color(StatementState::Unchanged), GREEN);
+        assert_eq!(
+            statement_color(StatementState::Unchanged),
+            standing_color(Standing::Proved)
+        );
+        for s in [
+            StatementState::NoBaseline,
+            StatementState::Changed,
+            StatementState::New,
+            StatementState::Ambiguous,
+        ] {
+            assert_eq!(statement_color(s), MUTED, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn every_state_keeps_its_glyph_and_label() {
+        let glyphs: Vec<_> = STANDINGS.map(glyph_text).to_vec();
+        assert_eq!(glyphs, ["✓", "!", "✕", "~", "?"]);
+        let labels: Vec<_> = STANDINGS.map(standing_label).to_vec();
+        assert_eq!(
+            labels,
+            [
+                "Probada",
+                "Con sorry",
+                "Fallida",
+                "Desactualizada",
+                "Sin verificar"
+            ]
+        );
+        let glyphs: Vec<_> = STATES.map(statement_glyph).to_vec();
+        assert_eq!(glyphs, ["∅", "=", "≠", "+", "≈"]);
     }
 }

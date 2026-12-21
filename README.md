@@ -120,6 +120,8 @@ It is available only when the workspace root holds `src/sim/grid_index.rs`, `ver
 
 A function shows the worst state of its theorems: Failed > HasSorry > Stale > Unverified > Proved. Each file in the side panel shows `✓ proved  ! sorry  ✕ failed  ? stale or unverified  ○ no contract` counters once the file has been analysed: the open file at once, the rest in the background when a run finishes. The footer states when the run finished (UTC), the cache outcome (Hit/Miss/desactivada) and the verdict counts. A proved theorem does not mean the contract is sufficient; reviewing that stays with you.
 
+Glyphs are tinted as a reinforcement only (the glyph and label always say the state): `✓` green, `!` amber, `✕` red, `~` blue, `?` slate, `○` grey, in the footer counters, the file list, the function and theorem rows and the source margin.
+
 The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
 
 ## Statement changes
@@ -139,6 +141,8 @@ Press `z` or **Deshacer aceptación (z)** to undo the last acceptance of the ope
 | `≠` | Cambió | The statement changed. |
 | `+` | Nuevo | No accepted theorem has this name. |
 | `≈` | Ambiguo | The name appears more than once, so no single statement can be compared. |
+
+The accepted state `=` is shown in green and the others (`∅`, `≠`, `+`, `≈`) in grey; they stay distinguishable by glyph and label.
 
 Names that were accepted but are gone are listed as `Desaparecidos`. A rename shows as one disappeared and one new theorem; it is not inferred.
 
