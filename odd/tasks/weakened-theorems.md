@@ -9,6 +9,8 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - S5: AGENTS.md: una coincidencia de nombre no es una prueba; evidencia ausente, contradictoria o malformada nunca se convierte en `Proved`. El núcleo no tiene dependencias ni toca el sistema de archivos; la UI no lee archivos ni ejecuta verificación.
 
 - S6: «Falta una forma de retroceder si aceptas enunciados sin querer o si aceptas todos» — decisión: «Deshacer la última, guardada en disco (recomendado)»; «No, solo deshacer por ahora (recomendado)» (sin aceptar por teorema).
+- S7: «Como acepto uno solo» — decisión: «Sí, ambas cosas (recomendado)»: aceptar de a un teorema, junto con el filtro.
+- S8: «Quiero poder filtrar los teoremas, para ver solo los que estan pendientes por aceptar. Quizas con un selector en la parte superior del recuadro de teoremas» — decisiones: «Todos / Pendientes de aceptar (recomendado)» y «Solo lista Lean; flechas recorren lo visible (recomendado)».
 
 ## Tasks
 - [x] T1 (S3, S5) Normalizar enunciados: quitar comentarios Lean (`--`, `/- -/` anidados) y espacios sobrantes; dominio puro · inline · e2baba3
@@ -17,6 +19,8 @@ Plan, sin implementar. Parent: odd/tasks/proofview-mvp.md T7 (S3). Primera versi
 - [x] T4 (S4) Insignia en el panel Lean, acción «Aceptar enunciados» y contador en el pie, sin tocar `Standing` ni `Coverage` · worker · d910cd0
 - [x] T5 (S2, S3, S4) Documentar: README, ADR 0003 (alcance y no objetivos) y ayuda de la acción · inline · 2764f19
 - [x] T6 (S6, S2, S5) Deshacer la última aceptación: la base anterior se conserva en disco (`.prev`), tecla `z` y botón, un solo nivel · worker · f14a0c3
+- [ ] T7 (S7, S2, S5) Aceptar un solo teorema (y aceptar un desaparecido): dominio puro `accept_theorem`, caso de uso con comprobación de que la base no cambió desde la comprobación, botón por teorema pendiente · worker · commit pendiente
+- [ ] T8 (S8) Filtro «Todos / Pendientes de aceptar» arriba del recuadro de teoremas, flechas sobre lo visible, pie «(filtrado)» · worker · commit pendiente
 
 ## Diseño y criterios de aceptación
 
@@ -57,3 +61,20 @@ Heurística de debilitamiento, comprobación con Lean de que el enunciado nuevo 
 - L11: Petición del usuario tras probar la app: «Falta una forma de retroceder si aceptas enunciados sin querer o si aceptas todos». Decisiones: deshacer la última aceptación con la base anterior guardada en disco (sobrevive a cerrar y reabrir), un nivel; sin aceptación por teorema por ahora. Diseño T6: `save` conserva lo que había en `<hash>.prev.txt` (si no había base, un marcador «ninguna»); `undo` restaura esa base (o borra la actual si el marcador dice «ninguna») y elimina el `.prev`; el puerto gana `has_previous` y `undo`; `StatementCheck` lleva `can_undo`; la UI usa `z` y «Deshacer aceptación (z)», habilitado con workspace, comprobación lista, `can_undo` y actividad ociosa; tras deshacer se vuelve a comprobar y el pie dice «Aceptación deshecha». Risk: item 1 (escribe y borra datos del usuario).
 - L12: T6 hecha por worker (f14a0c3): `has_previous`/`undo` en el puerto, `can_undo` en `StatementCheck`, `undo_statements`; `FsBaseline::save` conserva la base anterior en `<hash>.prev.txt` (marcador «ninguna» si no había; sin `.prev` si la actual estaba corrupta, para no bloquear la recuperación); `undo` restaura o borra la actual y elimina el `.prev`; un segundo deshacer da el error «nothing to undo». UI: tecla `z` y botón «Deshacer aceptación (z)», con la misma guarda de respuestas viejas, nueva comprobación y aviso «Aceptación deshecha». 15 pruebas nuevas de adaptador (32 en total), 3 de core, 2 unitarias y 1 gpui en la app (42 en total), ida y vuelta real en main.rs, `make ci` verde. Las pruebas de la app no tienen un RED separado. NO verificado visualmente: el botón en la barra (tres botones en ventana estrecha), su color deshabilitado y el pie con dos avisos; `z` se probó con helpers, no con una pulsación real.
 - L13: Corrección: en L5-L11 las líneas de T3 y T5 de la lista de tareas se corrompieron al registrar sus hashes (un escape octal en una sustitución); se restauraron desde el texto del plan.
+
+
+### T7 — Aceptar uno (S7)
+- Dominio (`domain/statement.rs`): `accept_theorem(baseline: Option<&[(String,String)]>, snapshot: &[(String,String)], name: &str) -> Result<Vec<(String,String)>, String>`. Devuelve la base nueva: la entrada de `name` reemplazada (en su sitio) o añadida (al final) con el texto del snapshot; si `name` está en la base y ya no en el snapshot, se quita (aceptar un desaparecido). Errores, sin elegir: nombre repetido en la base o en el snapshot (ambiguo), nombre que no está en ninguno. El resto de entradas queda idéntico y en orden.
+- `StatementCheck` pasa a llevar la base que se comparó (`baseline: Option<Vec<..>>`). `accept_statement(store, key, &check, name)`: vuelve a cargar la base y, si difiere de `check.baseline`, devuelve `Err` («la base cambió; vuelve a comprobar») en vez de pisarla; si coincide, guarda `accept_theorem(...)`. Reutiliza `save`, así que conserva el `.prev` y `z` deshace también esta aceptación.
+- UI: botón por teorema en `≠ Cambió`, `+ Nuevo` o `∅ Sin base`, y por cada nombre de «Desaparecidos»; no aparece en `= Sin cambios` ni en `≈ Ambiguo`. Mismas condiciones que «Aceptar enunciados» (workspace, comprobación lista, actividad ociosa) y misma guarda de respuestas viejas; aviso «Aceptado <nombre>».
+- Sin base guardada: aceptar uno crea la base solo con ese teorema; el resto queda `+ Nuevo`.
+
+### T8 — Filtro (S8)
+- Selector «Todos | Pendientes» en el encabezado del recuadro Lean. Pendiente = estado distinto de `= Sin cambios` (Sin base, Cambió, Nuevo, Ambiguo). Solo actúa con la comprobación `Ready`; si está pendiente, fallida o sin workspace, el selector queda deshabilitado y se ve todo.
+- Con «Pendientes» la lista Lean muestra solo las funciones con al menos un teorema pendiente (se ocultan las «Sin contrato»). Los «Desaparecidos» siguen visibles. El panel Rust no cambia.
+- Las flechas ↑↓ recorren las funciones visibles; el pie dice «Función k de n (filtrado)». Si la función seleccionada queda oculta, la selección pasa a la visible más cercana.
+- Con la lista virtualizada, el número de elementos y el mapa «posición visible → función» se recalculan solo al cambiar el filtro o el resultado de la comprobación (no por cuadro); la posición de scroll se conserva cuando es posible. Estado vacío: «Nada pendiente de aceptar».
+- El filtro no persiste entre sesiones. No cambia `Standing`, `Coverage` ni los contadores.
+- Orden: T7 antes que T8 (tocan los mismos archivos de la UI).
+
+- L14: El usuario preguntó «Como acepto uno solo» (hoy imposible) y pidió el filtro; decisiones S7 y S8. Diseño en «T7» y «T8». Riesgo T7: ítem 1 (escribe datos) con verificación independiente.
