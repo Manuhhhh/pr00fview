@@ -4,7 +4,11 @@
 use std::{
     io::{self, PipeReader, Read, Seek, Write, pipe},
     mem::MaybeUninit,
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    net::Shutdown,
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -54,8 +58,9 @@ pub struct ProcessOutput {
 /// The group is killed even on normal exit so descendants cannot hold the run
 /// open. This function owns reaping of the leader; descendants that leave the
 /// group are not contained. Final capture reads only available bytes, without
-/// waiting for EOF. Cancellation or timeout does not wait for a stalled launch;
-/// after launch it waits at most 100 ms for cleanup before returning.
+/// waiting for EOF. Cancellation or timeout revokes a pending exec permit or
+/// signals the permitted group before returning from a stalled launch; after
+/// launch it waits at most 100 ms for cleanup.
 pub fn run(
     mut command: Command,
     stdin: &[u8],
@@ -108,34 +113,79 @@ pub fn run(
         return Ok(not_started(termination));
     }
 
-    command
-        .process_group(0)
-        .stdin(input)
-        .stdout(out_writer)
-        .stderr(err_writer);
+    command.stdin(input).stdout(out_writer).stderr(err_writer);
+    let (gate, mut hook) = LaunchGate::new()?;
+    let (reserve, reserved) = mpsc::sync_channel(0);
     let (launch, launched) = mpsc::sync_channel(0);
     let (cleanup, pending) = mpsc::sync_channel(1);
     let (report, reaped) = mpsc::sync_channel(1);
     thread::Builder::new().spawn(move || {
-        let result = command.spawn();
-        drop(command); // Close the worker's copies of the child's stdio descriptors.
-        let child = match launch.send(result) {
-            // Only a rendezvous transfers ownership. Otherwise this worker
-            // still owns a late child and must clean it up.
-            Err(mpsc::SendError(Ok(child))) => child,
-            Err(_) => return,
-            Ok(()) => match pending.recv() {
-                Ok(child) => child,
-                Err(_) => return,
-            },
+        let anchor = match reserve_group() {
+            Ok(anchor) => anchor,
+            Err(err) => {
+                let _ = reserve.send(Err(err));
+                return;
+            }
         };
-        let _ = report.send(kill_and_reap(child));
+        let pgid = anchor.id() as libc::pid_t;
+        if reserve.send(Ok(pgid)).is_ok() {
+            command.process_group(pgid);
+            // SAFETY: The last hook uses only async-signal-safe socket and
+            // process-group syscalls. It runs after cwd and group setup.
+            unsafe {
+                command.pre_exec(move || hook.await_permit(pgid));
+            }
+            let result = command.spawn();
+            drop(command); // Close the worker's copies of the child's stdio descriptors.
+            let child = match launch.send(result) {
+                // Only a rendezvous transfers ownership. Otherwise this worker
+                // still owns a late child and must clean it up.
+                Err(mpsc::SendError(Ok(child))) => Some(child),
+                Err(_) => None,
+                Ok(()) => pending.recv().ok(),
+            };
+            if let Some(child) = child {
+                let _ = report.send(kill_and_reap(child, pgid));
+            }
+            // Keep the anchor unreaped until the caller releases its ability
+            // to signal the group, even if Command::spawn reaped the tool.
+            let _ = pending.recv();
+        }
+        let _ = kill_and_reap(anchor, pgid);
     })?;
-    let child = loop {
+    let remaining = || POLL_INTERVAL.min(deadline.saturating_sub(start.elapsed()));
+    let pgid = loop {
         if let Some(termination) = stop() {
             return Ok(not_started(termination));
         }
-        match launched.recv_timeout(POLL_INTERVAL.min(deadline.saturating_sub(start.elapsed()))) {
+        match reserved.recv_timeout(remaining()) {
+            Ok(result) => break result?,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other(
+                    "process group reservation worker disconnected",
+                ));
+            }
+        }
+    };
+    let mut permitted = false;
+    let child = loop {
+        if let Some(termination) = stop() {
+            if permitted {
+                // The tool reached the final hook in this group. Even if its
+                // exec call is now stalled, queue SIGKILL while the PGID is reserved.
+                signal_group(pgid)?;
+            }
+            return Ok(not_started(termination));
+        }
+        if !permitted && gate.ready()? {
+            if stop().is_some() {
+                continue;
+            }
+            gate.permit()?;
+            permitted = true;
+        }
+        match launched.recv_timeout(remaining()) {
             Ok(result) => break result?,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
@@ -144,6 +194,7 @@ pub fn run(
         }
     };
 
+    drop(gate);
     let outcome: io::Result<_> = (|| loop {
         if leader_exited(&child)? {
             return Ok(Termination::Exited);
@@ -161,7 +212,7 @@ pub fn run(
     let status = if matches!(outcome, Ok(Termination::Exited)) {
         // The leader is already waitable (observed with WNOWAIT), so reaping
         // here cannot wait for a live or I/O-stalled process.
-        Some(kill_and_reap(child)?)
+        Some(kill_and_reap(child, pgid)?)
     } else {
         cleanup
             .send(child)
@@ -181,6 +232,82 @@ pub fn run(
         stdout: stdout.finish()?,
         stderr: stderr.finish()?,
     })
+}
+
+// An independently waitable group leader pins the PGID during Command::spawn,
+// which can reap the tool itself on exec failure. Use only a fixed system shell
+// builtin, with no caller arguments, environment, or workspace access.
+fn reserve_group() -> io::Result<Child> {
+    Command::new("/bin/sh")
+        .args(["-c", "IFS= read -r hold"])
+        .env_clear()
+        .current_dir("/")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+struct LaunchGate(UnixStream);
+struct LaunchHook(UnixStream);
+
+impl LaunchGate {
+    fn new() -> io::Result<(Self, LaunchHook)> {
+        let (parent, child) = UnixStream::pair()?;
+        parent.set_nonblocking(true)?;
+        Ok((Self(parent), LaunchHook(child)))
+    }
+
+    fn ready(&self) -> io::Result<bool> {
+        let mut ready = [0];
+        match (&self.0).read(&mut ready) {
+            Ok(0) => Ok(false),
+            Ok(_) if ready == [b'?'] => Ok(true),
+            Ok(_) => Err(io::Error::other("invalid process launch handshake")),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn permit(&self) -> io::Result<()> {
+        (&self.0).write_all(b"!")
+    }
+}
+
+impl Drop for LaunchGate {
+    fn drop(&mut self) {
+        // Unlike close, shutdown revokes the permit even if the parent end
+        // is still inherited by a child that stalled before its exec hook.
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+impl LaunchHook {
+    fn await_permit(&mut self, pgid: libc::pid_t) -> io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        let mut permit = 0u8;
+        // SAFETY: The socket and single-byte buffers are valid. These syscalls
+        // do not acquire Rust locks. Anything other than an explicit permit
+        // fails closed (including interrupted or closed sockets).
+        unsafe {
+            if libc::getpgrp() == pgid
+                && libc::send(fd, b"?".as_ptr().cast(), 1, libc::MSG_NOSIGNAL) == 1
+                && libc::read(fd, (&raw mut permit).cast(), 1) == 1
+                && permit == b'!'
+            {
+                return Ok(());
+            }
+        }
+        Err(io::Error::from_raw_os_error(libc::ECANCELED))
+    }
 }
 
 fn not_started(termination: Termination) -> ProcessOutput {
@@ -249,7 +376,7 @@ fn leader_exited(child: &Child) -> io::Result<bool> {
         // Zero for platforms that leave siginfo untouched when no child is ready.
         let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
         // SAFETY: waitid receives valid writable siginfo storage and a child
-        // PID. WNOWAIT keeps the leader waitable and reserves its PID as PGID.
+        // PID. WNOWAIT observes exit without consuming the actual wait status.
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
@@ -270,20 +397,23 @@ fn leader_exited(child: &Child) -> io::Result<bool> {
     }
 }
 
-fn kill_and_reap(mut child: Child) -> io::Result<ExitStatus> {
-    // Never signal a bare PGID after reaping the leader, as its PID could be
-    // reused. Also fail without signaling if the OS says it is not our child.
-    leader_exited(&child)?;
-    let pgid = child.id() as libc::pid_t;
-    // SAFETY: the positive PID identifies the still-unreaped leader of the
-    // dedicated group. Negating it targets that group rather than one process.
+fn signal_group(pgid: libc::pid_t) -> io::Result<()> {
+    // SAFETY: The worker retains the unreaped anchor for this positive PGID
+    // until the caller has returned its lease and stopped signaling it.
     if unsafe { libc::kill(-pgid, libc::SIGKILL) } == -1 {
         let err = io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::ESRCH) {
-            child.kill()?;
-            child.wait()?;
             return Err(err);
         }
+    }
+    Ok(())
+}
+
+fn kill_and_reap(mut child: Child, pgid: libc::pid_t) -> io::Result<ExitStatus> {
+    if let Err(err) = signal_group(pgid) {
+        child.kill()?;
+        child.wait()?;
+        return Err(err);
     }
     child.wait()
 }

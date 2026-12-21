@@ -181,12 +181,66 @@ fn normal_exit_does_not_wait_for_descendant_pipes_and_cleans_up_group() {
 }
 
 #[test]
-fn blocked_launch_returns_on_stop_and_the_late_child_is_reaped() {
-    for expected in [Termination::Cancelled, Termination::TimedOut] {
+fn cancelled_blocked_launch_never_executes() {
+    isolated("cancelled_blocked_launch_never_executes", || {
+        blocked_launch_never_executes(Termination::Cancelled);
+    });
+}
+
+#[test]
+fn timed_out_blocked_launch_never_executes() {
+    isolated("timed_out_blocked_launch_never_executes", || {
+        blocked_launch_never_executes(Termination::TimedOut);
+    });
+}
+
+fn isolated(name: &str, test: impl FnOnce()) {
+    // A deliberately stalled fork inherits other tests' close-on-exec spawn
+    // descriptors. Give each fault injection its own process and FD table.
+    const CASE: &str = "PROOFVIEW_SUPERVISOR_FAULT_TEST";
+    if std::env::var_os(CASE).is_some_and(|value| value == name) {
+        test();
+    } else {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CASE, name)
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated regression failed: {name}");
+    }
+}
+
+struct LaunchHook {
+    socket: UnixStream,
+    cleanup_gate: UnixStream,
+}
+
+impl AsRawFd for LaunchHook {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.socket.as_raw_fd()
+    }
+}
+
+impl Drop for LaunchHook {
+    fn drop(&mut self) {
+        // Delay the parent worker after spawn but before late cleanup. This
+        // makes an exec-then-kill implementation observably run the fake.
+        let _ = self.cleanup_gate.read(&mut [0]);
+    }
+}
+
+fn blocked_launch_never_executes(expected: Termination) {
+    {
         let dir = tempfile::tempdir().unwrap();
-        let (gate, hook) = UnixStream::pair().unwrap();
+        let (gate, socket) = UnixStream::pair().unwrap();
+        let (release_cleanup, cleanup_gate) = UnixStream::pair().unwrap();
+        cleanup_gate.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+        let hook = LaunchHook {
+            socket,
+            cleanup_gate,
+        };
         gate.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
-        let mut cmd = fake(dir.path(), "exec /bin/sleep 10");
+        let mut cmd = fake(dir.path(), "printf executed > executed; exec /bin/sleep 10");
         // SAFETY: Between fork and exec the hook uses only async-signal-safe
         // syscalls, local bytes, and stack storage. The socket is close-on-exec.
         unsafe {
@@ -231,21 +285,111 @@ fn blocked_launch_returns_on_stop_and_the_late_child_is_reaped() {
             libc::pid_t::from_ne_bytes(pid)
         });
 
+        let marker = dir.path().join("executed");
         let start = Instant::now();
-        loop {
-            // SAFETY: signal 0 is a non-mutating existence check on the reported PID.
-            if unsafe { libc::kill(pid, 0) } == -1
-                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-            {
-                break;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(3),
-                "late child not reaped"
-            );
+        while !marker.exists() && !pid_gone(pid) && start.elapsed() < Duration::from_secs(3) {
             thread::sleep(Duration::from_millis(5));
         }
+        drop(release_cleanup);
+        let start = Instant::now();
+        while !pid_gone(pid) && start.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pid_gone(pid), "late child not reaped");
+        assert!(
+            !marker.exists(),
+            "abandoned command executed after {expected:?}"
+        );
     }
+}
+
+#[test]
+fn cancellation_signals_the_permitted_group_before_spawn_handoff() {
+    isolated(
+        "cancellation_signals_the_permitted_group_before_spawn_handoff",
+        signals_permitted_group,
+    );
+}
+
+fn signals_permitted_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_gate, socket) = UnixStream::pair().unwrap();
+    let (release_cleanup, cleanup_gate) = UnixStream::pair().unwrap();
+    cleanup_gate.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+    let hook = LaunchHook {
+        socket,
+        cleanup_gate,
+    };
+    let mut cmd = fake(
+        dir.path(),
+        "printf '%s\\n' \"$$\" > pid; : > ready; while test ! -f release; do /bin/sleep 0.01; done; \
+         printf survived > survived; exec /bin/sleep 10",
+    );
+    // SAFETY: The hook only accesses the stored file descriptor, without I/O.
+    unsafe {
+        cmd.pre_exec(move || {
+            let _ = hook.as_raw_fd();
+            Ok(())
+        });
+    }
+    let cancelled = AtomicBool::new(false);
+    let pid = thread::scope(|scope| {
+        let flag = &cancelled;
+        let running = scope.spawn(move || run(cmd, b"", flag, TEST_TIMEOUT));
+        let start = Instant::now();
+        while !dir.path().join("ready").exists() && start.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        cancelled.store(true, Ordering::Release);
+        let output = running.join().unwrap().unwrap();
+        assert_eq!(output.termination, Termination::Cancelled);
+        assert!(output.status.is_none());
+        fs::read_to_string(dir.path().join("pid"))
+            .unwrap()
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap()
+    });
+
+    fs::write(dir.path().join("release"), b"").unwrap();
+    let start = Instant::now();
+    loop {
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+        // SAFETY: Observe the fake without reaping it or releasing the worker.
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    info.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        // SAFETY: waitid succeeded on the initialized siginfo storage.
+        if unsafe { info.assume_init().si_pid() } == pid {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "caller did not signal the permitted group"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!dir.path().join("survived").exists());
+    drop(release_cleanup);
+    let start = Instant::now();
+    while !pid_gone(pid) && start.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(pid_gone(pid), "signalled child not reaped");
+}
+
+fn pid_gone(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 is a non-mutating existence check on the reported PID.
+    (unsafe { libc::kill(pid, 0) }) == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[test]
