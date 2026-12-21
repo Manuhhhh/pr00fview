@@ -1,0 +1,27 @@
+#!/bin/sh
+# Keep local development artifacts separate from Cargo's CI and release builds.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/flint}"
+local_tools="$root/.flint-local"
+if [ -x "$local_tools/bin/flint" ]; then
+    export PATH="$local_tools/bin:$PATH"
+    export FLINT_HOME="$local_tools"
+    export RUSTUP_HOME="$local_tools/rustup"
+    export RUSTUP_TOOLCHAIN=nightly-2026-11-13
+    exec "$local_tools/bin/flint" "$@"
+fi
+
+# Skip this launcher (including symlinks) without hiding later PATH entries.
+remaining=$PATH:
+while [ -n "$remaining" ]; do
+    dir=${remaining%%:*}
+    remaining=${remaining#*:}
+    installed=${dir:-.}/flint
+    if [ -f "$installed" ] && [ -x "$installed" ] && ! [ "$installed" -ef "$0" ]; then
+        exec "$installed" "$@"
+    fi
+done
+
+echo 'Flint not found. See Local development in README.md.' >&2
+exit 127
