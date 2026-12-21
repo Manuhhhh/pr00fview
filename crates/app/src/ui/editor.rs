@@ -6,10 +6,11 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, Render, ScrollHandle, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgba, size,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
+    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Point, Render, ScrollHandle, ShapedLine, SharedString, Style, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
+    rgba, size,
 };
 use proofview_core::domain::buffer::Buffer;
 
@@ -84,13 +85,22 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Default)]
 struct Laid {
     lines: Vec<ShapedLine>,
-    /// Byte offset where each line starts.
+    /// Byte offset where each prepared line starts.
     starts: Vec<usize>,
+    /// Row of `lines[0]`: only rows near the viewport are shaped.
+    first_row: usize,
     bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
 }
 
+/// Emitted when something the parent view shows changed: the line count or the draft flag.
+/// Cursor, selection and scroll changes stay inside the editor.
+pub struct SummaryChanged;
+
+impl EventEmitter<SummaryChanged> for Editor {}
+
 pub struct Editor {
+    shown: (usize, bool),
     buffer: Buffer,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -101,8 +111,10 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
+        let buffer = Buffer::new(text);
         Self {
-            buffer: Buffer::new(text),
+            shown: (buffer.line_count(), buffer.modified()),
+            buffer,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             marked: None,
@@ -125,7 +137,7 @@ impl Editor {
 
     pub fn mark_persisted(&mut self, written: String, cx: &mut Context<Self>) {
         self.buffer.mark_persisted(written);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn line_count(&self) -> usize {
@@ -137,7 +149,17 @@ impl Editor {
         edit(&mut self.buffer);
         self.marked = None;
         self.reveal_cursor();
+        self.changed(cx);
+    }
+
+    /// Repaints the editor and tells the parent only when what it shows changed.
+    fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        let summary = (self.buffer.line_count(), self.buffer.modified());
+        if summary != self.shown {
+            self.shown = summary;
+            cx.emit(SummaryChanged);
+        }
     }
 
     fn reveal_cursor(&mut self) {
@@ -164,7 +186,8 @@ impl Editor {
             return 0;
         };
         let row = ((position.y - bounds.top()) / self.laid.line_height).floor();
-        let row = (row.max(0.) as usize).min(self.laid.lines.len() - 1);
+        let last = self.laid.first_row + self.laid.lines.len() - 1;
+        let row = (row.max(0.) as usize).clamp(self.laid.first_row, last) - self.laid.first_row;
         let within = self.laid.lines[row].closest_index_for_x(position.x - bounds.left());
         self.laid.starts[row] + within
     }
@@ -327,7 +350,7 @@ impl EntityInputHandler for Editor {
             let (a, b) = (start + to_bytes(sel.start), start + to_bytes(sel.end));
             self.buffer.select(a..b);
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn bounds_for_range(
@@ -338,17 +361,14 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        let row = self
-            .laid
-            .starts
-            .partition_point(|&start| start <= range.start)
-            .checked_sub(1)?;
+        let absolute = self.buffer.line_of(range.start);
+        let row = absolute.checked_sub(self.laid.first_row)?;
         let line = self.laid.lines.get(row)?;
         let (from, to) = (
             line.x_for_index(range.start - self.laid.starts[row]),
             line.x_for_index((range.end - self.laid.starts[row]).min(line.len())),
         );
-        let top = bounds.top() + self.laid.line_height * row as f32;
+        let top = bounds.top() + self.laid.line_height * absolute as f32;
         Some(Bounds::new(
             point(bounds.left() + from, top),
             size(to - from, self.laid.line_height),
@@ -427,6 +447,28 @@ impl Render for Editor {
     }
 }
 
+/// Rows shaped beyond each edge of the viewport, so small scrolls reveal prepared text.
+const ROW_MARGIN: usize = 4;
+
+/// Rows to prepare for a viewport `top..bottom` (relative to the first row's top), plus
+/// `margin` rows on both sides. Always inside `0..total`; empty only when `total` is 0.
+fn visible_rows(
+    top: f32,
+    bottom: f32,
+    line_height: f32,
+    total: usize,
+    margin: usize,
+) -> Range<usize> {
+    if total == 0 || line_height <= 0. {
+        return 0..0;
+    }
+    let last = total - 1;
+    let first = ((top.max(0.) / line_height).floor() as usize).min(last);
+    let end = ((bottom.max(0.) / line_height).ceil() as usize).min(total);
+    let end = end.max(first + 1);
+    first.saturating_sub(margin)..(end + margin).min(total)
+}
+
 struct EditorElement {
     editor: Entity<Editor>,
 }
@@ -434,6 +476,7 @@ struct EditorElement {
 struct Prepaint {
     lines: Vec<ShapedLine>,
     starts: Vec<usize>,
+    first_row: usize,
     selection: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
     line_height: Pixels,
@@ -491,10 +534,19 @@ impl Element for EditorElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
 
+        let rows = visible_rows(
+            f32::from(window.content_mask().bounds.top() - bounds.top()),
+            f32::from(window.content_mask().bounds.bottom() - bounds.top()),
+            f32::from(line_height),
+            editor.buffer.line_count(),
+            ROW_MARGIN,
+        );
+        let first_row = rows.start;
         let (mut lines, mut starts) = (Vec::new(), Vec::new());
-        let mut start = 0;
-        for line in text.split('\n') {
-            let end = start + line.len();
+        for row in rows {
+            let range = editor.buffer.line_range(row);
+            let (start, end) = (range.start, range.end);
+            let line = &text[range];
             let run = TextRun {
                 len: line.len(),
                 font: style.font(),
@@ -539,14 +591,13 @@ impl Element for EditorElement {
                 None,
             ));
             starts.push(start);
-            start = end + 1;
         }
 
         let mut quads = Vec::new();
         let mut caret = None;
         for (row, (line, &start)) in lines.iter().zip(&starts).enumerate() {
             let end = start + line.len();
-            let top = bounds.top() + line_height * row as f32;
+            let top = bounds.top() + line_height * (first_row + row) as f32;
             if selection.start <= end && selection.end >= start {
                 let (lo, hi) = (selection.start.max(start), selection.end.min(end));
                 let spans_break = selection.end > end;
@@ -575,6 +626,7 @@ impl Element for EditorElement {
         Prepaint {
             lines,
             starts,
+            first_row,
             selection: quads,
             cursor: caret,
             line_height,
@@ -603,7 +655,7 @@ impl Element for EditorElement {
         for (row, line) in prepaint.lines.iter().enumerate() {
             let origin = point(
                 bounds.left(),
-                bounds.top() + prepaint.line_height * row as f32,
+                bounds.top() + prepaint.line_height * (prepaint.first_row + row) as f32,
             );
             line.paint(origin, prepaint.line_height, window, cx).ok();
         }
@@ -615,9 +667,72 @@ impl Element for EditorElement {
         let laid = Laid {
             lines: std::mem::take(&mut prepaint.lines),
             starts: std::mem::take(&mut prepaint.starts),
+            first_row: prepaint.first_row,
             bounds: Some(bounds),
             line_height: prepaint.line_height,
         };
         self.editor.update(cx, |editor, _| editor.laid = laid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_rows_near_the_viewport_are_prepared() {
+        use super::visible_rows;
+        // 20px rows, a 100px viewport scrolled to row 50 of 10,000.
+        assert_eq!(visible_rows(1000., 1100., 20., 10_000, 4), 46..59);
+        // Top of the file: the margin never goes below row 0.
+        assert_eq!(visible_rows(0., 100., 20., 10_000, 4), 0..9);
+        // Bottom of the file: the last row is included, nothing past it.
+        assert_eq!(
+            visible_rows(199_900., 200_000., 20., 10_000, 4),
+            9_991..10_000
+        );
+        // Short files and a scrolled-away viewport still yield a valid, nonempty range.
+        assert_eq!(visible_rows(0., 100., 20., 3, 4), 0..3);
+        assert_eq!(visible_rows(9_000., 9_100., 20., 3, 0), 2..3);
+        assert_eq!(visible_rows(0., 100., 20., 0, 4), 0..0);
+    }
+
+    use std::{cell::Cell, cell::RefCell, rc::Rc};
+
+    use gpui::Application;
+
+    use super::*;
+
+    #[test]
+    fn only_a_change_the_parent_shows_is_emitted() {
+        let events = Rc::new(Cell::new(0));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (counted, record) = (events.clone(), seen.clone());
+        Application::headless().run(move |cx| {
+            let editor = cx.new(|cx| Editor::new("a\nb".into(), cx));
+            cx.subscribe(&editor, move |_, _: &SummaryChanged, _| {
+                counted.set(counted.get() + 1)
+            })
+            .detach();
+            let steps: [fn(&mut Buffer); 6] = [
+                |b| b.move_down(false),
+                |b| b.select_all(),
+                |b| b.insert("x"),
+                |b| b.insert("y"),
+                |b| b.insert("\n"),
+                |b| _ = b.undo(),
+            ];
+            for edit in steps {
+                editor.update(cx, |e, cx| e.apply(cx, edit));
+                record.borrow_mut().push(events.get());
+            }
+            editor.update(cx, |e, cx| e.mark_persisted(e.text().to_string(), cx));
+            record.borrow_mut().push(events.get());
+            // Quitting needs a turn of the loop, like the workspace regression test.
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        // cursor move, selection, becomes modified, same summary, new line, line removed, saved
+        assert_eq!(*seen.borrow(), [0, 0, 1, 1, 2, 3, 4]);
     }
 }

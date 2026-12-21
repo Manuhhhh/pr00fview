@@ -247,3 +247,81 @@ fn select_to_moves_the_head_and_keeps_the_anchor() {
     b.select_to(99);
     assert_eq!(b.selection(), 2..6);
 }
+
+/// Line queries and `modified` must agree with a from-scratch computation after any edit mix.
+fn assert_matches_scan(b: &Buffer, persisted: &str) {
+    let text = b.text();
+    assert_eq!(b.line_count(), text.matches('\n').count() + 1);
+    let before = &text[..b.cursor()];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    assert_eq!(b.line_col(), (line, before[start..].chars().count()));
+    assert_eq!(b.modified(), text != persisted);
+}
+
+#[test]
+fn indexed_queries_match_a_full_scan_through_edits_undo_and_redo() {
+    let mut b = Buffer::new("héllo\nwörld\n\nlast");
+    let persisted = b.text().to_string();
+    assert_matches_scan(&b, &persisted);
+    let steps: [&dyn Fn(&mut Buffer); 14] = [
+        &|b| b.insert("a\nb\r\n日本\n"),
+        &|b| b.select(2..9),
+        &|b| b.insert(""),
+        &|b| b.insert("\n\n"),
+        &|b| b.delete_backward(),
+        &|b| b.delete_forward(),
+        &|b| b.select_all(),
+        &|b| b.insert("x\ny"),
+        &|b| b.move_up(false),
+        &|b| b.move_down(true),
+        &|b| b.insert("é\n"),
+        &|b| b.move_home(false),
+        &|b| b.delete_backward(),
+        &|b| b.insert("tail\n"),
+    ];
+    let mut applied = 0;
+    for step in steps {
+        step(&mut b);
+        applied += 1;
+        assert_matches_scan(&b, &persisted);
+    }
+    for _ in 0..applied + 2 {
+        b.undo();
+        assert_matches_scan(&b, &persisted);
+    }
+    assert_eq!(b.text(), persisted);
+    assert!(!b.modified());
+    for _ in 0..applied + 2 {
+        b.redo();
+        assert_matches_scan(&b, &persisted);
+    }
+}
+
+#[test]
+fn modified_tracks_the_persisted_text_not_the_edit_history() {
+    let mut b = Buffer::new("a\nb");
+    b.insert("x");
+    assert!(b.modified());
+    b.mark_saved();
+    assert!(!b.modified());
+    b.delete_backward();
+    assert!(b.modified());
+    b.undo();
+    assert!(!b.modified());
+    b.mark_persisted("other".into());
+    assert!(b.modified());
+}
+
+#[test]
+fn line_range_excludes_the_newline_and_line_of_inverts_it() {
+    let mut b = Buffer::new("ab\n\nçd");
+    b.insert("é\n");
+    let text = b.text().to_string();
+    for (line, expected) in text.split('\n').enumerate() {
+        let range = b.line_range(line);
+        assert_eq!(&text[range.clone()], expected);
+        assert_eq!(b.line_of(range.start), line);
+        assert_eq!(b.line_of(range.end), line);
+    }
+}

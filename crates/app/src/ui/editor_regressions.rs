@@ -95,8 +95,9 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 editor: None,
                 editing: false,
                 refocus: false,
-                code: ScrollHandle::new(),
-                contracts: ScrollHandle::new(),
+                code: UniformListScrollHandle::new(),
+                contracts: ListState::new(0, ListAlignment::Top, px(300.)),
+                function_at: Vec::new(),
             }
         });
         let timeout = cx.background_executor().timer(Duration::from_secs(5));

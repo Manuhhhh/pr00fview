@@ -25,6 +25,10 @@ pub struct Buffer {
     redo: Vec<Edit>,
     /// Text opened from disk or most recently written, independent of undo history.
     persisted: String,
+    /// Byte offset where each line starts; always begins with 0. Kept in step with `text`.
+    line_starts: Vec<usize>,
+    /// `text != persisted`, refreshed whenever either changes.
+    modified: bool,
 }
 
 impl Buffer {
@@ -32,6 +36,8 @@ impl Buffer {
         let text = text.into();
         Self {
             persisted: text.clone(),
+            line_starts: line_starts_of(&text),
+            modified: false,
             text,
             anchor: 0,
             head: 0,
@@ -54,20 +60,19 @@ impl Buffer {
     }
 
     pub fn line_count(&self) -> usize {
-        self.text.matches('\n').count() + 1
+        self.line_starts.len()
     }
 
     /// Zero-based line and column (in chars) of the cursor.
     pub fn line_col(&self) -> (usize, usize) {
-        let before = &self.text[..self.head];
-        let line = before.matches('\n').count();
-        let start = before.rfind('\n').map_or(0, |i| i + 1);
-        (line, before[start..].chars().count())
+        let line = self.line_of(self.head);
+        let start = self.line_starts[line];
+        (line, self.text[start..self.head].chars().count())
     }
 
     /// True when the draft differs from the persisted snapshot.
     pub fn modified(&self) -> bool {
-        self.text != self.persisted
+        self.modified
     }
 
     /// The baseline for the next compare-before-write.
@@ -78,6 +83,7 @@ impl Buffer {
     /// Records the bytes actually written, leaving the draft and its history untouched.
     pub fn mark_persisted(&mut self, written: String) {
         self.persisted = written;
+        self.modified = self.text != self.persisted;
     }
 
     pub fn mark_saved(&mut self) {
@@ -191,7 +197,7 @@ impl Buffer {
             return false;
         };
         let end = edit.at + edit.inserted.len();
-        self.text.replace_range(edit.at..end, &edit.removed);
+        self.replace(edit.at..end, &edit.removed);
         (self.anchor, self.head) = edit.before;
         self.goal_column = None;
         self.redo.push(edit);
@@ -204,7 +210,7 @@ impl Buffer {
             return false;
         };
         let end = edit.at + edit.removed.len();
-        self.text.replace_range(edit.at..end, &edit.inserted);
+        self.replace(edit.at..end, &edit.inserted);
         (self.anchor, self.head) = edit.after;
         self.goal_column = None;
         self.undo.push(edit);
@@ -217,7 +223,7 @@ impl Buffer {
         }
         let before = (self.anchor, self.head);
         let removed = self.text[range.clone()].to_string();
-        self.text.replace_range(range.clone(), inserted);
+        self.replace(range.clone(), inserted);
         let cursor = range.start + inserted.len();
         (self.anchor, self.head) = (cursor, cursor);
         self.goal_column = None;
@@ -229,6 +235,40 @@ impl Buffer {
             before,
             after: (cursor, cursor),
         });
+    }
+
+    /// The only place the text changes: keeps the line index and `modified` in step.
+    fn replace(&mut self, range: Range<usize>, inserted: &str) {
+        self.text.replace_range(range.clone(), inserted);
+        // Line starts inside (start, end] vanish; later ones shift; the new text adds its own.
+        let first = self.line_starts.partition_point(|&s| s <= range.start);
+        let last = self.line_starts.partition_point(|&s| s <= range.end);
+        let added = inserted
+            .match_indices('\n')
+            .map(|(i, _)| range.start + i + 1)
+            .collect::<Vec<_>>();
+        self.line_starts.splice(first..last, added);
+        let tail = first + inserted.matches('\n').count();
+        let delta = inserted.len() as isize - (range.end - range.start) as isize;
+        for start in &mut self.line_starts[tail..] {
+            *start = start.wrapping_add_signed(delta);
+        }
+        self.modified = self.text != self.persisted;
+    }
+
+    /// Byte range of `line` without its newline. `line` must be below `line_count()`.
+    pub fn line_range(&self, line: usize) -> Range<usize> {
+        let start = self.line_starts[line];
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map_or(self.text.len(), |next| next - 1);
+        start..end
+    }
+
+    /// Zero-based line containing `offset`.
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.line_starts.partition_point(|&s| s <= offset) - 1
     }
 
     fn move_to(&mut self, target: usize, extend: bool, reset_goal: bool) {
@@ -243,10 +283,7 @@ impl Buffer {
 
     /// Offset of `column` on `line`, clamped to the end of that line.
     fn offset_at(&self, line: usize, column: usize) -> usize {
-        let mut start = 0;
-        for _ in 0..line {
-            start += self.text[start..].find('\n').map_or(0, |i| i + 1);
-        }
+        let start = self.line_starts[line.min(self.line_starts.len() - 1)];
         let rest = &self.text[start..];
         let line_len = rest.find('\n').unwrap_or(rest.len());
         let within = rest[..line_len]
@@ -277,4 +314,10 @@ impl Buffer {
             .next()
             .map_or(offset, |c| offset + c.len_utf8())
     }
+}
+
+fn line_starts_of(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
 }
