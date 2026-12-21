@@ -76,6 +76,8 @@ fn test_view(
 ) -> ReviewView {
     ReviewView {
         panel: Default::default(),
+        gathered: Default::default(),
+        gather_epoch: 0,
         nav: Navigator::new(cx),
         saving_language: false,
         readings: Vec::new(),
@@ -126,7 +128,7 @@ fn services_with(
     undo: UndoStatements,
 ) -> Services {
     Services {
-        providers: Vec::new(),
+        providers: Arc::default(),
         declarations: |_| vec![],
         functions: |_| vec![],
         explain: |_| None,
@@ -382,7 +384,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             })
         });
         let services = Arc::new(Services {
-            providers: Vec::new(),
+            providers: Arc::default(),
             declarations: |_| vec![],
             functions: |_| vec![],
             explain: |_| None,
@@ -427,6 +429,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             evidence.invalidate_after_save();
             ReviewView {
                 panel: Default::default(),
+                gathered: Default::default(),
+                gather_epoch: 0,
                 nav: Navigator::new(cx),
                 saving_language: false,
                 readings: Vec::new(),
@@ -1342,4 +1346,165 @@ fn the_panel_is_only_the_editor_when_no_theorem_pane_is_available() {
             (true, PanelLayout::List(Category::Theorems)),
         ]
     );
+}
+
+mod gathered_panel {
+    use super::*;
+    use proofview_core::{
+        application::panel::Layout as PanelLayout,
+        domain::panel::{Category, Declaration, Identity, Relation},
+        ports::extension::{Discovery, Provider, ProviderError},
+    };
+
+    struct Fake {
+        id: &'static str,
+        category: Category,
+        result: Result<Vec<Declaration>, String>,
+        delay: u64,
+    }
+
+    impl Provider for Fake {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn category(&self) -> Category {
+            self.category
+        }
+        fn discover(&self, _file: &Path) -> Result<Discovery, ProviderError> {
+            std::thread::sleep(Duration::from_millis(self.delay));
+            match &self.result {
+                Ok(found) => Ok(Discovery {
+                    declarations: found.clone(),
+                    warnings: vec![],
+                }),
+                Err(message) => Err(ProviderError(message.clone())),
+            }
+        }
+    }
+
+    fn found(id: &'static str, category: Category) -> Box<dyn Provider> {
+        let declaration = Declaration {
+            identity: Identity {
+                provider: id.into(),
+                root: PathBuf::new(),
+                path: PathBuf::from("src/a.rs"),
+                key: "k".into(),
+            },
+            label: "k".into(),
+            line: 1,
+            relation: Relation::DeclaredHere,
+        };
+        Box::new(Fake {
+            id,
+            category,
+            result: Ok(vec![declaration]),
+            delay: 0,
+        })
+    }
+
+    fn failing(id: &'static str, category: Category) -> Box<dyn Provider> {
+        Box::new(Fake {
+            id,
+            category,
+            result: Err("cannot read".into()),
+            delay: 0,
+        })
+    }
+
+    fn with_providers(providers: Vec<Box<dyn Provider>>) -> Services {
+        Services {
+            providers: Arc::new(providers),
+            ..services_with(
+                Arc::new(|_| Ok(review_with("t"))),
+                Arc::new(|_, _| Err("not under test".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            )
+        }
+    }
+
+    /// Opens a file in a view, gathers, and reports the layout once the answer had time to land.
+    /// `meanwhile` runs right after `load_panel`, before any answer.
+    fn layout_after(
+        providers: Vec<Box<dyn Provider>>,
+        lean: bool,
+        meanwhile: fn(&mut ReviewView),
+    ) -> PanelLayout {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        Application::headless().run(move |cx| {
+            let root = PathBuf::from("gathered-panel-workspace");
+            let view = cx.new(|cx| test_view(with_providers(providers), &root, vec![], cx));
+            view.update(cx, |v, cx| {
+                v.nav.has_lean = lean;
+                v.new_draft(root.join("src/a.rs"), cx);
+                v.load_panel(cx);
+                meanwhile(v);
+            });
+            let finished = view.clone();
+            stop_after(cx, 400, move |cx| {
+                *report.borrow_mut() = Some(finished.read(cx).panel_layout());
+            });
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        seen.borrow_mut().take().expect("layout observed")
+    }
+
+    #[test]
+    fn a_failing_provider_keeps_its_tab_and_hides_nothing() {
+        let layout = layout_after(
+            vec![
+                failing("vitest", Category::Tests),
+                found("tla", Category::Properties),
+            ],
+            true,
+            |_| {},
+        );
+        assert_eq!(
+            layout,
+            PanelLayout::Tabs(vec![
+                Category::Tests,
+                Category::Properties,
+                Category::Theorems
+            ])
+        );
+    }
+
+    #[test]
+    fn declarations_and_lean_make_tests_and_theorems_tabs() {
+        let layout = layout_after(vec![found("vitest", Category::Tests)], true, |_| {});
+        assert_eq!(
+            layout,
+            PanelLayout::Tabs(vec![Category::Tests, Category::Theorems])
+        );
+    }
+
+    #[test]
+    fn an_answer_after_the_epoch_changed_is_dropped() {
+        let layout = layout_after(vec![found("vitest", Category::Tests)], false, |v| {
+            v.gather_epoch += 1;
+        });
+        assert_eq!(layout, PanelLayout::Editor);
+    }
+
+    #[test]
+    fn an_answer_after_the_project_changed_is_dropped() {
+        let layout = layout_after(vec![found("vitest", Category::Tests)], false, |v| {
+            v.workspace += 1;
+        });
+        assert_eq!(layout, PanelLayout::Editor);
+    }
+
+    #[test]
+    fn without_providers_the_layout_is_the_lean_one() {
+        assert_eq!(layout_after(vec![], false, |_| {}), PanelLayout::Editor);
+        assert_eq!(
+            layout_after(vec![], true, |_| {}),
+            PanelLayout::List(Category::Theorems)
+        );
+    }
 }

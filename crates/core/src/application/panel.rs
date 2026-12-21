@@ -71,21 +71,28 @@ impl Gathered {
 }
 
 /// Asks every provider about `file`. One that fails is reported and never hides the others.
+/// A provider that finds nothing adds no category; one that fails keeps its own.
 pub fn gather(providers: &[Box<dyn Provider>], file: &Path) -> Gathered {
     let mut gathered = Gathered::default();
     for provider in providers {
-        let slot = gathered.slot(provider.category());
         match provider.discover(file) {
             Ok(found) => {
-                slot.extend(found.declarations);
+                if !found.declarations.is_empty() {
+                    gathered
+                        .slot(provider.category())
+                        .extend(found.declarations);
+                }
                 for warning in found.warnings {
                     gathered.warnings.push((provider.id().to_string(), warning));
                 }
             }
-            Err(error) => gathered.failures.push(Failure {
-                provider: provider.id().to_string(),
-                message: error.0,
-            }),
+            Err(error) => {
+                gathered.slot(provider.category());
+                gathered.failures.push(Failure {
+                    provider: provider.id().to_string(),
+                    message: error.0,
+                });
+            }
         }
     }
     gathered

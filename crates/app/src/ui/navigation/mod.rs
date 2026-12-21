@@ -334,6 +334,7 @@ impl ReviewView {
     }
 
     pub(super) fn refresh_navigation(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.load_panel(cx);
         if path.extension().is_some_and(|e| e == "lean") && self.using_catalog() {
             self.load_catalog(cx);
         }

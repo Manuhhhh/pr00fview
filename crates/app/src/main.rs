@@ -98,7 +98,7 @@ fn main() {
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
-        providers: Vec::new(),
+        providers: Arc::default(),
         save_language: verify_core::preferences::save_language,
         navigation: Arc::new(verify_core::navigation::Project),
         declarations: verify_core::lean::parse_theorems,

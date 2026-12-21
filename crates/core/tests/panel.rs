@@ -196,3 +196,29 @@ fn the_scope_starts_on_the_file_and_can_widen() {
     state.set_scope(Scope::Project);
     assert_eq!(state.scope(), Scope::Project);
 }
+
+#[test]
+fn a_provider_that_finds_nothing_adds_no_category() {
+    let providers = [
+        fake("vitest", Category::Tests, vec![]),
+        fake(
+            "tla",
+            Category::Properties,
+            vec![decl("tla", "small", Relation::DeclaredHere)],
+        ),
+    ];
+    let gathered = gather(&providers, Path::new("src/counter.ts"));
+    assert_eq!(gathered.categories(), vec![Category::Properties]);
+    assert!(gathered.failures.is_empty());
+}
+
+#[test]
+fn a_failing_provider_alone_keeps_its_category() {
+    let providers = [Box::new(Fake {
+        id: "vitest",
+        category: Category::Tests,
+        result: Err("boom".into()),
+    }) as Box<dyn Provider>];
+    let gathered = gather(&providers, Path::new("src/counter.ts"));
+    assert_eq!(gathered.categories(), vec![Category::Tests]);
+}

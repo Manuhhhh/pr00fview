@@ -75,9 +75,8 @@ pub struct Services {
     pub highlight: Highlight,
     /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
     pub statements: StatementServices,
-    /// Review extensions that feed the panel. Not consulted yet.
-    #[expect(dead_code, reason = "read once the panel gathers providers")]
-    pub providers: Vec<Box<dyn proofview_core::ports::extension::Provider>>,
+    /// Review extensions that feed the panel. Shared with the background gather.
+    pub providers: Arc<Vec<Box<dyn proofview_core::ports::extension::Provider>>>,
 }
 
 /// The blocking operations on the accepted statements of one target. `root` is the
@@ -558,6 +557,9 @@ type Readings = Vec<Vec<Option<Summary>>>;
 struct ReviewView {
     #[expect(dead_code, reason = "read once the panel keeps tab choices")]
     panel: proofview_core::application::panel::PanelState,
+    /// What the providers found for the open file, and the epoch that guards its arrival.
+    gathered: proofview_core::application::panel::Gathered,
+    gather_epoch: u64,
     saving_language: bool,
     readings: Readings,
     nav: Navigator,
@@ -1174,6 +1176,9 @@ impl ReviewView {
                         this.targets = targets;
                         this.missing = missing;
                         this.workspace += 1;
+                        // Late answers for the old project must not reach the new one.
+                        this.gather_epoch += 1;
+                        this.gathered = Default::default();
                         this.setup_navigation(cx);
                         this.verdict_epoch += 1;
                         this.analysed.clear();
@@ -1265,6 +1270,7 @@ impl ReviewView {
                         this.notice = None;
                         this.drop_draft(cx);
                         this.new_draft(path.clone(), cx);
+                        this.load_panel(cx);
                         // Following a declaration in the global list keeps its selection and scroll.
                         if this.nav.has_lean && !this.nav.catalog.all && this.using_catalog() {
                             this.load_catalog(cx);
@@ -2686,6 +2692,8 @@ pub fn run(mode: Mode, services: Services) {
                         .detach();
                         ReviewView {
                             panel: Default::default(),
+                            gathered: Default::default(),
+                            gather_epoch: 0,
                             nav: Navigator::new(cx),
                             saving_language: false,
                             readings: Vec::new(),
