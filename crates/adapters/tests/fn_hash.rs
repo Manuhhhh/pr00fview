@@ -99,3 +99,21 @@ fn existing_scanner_output_is_unchanged() {
         .collect();
     assert_eq!(hashed, names);
 }
+
+#[test]
+fn end_lines_stay_exact_for_multiline_bodies_crlf_and_declarations() {
+    let src = "fn a() {\n    let x = 1;\n}\r\nfn b();\nfn c() { 1 }\n\nfn d() {\n    {\n    }\n}\n";
+    let got: Vec<(String, usize, usize)> = verify_core::rust::parse_function_extents(src)
+        .into_iter()
+        .map(|e| (e.name, e.line, e.end_line))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("a".into(), 1, 3),
+            ("b".into(), 4, 4),
+            ("c".into(), 5, 5),
+            ("d".into(), 7, 10)
+        ]
+    );
+}

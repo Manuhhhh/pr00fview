@@ -111,7 +111,8 @@ fn scan(src: &str) -> Vec<Found> {
             out.push(Found {
                 name,
                 line: i + 1,
-                end_line: src[..end].matches('\n').count() + 1,
+                // `i` newlines precede this line; only the extent itself is counted.
+                end_line: i + 1 + src[line_start..end].matches('\n').count(),
                 start: line_start,
                 end,
             });

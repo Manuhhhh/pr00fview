@@ -29,7 +29,7 @@ pub fn contains_word(hay: &str, word: &str) -> bool {
     })
 }
 
-fn is_ident(c: char) -> bool {
+pub(super) fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '.' || c == '\''
 }
 
