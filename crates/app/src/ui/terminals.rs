@@ -54,7 +54,7 @@ pub(super) struct Terminals {
     pub(super) filter: Entity<Editor>,
     rename: Entity<Editor>,
     renaming: Option<u64>,
-    /// What each simulated session has received.
+    /// What each simulated tab has received, by tab id.
     pub(super) received: HashMap<u64, String>,
     collapsed: bool,
     scroll: ScrollHandle,
@@ -219,6 +219,92 @@ impl ReviewView {
         });
     }
 
+    fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminals.selected {
+            self.terminals.sessions.open_tab(id);
+            window.focus(&self.terminals.focus);
+            cx.notify();
+        }
+    }
+
+    fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminals.selected {
+            self.terminals.sessions.select_tab(id, tab);
+            window.focus(&self.terminals.focus);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn close_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminals.selected
+            && self.terminals.sessions.close_tab(id, tab)
+        {
+            self.terminals.received.remove(&tab);
+            cx.notify();
+        }
+    }
+
+    /// The tabs of the visible session, as a browser shows them.
+    fn terminal_tabs(&self, session: &Session, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let active = session.active_tab().id;
+        let closable = session.tabs.len() > 1;
+        let mut strip = row()
+            .id("terminal-tabs")
+            .flex_none()
+            .h(px(32.))
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .overflow_x_scroll();
+        for tab in &session.tabs {
+            let id = tab.id;
+            strip = strip.child(
+                row()
+                    .id(("terminal-tab", id as usize))
+                    .flex_none()
+                    .h_full()
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .border_r_1()
+                    .border_color(rgb(LINE))
+                    .cursor_pointer()
+                    .when(id == active, |el| el.bg(rgb(PAGE)).text_color(rgb(WHITE)))
+                    .when(id != active, |el| {
+                        el.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(SELECTED)))
+                    })
+                    .on_click(cx.listener(move |v, _, w, cx| v.select_tab(id, w, cx)))
+                    .child(localize!("Terminal {}", "Terminal {}", tab.number))
+                    .when(closable, |el| {
+                        el.child(
+                            row()
+                                .id(("close-tab", id as usize))
+                                .size(px(18.))
+                                .justify_center()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(rgb(0x404040)))
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    cx.stop_propagation();
+                                    v.close_tab(id, cx);
+                                    w.focus(&v.terminals.focus);
+                                }))
+                                .child(icon(Icon::Close, MUTED)),
+                        )
+                    }),
+            );
+        }
+        strip.child(
+            row()
+                .id("new-tab")
+                .flex_none()
+                .h_full()
+                .px(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(SELECTED)))
+                .on_click(cx.listener(|v, _, w, cx| v.open_tab(w, cx)))
+                .child("+"),
+        )
+    }
+
     /// Returns true when the key was the terminals' and nothing else may act on it.
     pub(super) fn terminal_key(
         &mut self,
@@ -232,8 +318,13 @@ impl ReviewView {
             TerminalKey::Pass => return None,
             TerminalKey::Type => return Some(false),
             TerminalKey::Send => {
-                if let Some(id) = self.terminals.selected {
-                    let typed = self.terminals.received.entry(id).or_default();
+                if let Some(tab) = self
+                    .terminals
+                    .selected
+                    .and_then(|id| self.terminals.sessions.get(id))
+                    .map(|s| s.active_tab().id)
+                {
+                    let typed = self.terminals.received.entry(tab).or_default();
                     match &key.key_char {
                         Some(text) if !key.modifiers.control => typed.push_str(text),
                         _ => typed.push_str(&format!("‹{key}›")),
@@ -460,7 +551,7 @@ impl ReviewView {
             (s.name.clone(), s.cwd.display().to_string())
         });
         let received = session
-            .and_then(|s| self.terminals.received.get(&s.id))
+            .and_then(|s| self.terminals.received.get(&s.active_tab().id))
             .cloned()
             .unwrap_or_default();
         let focus = self.terminals.focus.clone();
@@ -531,20 +622,31 @@ impl ReviewView {
                     .when(stacked, |el| el.flex_col())
                     .child(
                         div()
-                            .id("terminal-screen")
-                            .track_focus(&self.terminals.focus)
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .p(px(12.))
-                            .font_family(self.mono)
-                            .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
-                            .child(div().text_color(rgb(MUTED)).child(tr(
-                                "Sesión simulada: todavía no ejecuta nada.",
-                                "Simulated session: nothing runs yet.",
-                            )))
-                            .child(received),
+                            .children(session.map(|s| self.terminal_tabs(s, cx)))
+                            .child(
+                                div()
+                                    .id("terminal-screen")
+                                    .track_focus(&self.terminals.focus)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p(px(12.))
+                                    .font_family(self.mono)
+                                    .on_mouse_down(MouseButton::Left, move |_, w, _| {
+                                        w.focus(&focus)
+                                    })
+                                    .child(div().text_color(rgb(MUTED)).child(tr(
+                                        "Sesión simulada: todavía no ejecuta nada.",
+                                        "Simulated session: nothing runs yet.",
+                                    )))
+                                    .child(received),
+                            ),
                     )
                     .when(open && !stacked, |el| {
                         el.child(self.divider(Divider::Diff, cx))

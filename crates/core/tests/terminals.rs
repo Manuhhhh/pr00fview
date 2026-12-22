@@ -52,3 +52,45 @@ fn arrows_move_through_the_filtered_rows_only() {
     assert_eq!(sessions.neighbor("", None, -1), Some(api));
     assert_eq!(sessions.neighbor("zzz", Some(api), 1), None);
 }
+
+fn tabs(sessions: &Sessions, id: u64) -> (Vec<u32>, u32) {
+    let session = sessions.get(id).unwrap();
+    let numbers = session.tabs.iter().map(|t| t.number).collect();
+    (numbers, session.active_tab().number)
+}
+
+#[test]
+fn a_session_opens_tabs_and_shows_the_newest_without_touching_the_others() {
+    let mut sessions = Sessions::default();
+    let api = sessions.create(Path::new("/w/api"));
+    let web = sessions.create(Path::new("/w/web"));
+
+    let second = sessions.open_tab(api).unwrap();
+
+    assert_eq!(tabs(&sessions, api), (vec![1, 2], 2));
+    assert_eq!(tabs(&sessions, web), (vec![1], 1));
+    assert_ne!(second, sessions.get(web).unwrap().active_tab().id);
+    assert_eq!(sessions.open_tab(web + 100), None);
+}
+
+#[test]
+fn closing_the_shown_tab_moves_to_its_neighbor_and_the_last_one_stays() {
+    let mut sessions = Sessions::default();
+    let api = sessions.create(Path::new("/w/api"));
+    let first = sessions.get(api).unwrap().active_tab().id;
+    let second = sessions.open_tab(api).unwrap();
+    let third = sessions.open_tab(api).unwrap();
+
+    assert!(sessions.select_tab(api, second));
+    assert!(sessions.close_tab(api, second));
+    assert_eq!(tabs(&sessions, api), (vec![1, 3], 3));
+
+    assert!(sessions.close_tab(api, third));
+    assert_eq!(tabs(&sessions, api), (vec![1], 1));
+
+    assert!(!sessions.close_tab(api, first));
+    assert!(!sessions.select_tab(api, third));
+    // A number is never reused while the session lives.
+    sessions.open_tab(api);
+    assert_eq!(tabs(&sessions, api), (vec![1, 4], 4));
+}

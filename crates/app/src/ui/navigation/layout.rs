@@ -34,7 +34,7 @@ impl Layout {
     /// Width of the diff beside a terminal when both share `available` points.
     pub(in crate::ui) fn diff_width(&self, available: f32) -> f32 {
         self.diff
-            .unwrap_or(available * 0.5)
+            .unwrap_or(available * 0.3)
             .clamp(280., (available - 300. - HANDLE).max(280.))
     }
 
@@ -159,6 +159,13 @@ impl ReviewView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_terminal_is_the_largest_pane_by_default() {
+        let layout = Layout::default();
+        assert_eq!(layout.diff_width(1600.).round(), 480.);
+        assert_eq!(layout.diff_width(700.), 280.);
+    }
+
     #[test]
     fn split_sizes_leave_room_for_code_and_recover_after_a_narrow_window() {
         let layout = Layout {

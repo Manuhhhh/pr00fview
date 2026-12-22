@@ -2999,7 +2999,11 @@ mod native_lean {
                     let before = text(cx);
 
                     v.add_terminal(cx);
-                    v.add_terminal(cx);
+                    let second = v.add_terminal(cx);
+                    let tab = v.terminals.sessions.open_tab(second).expect("session");
+                    v.terminals.received.insert(tab, "typed".into());
+                    v.close_tab(tab, cx);
+                    assert!(v.terminals.received.is_empty());
                     report
                         .borrow_mut()
                         .push((v.terminals.shown, text(cx) == before));

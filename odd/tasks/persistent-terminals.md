@@ -18,12 +18,14 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 - S8: "Objetivo inicial con cinco perfiles" de agentes: Codex, Claude Code, OpenCode, Antigravity CLI y Pi; "Nunca responder ni aprobar acciones automáticamente."
 - S9: "Si falta el servicio, mantener usable el editor y explicar el error."
 - S10: "Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé." Reemplaza el ancho completo de S3. La imagen muestra resumen con archivos y líneas sumadas y quitadas, y debajo cada archivo con líneas numeradas, marcadas y coloreadas. Supuesto: el diff es el de la carpeta de la terminal. Sus botones `ask`, `source` y `/diff` no se copian.
+- S11: "Quiero que la pantalla este repartida mas o menos con esta proporcion, [Image #2]. que lo mas grande sea la terminal, tambien quiero que se puedan tener varias ventanas en una terminal. Que se puedan abrir y cerrar en la parte de arriba del recuadro de la terminal, similar a como se manejan en un navegador". La imagen reparte el área junto a la barra en 70% terminal y 30% diff. Supuestos: cada pestaña es un proceso propio en la carpeta de la sesión, y la última no se cierra desde la pestaña (finalizar la terminal es otra acción, con confirmación).
 
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S6, S8): prototipo descartable del motor y del servicio. Route: inline, entorno de prueba propio. Evidencia: L3-L5.
 - [x] T1 (S1-S4, S9): barra y navegación con sesiones simuladas. Route: inline. Evidencia: L6.
 - [x] T1b (S10): diff a la derecha de la terminal. Route: inline. Evidencia: L7.
+- [x] T1c (S11): proporción y pestañas por terminal. Route: inline. Evidencia: L9.
 - [ ] T2 (S2, S5-S7, S9): terminal interactiva y persistencia. Route: pending. Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
 - [ ] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
 
@@ -202,4 +204,5 @@ sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el eq
 - L6: 2026-12-21, T1. Reglas de la lista en `proofview-core` (RED observado en `tests/terminals.rs`), controlador global `ui/terminals.rs` independiente del `Navigator`, barra dividida, vista de terminal y destino único de teclas. 4 pruebas de núcleo, 2 de rutas de teclado y 1 GPUI (borrador intacto y lista conservada al cambiar de proyecto); `make ci` verde. El riel se muestra también sin carpeta abierta. No probado a la vista: arrastre del separador, ventana estrecha, foco real y 50 filas en pantalla. La comprobación de cambios externos queda para T2, cuando algo pueda modificar archivos.
 - L7: 2026-12-21, «Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé.» Reglas del patch en `proofview-core` (RED observado en `tests/diff.rs`), panel `ui/terminal_diff.rs` sobre el puerto `Navigation` existente (solo lectura, sin hooks ni filtros). Se lee al elegir la terminal, al volver a la ventana y con «Actualizar»; no se refresca solo mientras corre un proceso. Corte en 4000 líneas. Sin comprobar a la vista.
 - L8: 2026-12-21, revisión `review-06c51cce925ef1b9` de L6-L7 aprobada y reconocida, sin bloqueantes. Corregido después: el foco tras renombrar o salir del filtro con la terminal visible y el clic dentro del renombrado (sin prueba automática: requiere ventana). Pendientes: cargas de diff superpuestas sin cancelar y trabajo sin tope con miles de cambios (R4-001/002, para T2); foco guardado inexistente (R4-003); diff combinado (R3); nombres y constantes (R2).
+- L9: 2026-12-21, «Quiero que la pantalla este repartida mas o menos con esta proporcion…». Diff por defecto al 30%; pestañas con reglas en `proofview-core` (RED observado) y barra sobre el recuadro de la terminal. Clic para abrir, elegir y cerrar; sin atajos, porque la terminal con foco recibe todas las teclas. T2 debe crear un proceso de `hc` por pestaña.
 
