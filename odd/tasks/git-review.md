@@ -23,7 +23,7 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: 9096401, 6c4de73.
 - [x] T1 (S2, S10): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Commit: 5bee32c.
-- [ ] T2 (S3-S6): preparación y commit local. Route: inline (sin trigger de writer). Commit: 3a0d703 (por archivo). Pendiente: preparar por bloque, ver el commit creado. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
+- [x] T2 (S3-S6): preparación y commit local, por archivo y por bloque. Route: inline y delegated. Commit: 3a0d703, d609050, e76987e. Alto riesgo (ítem 1, escrituras al índice del repositorio).
 - [x] T3 (S6, S7): publicación y enlaces. Route: inline. Commit: 196b9a3, 7fff437. «Ver commit» pasa a T4a. Alto riesgo (ítem 1, efectos externos).
 - [x] T4a (S8, parte de S6 «Ver commit»): historial local de commits. Route: delegated. Commit: c31b3fb, 99920c9. Alto riesgo (ítem 2, leer repositorios ajenos sin ejecutar programas): verificación independiente.
 - [x] T4b (S7, S8): PR de GitHub, crear y consultar. Route: delegated. Commit: e374c59, cf92a05. Alto riesgo (ítems 1 y 4): verificación independiente.
@@ -241,3 +241,4 @@ primer alcance resolver conflictos, hacer merge, rebase o push forzado.
 - L17: 2026-12-22, "Me voy a ir a dormir, necesito que sigas con todo lo de git review e implementes customization.md intenta no usar comandos que me pidan autorizacoin (rm en tmp)".
 - L18: 2026-12-22, verificador de T4a: un bloqueante (`diff.submodule=diff` ejecutaba el `diff.external` del submódulo, también en Cambios desde antes), corregido en 299b070 (RED observado).
 - L19: 2026-12-22, T4b entregada por el writer; `make ci` pasa (874). Parcial: la lista de PR no se conserva al reiniciar; crear rama solo desde el formulario de PR; no se muestran archivos de un PR cerrado sin commits locales. «Abiertos» excluye borradores. Sin probar contra un GitHub real ni en la ventana.
+- L20: 2026-12-22, preparar y quitar por bloque en e76987e; verificador de T4b: se publicaba aunque el destino no existiera en el remoto (62e87ad) y el título quedaba «main» (bbeadcb), ambos con RED observado. `make ci` pasa (885). Sin probar en la ventana.
