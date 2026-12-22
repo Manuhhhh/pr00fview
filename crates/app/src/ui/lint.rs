@@ -147,6 +147,10 @@ impl ReviewView {
             let reader = Saved(file.clone(), text.into_bytes());
             let (mut findings, mut errors) = (Vec::new(), Vec::new());
             for linter in bind(&root).iter().filter(|l| l.handles(&file)) {
+                // Cancelled, or the permission is changing: nothing else starts.
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 match linter.lint(&file, &reader, &cancel) {
                     Ok(found) => findings.extend(found),
                     Err(error) => errors.push(error),

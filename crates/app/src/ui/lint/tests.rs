@@ -129,3 +129,42 @@ fn a_cancelled_run_never_shows_and_other_files_are_not_linted() {
         });
     });
 }
+
+/// A linter during whose run the user cancels.
+struct Stops;
+
+impl Linter for Stops {
+    fn name(&self) -> &str {
+        "Stops"
+    }
+    fn handles(&self, _: &Path) -> bool {
+        true
+    }
+    fn lint(
+        &self,
+        _: &Path,
+        _: &dyn FileReader,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<Diagnostic>, String> {
+        cancel.store(true, Ordering::Relaxed);
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_cancelled_run_starts_no_further_linter() {
+    gpui_platform::headless().run(|cx| {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let view = fixture(cx, runs.clone(), "a.demo");
+        view.update(cx, |v, cx| {
+            let services = Arc::get_mut(&mut v.services).expect("unshared services");
+            let next = runs.clone();
+            services.external.lint =
+                Arc::new(move |_| vec![Box::new(Stops), Box::new(Fake(next.clone()))]);
+            v.lint_open(cx);
+        });
+        after(cx, view, move |_, _| {
+            assert_eq!(runs.load(Ordering::Relaxed), 0);
+        });
+    });
+}
