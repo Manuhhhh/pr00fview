@@ -405,3 +405,22 @@ fn moving_a_single_line_uses_the_cursor_and_stops_at_the_ends() {
     b.move_lines(false);
     assert_eq!(b.text(), "b\na\nc");
 }
+
+#[test]
+fn select_word_takes_the_word_under_the_offset_from_either_edge() {
+    // let | foo_bar | => | x
+    let text = "let foo_bar => x\n\n  é1";
+    let word = |offset| {
+        let mut b = Buffer::new(text);
+        b.select_word(offset);
+        b.text()[b.selection()].to_string()
+    };
+    assert_eq!(word(4), "foo_bar");
+    assert_eq!(word(7), "foo_bar");
+    assert_eq!(word(11), "foo_bar");
+    assert_eq!(word(13), "=>");
+    assert_eq!(word(16), "x");
+    assert_eq!(word(text.len()), "é1");
+    // Nothing but blanks around: only the cursor moves there.
+    assert_eq!(word(17), "");
+}

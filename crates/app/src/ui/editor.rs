@@ -568,10 +568,14 @@ impl Editor {
             return;
         }
         window.focus(&self.focus);
-        self.selecting = true;
+        // A double click keeps its word: the pointer must not redraw it while still pressed.
+        let word = event.click_count > 1 && !event.modifiers.shift;
+        self.selecting = !word;
         let at = self.offset_at(event.position);
         if event.modifiers.shift {
             self.apply(cx, |b| b.select_to(at));
+        } else if word {
+            self.apply(cx, |b| b.select_word(at));
         } else {
             self.apply(cx, |b| b.set_cursor(at));
         }

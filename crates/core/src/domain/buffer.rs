@@ -103,6 +103,38 @@ impl Buffer {
         self.goal_column = None;
     }
 
+    /// Double click: selects the word, or run of symbols, that touches `offset`. A word wins
+    /// over symbols on the other side. Between blanks only the cursor moves.
+    pub fn select_word(&mut self, offset: usize) {
+        let at = self.clamp(offset);
+        let after = self.text[at..].chars().next();
+        let before = self.text[..at].chars().next_back();
+        let rank = |c: Option<char>| match c.filter(|c| !c.is_whitespace()).map(word_kind) {
+            Some(WordKind::Word) => 2,
+            Some(WordKind::Symbol) => 1,
+            None => 0,
+        };
+        let (side, seed) = if rank(after) >= rank(before) {
+            (after, at)
+        } else {
+            (before, self.prev_boundary(at))
+        };
+        let Some(kind) = side.filter(|c| !c.is_whitespace()).map(word_kind) else {
+            self.set_cursor(at);
+            return;
+        };
+        let other = |c: char| c.is_whitespace() || word_kind(c) != kind;
+        let start = self.text[..seed]
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| other(c))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let end = self.text[seed..]
+            .find(other)
+            .map_or(self.text.len(), |i| seed + i);
+        self.select(start..end);
+    }
+
     /// Replaces the selection with `text` and puts the cursor after it.
     pub fn insert(&mut self, text: &str) {
         let range = self.selection();
