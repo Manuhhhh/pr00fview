@@ -16,6 +16,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -78,6 +79,8 @@ actions!(
 
 const CONTEXT: &str = "Pr00fviewEditor";
 const TAB: &str = "    ";
+/// Typing left alone this long starts a new undo step.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -504,6 +507,8 @@ pub struct Editor {
     focus: FocusHandle,
     scroll: ScrollHandle,
     marked: Option<Range<usize>>,
+    /// When the text or the cursor was last acted on.
+    touched: Option<Instant>,
     laid: Laid,
     selecting: bool,
     single_line: bool,
@@ -544,6 +549,7 @@ impl Editor {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             marked: None,
+            touched: None,
             laid: Laid::default(),
             selecting: false,
             single_line: false,
@@ -881,6 +887,16 @@ impl Editor {
         self.changed(cx);
     }
 
+    /// Puts back an edit kept from before, over the text it started from; one undo returns.
+    pub fn restore(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.apply(cx, |b| {
+            b.select_all();
+            b.insert(text);
+            b.end_run();
+            b.set_cursor(0);
+        });
+    }
+
     /// Takes what is on disk in place of an unedited draft, keeping the cursor's line and
     /// column and the scroll.
     pub fn reload(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1030,6 +1046,13 @@ impl Editor {
 
     /// Runs `edit`, then keeps the cursor on screen and repaints.
     fn apply(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Buffer)) {
+        if self
+            .touched
+            .replace(Instant::now())
+            .is_some_and(|at| at.elapsed() > TYPING_PAUSE)
+        {
+            self.buffer.end_run();
+        }
         edit(&mut self.buffer);
         self.marked = None;
         self.changed(cx);
@@ -1310,10 +1333,7 @@ impl EntityInputHandler for Editor {
             .map(|r| self.range_from_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or_else(|| self.buffer.selection());
-        self.apply(cx, |b| {
-            b.select(range);
-            b.insert(text);
-        });
+        self.apply(cx, |b| b.type_over(range, text));
     }
 
     fn replace_and_mark_text_in_range(
@@ -1337,10 +1357,7 @@ impl EntityInputHandler for Editor {
             .or(self.marked.clone())
             .unwrap_or_else(|| self.buffer.selection());
         let start = range.start;
-        self.apply(cx, |b| {
-            b.select(range);
-            b.insert(text);
-        });
+        self.apply(cx, |b| b.type_over(range, text));
         if !text.is_empty() {
             self.marked = Some(start..start + text.len());
         }

@@ -96,6 +96,7 @@ fn line_and_column_are_zero_based_in_chars() {
 fn undo_and_redo_restore_text_and_selection() {
     let mut b = at("ab", 2);
     b.insert("c");
+    b.end_run();
     b.insert("d");
     assert!(b.undo());
     assert_eq!((b.text(), b.cursor()), ("abc", 3));
@@ -182,6 +183,7 @@ fn save_completion_records_written_bytes_even_after_undo_or_more_typing() {
 
     b.insert("c");
     let written = b.text().to_owned();
+    b.end_run();
     b.insert("d");
     b.mark_persisted(written);
     assert_eq!(

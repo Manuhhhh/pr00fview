@@ -15,6 +15,13 @@ struct Edit {
     after: (usize, usize),
 }
 
+/// Single characters typed or erased one after another are one undo step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Typing,
+    Erasing,
+}
+
 #[derive(Debug, Clone)]
 pub struct Buffer {
     text: String,
@@ -24,6 +31,8 @@ pub struct Buffer {
     goal_column: Option<usize>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    /// What the last edit may still grow with.
+    run: Option<Run>,
     /// Text opened from disk or most recently written, independent of undo history.
     persisted: String,
     /// Byte offset where each line starts; always begins with 0. Kept in step with `text`.
@@ -45,6 +54,7 @@ impl Buffer {
             goal_column: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            run: None,
         }
     }
 
@@ -83,6 +93,7 @@ impl Buffer {
 
     /// Records the bytes actually written, leaving the draft and its history untouched.
     pub fn mark_persisted(&mut self, written: String) {
+        self.end_run();
         self.persisted = written;
         self.modified = self.text != self.persisted;
     }
@@ -93,14 +104,12 @@ impl Buffer {
 
     pub fn set_cursor(&mut self, offset: usize) {
         let at = self.clamp(offset);
-        self.anchor = at;
-        self.head = at;
+        self.put_selection(at, at);
         self.goal_column = None;
     }
 
     pub fn select(&mut self, range: Range<usize>) {
-        self.anchor = self.clamp(range.start);
-        self.head = self.clamp(range.end);
+        self.put_selection(self.clamp(range.start), self.clamp(range.end));
         self.goal_column = None;
     }
 
@@ -145,6 +154,17 @@ impl Buffer {
             3 => self.select(self.line_range(self.line_of(self.clamp(offset)))),
             _ => self.select_all(),
         }
+    }
+
+    /// What the keyboard does: `text` takes the place of `range`, which an input method may
+    /// put over the letter it is still composing.
+    pub fn type_over(&mut self, range: Range<usize>, text: &str) {
+        self.edit(self.clamp(range.start)..self.clamp(range.end), text);
+    }
+
+    /// The next keystroke starts its own undo step, as after a pause.
+    pub fn end_run(&mut self) {
+        self.run = None;
     }
 
     /// Replaces the selection with `text` and puts the cursor after it.
@@ -340,7 +360,7 @@ impl Buffer {
 
     /// Moves the head to `offset` and keeps the anchor: the drag of a mouse selection.
     pub fn select_to(&mut self, offset: usize) {
-        self.head = self.clamp(offset);
+        self.put_selection(self.anchor, self.clamp(offset));
         self.goal_column = None;
     }
 
@@ -350,6 +370,7 @@ impl Buffer {
 
     /// Reverts the last edit. False when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
+        self.end_run();
         let Some(edit) = self.undo.pop() else {
             return false;
         };
@@ -363,6 +384,7 @@ impl Buffer {
 
     /// Reapplies the last undone edit. False when there is nothing to redo.
     pub fn redo(&mut self) -> bool {
+        self.end_run();
         let Some(edit) = self.redo.pop() else {
             return false;
         };
@@ -380,11 +402,45 @@ impl Buffer {
         }
         let before = (self.anchor, self.head);
         let removed = self.text[range.clone()].to_string();
+        let one = |s: &str| s != "\n" && s.chars().count() == 1;
+        let run = if one(inserted) {
+            Some(Run::Typing)
+        } else if inserted.is_empty() && one(&removed) && self.anchor == self.head {
+            Some(Run::Erasing)
+        } else {
+            None
+        };
         self.replace(range.clone(), inserted);
         let cursor = range.start + inserted.len();
         (self.anchor, self.head) = (cursor, cursor);
         self.goal_column = None;
         self.redo.clear();
+        let grows = std::mem::replace(&mut self.run, run);
+        if let Some(last) = self
+            .undo
+            .last_mut()
+            .filter(|_| run.is_some() && grows == run)
+        {
+            let end = last.at + last.inserted.len();
+            // At the end of what was typed, or over the letter still being composed there.
+            if run == Some(Run::Typing) && range.end == end && range.start >= last.at {
+                last.inserted.truncate(range.start - last.at);
+                last.inserted.push_str(inserted);
+                last.after = (cursor, cursor);
+                return;
+            }
+            // Backspace eats towards the start, Delete towards the end.
+            if run == Some(Run::Erasing) && (range.end == last.at || range.start == last.at) {
+                if range.end == last.at {
+                    last.removed.insert_str(0, &removed);
+                    last.at = range.start;
+                } else {
+                    last.removed.push_str(&removed);
+                }
+                last.after = (cursor, cursor);
+                return;
+            }
+        }
         self.undo.push(Edit {
             at: range.start,
             removed,
@@ -428,11 +484,17 @@ impl Buffer {
         self.line_starts.partition_point(|&s| s <= offset) - 1
     }
 
-    fn move_to(&mut self, target: usize, extend: bool, reset_goal: bool) {
-        self.head = target;
-        if !extend {
-            self.anchor = target;
+    /// Moving the cursor or the selection ends the run of typing.
+    fn put_selection(&mut self, anchor: usize, head: usize) {
+        if (anchor, head) != (self.anchor, self.head) {
+            self.end_run();
         }
+        (self.anchor, self.head) = (anchor, head);
+    }
+
+    fn move_to(&mut self, target: usize, extend: bool, reset_goal: bool) {
+        let anchor = if extend { self.anchor } else { target };
+        self.put_selection(anchor, target);
         if reset_goal {
             self.goal_column = None;
         }
@@ -554,6 +616,70 @@ fn word_kind(c: char) -> WordKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn typed(buffer: &mut Buffer, text: &str) {
+        for c in text.chars() {
+            let range = buffer.selection();
+            buffer.type_over(range, &c.to_string());
+        }
+    }
+
+    #[test]
+    fn a_run_of_typing_is_one_undo_step() {
+        let mut buffer = Buffer::new("");
+        typed(&mut buffer, "hola mundo");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "hola mundo");
+    }
+
+    #[test]
+    fn moving_a_new_line_a_pause_or_a_save_ends_the_run() {
+        let steps: [fn(&mut Buffer); 4] = [
+            |b| {
+                b.move_left(false);
+                b.move_right(false);
+            },
+            |b| typed(b, "\n"),
+            Buffer::end_run,
+            Buffer::mark_saved,
+        ];
+        for step in steps {
+            let mut buffer = Buffer::new("");
+            typed(&mut buffer, "one");
+            step(&mut buffer);
+            let kept = buffer.text().to_owned();
+            typed(&mut buffer, "two");
+            assert!(buffer.undo());
+            assert_eq!(buffer.text(), kept);
+        }
+    }
+
+    #[test]
+    fn deletions_run_together_and_apart_from_typing() {
+        let mut buffer = Buffer::new("");
+        typed(&mut buffer, "hola");
+        buffer.delete_backward();
+        buffer.delete_backward();
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "hola");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+    }
+
+    #[test]
+    fn a_composed_letter_stays_in_its_run_and_a_paste_is_its_own_step() {
+        let mut buffer = Buffer::new("");
+        typed(&mut buffer, "a\u{b4}");
+        // The dead key's mark is replaced by the letter it accents.
+        buffer.type_over(1..3, "\u{e1}");
+        buffer.insert("pasted");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "a\u{e1}");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+    }
 
     #[test]
     fn a_wrapped_line_is_walked_row_by_row_keeping_the_column() {
