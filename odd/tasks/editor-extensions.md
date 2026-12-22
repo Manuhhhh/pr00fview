@@ -1,0 +1,72 @@
+# Proofview · Extensiones de editor
+Objetivo: soportar por extensiones iconos de archivo, paletas de colores, coloreado, LSP de lenguajes y linters.
+Estado: solo documentado; sin rama ni implementación. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
+
+Relacionado y no repetido aquí:
+- Tests, propiedades y teoremas: [workflow-extensions](workflow-extensions.md) (T0 a T4 hechas; T5 pendiente de verificación y revisión).
+- Coloreado de Rust y Lean: [syntax-highlight](syntax-highlight.md) (hecho).
+
+## Specs
+Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el usuario y quedan por confirmar.
+- S1: "poder tener iconos a determinados formatos de archivo". Una extensión asocia formatos de archivo con iconos. Sin extensión, o si falla, la vista queda como hoy. Supuesto: el formato se reconoce por nombre o sufijo y los iconos se ven en el explorador y en las pestañas.
+- S2: "paletas de colores". Una extensión aporta paletas. Supuesto: la paleta cubre toda la interfaz, se elige en Configuración y la monocroma sigue siendo la predeterminada. Esto reemplaza «The rest of the UI stays monochrome» (S6 de syntax-highlight).
+- S3: "colorear [...] de lenguajes". El coloreado deja de limitarse a Rust y Lean: el lenguaje lo declara la gramática instalada. Supuesto: se mantiene el formato actual (`*.sublime-syntax` y `*.tmTheme`).
+- S4: "o tener LSP de lenguajes". Una extensión declara un servidor LSP para un lenguaje. Supuesto: la primera entrega cubre diagnósticos, hover e ir a la definición; completado y refactorizaciones quedan fuera.
+- S5: "integracion con linters". Una extensión declara un linter para un lenguaje y sus hallazgos se ven junto al código. Supuesto: se ejecuta con una acción explícita, como los tests, no al abrir ni al guardar; muestra archivo, línea, severidad y mensaje; no aplica correcciones automáticas.
+- S6: "el soporte que ya existe a determinadas cosas, se migre al formato de extension como si fuera una extension estandar o nativa". Lo que hoy viene integrado pasa a declararse como extensión nativa: mismo formato, incluida con Proofview y visible en Configuración → Extensiones, sin cambiar lo que hace hoy. Supuesto: se comparte el formato, no la forma de ejecutar; las nativas siguen compiladas dentro de Proofview.
+
+## Tasks
+- [ ] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: —
+- [ ] T2 (S1): iconos por formato de archivo. Ruta: inline. Commit: —
+- [ ] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: —
+- [ ] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítems 2 y 4): commit propio.
+- [ ] T5 (S5): declaración de linters, ejecución y diagnósticos en el editor. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 2): commit propio.
+- [ ] T6 (S6): migrar el soporte existente a extensiones nativas, sin cambio de comportamiento. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 3: rutas, preferencias y formato ya en uso).
+
+## Diseño
+
+### Dos clases de extensión
+| Clase | Contenido | Permiso |
+| --- | --- | --- |
+| Datos (S1, S2, S3) | Gramáticas, temas, iconos | Instalar alcanza: no se ejecuta nada |
+| Programa (S4, S5) | Servidor LSP, linter | Permiso explícito por proyecto |
+
+Para S4 y S5 se propone reutilizar el permiso por proyecto, ligado a la huella de los archivos, que ya usan los proveedores instalables (`crates/adapters/src/external.rs`). La huella no cubre lo que el servidor cargue desde fuera de su carpeta: un servidor LSP suele ejecutar código del proyecto (por ejemplo, `build.rs` o macros), así que el permiso debe decirlo.
+
+### Extensiones nativas (S6)
+| Hoy integrado | Aporta como extensión |
+| --- | --- |
+| Rust + Aeneas + Lean | Contratos, verificación y evidencia |
+| Lean nativo | Catálogo de teoremas y coloreado (`extensions/lean4`) |
+| Vitest | Tests |
+| TLA-ts | Propiedades |
+| Coloreado de Rust (sintaxis de syntect) | Coloreado |
+| Aspecto monocromo | Paleta predeterminada |
+
+- Se conservan los identificadores actuales (p. ej. `lean`) para no perder preferencias por proyecto.
+- Las nativas vienen disponibles sin instalar y no piden el permiso de los programas externos; las acciones que hoy piden confirmación la siguen pidiendo.
+- Declararse como extensión no da privilegios de evidencia: solo el evaluador Lean nativo otorga `Proved`, y ninguna extensión de terceros puede hacerlo.
+- La preservación se prueba antes de migrar: pruebas que fijen el comportamiento actual, incluidos códigos de salida de la CLI.
+
+### Reglas comunes
+- Una extensión rota se informa y no impide abrir ni revisar.
+- Instalar nunca ejecuta ni sigue enlaces simbólicos, y aplica límites de tamaño y cantidad.
+- `proofview-core` sigue sin dependencias: tipos en `domain/`, puertos en `ports/`, lectura y procesos en `crates/adapters`, pintado en `crates/app/src/ui/`.
+- Nada de lectura, linters ni LSP en el hilo GPUI; descartar respuestas tardías.
+- Linters y LSP comparten un mismo tipo de diagnóstico y su presentación; cada uno indica su origen.
+- Un diagnóstico del LSP o de un linter no es evidencia: nunca cambia un veredicto ni otorga `Proved`.
+
+### Por resolver antes de implementar
+- Hoy hay dos directorios: `proofview/extensions` (coloreado) y `proofview/providers` (proveedores). Decidir si se unifican bajo un solo manifiesto o conviven.
+- T2: comprobar qué formatos de imagen o fuente de iconos admite la versión de GPUI usada.
+- T3: los colores de la interfaz son constantes en `crates/app/src/ui/style.rs` y hay literales sueltos; hay que centralizarlos antes de poder cambiarlos.
+- T4: un comando del manifiesto que apunte a un servidor instalado en el sistema difiere de la regla actual de los proveedores (el programa debe estar en la carpeta).
+
+### Orden
+T1 es la más chica porque el cargador de gramáticas ya existe. T2 y T3 son independientes entre sí. Las que ejecutan programas van al final, T5 antes que T4: un linter corre una vez y termina, así que define los diagnósticos y el permiso antes de sumar un servidor que queda vivo. T6 cierra: migra cuando el formato ya cubre iconos, paletas, coloreado, linters y LSP, y exige extender el manifiesto de proveedores (hoy solo `tests` y `properties`).
+
+## Log
+- L1: 2026-12-22, «documenta en odd dar soporte a extensiones para poder integrar con testes o teoremas (creo que ya esta documentado) y para poder tener iconos a determinados formatos de archivo, paletas de colores y colorear o tener LSP de lenguajes»
+- L2: 2026-12-22, comprobado: tests y teoremas ya están en workflow-extensions; este documento cubre el resto. No se implementó nada.
+- L3: 2026-12-22, «Tmb quiero integracion con linters». Se agregan S5 y T5.
+- L4: 2026-12-22, «De hecho quiero que cuando esto se implemente, el soporte que ya existe a determinadas cosas, se migre al formato de extension como si fuera una extension estandar o nativa». Se agregan S6 y T6.
