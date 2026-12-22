@@ -231,3 +231,13 @@ fn spans_outside_their_line_are_dropped() {
         assert_eq!(spans.len(), usize::from(line.len() >= 2), "{line}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_that_is_not_utf8_keeps_its_suffix_as_the_language() {
+    use pr00fview_core::domain::highlight::language_name;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let path = PathBuf::from(OsStr::from_bytes(b"a\xff.rs"));
+    assert_eq!(language_name(&path), "rs");
+    assert_eq!(language_name("dir/Makefile".as_ref()), "Makefile");
+}

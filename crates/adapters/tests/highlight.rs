@@ -383,3 +383,39 @@ fn an_installed_grammar_colors_any_language_by_suffix_or_whole_file_name() {
     assert_eq!(colors.highlight("a.other", "rule x"), vec![vec![]]);
     assert!(colors.problems().is_empty(), "{:?}", colors.problems());
 }
+
+#[test]
+fn the_whole_name_is_tried_before_the_suffix() {
+    let tmp = TempDir::new().unwrap();
+    let ext = tmp.path().join("order");
+    put(
+        &ext,
+        "Whole.sublime-syntax",
+        &grammar("Build.tiny", "whole"),
+    );
+    put(&ext, "Suffix.sublime-syntax", &grammar("tiny", "rule"));
+    put(&ext, "Tiny.tmTheme", &theme("#FF0000"));
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    let keyword = |end| span(0, end, 0xFF0000, true, false);
+    assert_eq!(colors.highlight("Build.tiny", "whole")[0][0], keyword(5));
+    assert_eq!(colors.highlight("a.tiny", "rule")[0][0], keyword(4));
+}
+
+#[test]
+fn long_texts_of_grammars_sharing_a_display_name_do_not_mix() {
+    let tmp = TempDir::new().unwrap();
+    let ext = tmp.path().join("twins");
+    let twin = |suffix: &str, keyword: &str| {
+        grammar(suffix, keyword).replace(&format!("name: Tiny {suffix}"), "name: Twin")
+    };
+    put(&ext, "A.sublime-syntax", &twin("one", "alpha"));
+    put(&ext, "B.sublime-syntax", &twin("two", "beta"));
+    put(&ext, "Tiny.tmTheme", &theme("#FF0000"));
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    let text = "alpha beta\n".repeat(64);
+    assert_eq!(
+        colors.highlight("a.one", &text)[0][0],
+        span(0, 5, 0xFF0000, true, false)
+    );
+    assert!(colors.highlight("a.two", &text)[0].contains(&span(6, 10, 0xFF0000, true, false)));
+}

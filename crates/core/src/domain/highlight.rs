@@ -16,10 +16,11 @@ pub struct Span {
 pub type LineSpans = Vec<Span>;
 
 /// What a highlighter picks the language from: the file's whole name, since grammars may
-/// claim names without a suffix (`Makefile`).
+/// claim names without a suffix (`Makefile`). A name that is not UTF-8 gives its suffix.
 pub fn language_name(path: &std::path::Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
+        .or_else(|| path.extension().and_then(|suffix| suffix.to_str()))
         .unwrap_or_default()
 }
 

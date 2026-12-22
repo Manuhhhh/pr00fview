@@ -238,20 +238,21 @@ fn syntax_for<'a>(syntaxes: &'a SyntaxSet, name: &str) -> Option<&'a SyntaxRefer
 
 /// Colors the jobs one at a time, keeping the last text of each language as a `Session`.
 fn run_worker(jobs: &mpsc::Receiver<Job>, state: &OnceLock<State>, parsed: &AtomicUsize) {
-    let mut sessions: HashMap<String, Session> = HashMap::new();
+    // Keyed by the grammar itself: two grammars may share a display name.
+    let mut sessions: HashMap<*const SyntaxReference, Session> = HashMap::new();
     for job in jobs {
         let answer = (|| {
             let state = state.get()?;
             let syntax = syntax_for(&state.syntaxes, &job.name)?;
             let lines: Vec<&str> = LinesWithEndings::from(&job.text).collect();
-            let previous = sessions.remove(&syntax.name);
+            let previous = sessions.remove(&std::ptr::from_ref(syntax));
             let session = catch_unwind(AssertUnwindSafe(|| {
                 advance(parsed, syntax, state, previous, &lines)
             }))
             .ok()
             .flatten()?;
             let spans = session.spans.clone();
-            sessions.insert(syntax.name.clone(), session);
+            sessions.insert(std::ptr::from_ref(syntax), session);
             Some(spans)
         })();
         let _ = job.reply.send(answer);
