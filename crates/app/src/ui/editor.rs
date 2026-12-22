@@ -117,11 +117,9 @@ const MARKER_COLUMN: f32 = 24.;
 /// Space between the gutter and the text.
 const TEXT_GAP: f32 = 8.;
 
-/// Behind a changed line, and behind the words of it that changed.
+/// Behind a changed line.
 const ADDED: u32 = 0x2ea0431c;
-const ADDED_WORD: u32 = 0x2ea04366;
 const REMOVED: u32 = 0xf851491c;
-const REMOVED_WORD: u32 = 0xf8514966;
 /// Behind a row that stands for nothing: a blank facing the other side, or a fold.
 const EMPTY: u32 = 0x8080800f;
 
@@ -1337,35 +1335,6 @@ impl Element for EditorElement {
         if let Some(diff) = &diff {
             backgrounds
                 .extend(rows.filter_map(|v| diff.tint(v).map(|tint| band(v, tint_color(tint)))));
-            for ((visual, line), shaped) in places.iter().zip(&lines) {
-                if let Some(words) = diff.words.new.get(line) {
-                    let top = bounds.top() + line_height * *visual as f32;
-                    backgrounds.extend(word_quads(
-                        shaped,
-                        words,
-                        bounds.left(),
-                        top,
-                        line_height,
-                        rgba(ADDED_WORD),
-                    ));
-                }
-            }
-            for (visual, shaped) in &ghosts {
-                let removed = diff
-                    .row(*visual)
-                    .and_then(|r| r.old.filter(|_| r.new.is_none()));
-                if let Some(words) = removed.and_then(|line| diff.words.old.get(&line)) {
-                    let top = bounds.top() + line_height * *visual as f32;
-                    backgrounds.extend(word_quads(
-                        shaped,
-                        words,
-                        bounds.left(),
-                        top,
-                        line_height,
-                        rgba(REMOVED_WORD),
-                    ));
-                }
-            }
         }
         let mut quads = Vec::new();
         let mut caret = None;
@@ -1696,26 +1665,6 @@ fn ghost_row(
     }
 }
 
-fn word_quads<'a>(
-    line: &'a ShapedLine,
-    words: &'a [Range<usize>],
-    left: Pixels,
-    top: Pixels,
-    height: Pixels,
-    color: gpui::Rgba,
-) -> impl Iterator<Item = PaintQuad> + 'a {
-    words
-        .iter()
-        .filter(|word| word.end <= line.len())
-        .map(move |word| {
-            let (from, to) = (line.x_for_index(word.start), line.x_for_index(word.end));
-            fill(
-                Bounds::new(point(left + from, top), size(to - from, height)),
-                color,
-            )
-        })
-}
-
 /// The old side of a two-column comparison: numbers, signs and text, never edited.
 struct OldColumn {
     editor: Entity<Editor>,
@@ -1821,16 +1770,6 @@ impl Element for OldColumn {
                 let sign = label("−".into(), 13., RED, window);
                 let x = bounds.left() + numbers + (px(MARKER_COLUMN) - sign.width) / 2.;
                 prepaint.texts.push((point(x, top), sign));
-                if let Some(words) = diff.words.old.get(&old) {
-                    prepaint.quads.extend(word_quads(
-                        &text,
-                        words,
-                        text_left,
-                        top,
-                        line_height,
-                        rgba(REMOVED_WORD),
-                    ));
-                }
             }
             prepaint.texts.push((point(text_left, top), text));
         }

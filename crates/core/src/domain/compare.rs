@@ -1,7 +1,7 @@
-//! Which lines of two texts face each other, what is folded away and which words changed.
+//! Which lines of two texts face each other, what is folded away.
 //! Pure rules. The new side is the document an editor holds: its rows are presentation
 //! only and never enter the text.
-use std::{collections::BTreeSet, ops::Range};
+use std::collections::BTreeSet;
 
 /// Past this many edits the middle of a comparison is listed as replaced as a whole, so
 /// that two unrelated large files stay cheap.
@@ -311,65 +311,6 @@ pub fn line_in(rows: &[Row], old: usize) -> usize {
         .position(|r| r.old == Some(old))
         .and_then(|at| nearest_new(rows, at))
         .unwrap_or(0)
-}
-
-/// Words, runs of blanks and single signs, with where each one starts.
-fn tokens(line: &str) -> Vec<(usize, &str)> {
-    let class = |c: char| match c {
-        c if c.is_alphanumeric() || c == '_' => 0,
-        c if c.is_whitespace() => 1,
-        _ => 2,
-    };
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut chars = line.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let next = chars.peek().map(|&(_, next)| class(next));
-        if class(c) == 2 || next != Some(class(c)) {
-            let end = at + c.len_utf8();
-            out.push((start, &line[start..end]));
-            start = end;
-        }
-    }
-    out
-}
-
-/// The bytes of each line that are not in the other. Nothing for two lines that share no
-/// word: their row color says it already.
-pub fn word_changes(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    let (a, b) = (tokens(old), tokens(new));
-    let words = |t: &[(usize, &str)]| -> Vec<String> { t.iter().map(|t| t.1.into()).collect() };
-    let (mut i, mut j, mut shared) = (0, 0, false);
-    let (mut removed, mut added) = (Vec::<Range<usize>>::new(), Vec::<Range<usize>>::new());
-    let mark = |ranges: &mut Vec<Range<usize>>, (at, text): (usize, &str)| {
-        let end = at + text.len();
-        match ranges.last_mut() {
-            Some(last) if last.end == at => last.end = end,
-            _ => ranges.push(at..end),
-        }
-    };
-    for step in steps(&words(&a), &words(&b)) {
-        match step {
-            Step::Removed => {
-                mark(&mut removed, a[i]);
-                i += 1;
-            }
-            Step::Added => {
-                mark(&mut added, b[j]);
-                j += 1;
-            }
-            Step::Same => {
-                shared |= a[i].1.chars().any(|c| c.is_alphanumeric());
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    if shared {
-        (removed, added)
-    } else {
-        Default::default()
-    }
 }
 
 /// Of sections stacked with these heights, the one at `offset` and how far into it.

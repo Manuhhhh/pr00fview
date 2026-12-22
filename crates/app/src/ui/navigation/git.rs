@@ -5,13 +5,13 @@
 //! also paints the old one. The section of the file being edited shows the draft of the
 //! normal editor instead, so both are one text with one cursor and one undo history; every
 //! other side is read-only. Only the rows near the viewport are read, laid out and painted.
-use super::super::aligned::{Aligned, Side, Words};
+use super::super::aligned::{Aligned, Side};
 use super::super::editor::{Colors, FoldClicked, Placed, Pressed};
 use super::*;
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use proofview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, section_at,
-    unified, word_changes,
+    unified,
 };
 use proofview_core::domain::diff::{PatchKind, PatchLine, patch_view};
 use proofview_core::ports::git::{Entry, Group, Sides, Status};
@@ -106,7 +106,6 @@ pub(super) struct Text {
     /// Two-column rows, and the same ones as laid out in the current mode.
     pub(super) rows: Vec<Row>,
     mode_rows: Vec<Row>,
-    words: Rc<Words>,
     /// The new text `rows` line up with.
     new: String,
     /// New lines whose fold was opened.
@@ -128,7 +127,6 @@ impl Text {
             shown,
             split,
             self.side.clone(),
-            self.words.clone(),
         ));
     }
 
@@ -245,25 +243,9 @@ enum Read {
         sides: Box<Sides>,
         new: String,
         rows: Vec<Row>,
-        words: Words,
         old_spans: Vec<LineSpans>,
         new_spans: Vec<LineSpans>,
     },
-}
-
-/// The words that changed inside each pair of lines facing each other.
-fn words_of(old: &str, new: &str, rows: &[Row]) -> Words {
-    let old: Vec<&str> = old.split('\n').collect();
-    let new: Vec<&str> = new.split('\n').collect();
-    let mut words = Words::default();
-    for row in rows.iter().filter(|r| r.changed) {
-        if let (Some(o), Some(n)) = (row.old, row.new) {
-            let (removed, added) = word_changes(old[o], new[n]);
-            words.old.insert(o, removed);
-            words.new.insert(n, added);
-        }
-    }
-    words
 }
 
 fn group_label(group: Group) -> &'static str {
@@ -690,7 +672,6 @@ impl ReviewView {
         view.anchored(|view| {
             if let Body::Text(text) = &mut view.sections[at].body {
                 text.rows = follow(&text.rows, &text.new, &now);
-                text.words = Rc::default();
                 text.new = now;
                 text.lay(split);
             }
@@ -728,12 +709,11 @@ impl ReviewView {
             if this.read_with(cx, |v, _| current(v)).ok() != Some(true) {
                 return;
             }
-            let (rows, words, new) = cx
+            let (rows, new) = cx
                 .background_executor()
                 .spawn(async move {
                     let rows = align(&old, &new);
-                    let words = words_of(&old, &new, &rows);
-                    (rows, words, new)
+                    (rows, new)
                 })
                 .await;
             this.update(cx, |v, cx| {
@@ -750,7 +730,6 @@ impl ReviewView {
                         && text.new == new
                     {
                         text.rows = rows;
-                        text.words = Rc::new(words);
                         text.lay(split);
                     }
                 });
@@ -807,7 +786,6 @@ impl ReviewView {
                 None => files.read(&root, &entry.path)?,
             };
             let rows = align(&sides.old, &new);
-            let words = words_of(&sides.old, &new, &rows);
             let extension = entry.path.extension().and_then(|e| e.to_str());
             let extension = extension.unwrap_or_default();
             let color = |text: &str| fit(text, highlight(extension, text));
@@ -817,7 +795,6 @@ impl ReviewView {
                 sides: Box::new(sides),
                 new,
                 rows,
-                words,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -845,7 +822,6 @@ impl ReviewView {
                 sides,
                 new,
                 rows,
-                words,
                 old_spans,
                 new_spans,
             }) => {
@@ -877,16 +853,9 @@ impl ReviewView {
                     editor,
                     rows,
                     mode_rows: Vec::new(),
-                    words: Rc::new(words),
                     new,
                     expanded: BTreeSet::new(),
-                    aligned: Rc::new(Aligned::new(
-                        &[],
-                        Vec::new(),
-                        true,
-                        Rc::default(),
-                        Rc::default(),
-                    )),
+                    aligned: Rc::new(Aligned::new(&[], Vec::new(), true, Rc::default())),
                     cursor: 0,
                 }))
             }

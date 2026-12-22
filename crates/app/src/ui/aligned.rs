@@ -3,20 +3,13 @@
 use super::style::Highlights;
 use gpui::SharedString;
 use proofview_core::domain::compare::{Row, Shown};
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 
 /// The old side of a comparison, ready to paint: one entry per line.
 #[derive(Default)]
 pub struct Side {
     pub lines: Vec<SharedString>,
     pub styles: Vec<Highlights>,
-}
-
-/// The bytes that changed inside a line, by line, for each side.
-#[derive(Default)]
-pub struct Words {
-    pub old: HashMap<usize, Vec<Range<usize>>>,
-    pub new: HashMap<usize, Vec<Range<usize>>>,
 }
 
 /// The color of a whole row of one column.
@@ -33,7 +26,6 @@ pub struct Aligned {
     /// Two columns; otherwise removed lines are rows of the only one.
     pub split: bool,
     pub old: Rc<Side>,
-    pub words: Rc<Words>,
     /// Visual row of each line of the document.
     row_of: Vec<usize>,
     /// For each fold, by visual row, the first document line it hides.
@@ -42,13 +34,7 @@ pub struct Aligned {
 
 impl Aligned {
     /// `rows` are the ones `shown` was folded from.
-    pub fn new(
-        rows: &[Row],
-        shown: Vec<Shown>,
-        split: bool,
-        old: Rc<Side>,
-        words: Rc<Words>,
-    ) -> Self {
+    pub fn new(rows: &[Row], shown: Vec<Shown>, split: bool, old: Rc<Side>) -> Self {
         let mut row_of = Vec::new();
         let mut folds = HashMap::new();
         let mut place = |line: usize, visual: usize| {
@@ -79,7 +65,6 @@ impl Aligned {
             shown,
             split,
             old,
-            words,
             row_of,
             folds,
         }
@@ -150,7 +135,7 @@ mod tests {
         let rows = align("a\nb\nc", "a\nB\nB2\nc");
         let rows = if split { rows } else { unified(&rows) };
         let shown = rows.iter().copied().map(Shown::Row).collect();
-        Aligned::new(&rows, shown, split, Rc::default(), Rc::default())
+        Aligned::new(&rows, shown, split, Rc::default())
     }
 
     #[test]

@@ -1,8 +1,7 @@
 //! Rules of the two-sided comparison: which lines face each other, what is folded away and
 //! how rows survive an edit.
 use proofview_core::domain::compare::{
-    Row, Shown, align, change_line, counts, fold, follow, line_in, nearest_new, section_at,
-    unified, word_changes,
+    Row, Shown, align, change_line, counts, fold, follow, line_in, nearest_new, section_at, unified,
 };
 use proofview_core::domain::diff::{PatchKind, patch_view};
 use std::collections::BTreeSet;
@@ -120,15 +119,6 @@ fn a_removed_line_leads_to_the_nearest_line_that_remains() {
     // A line of the old side, found in the new one.
     assert_eq!(line_in(&align("a\nb\nc", "x\na\nb\nc"), 2), 3);
     assert_eq!(line_in(&rows, 1), 1);
-}
-
-#[test]
-fn only_the_words_that_changed_are_emphasised() {
-    let (old, new) = word_changes("let total = 10;", "let total = 20;");
-    let total = 12..14;
-    assert_eq!((old, new), (vec![total.clone()], vec![total]));
-    // Nothing in common: the line color says enough.
-    assert_eq!(word_changes("alpha", "beta"), (vec![], vec![]));
 }
 
 #[test]
