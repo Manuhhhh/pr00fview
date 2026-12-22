@@ -4,6 +4,7 @@ use super::super::settings::GitTab;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use crate::ui::theme::ink;
+use crate::ui::windows::WindowRef;
 use pr00fview_core::ports::git::{
     Block, Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal,
     Query, Revision, Sides, Status, Upstream, WriteError,
@@ -1379,4 +1380,36 @@ fn patch_colors_are_seen_on_a_chosen_background() {
         seen(git::patch_row(&line), color);
     }
     crate::ui::theme::set(crate::ui::theme::Appearance::DEFAULT);
+}
+
+#[test]
+fn each_change_pressed_gets_its_own_diff_window_and_no_file_window() {
+    fn read(v: &ReviewView, cx: &App) -> (Vec<String>, String) {
+        let windows = v
+            .windows
+            .files
+            .iter()
+            .map(|w| match w {
+                WindowRef::Diff((_, path)) => format!("diff {}", path.display()),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        (windows, marked(v, cx))
+    }
+    let second = || WindowRef::Diff((Group::Unstaged, "b.rs".into()));
+    let seen = run(
+        two_working_files(),
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| v.open_change(0, cx)),
+            step(|v, cx| v.open_change(1, cx)),
+            step(move |v, cx| v.close_file(second(), cx)),
+        ],
+    );
+    assert_eq!(seen[0].0, Vec::<String>::new());
+    assert_eq!(seen[2].0, ["diff a.rs", "diff b.rs"]);
+    assert_eq!(seen[2].1, "Unstaged b.rs");
+    // The neighbor takes its place.
+    assert_eq!(seen[3], (vec!["diff a.rs".into()], "Unstaged a.rs".into()));
 }

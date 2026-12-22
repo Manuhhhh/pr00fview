@@ -3,6 +3,7 @@
 //! always off the UI thread.
 use super::*;
 use crate::ui::theme::ink;
+use crate::ui::windows::WindowRef;
 use gpui::{ClipboardItem, MouseMoveEvent, Pixels, Point};
 use pr00fview_core::{
     domain::explorer::{
@@ -889,8 +890,11 @@ impl ReviewView {
             let relative = full.strip_prefix(&root).ok()?;
             Some(root.join(rebase(relative, from, to)?))
         };
-        for file in &mut self.windows.files {
-            if let Some(full) = moved(file) {
+        self.move_pins(moved);
+        for window in &mut self.windows.files {
+            if let WindowRef::File(file) = window
+                && let Some(full) = moved(file)
+            {
                 *file = full;
             }
         }
@@ -936,7 +940,11 @@ impl ReviewView {
         }
         if let Some(root) = &self.root {
             let gone = root.join(path);
-            self.windows.files.retain(|f| !f.starts_with(&gone));
+            self.windows.files.retain(|w| match w {
+                WindowRef::File(file) => !file.starts_with(&gone),
+                WindowRef::Diff((_, relative)) => !relative.starts_with(path),
+                WindowRef::Tab(_) => true,
+            });
             self.windows.parked.retain(|d| !d.path.starts_with(&gone));
         }
         let open = self

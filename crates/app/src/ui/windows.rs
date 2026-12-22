@@ -1,14 +1,19 @@
 //! The numbered window bars: one for the open files and one for the terminal's tabs.
 use super::{
-    Draft, Pending, ReviewView, empty_review, navigation::Field, panes::filename, style::*,
-    theme::ink, tr,
+    Draft, Pending, ReviewView, empty_review,
+    navigation::{Field, Key},
+    panes::filename,
+    style::*,
+    theme::ink,
+    tr,
 };
 use crate::language::localize;
 use gpui::{
-    Context, Div, InteractiveElement as _, Keystroke, MouseButton, ParentElement as _,
-    ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, rgb,
+    ClipboardItem, Context, Div, InteractiveElement as _, IntoElement, Keystroke, MouseButton,
+    ParentElement as _, Pixels, Point, ScrollHandle, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, rgb,
 };
+use pr00fview_core::ports::git::Group;
 use std::path::{Path, PathBuf};
 
 use super::settings::zpx;
@@ -20,12 +25,34 @@ pub(super) const MIN_WINDOW: f32 = 150.;
 /// others wait here with their drafts.
 #[derive(Default)]
 pub(super) struct Windows {
-    pub(super) files: Vec<PathBuf>,
+    pub(super) files: Vec<WindowRef>,
     pub(super) parked: Vec<Draft>,
     /// The draft being left was discarded on purpose: it does not wait in its window.
     pub(super) replacing: bool,
     files_scroll: ScrollHandle,
     pub(super) tabs_scroll: ScrollHandle,
+    /// Windows that cannot be closed. Kept while the app runs.
+    pinned: Vec<WindowRef>,
+    /// The right-click menu, where it was opened and on which window.
+    menu: Option<(Point<Pixels>, WindowRef)>,
+}
+
+/// A window of either bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum WindowRef {
+    File(PathBuf),
+    /// A file of the Git changes, shown in the comparison. Its path is the repository's.
+    Diff(Key),
+    Tab(u64),
+}
+
+#[derive(Clone, Copy)]
+enum Entry {
+    Rename,
+    Pin,
+    CopyPath,
+    Close,
+    CloseOthers,
 }
 
 /// Which bar a chord speaks to: Ctrl the files, Alt the terminal's tabs.
@@ -96,6 +123,20 @@ pub(super) fn target_place(chord: Chord, current: usize, count: usize) -> Option
     (place < count).then_some(place)
 }
 
+impl Windows {
+    /// The files belong to the project that is left; the terminals and their pins stay.
+    pub(super) fn leave_project(&mut self) {
+        let pinned = std::mem::take(&mut self.pinned);
+        *self = Self {
+            pinned: pinned
+                .into_iter()
+                .filter(|w| matches!(w, WindowRef::Tab(_)))
+                .collect(),
+            ..Self::default()
+        };
+    }
+}
+
 /// The file name, with its folder when another open file is called the same.
 fn label(path: &Path, open: &[PathBuf]) -> String {
     let name = filename(&path.display().to_string()).to_owned();
@@ -109,8 +150,11 @@ fn label(path: &Path, open: &[PathBuf]) -> String {
     }
 }
 
-/// A strip of windows of equal width, scrolling sideways without a bar when they no
-/// longer fit.
+/// A terminal tab is this wide, like a browser's: it narrows down to `MIN_WINDOW` only
+/// when the bar is full.
+pub(super) const TAB_WINDOW: f32 = 240.;
+
+/// A strip of windows, scrolling sideways without a bar when they no longer fit.
 pub(super) fn strip(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
     div()
         .id(id)
@@ -126,8 +170,6 @@ pub(super) fn strip(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
 pub(super) fn window_tab(id: (&'static str, usize), place: usize, active: bool) -> Stateful<Div> {
     row()
         .id(id)
-        .flex_1()
-        .min_w(zpx(MIN_WINDOW))
         .h_full()
         .px(zpx(10.))
         .gap(zpx(8.))
@@ -167,6 +209,49 @@ impl ReviewView {
             .map(|d| d.path.clone())
     }
 
+    /// The file a window of the files bar is about.
+    fn window_path(&self, window: &WindowRef) -> Option<PathBuf> {
+        match window {
+            WindowRef::File(path) => Some(path.clone()),
+            WindowRef::Diff((_, relative)) => self.root.as_ref().map(|r| r.join(relative)),
+            WindowRef::Tab(_) => None,
+        }
+    }
+
+    /// Whether a window other than `except` is about `path`.
+    fn listed(&self, path: &Path, except: Option<&WindowRef>) -> bool {
+        self.windows
+            .files
+            .iter()
+            .filter(|w| Some(*w) != except)
+            .any(|w| self.window_path(w).as_deref() == Some(path))
+    }
+
+    /// The window of the files bar that is on screen.
+    fn active_window(&self) -> Option<WindowRef> {
+        if self.terminals.shown {
+            return None;
+        }
+        let window = if self.git_view_shown() {
+            WindowRef::Diff(self.git_selected()?)
+        } else {
+            WindowRef::File(self.editor.as_ref()?.path.clone())
+        };
+        self.windows.files.contains(&window).then_some(window)
+    }
+
+    /// Adds `window` to the files bar unless it is there, and brings it into sight.
+    pub(super) fn list_window(&mut self, window: WindowRef) {
+        let at = match self.windows.files.iter().position(|w| *w == window) {
+            Some(at) => at,
+            None => {
+                self.windows.files.push(window);
+                self.windows.files.len() - 1
+            }
+        };
+        self.windows.files_scroll.scroll_to_item(at);
+    }
+
     /// Puts `path` on screen after its review was read. The draft being left waits in its
     /// window; a waiting one comes back unless the file changed under an unedited copy.
     pub(super) fn switch_draft(&mut self, path: PathBuf, replacing: bool, cx: &mut Context<Self>) {
@@ -177,7 +262,15 @@ impl ReviewView {
         if replacing {
             self.drop_draft(cx);
         } else if let Some(draft) = self.editor.take() {
-            self.windows.parked.push(draft);
+            let listed = self.listed(&draft.path, None);
+            // A draft of the comparison has no window: an edited one gets its own, and an
+            // untouched one is read again when asked for.
+            if !listed && draft.editor.read(cx).modified() {
+                self.list_window(WindowRef::File(draft.path.clone()));
+            }
+            if listed || draft.editor.read(cx).modified() {
+                self.windows.parked.push(draft);
+            }
         }
         self.refocus = true;
         self.discard = None;
@@ -193,14 +286,10 @@ impl ReviewView {
             }
             _ => self.new_draft(path.clone(), cx),
         }
-        let at = match self.windows.files.iter().position(|p| *p == path) {
-            Some(at) => at,
-            None => {
-                self.windows.files.push(path);
-                self.windows.files.len() - 1
-            }
-        };
-        self.windows.files_scroll.scroll_to_item(at);
+        // Under the comparison the file belongs to its diff window.
+        if !self.git_view_shown() {
+            self.list_window(WindowRef::File(path));
+        }
     }
 
     fn show_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -223,37 +312,76 @@ impl ReviewView {
         }
     }
 
-    /// The × of a file window: an edited one asks first.
-    pub(super) fn close_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self
-            .draft_of(&path)
-            .is_some_and(|d| d.editor.read(cx).modified())
-        {
-            self.ask(Pending::CloseFile(path), cx);
-        } else {
-            self.drop_file(&path, cx);
+    fn show_window(&mut self, window: WindowRef, cx: &mut Context<Self>) {
+        match window {
+            WindowRef::File(path) => {
+                // The draft of the comparison is already this file.
+                if self.editor.as_ref().is_some_and(|d| d.path == path) {
+                    self.list_window(WindowRef::File(path.clone()));
+                }
+                self.show_file(path, cx);
+            }
+            WindowRef::Diff(key) => {
+                self.leave_terminal(cx);
+                self.refocus = true;
+                self.show_change(key, cx);
+            }
+            WindowRef::Tab(_) => {}
         }
     }
 
-    /// Forgets a file window and its draft; a neighbor takes its place on screen.
-    pub(super) fn drop_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(at) = self.windows.files.iter().position(|p| p == path) else {
-            return;
-        };
-        self.windows.files.remove(at);
-        self.windows.parked.retain(|d| d.path != path);
-        cx.notify();
-        if !self.editor.as_ref().is_some_and(|d| d.path == path) {
+    /// The × of a window of the files bar: one holding the only view of an edit asks first.
+    pub(super) fn close_file(&mut self, window: WindowRef, cx: &mut Context<Self>) {
+        if self.pinned(&window) {
             return;
         }
-        self.lsp_leave();
-        self.editor = None;
+        if self.holds_edit(&window, cx) {
+            self.ask(Pending::CloseFile(window), cx);
+        } else {
+            self.drop_file(&window, cx);
+        }
+    }
+
+    fn holds_edit(&self, window: &WindowRef, cx: &gpui::App) -> bool {
+        self.window_path(window).is_some_and(|path| {
+            !self.listed(&path, Some(window))
+                && self
+                    .draft_of(&path)
+                    .is_some_and(|d| d.editor.read(cx).modified())
+        })
+    }
+
+    /// Forgets a window and its draft; a neighbor takes its place on screen.
+    pub(super) fn drop_file(&mut self, window: &WindowRef, cx: &mut Context<Self>) {
+        let Some(at) = self.windows.files.iter().position(|w| w == window) else {
+            return;
+        };
+        let shown = self.active_window().as_ref() == Some(window);
+        let path = self.window_path(window);
+        self.windows.files.remove(at);
+        cx.notify();
+        if let Some(path) = path.filter(|p| !self.listed(p, None)) {
+            self.windows.parked.retain(|d| d.path != path);
+            if self.editor.as_ref().is_some_and(|d| d.path == path) {
+                self.lsp_leave();
+                self.editor = None;
+                self.epoch += 1;
+                self.git_forget_draft();
+            }
+        }
+        if !shown {
+            return;
+        }
         self.refocus = true;
-        self.epoch += 1;
         let next = self.windows.files.get(at).or(self.windows.files.last());
         if let Some(next) = next.cloned() {
-            self.show_file(next, cx);
-        } else {
+            self.show_window(next, cx);
+            return;
+        }
+        if matches!(window, WindowRef::Diff(_)) {
+            self.close_git_view(cx);
+        }
+        if self.editor.is_none() {
             self.current = None;
             self.show_review(None, empty_review());
             self.gathered = Default::default();
@@ -268,16 +396,15 @@ impl ReviewView {
             return false;
         }
         let current = self
-            .editor
-            .as_ref()
-            .and_then(|d| self.windows.files.iter().position(|p| *p == d.path))
+            .active_window()
+            .and_then(|a| self.windows.files.iter().position(|w| *w == a))
             .unwrap_or(0);
         let Some(place) = target_place(chord, current, count) else {
             return true;
         };
         match chord {
             Chord::Pick(_) | Chord::Step(_) => {
-                self.show_file(self.windows.files[place].clone(), cx)
+                self.show_window(self.windows.files[place].clone(), cx)
             }
             Chord::Swap(_) | Chord::Move(_) => {
                 self.windows.files.swap(current, place);
@@ -312,10 +439,16 @@ impl ReviewView {
         if stroke.key == "w"
             && stroke.modifiers == gpui::Modifiers::control()
             && !self.terminals.shown
-            && let Some(path) = self.editor.as_ref().map(|d| d.path.clone())
+            && let Some(window) = self.active_window()
         {
-            self.close_file(path, cx);
+            self.close_file(window, cx);
             return true;
+        }
+        if self.windows.menu.take().is_some() {
+            cx.notify();
+            if stroke.key == "escape" {
+                return true;
+            }
         }
         let us = cx.keyboard_layout().name().contains("US");
         let Some((bar, chord)) = window_chord(stroke, us) else {
@@ -330,52 +463,284 @@ impl ReviewView {
         }
     }
 
+    pub(super) fn pinned(&self, window: &WindowRef) -> bool {
+        self.windows.pinned.contains(window)
+    }
+
+    pub(super) fn toggle_pin(&mut self, window: WindowRef, cx: &mut Context<Self>) {
+        match self.windows.pinned.iter().position(|w| *w == window) {
+            Some(at) => {
+                self.windows.pinned.remove(at);
+            }
+            None => self.windows.pinned.push(window),
+        }
+        cx.notify();
+    }
+
+    /// A pinned file that was renamed or moved stays pinned.
+    pub(super) fn move_pins(&mut self, moved: impl Fn(&Path) -> Option<PathBuf>) {
+        for window in &mut self.windows.pinned {
+            if let WindowRef::File(path) = window
+                && let Some(to) = moved(path)
+            {
+                *path = to;
+            }
+        }
+    }
+
+    /// Closes every other window of the same bar that is not pinned. An edited file stays,
+    /// as there is one question to ask and it could be about many.
+    pub(super) fn close_others(&mut self, keep: WindowRef, cx: &mut Context<Self>) {
+        match keep {
+            keep @ (WindowRef::File(_) | WindowRef::Diff(_)) => {
+                // The kept one goes on screen first, so no other takes its place meanwhile.
+                self.show_window(keep.clone(), cx);
+                for window in self.windows.files.clone() {
+                    if window != keep && !self.pinned(&window) && !self.holds_edit(&window, cx) {
+                        self.drop_file(&window, cx);
+                    }
+                }
+            }
+            WindowRef::Tab(keep) => {
+                let others: Vec<u64> = self
+                    .terminals
+                    .selected
+                    .and_then(|id| self.terminals.sessions.get(id))
+                    .into_iter()
+                    .flat_map(|s| &s.tabs)
+                    .map(|t| t.id)
+                    .filter(|tab| *tab != keep)
+                    .collect();
+                for tab in others {
+                    self.close_tab(tab, cx);
+                }
+            }
+        }
+    }
+
+    /// The button that pins a window, lit while it is.
+    pub(super) fn pin_button(&self, window: WindowRef, cx: &mut Context<Self>) -> Stateful<Div> {
+        let color = if self.pinned(&window) {
+            ink::amber()
+        } else {
+            ink::muted()
+        };
+        let id = match &window {
+            WindowRef::Tab(tab) => ("pin-tab", *tab as usize),
+            file => {
+                let place = self.windows.files.iter().position(|w| w == file);
+                ("pin-file", place.unwrap_or(0))
+            }
+        };
+        row()
+            .id(id)
+            .flex_none()
+            .size(zpx(22.))
+            .justify_center()
+            .rounded(zpx(4.))
+            .hover(|s| s.bg(rgb(ink::hover_strong())))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.toggle_pin(window.clone(), cx);
+            }))
+            .child(icon(Icon::Pin, color))
+    }
+
+    pub(super) fn open_window_menu(
+        &mut self,
+        window: WindowRef,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_file_menu();
+        self.close_explorer_menu();
+        self.windows.menu = Some((at, window));
+        cx.notify();
+    }
+
+    /// Puts `to` where `from` is, pinned if it was.
+    pub(super) fn windows_renamed(&mut self, from: WindowRef, to: WindowRef) {
+        let bar = &mut self.windows;
+        if bar.files.contains(&to) {
+            bar.files.retain(|w| *w != from);
+        }
+        for window in bar.files.iter_mut().chain(&mut bar.pinned) {
+            if *window == from {
+                *window = to.clone();
+            }
+        }
+    }
+
+    pub(super) fn close_window_menu(&mut self) {
+        self.windows.menu = None;
+    }
+
+    pub(super) fn window_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (at, window) = self.windows.menu.clone()?;
+        let pinned = self.pinned(&window);
+        let pin = if pinned {
+            tr("Desanclar", "Unpin")
+        } else {
+            tr("Anclar", "Pin")
+        };
+        let own = match window {
+            WindowRef::Tab(_) => (Entry::Rename, "window-rename", tr("Renombrar", "Rename")),
+            _ => (
+                Entry::CopyPath,
+                "window-path",
+                tr("Copiar ruta", "Copy path"),
+            ),
+        };
+        let entries = [
+            (own.0, own.1, own.2, true),
+            (Entry::Pin, "window-pin", pin, true),
+            (Entry::Close, "window-close", tr("Cerrar", "Close"), !pinned),
+            (
+                Entry::CloseOthers,
+                "window-close-others",
+                tr("Cerrar las demás", "Close others"),
+                true,
+            ),
+        ];
+        let mut panel = menu_panel("window-menu").on_mouse_down_out(cx.listener(|v, _, _, cx| {
+            v.close_window_menu();
+            cx.notify();
+        }));
+        for (entry, id, label, on) in entries {
+            panel = panel.child(menu_entry(id, label, on).when(on, |el| {
+                el.on_click(
+                    cx.listener(move |v, _, window, cx| v.choose_window_entry(entry, window, cx)),
+                )
+            }));
+        }
+        Some(context_menu(at, panel))
+    }
+
+    fn choose_window_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, target)) = self.windows.menu.take() else {
+            return;
+        };
+        cx.notify();
+        match (entry, target) {
+            (Entry::Pin, target) => self.toggle_pin(target, cx),
+            (Entry::CloseOthers, target) => self.close_others(target, cx),
+            (Entry::Close, WindowRef::Tab(tab)) => self.close_tab(tab, cx),
+            (Entry::Close, file) => self.close_file(file, cx),
+            (Entry::CopyPath, file) => {
+                if let Some(path) = self.window_path(&file) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                }
+            }
+            (Entry::Rename, WindowRef::Tab(tab)) => {
+                if let Some(session) = self.terminals.selected
+                    && !self.terminals.shown
+                {
+                    self.open_terminal(session, window, cx);
+                }
+                self.select_tab(tab, window, cx);
+                self.rename_tab(tab, window, cx);
+            }
+            _ => {}
+        }
+    }
+
     /// The bar of open files, with what concerns the one on screen at its right.
     pub(super) fn file_bar(&self, aside: Option<Div>, cx: &mut Context<Self>) -> Option<Div> {
         if self.windows.files.is_empty() {
             return None;
         }
-        let shown = !self.terminals.shown;
+        let active = self.active_window();
+        let paths: Vec<PathBuf> = {
+            let mut all: Vec<PathBuf> = self
+                .windows
+                .files
+                .iter()
+                .filter_map(|w| self.window_path(w))
+                .collect();
+            all.sort();
+            all.dedup();
+            all
+        };
         let mut tabs = strip("file-windows", &self.windows.files_scroll);
-        for (place, path) in self.windows.files.iter().enumerate() {
-            let active = shown && self.editor.as_ref().is_some_and(|d| d.path == *path);
-            let modified = self
-                .draft_of(path)
-                .is_some_and(|d| d.editor.read(cx).modified());
-            let (open, middle, close) = (path.clone(), path.clone(), path.clone());
+        for (place, window) in self.windows.files.iter().enumerate() {
+            let Some(path) = self.window_path(window) else {
+                continue;
+            };
+            let badge = match window {
+                WindowRef::Diff((Group::Staged, _)) => Some("diff · staged"),
+                WindowRef::Diff(_) => Some("diff"),
+                _ => None,
+            };
+            // What is staged is not the file being edited.
+            let modified = !matches!(window, WindowRef::Diff((Group::Staged, _)))
+                && self
+                    .draft_of(&path)
+                    .is_some_and(|d| d.editor.read(cx).modified());
+            let pinned = self.pinned(window);
+            let (open, middle, close, menu) = (
+                window.clone(),
+                window.clone(),
+                window.clone(),
+                window.clone(),
+            );
             tabs = tabs.child(
-                window_tab(("file-window", place), place, active)
-                    .on_click(cx.listener(move |v, _, _, cx| v.show_file(open.clone(), cx)))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |v, _, _, cx| v.close_file(middle.clone(), cx)),
-                    )
-                    .child(file_icon(path))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(self.mono)
-                            .child(label(path, &self.windows.files)),
-                    )
-                    .when(modified, |el| {
-                        el.child(div().flex_none().text_color(rgb(ink::amber())).child("●"))
-                    })
-                    .child(
-                        row()
-                            .id(("close-file", place))
-                            .flex_none()
-                            .size(zpx(22.))
-                            .justify_center()
-                            .rounded(zpx(4.))
-                            .hover(|s| s.bg(rgb(ink::hover_strong())))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                cx.stop_propagation();
-                                v.close_file(close.clone(), cx);
-                            }))
-                            .child(icon(Icon::Close, ink::muted())),
-                    ),
+                window_tab(
+                    ("file-window", place),
+                    place,
+                    active.as_ref() == Some(window),
+                )
+                // The files share the width of the bar.
+                .flex_1()
+                .min_w(zpx(MIN_WINDOW))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                        v.open_window_menu(menu.clone(), e.position, cx)
+                    }),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.show_window(open.clone(), cx)))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |v, _, _, cx| v.close_file(middle.clone(), cx)),
+                )
+                .child(file_icon(&path))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(self.mono)
+                        .child(label(&path, &paths)),
+                )
+                .children(badge.map(|badge| {
+                    div()
+                        .flex_none()
+                        .px(zpx(5.))
+                        .rounded(zpx(4.))
+                        .border_1()
+                        .border_color(rgb(ink::line()))
+                        .text_size(zpx(11.))
+                        .text_color(rgb(ink::amber()))
+                        .child(badge)
+                }))
+                .when(modified, |el| {
+                    el.child(div().flex_none().text_color(rgb(ink::amber())).child("●"))
+                })
+                .child(self.pin_button(window.clone(), cx))
+                .children((!pinned).then(|| {
+                    row()
+                        .id(("close-file", place))
+                        .flex_none()
+                        .size(zpx(22.))
+                        .justify_center()
+                        .rounded(zpx(4.))
+                        .hover(|s| s.bg(rgb(ink::hover_strong())))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.close_file(close.clone(), cx);
+                        }))
+                        .child(icon(Icon::Close, ink::muted()))
+                })),
             );
         }
         Some(
@@ -392,8 +757,11 @@ impl ReviewView {
 }
 
 /// The body of the question before closing an edited file.
-pub(super) fn close_body(path: &Path) -> String {
-    let file = path.display();
+pub(super) fn close_body(window: &WindowRef) -> String {
+    let file = match window {
+        WindowRef::File(path) | WindowRef::Diff((_, path)) => path.display().to_string(),
+        WindowRef::Tab(_) => String::new(),
+    };
     localize!(
         "Se perderán los cambios sin guardar de {file}.",
         "Unsaved changes to {file} will be lost."

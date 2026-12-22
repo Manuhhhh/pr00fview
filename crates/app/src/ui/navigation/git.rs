@@ -12,6 +12,7 @@ use super::*;
 use super::{history, pulls};
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
+use crate::ui::windows::WindowRef;
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, runs, section_at,
@@ -620,6 +621,7 @@ impl ReviewView {
         let Some(wanted) = self.nav.git.status.entries.get(index).map(key) else {
             return;
         };
+        self.list_window(WindowRef::Diff(wanted.clone()));
         if self.nav.git.view.is_none() {
             self.nav.git.selected = Some(wanted);
             self.open_git(cx);
@@ -631,6 +633,56 @@ impl ReviewView {
         self.git_show(at, cx);
         self.git_activate(at, true, cx);
         self.git_load_near(cx);
+    }
+
+    /// Brings back the comparison of a diff window. One whose change is gone is dropped.
+    pub(in crate::ui) fn show_change(&mut self, wanted: Key, cx: &mut Context<Self>) {
+        let entries = &self.nav.git.status.entries;
+        let Some(index) = entries
+            .iter()
+            .position(|e| key(e) == wanted)
+            .or_else(|| entries.iter().position(|e| e.path == wanted.1))
+        else {
+            self.drop_file(&WindowRef::Diff(wanted), cx);
+            return;
+        };
+        self.nav.panel = Some(Panel::Git);
+        if self.git_tab() != settings::GitTab::Changes {
+            self.show_git_tab(settings::GitTab::Changes, cx);
+        }
+        let commit = self.nav.git.view.as_ref().map(|v| v.commit.is_some());
+        if commit == Some(true) {
+            self.drop_git_view(cx);
+        }
+        let found = key(&self.nav.git.status.entries[index]);
+        if found != wanted {
+            // The change moved, as from unstaged to staged: its window follows it.
+            self.windows_renamed(WindowRef::Diff(wanted), WindowRef::Diff(found.clone()));
+        }
+        self.nav.git.selected = Some(found);
+        if commit == Some(false) {
+            self.open_change(index, cx);
+            self.reload_git(cx);
+        } else {
+            self.open_git(cx);
+        }
+        cx.notify();
+    }
+
+    /// The change the list marks.
+    pub(in crate::ui) fn git_selected(&self) -> Option<Key> {
+        self.nav.git.selected.clone()
+    }
+
+    /// The draft the comparison was editing is gone.
+    pub(in crate::ui) fn git_forget_draft(&mut self) {
+        if let Some(view) = &mut self.nav.git.view {
+            view.editing = None;
+            view.opening = None;
+            for section in &mut view.sections {
+                section.stale = true;
+            }
+        }
     }
 
     /// After any scroll: the list marks the file in view and its neighbours are read.
@@ -1243,6 +1295,10 @@ impl ReviewView {
 
     pub(in crate::ui) fn close_git_view(&mut self, cx: &mut Context<Self>) {
         self.drop_git_view(cx);
+        // The draft left on screen has its window like any file.
+        if let Some(path) = self.editor.as_ref().map(|d| d.path.clone()) {
+            self.list_window(WindowRef::File(path));
+        }
         self.refocus = true;
         cx.notify();
     }

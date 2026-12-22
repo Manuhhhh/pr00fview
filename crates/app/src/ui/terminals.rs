@@ -7,11 +7,12 @@ mod screen;
 mod view;
 
 use super::windows;
+use super::windows::WindowRef;
 use super::*;
 use gpui::ScrollHandle;
 use pr00fview_core::{
     domain::{
-        agent::{Activity, Presence, most_urgent},
+        agent::{Activity, Presence, most_urgent, working},
         keys::KeyPress,
         screen::Screen,
         terminal::{
@@ -258,6 +259,16 @@ impl Terminals {
         )
     }
 
+    /// How many of a session's tabs have an agent working.
+    pub(super) fn session_working(&self, session: &Session) -> usize {
+        working(
+            session
+                .tabs
+                .iter()
+                .filter_map(|t| self.agents.get(&t.id).copied()),
+        )
+    }
+
     /// Input reaches a process only over a live connection to a running tab.
     pub(in crate::ui) fn writable(&self) -> bool {
         self.link == Link::Connected && self.current_tab().map(|t| t.state) == Some(TabState::Live)
@@ -408,7 +419,7 @@ impl ReviewView {
         }
     }
 
-    fn rename_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn rename_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.terminals.selected;
         if let Some(session) = selected.and_then(|id| self.terminals.sessions.get(id)) {
             let name = session.tab_name(tab).unwrap_or_default().to_string();
@@ -464,7 +475,7 @@ impl ReviewView {
         }
     }
 
-    fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.terminals.selected {
             self.terminals.sessions.select_tab(id, tab);
             let tabs = self.terminals.sessions.get(id).map(|s| &s.tabs);
@@ -522,6 +533,9 @@ impl ReviewView {
     /// The × of a tab. Closing one of several is immediate; closing the only one closes the
     /// terminal, which asks.
     pub(super) fn close_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if self.pinned(&WindowRef::Tab(tab)) {
+            return;
+        }
         let Some(id) = self.terminals.selected else {
             return;
         };
@@ -555,6 +569,13 @@ impl ReviewView {
         let Some(session) = self.terminals.sessions.get(id) else {
             return;
         };
+        if session
+            .tabs
+            .iter()
+            .any(|t| self.pinned(&WindowRef::Tab(t.id)))
+        {
+            return;
+        }
         if session.tabs.iter().any(|t| needs_confirmation(t.state)) && self.cannot_end() {
             return;
         }

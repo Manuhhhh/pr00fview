@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::lsp::ServerInfo;
+use crate::ui::{lsp::ServerInfo, windows::WindowRef};
 use pr00fview_core::{
     domain::diagnostic::{Diagnostic, Severity},
     ports::lsp::{LanguageServer, LanguageSession, Location, Position, SyncError},
@@ -457,7 +457,7 @@ fn the_server_follows_drafts_between_file_windows() {
             assert_eq!(synced, PathBuf::from("a.demo"));
             assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
             log.closed.lock().unwrap().clear();
-            view.update(cx, |v, cx| v.drop_file(&a, cx));
+            view.update(cx, |v, cx| v.drop_file(&WindowRef::File(a), cx));
             assert_eq!(*log.closed.lock().unwrap(), [PathBuf::from("a.demo")]);
             cx.quit();
         });

@@ -1,5 +1,6 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
+use crate::ui::windows::WindowRef;
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
@@ -528,7 +529,7 @@ fn alt_picks_and_steps_through_the_terminal_tabs_and_shift_moves_them() {
                         (numbers, session.active_tab().number)
                     };
                     // A focused program keeps the Ctrl arrows, even with files open.
-                    v.windows.files.push("/w/a.rs".into());
+                    v.windows.files.push(WindowRef::File("/w/a.rs".into()));
                     for keys in ["ctrl-left", "ctrl-right", "ctrl-shift-left"] {
                         let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
                         assert!(!v.window_keystroke(&stroke, window, cx), "{keys}");
@@ -551,5 +552,35 @@ fn alt_picks_and_steps_through_the_terminal_tabs_and_shift_moves_them() {
             cx.update(|cx| cx.quit());
         })
         .detach();
+    });
+}
+
+#[test]
+fn a_pinned_terminal_tab_cannot_be_closed() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        let id = v.add_terminal(cx);
+        let first = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        let second = v.terminals.sessions.open_tab(id).unwrap();
+        v.toggle_pin(WindowRef::Tab(first), cx);
+        // A running process can only be ended over a connection.
+        host.answer([Update::Link(Link::Connected)]);
+        v.poll_terminals(cx);
+        host.asked();
+
+        v.close_tab(first, cx);
+        v.request_close_terminal(id, cx);
+        assert_eq!(v.terminals.closing, None);
+        assert_eq!(v.terminals.sessions.get(id).unwrap().tabs.len(), 2);
+        assert_eq!(host.asked(), []);
+
+        v.close_others(WindowRef::Tab(second), cx);
+        assert_eq!(v.terminals.sessions.get(id).unwrap().tabs.len(), 2);
+
+        v.toggle_pin(WindowRef::Tab(first), cx);
+        v.close_others(WindowRef::Tab(second), cx);
+        assert!(v.terminals.sessions.tab(first).is_none());
+        assert!(v.terminals.sessions.tab(second).is_some());
     });
 }

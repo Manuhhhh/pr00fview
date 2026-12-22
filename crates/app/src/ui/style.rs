@@ -335,8 +335,11 @@ pub enum Icon {
     Search,
     Git,
     Close,
+    Pin,
     Previous,
     Next,
+    Up,
+    Down,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
@@ -380,6 +383,13 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
                 (6, 7),
             ],
         ],
+        Icon::Pin => &[
+            &[(5, 2), (11, 2)],
+            &[(6, 2), (6, 7), (4, 10), (12, 10), (10, 7), (10, 2)],
+            &[(8, 10), (8, 15)],
+        ],
+        Icon::Up => &[&[(3, 10), (8, 5), (13, 10)]],
+        Icon::Down => &[&[(3, 6), (8, 11), (13, 6)]],
         Icon::Logo => &[
             &[(1, 2), (6, 2), (6, 14), (1, 14), (1, 2)],
             &[(10, 2), (15, 2), (15, 10), (10, 10), (10, 2)],
