@@ -15,7 +15,7 @@ pub struct Match {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub path: PathBuf,
-    /// The matching lines, in order; the first ones only when there are very many.
+    /// Every matching line, in order.
     pub lines: Vec<Match>,
     /// Every occurrence in the file.
     pub count: usize,

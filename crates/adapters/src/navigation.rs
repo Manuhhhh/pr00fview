@@ -8,8 +8,6 @@ use std::{
 
 pub struct Project;
 
-/// Lines listed under one file; its count still covers all of them.
-const MAX_LINES_PER_FILE: usize = 200;
 pub(crate) const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
 
 fn checked(root: &Path, path: &Path) -> io::Result<PathBuf> {
@@ -186,7 +184,7 @@ impl Navigation for Project {
             let mut count = 0;
             for (row, line) in text.lines().enumerate() {
                 let found = line.to_lowercase().matches(&needle).count();
-                if found > 0 && lines.len() < MAX_LINES_PER_FILE {
+                if found > 0 {
                     lines.push(Match {
                         number: row + 1,
                         snippet: line.trim().chars().take(240).collect(),

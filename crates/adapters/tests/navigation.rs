@@ -33,6 +33,9 @@ fn search_is_relative_bounded_and_skips_binary_and_build_output() {
     fs::write(root.join("a/b/file.lean"), "token Token\ntoken").unwrap();
     assert_eq!(Project.search(root, &files, "token")[0].count, 3);
     assert!(Project.search(root, &files, "").is_empty());
+    // Every matching line is listed, however many there are.
+    fs::write(root.join("a/b/file.lean"), "token\n".repeat(1000)).unwrap();
+    assert_eq!(Project.search(root, &files, "token")[0].lines.len(), 1000);
     assert!(Project.read(root, Path::new("../secret")).is_err());
     assert!(Project.read(root, Path::new("link/b/file.lean")).is_err());
     assert!(Project.changes(root).is_err());
