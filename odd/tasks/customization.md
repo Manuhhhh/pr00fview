@@ -1,0 +1,32 @@
+# Pr00fview · Personalización completa
+Objetivo: que el usuario elija fuente, colores del editor y de la terminal, y fondos para la terminal y para las vistas de texto.
+Solo documentado; sin implementar. Rama por definir; entrega `ask-on-risk`; pruebas con `make test` (Flint) y `make ci` al cerrar cada tarea.
+
+## Specs
+Texto citado literalmente del pedido (L1). Lo marcado como «Supuesto» falta confirmarlo.
+- S1: "opciones de personalizacion completa". Las opciones se cambian desde Configuración, se aplican sin reiniciar y se conservan al volver a abrir. Supuesto: cada opción puede volver a su valor predeterminado y el aspecto actual sigue siendo el predeterminado.
+- S2: "desde fuente". Supuesto: familia y tamaño, por separado para las vistas de texto y para la terminal; incluye el interlineado. Una fuente que no está instalada cae a la predeterminada y lo avisa.
+- S3: "hasta los colores del editor". Supuesto: fondo, texto, selección, cursor, números de línea, colores de sintaxis y colores de líneas agregadas y eliminadas.
+- S4: "o de la terminal". Supuesto: texto, fondo, cursor, selección y los 16 colores ANSI. Los colores RGB que pide un programa se respetan.
+- S5: "y un fondo para la terminal". El usuario elige un color o una imagen local (L2). Supuesto: la imagen tiene opacidad ajustable.
+- S6: "Tambien fondo para el texto (que se veria al editar archivos, ver el diff, etc...". Color o imagen, igual que S5 (L2). Supuesto: configurable aparte, visible en el editor, el diff y las demás vistas de archivo. El color de las líneas agregadas y eliminadas sigue visible encima.
+- S7 (supuesto): la personalización no oculta evidencia. Los estados de verificación conservan su símbolo y etiqueta, y siguen distinguiéndose con cualquier fondo o paleta.
+
+Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limitada o capa de atenuación), un archivo ausente o inválido deja el fondo liso con un aviso, y la imagen no se decodifica en el hilo de GPUI.
+
+## Tasks
+- [ ] T1 (S1, S3, S4): centralizar colores y medidas en un solo lugar y persistir las preferencias. Sin cambio visible. Route: pending. Commit: —
+- [ ] T2 (S2): fuente, tamaño e interlineado. Route: pending. Commit: —
+- [ ] T3 (S3, S4, S7): colores del editor y de la terminal en Configuración. Route: pending. Commit: —
+- [ ] T4 (S5, S6): fondos de la terminal y de las vistas de texto. Route: pending. Commit: —
+
+## Notas técnicas
+- Los colores de la interfaz son constantes en `crates/app/src/ui/style.rs`, con literales sueltos (por ejemplo `SELECTION` en `terminal_diff.rs`).
+- La terminal tiene sus propios `FONT_SIZE` y `LINE_HEIGHT` y dibuja celda por celda en `crates/app/src/ui/terminals/screen.rs`: cambiar la fuente obliga a recalcular el tamaño de la rejilla.
+- `crates/adapters/src/preferences.rs` hoy guarda el idioma; es el punto de partida para persistir.
+- Solapa con [editor-extensions](editor-extensions.md) S2/T3 («paletas de colores»). Supuesto: la centralización se hace una vez (T1 de este documento) y las paletas de extensiones aportan valores a las mismas opciones.
+
+## Log
+- L1: 2026-12-22, "documenta en odd opciones de personalizacion completa, desde fuente hasta los colores del editor o de la terminal y un fondo para la terminal. Tambien fondo para el texto (que se veria al editar archivos, ver el diff, etc..."
+- L2: 2026-12-22, "podria ser una imagen o un color." Respuesta sobre qué es «fondo» en S5 y S6.
+- L3: 2026-12-22, "necesito que sigas con todo lo de git review e implementes customization.md": autoriza implementar; los Supuestos se toman como válidos. Rama `feat/customization`, apilada sobre `feat/git-history`.
