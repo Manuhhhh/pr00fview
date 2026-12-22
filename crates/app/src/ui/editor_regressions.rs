@@ -184,6 +184,33 @@ impl pr00fview_core::ports::git::GitWrite for NoGit {
     ) -> Result<(), pr00fview_core::ports::git::WriteError> {
         Ok(())
     }
+
+    fn create_branch(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Status,
+        _: &str,
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
+        Ok(())
+    }
+
+    fn fetch(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &str,
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
+        Ok(())
+    }
+
+    fn remote_head(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<String>, pr00fview_core::ports::git::WriteError> {
+        Ok(None)
+    }
 }
 
 impl pr00fview_core::ports::git::GitRead for NoGit {
@@ -231,6 +258,15 @@ impl pr00fview_core::ports::git::GitRead for NoGit {
         _: &pr00fview_core::ports::git::Compared,
         _: &pr00fview_core::ports::git::Entry,
     ) -> io::Result<Option<pr00fview_core::ports::git::Sides>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn proposal(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &str,
+        _: usize,
+    ) -> io::Result<Option<pr00fview_core::ports::git::Proposal>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

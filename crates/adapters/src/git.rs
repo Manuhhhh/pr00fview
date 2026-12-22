@@ -10,7 +10,10 @@ use crate::navigation::{
     MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
 };
 use pr00fview_core::ports::{
-    git::{Commit, CommitFiles, Compared, Entry, GitRead, Group, History, Query, Sides, Status},
+    git::{
+        Commit, CommitFiles, Compared, Entry, GitRead, Group, History, Proposal, Query, Sides,
+        Status,
+    },
     navigation::Navigation,
 };
 use std::{
@@ -19,6 +22,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+pub(crate) use publish::github as publishing_repository;
 
 fn diff(root: &Path, group: Group) -> Command {
     let mut cmd = git(root);
@@ -313,5 +318,15 @@ impl GitRead for Project {
         entry: &Entry,
     ) -> io::Result<Option<Sides>> {
         tracked_sides(root, history::between(root, compared)?, true, entry)
+    }
+
+    fn proposal(
+        &self,
+        root: &Path,
+        base: &str,
+        head: &str,
+        limit: usize,
+    ) -> io::Result<Option<Proposal>> {
+        history::proposal(root, base, head, limit)
     }
 }

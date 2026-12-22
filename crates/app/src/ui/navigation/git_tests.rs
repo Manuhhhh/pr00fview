@@ -3,8 +3,8 @@
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use pr00fview_core::ports::git::{
-    Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Query, Revision,
-    Sides, Status, Upstream, WriteError,
+    Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal, Query,
+    Revision, Sides, Status, Upstream, WriteError,
 };
 use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
 use std::{
@@ -79,6 +79,18 @@ impl GitWrite for Fake {
         self.changes.lock().unwrap().clear();
         *self.ahead.lock().unwrap() = 1;
         Ok("0123456789abcdef".into())
+    }
+
+    fn create_branch(&self, _: &Path, _: &Status, _: &str) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    fn fetch(&self, _: &Path, _: &str, _: &str) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    fn remote_head(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, WriteError> {
+        Ok(None)
     }
 }
 
@@ -189,6 +201,10 @@ impl GitRead for Fake {
             new: Some(format!("{}\n", compared.sha)),
             modes: None,
         }))
+    }
+
+    fn proposal(&self, _: &Path, _: &str, _: &str, _: usize) -> io::Result<Option<Proposal>> {
+        Ok(None)
     }
 }
 

@@ -1,15 +1,13 @@
 //! Publishing the current branch. Never forces, and sends only the commit that was shown.
 use super::*;
+use crate::bounded::bounded;
 use pr00fview_core::{
-    domain::remote::web_address,
+    domain::remote::{github_slug, web_address},
     ports::git::{Upstream, WriteError},
 };
 use std::{
-    io::Read,
-    process::{Output, Stdio},
-    sync::{Mutex, PoisonError, mpsc},
-    thread,
-    time::{Duration, Instant},
+    sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 /// One publication at a time; staging and committing go on meanwhile.
@@ -67,73 +65,12 @@ pub(super) fn upstream(root: &Path, branch: &str) -> Option<Upstream> {
     })
 }
 
-/// Runs `cmd` without a terminal to ask on, killing it and its children after `limit`.
-/// `None` when it took too long.
-fn bounded(cmd: &mut Command, limit: Duration) -> io::Result<Option<Output>> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `setsid` is async-signal-safe and nothing else runs between fork and exec.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
-    let mut child = cmd.spawn()?;
-    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
-        child.stdout.take().map(|p| Box::new(p) as _),
-        child.stderr.take().map(|p| Box::new(p) as _),
-    ];
-    let [out, err] = pipes.map(|pipe| {
-        let (send, receive) = mpsc::channel();
-        thread::spawn(move || {
-            let mut all = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut all);
-            }
-            let _ = send.send(all);
-        });
-        receive
-    });
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            #[cfg(unix)]
-            // SAFETY: the child leads its own group, and has not been reaped yet.
-            unsafe {
-                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-            }
-            let _ = child.kill();
-            child.wait()?;
-            return Ok(None);
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    // A program left running by a hook keeps the pipes open: it is not waited for.
-    let wait = Duration::from_secs(1);
-    Ok(Some(Output {
-        status,
-        stdout: out.recv_timeout(wait).unwrap_or_default(),
-        stderr: err.recv_timeout(wait).unwrap_or_default(),
-    }))
-}
-
 /// Whether the remote's branch is at `sha`; `None` when it cannot be asked.
 fn holds(root: &Path, url: &str, branch: &str, sha: &str) -> Option<bool> {
     let name = format!("refs/heads/{branch}");
     let mut cmd = write::writer(root);
     cmd.args(["ls-remote", "--", url, &name]);
-    let out = bounded(&mut cmd, LOOK_LIMIT).ok()??;
+    let out = bounded(&mut cmd, None, LOOK_LIMIT).ok()??;
     out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -168,7 +105,7 @@ pub(super) fn publish(root: &Path, seen: &Status) -> Result<(), WriteError> {
     // An explicit refspec without `+`: nothing configured can make this a forced push.
     cmd.args(["--no-force", "--recurse-submodules=no", "--"]);
     cmd.args([&now.remote, &refspec]);
-    let pushed = bounded(&mut cmd, PUSH_LIMIT).map_err(failed)?;
+    let pushed = bounded(&mut cmd, None, PUSH_LIMIT).map_err(failed)?;
     let said = match &pushed {
         Some(out) if out.status.success() => None,
         Some(out) => {
@@ -197,4 +134,97 @@ pub(super) fn publish(root: &Path, seen: &Status) -> Result<(), WriteError> {
         }
     }
     Ok(())
+}
+
+/// The remote the current branch publishes to and its `owner/name`, when it is one GitHub
+/// repository to fetch from and to push to.
+pub(crate) fn github(root: &Path) -> Option<(String, String)> {
+    let branch = output(git(root).args(["symbolic-ref", "--quiet", "--short", "HEAD"])).ok()?;
+    let remote = remote_of(root, branch.trim_end_matches(['\n', '\r']))?;
+    let [url] = &addresses(root, &remote)[..] else {
+        return None;
+    };
+    let slug = github_slug(url)?;
+    let fetched = output(git(root).args(["remote", "get-url", &remote])).ok()?;
+    let same = github_slug(&fetched).is_some_and(|f| f.eq_ignore_ascii_case(&slug));
+    same.then_some((remote, slug))
+}
+
+/// A branch name Git accepts as it is written.
+fn branch_name(root: &Path, name: &str) -> Result<(), WriteError> {
+    let mut cmd = git(root);
+    cmd.args(["check-ref-format", "--branch", name]);
+    // It expands `@{-1}`, which is not the name that was asked for.
+    let kept = !name.starts_with('-') && output(&mut cmd).is_ok_and(|n| n.trim_end() == name);
+    kept.then_some(())
+        .ok_or_else(|| WriteError::Git(format!("invalid branch name: {name}")))
+}
+
+/// Runs a command that reaches the remote and returns what it printed.
+fn reach(cmd: &mut Command, limit: Duration) -> Result<String, WriteError> {
+    let out = bounded(cmd, None, limit).map_err(|e| WriteError::Git(e.to_string()))?;
+    let Some(out) = out else {
+        return Err(WriteError::Git(format!(
+            "no answer in {} s",
+            limit.as_secs()
+        )));
+    };
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(WriteError::Git(said));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(super) fn remote_head(
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<String>, WriteError> {
+    branch_name(root, branch)?;
+    // Where a push goes, which is what the answer is compared with.
+    let [url] = &addresses(root, remote)[..] else {
+        return Err(WriteError::SeveralAddresses);
+    };
+    let name = format!("refs/heads/{branch}");
+    let mut cmd = write::writer(root);
+    cmd.args(["ls-remote", "--", url, &name]);
+    let listed = reach(&mut cmd, LOOK_LIMIT)?;
+    Ok(listed
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(_, found)| *found == name)
+        .map(|(sha, _)| sha.to_owned()))
+}
+
+pub(super) fn fetch(root: &Path, remote: &str, branch: &str) -> Result<(), WriteError> {
+    branch_name(root, branch)?;
+    let listed = output(git(root).arg("remote")).map_err(|e| WriteError::Git(e.to_string()))?;
+    if !listed.lines().any(|name| name == remote) {
+        return Err(WriteError::NoRemote);
+    }
+    // The `+` rewrites only the note of where the remote's branch is, as `git fetch` does.
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    let mut cmd = write::writer(root);
+    for setting in [
+        "core.hooksPath=/dev/null",
+        "gc.auto=0",
+        "maintenance.auto=false",
+    ] {
+        cmd.args(["-c", setting]);
+    }
+    cmd.args(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"]);
+    cmd.args(["--no-write-fetch-head", "--", remote, &refspec]);
+    reach(&mut cmd, PUSH_LIMIT).map(drop)
+}
+
+/// Branch `name` at the shown commit, checked out. Nothing else moves.
+pub(super) fn create_branch(root: &Path, seen: &Status, name: &str) -> Result<(), WriteError> {
+    write::same_commit(root, seen)?;
+    branch_name(root, name)?;
+    let mut cmd = write::writer(root);
+    cmd.args(["switch", "--quiet", "--create", name]);
+    output(&mut cmd)
+        .map(drop)
+        .map_err(|e| WriteError::Git(e.to_string()))
 }

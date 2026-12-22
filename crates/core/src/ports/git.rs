@@ -155,6 +155,19 @@ pub struct CommitFiles {
     pub outside: usize,
 }
 
+/// Everything a branch proposes on top of another one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Proposal {
+    pub head: Commit,
+    /// The last commit both sides have.
+    pub merge_base: String,
+    /// Where the base is, as known without asking any server.
+    pub base_sha: String,
+    /// Commits of the head the base lacks, newest first.
+    pub commits: Vec<Commit>,
+    pub more: bool,
+}
+
 pub trait GitRead: Send + Sync {
     /// Fails with `ErrorKind::Unsupported` when `root` is not under version control.
     fn status(&self, root: &Path) -> io::Result<Status>;
@@ -177,6 +190,14 @@ pub trait GitRead: Send + Sync {
         compared: &Compared,
         entry: &Entry,
     ) -> io::Result<Option<Sides>>;
+    /// `None` when either revision is not here or they share no history.
+    fn proposal(
+        &self,
+        root: &Path,
+        base: &str,
+        head: &str,
+        limit: usize,
+    ) -> io::Result<Option<Proposal>>;
 }
 
 /// Each write first checks that the repository still is what `seen` showed.
@@ -189,4 +210,16 @@ pub trait GitWrite: Send + Sync {
     fn commit(&self, root: &Path, seen: &Status, message: &str) -> Result<String, WriteError>;
     /// Sends the shown commit to the branch's remote, never forcing it.
     fn publish(&self, root: &Path, seen: &Status) -> Result<(), WriteError>;
+    /// Starts branch `name` at the shown commit and switches to it; no branch is moved and
+    /// the index and working files stay.
+    fn create_branch(&self, root: &Path, seen: &Status, name: &str) -> Result<(), WriteError>;
+    /// Updates what is known of one branch of a remote.
+    fn fetch(&self, root: &Path, remote: &str, branch: &str) -> Result<(), WriteError>;
+    /// Where the branch is in the remote right now; `None` when it has none.
+    fn remote_head(
+        &self,
+        root: &Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<Option<String>, WriteError>;
 }

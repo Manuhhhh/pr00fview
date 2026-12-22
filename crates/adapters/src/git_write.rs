@@ -314,4 +314,27 @@ impl GitWrite for Project {
     fn publish(&self, root: &Path, seen: &Status) -> Result<(), WriteError> {
         publish::publish(root, seen)
     }
+
+    fn create_branch(&self, root: &Path, seen: &Status, name: &str) -> Result<(), WriteError> {
+        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        // Switching can run a configured filter on the way.
+        refuse_filters(root).map_err(failed)?;
+        if unfinished(root).map_err(failed)? {
+            return Err(WriteError::Unfinished);
+        }
+        publish::create_branch(root, seen, name)
+    }
+
+    fn fetch(&self, root: &Path, remote: &str, branch: &str) -> Result<(), WriteError> {
+        publish::fetch(root, remote, branch)
+    }
+
+    fn remote_head(
+        &self,
+        root: &Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<Option<String>, WriteError> {
+        publish::remote_head(root, remote, branch)
+    }
 }

@@ -1,5 +1,6 @@
 //! Use cases: orchestrate ports and domain rules. No concrete adapter appears here.
 pub mod panel;
+pub mod pull_request;
 pub mod review;
 pub mod save;
 pub mod standing;

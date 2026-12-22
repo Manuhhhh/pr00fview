@@ -25,9 +25,32 @@ pub fn web_address(url: &str) -> Option<String> {
     (path.contains('/') && path.chars().all(plain)).then(|| format!("https://{host}/{path}"))
 }
 
+/// `owner/name` when `url` is a repository on GitHub.
+pub fn github_slug(url: &str) -> Option<String> {
+    let page = web_address(url)?;
+    let slug = page.strip_prefix("https://github.com/")?;
+    // Neither part may read as an option or a relative path.
+    let part = |p: &str| !p.is_empty() && !p.starts_with(['-', '.']);
+    let (owner, name) = slug.split_once('/')?;
+    (part(owner) && part(name) && !name.contains('/')).then(|| slug.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::web_address;
+    use super::{github_slug, web_address};
+
+    #[test]
+    fn only_a_github_repository_has_a_slug() {
+        assert_eq!(github_slug("git@github.com:o/r.git"), Some("o/r".into()));
+        for url in [
+            "https://gitlab.com/o/r",
+            "https://github.com/o/r/s",
+            "git@github.com:-o/r",
+            "/tmp/bare.git",
+        ] {
+            assert_eq!(github_slug(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn known_hosts_become_a_page_without_credentials() {

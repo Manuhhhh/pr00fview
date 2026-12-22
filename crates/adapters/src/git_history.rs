@@ -4,7 +4,7 @@
 use super::*;
 use pr00fview_core::{
     domain::remote::web_address,
-    ports::git::{Commit, CommitFiles, Compared, History, Query},
+    ports::git::{Commit, CommitFiles, Compared, History, Proposal, Query},
 };
 use std::{
     collections::HashSet,
@@ -211,6 +211,51 @@ pub(super) fn show(root: &Path, sha: &str) -> io::Result<Commit> {
     };
     Publication::of(root, &commit.sha)?.mark(&mut commit);
     Ok(commit)
+}
+
+/// The commits of `head` that `base` lacks, and where both parted.
+pub(super) fn proposal(
+    root: &Path,
+    base: &str,
+    head: &str,
+    limit: usize,
+) -> io::Result<Option<Proposal>> {
+    ensure_repository(root)?;
+    let resolve = |rev: &str| {
+        let commit = format!("{rev}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit,
+        ];
+        line(root, &args)
+    };
+    let (Some(base_sha), Some(head)) = (resolve(base), resolve(head)) else {
+        return Ok(None);
+    };
+    // Both are object names Git itself gave, never options.
+    let Some(merge_base) = line(root, &["merge-base", &base_sha, &head]) else {
+        return Ok(None);
+    };
+    let mut cmd = log(root);
+    cmd.arg(format!("--max-count={}", limit + 1));
+    cmd.args([&format!("{base_sha}..{head}"), "--"]);
+    let query = Query {
+        limit,
+        ..Query::default()
+    };
+    let (mut commits, more) = page(&mut cmd, &query)?;
+    let publication = Publication::of(root, &head)?;
+    commits.iter_mut().for_each(|c| publication.mark(c));
+    Ok(Some(Proposal {
+        head: show(root, &head)?,
+        merge_base,
+        base_sha,
+        commits,
+        more,
+    }))
 }
 
 /// `git diff` between the two trees of `compared`.
