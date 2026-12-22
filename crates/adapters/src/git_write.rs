@@ -88,7 +88,13 @@ fn fingerprints(root: &Path, paths: &[&Path]) -> io::Result<BTreeMap<PathBuf, St
     let mut files = Vec::new();
     for &path in paths {
         match root.join(path).symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // A file may now stand where one of its folders was.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
                 all.insert(path.to_owned(), "gone".to_owned());
             }
             Err(e) => return Err(e),

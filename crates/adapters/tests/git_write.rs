@@ -330,3 +330,21 @@ fn unstaging_a_copy_leaves_its_source_staged() {
         [(Group::Staged, "a".into()), (Group::Untracked, "b".into())]
     );
 }
+
+#[test]
+fn a_folder_replaced_by_a_file_is_still_listed() {
+    let dir = repository();
+    let root = dir.path();
+    fs::create_dir(root.join("d")).unwrap();
+    write(root, "d/x", "1\n");
+    commit_all(root);
+    fs::remove_dir_all(root.join("d")).unwrap();
+    write(root, "d", "file\n");
+    assert_eq!(
+        listed(root),
+        [
+            (Group::Unstaged, "d/x".into()),
+            (Group::Untracked, "d".into())
+        ]
+    );
+}
