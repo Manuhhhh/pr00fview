@@ -77,3 +77,22 @@ fn control_t_and_control_shift_t_open_anywhere_and_control_w_closes_only_on_the_
         assert_eq!(shortcut(keys, true), None, "{keys}");
     }
 }
+
+#[test]
+fn a_dead_key_waits_for_the_letter_it_accents() {
+    // What GPUI reports for the Latin American acute key: the US name of the
+    // physical key and no text, because nothing has been typed yet.
+    let dead = gpui::Keystroke {
+        key: "[".into(),
+        key_char: None,
+        ..Default::default()
+    };
+    assert_eq!(terminal_input(&dead), TerminalInput::Ignore);
+
+    let composed = gpui::Keystroke {
+        key: "aacute".into(),
+        key_char: Some("á".into()),
+        ..Default::default()
+    };
+    assert!(matches!(terminal_input(&composed), TerminalInput::Key(_)));
+}

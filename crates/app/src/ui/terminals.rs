@@ -103,6 +103,8 @@ enum TerminalInput {
     Copy,
     Paste,
     Key(KeyPress),
+    /// Nothing typed yet: a dead key waiting for the letter it accents.
+    Ignore,
 }
 
 fn terminal_input(stroke: &gpui::Keystroke) -> TerminalInput {
@@ -114,6 +116,16 @@ fn terminal_input(stroke: &gpui::Keystroke) -> TerminalInput {
         if stroke.key.eq_ignore_ascii_case("v") {
             return TerminalInput::Paste;
         }
+    }
+    // A printable key with no text is composing. GPUI names it after the US key in that
+    // position, which must not be typed; the text arrives with the next press.
+    if !m.control
+        && !m.alt
+        && !m.platform
+        && stroke.key_char.is_none()
+        && stroke.key.chars().count() == 1
+    {
+        return TerminalInput::Ignore;
     }
     TerminalInput::Key(KeyPress {
         key: stroke.key.clone(),
@@ -765,6 +777,7 @@ impl ReviewView {
                             self.terminals.command(Command::Paste(text));
                         }
                     }
+                    TerminalInput::Ignore => {}
                     TerminalInput::Key(press) => {
                         if writable {
                             self.terminals.command(Command::Key(press));
