@@ -31,14 +31,17 @@ pub(super) enum Field {
     Picker,
 }
 
+pub(super) fn git_missing_text() -> &'static str {
+    tr(
+        "Git no está inicializado en esta carpeta",
+        "Git is not initialized in this folder",
+    )
+}
+
 /// What a failed Git read says; on the GPUI thread, which owns the language.
 pub(super) fn git_error(error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::Unsupported {
-        tr(
-            "Esta carpeta no es un repositorio Git",
-            "This folder is not a Git repository",
-        )
-        .to_string()
+        git_missing_text().to_string()
     } else {
         error.to_string()
     }
@@ -75,6 +78,8 @@ pub(super) struct Navigator {
     changes: Vec<Change>,
     searching: bool,
     git_status: Option<Result<(), String>>,
+    /// The last read found no repository: initializing one is offered.
+    git_missing: bool,
     files_note: String,
     quick: Option<Vec<PathBuf>>,
     quick_list: ListState,
@@ -139,6 +144,7 @@ impl Navigator {
             changes: vec![],
             searching: false,
             git_status: None,
+            git_missing: false,
             files_note: String::new(),
             quick: None,
             quick_list: list_state(),
@@ -390,6 +396,7 @@ impl ReviewView {
         let epoch = self.nav.git_epoch;
         self.nav.changes.clear();
         self.nav.git_status = None;
+        self.nav.git_missing = false;
         let service = self.services.navigation.clone();
         let job = cx
             .background_executor()
@@ -400,6 +407,9 @@ impl ReviewView {
                 if v.workspace != ws || v.nav.git_epoch != epoch {
                     return;
                 }
+                v.nav.git_missing = changes
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
                 v.nav.git_status = Some(
                     changes
                         .map(|list| v.nav.changes = list)
@@ -422,6 +432,28 @@ impl ReviewView {
             Some(Panel::Search) => self.search_code(self.nav.query(Field::Code, cx).to_owned(), cx),
             _ => {}
         }
+    }
+
+    /// `git init` in `folder`, then both Git views are read again.
+    pub(super) fn init_git(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let service = self.services.navigation.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.init(&folder) });
+        cx.spawn(async move |this, cx| {
+            let done = job.await;
+            this.update(cx, |v, cx| {
+                v.load_changes(cx);
+                v.load_terminal_diff(cx);
+                if let Err(e) = done {
+                    v.nav.git_epoch += 1;
+                    v.nav.git_status = Some(Err(e.to_string()));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn show_diff(&mut self, change: Change, cx: &mut Context<Self>) {

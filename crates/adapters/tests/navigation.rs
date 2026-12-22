@@ -78,3 +78,13 @@ fn a_folder_that_is_not_a_repository_says_so_without_the_git_usage_text() {
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     assert_eq!(error.to_string(), "Not a Git repository");
 }
+
+#[test]
+fn initializing_git_turns_the_folder_into_a_repository_listing_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "a\n").unwrap();
+    Project.init(dir.path()).unwrap();
+    let changes = Project.changes(dir.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].status, '?');
+}

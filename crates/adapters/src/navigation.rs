@@ -176,6 +176,10 @@ impl Navigation for Project {
         hits
     }
 
+    fn init(&self, root: &Path) -> io::Result<()> {
+        output(git(root).args(["init", "--quiet"])).map(drop)
+    }
+
     fn changes(&self, root: &Path) -> io::Result<Vec<Change>> {
         // Outside a repository `git diff` answers with its whole usage text.
         let inside = git(root)

@@ -1,5 +1,6 @@
 //! The changes of the visible terminal's folder, beside it. Read only. The list of files and
 //! the diffs scroll on their own, under totals that stay put.
+use super::navigation::git_missing_text;
 use super::*;
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use proofview_core::domain::diff::{FileOpen, open_file};
@@ -64,6 +65,8 @@ pub(super) struct DiffPanel {
     pub(super) status: Option<Result<(), String>>,
     pub(super) files: Arc<Vec<FileDiff>>,
     cut: bool,
+    /// The folder has no repository: initializing one is offered.
+    missing: bool,
     rows: Vec<DiffRow>,
     list: ListState,
     names: ScrollHandle,
@@ -87,6 +90,7 @@ impl Default for DiffPanel {
             status: None,
             files: Arc::default(),
             cut: false,
+            missing: false,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             names: ScrollHandle::new(),
@@ -257,6 +261,7 @@ impl ReviewView {
         if diff.folder.as_ref() != Some(&folder) {
             diff.folder = Some(folder.clone());
             diff.status = None;
+            diff.missing = false;
             diff.files = Arc::default();
             diff.rows.clear();
             diff.list.reset(0);
@@ -290,6 +295,7 @@ impl ReviewView {
     ) -> Div {
         let diff = &self.terminals.diff;
         let message = match &diff.status {
+            _ if diff.missing => Some(git_missing_text().to_string()),
             None => Some(tr("Consultando Git…", "Checking Git…").to_string()),
             Some(Err(e)) => Some(localize!(
                 "No se pudo leer Git: {e}",
@@ -311,7 +317,12 @@ impl ReviewView {
         // Above any message: which folder this is matters with no changes too.
         let panel = panel.children(self.diff_folder(width));
         if let Some(message) = message {
-            return panel.child(div().p(px(12.)).text_color(rgb(MUTED)).child(message));
+            let init = diff
+                .missing
+                .then(|| self.init_git_button(diff.folder.clone(), cx));
+            return panel
+                .child(div().p(px(12.)).text_color(rgb(MUTED)).child(message))
+                .children(init);
         }
         let added = diff.files.iter().map(|f| f.added).sum();
         let removed = diff.files.iter().map(|f| f.removed).sum();
@@ -761,6 +772,9 @@ impl ReviewView {
 impl DiffPanel {
     /// Both scroll positions stay where they were.
     fn show(&mut self, read: io::Result<(Vec<FileDiff>, bool)>) {
+        self.missing = read
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
         let (files, cut) = match read {
             Ok(read) => {
                 self.status = Some(Ok(()));

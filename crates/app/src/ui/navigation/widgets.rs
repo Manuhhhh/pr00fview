@@ -576,6 +576,25 @@ impl ReviewView {
             })
     }
 
+    pub(in crate::ui) fn init_git_button(
+        &self,
+        folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div().px(px(12.)).pt(px(8.)).flex().child(
+            small_button(
+                "init-git",
+                tr("Inicializar Git", "Initialize Git").into(),
+                true,
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
+                if let Some(folder) = folder.clone() {
+                    v.init_git(folder, cx);
+                }
+            })),
+        )
+    }
+
     fn changes(&self, cx: &mut Context<Self>) -> Div {
         div().flex_1().min_h_0().child(
             div()
@@ -583,6 +602,7 @@ impl ReviewView {
                 .size_full()
                 .overflow_y_scroll()
                 .child(note(&match &self.nav.git_status {
+                    _ if self.nav.git_missing => git_missing_text().into(),
                     None => tr("Consultando Git…", "Checking Git…").into(),
                     Some(Err(e)) => {
                         localize!("No se pudo leer Git: {e}", "Could not read Git: {e}")
@@ -592,6 +612,9 @@ impl ReviewView {
                     }
                     Some(Ok(())) => tr("Cambios en disco", "Changes on disk").into(),
                 }))
+                .when(self.nav.git_missing, |el| {
+                    el.child(self.init_git_button(self.root.clone(), cx))
+                })
                 .children(self.nav.changes.iter().enumerate().map(|(i, change)| {
                     let change = change.clone();
                     row()
