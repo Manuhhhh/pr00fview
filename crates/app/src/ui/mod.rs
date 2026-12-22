@@ -34,6 +34,7 @@ mod terminals;
 mod theme;
 #[cfg(test)]
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
+mod windows;
 mod workspaces;
 
 use std::{
@@ -699,6 +700,8 @@ struct ReviewView {
     confirm_clear: bool,
     /// The button the keyboard is on in the confirmation modal, counted from «Cancel».
     modal_choice: usize,
+    /// The open files and where their bar is scrolled.
+    windows: windows::Windows,
     /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
     statement_filter: StatementFilter,
     /// Function index shown at each position of the Lean list. Recomputed only when the filter,
@@ -759,10 +762,8 @@ fn modal_key(key: &str, modifiers: &Modifiers) -> ModalKey {
 enum Pending {
     /// «Descartar», from the editor header or the File menu.
     Discard,
-    /// Opening this file of the list would drop the draft.
-    OpenTarget(usize),
-    GoTo(usize, Jump),
-    OpenText(PathBuf, Option<usize>),
+    /// Closing this file's window would drop its draft.
+    CloseFile(PathBuf),
     /// Opening this workspace would drop the draft.
     OpenWorkspace(PathBuf),
     /// Trust is granted to a single run, never persisted.
@@ -783,17 +784,16 @@ impl Pending {
     fn title(&self) -> &'static str {
         match self {
             Self::Discard => tr("¿Descartar los cambios?", "Discard changes?"),
+            Self::CloseFile(_) => tr("Hay cambios sin guardar", "Unsaved changes"),
             Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
             Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
             Self::Overwrite(_) => tr(
                 "El archivo cambió mientras lo editabas",
                 "The file changed while you were editing it",
             ),
-            Self::OpenTarget(_)
-            | Self::GoTo(_, _)
-            | Self::OpenText(_, _)
-            | Self::OpenWorkspace(_)
-            | Self::Compare(_) => tr("Hay cambios sin guardar", "Unsaved changes"),
+            Self::OpenWorkspace(_) | Self::Compare(_) => {
+                tr("Hay cambios sin guardar", "Unsaved changes")
+            }
         }
     }
 
@@ -830,15 +830,12 @@ impl Pending {
                 "Another process changed {file} while you were editing it. Saving anyway loses \
                  those changes."
             ),
+            Self::CloseFile(path) => windows::close_body(path),
             Self::Discard => localize!(
                 "Se perderán los cambios sin guardar de {file}.",
                 "Unsaved changes to {file} will be lost."
             ),
-            Self::OpenTarget(_)
-            | Self::GoTo(_, _)
-            | Self::OpenText(_, _)
-            | Self::OpenWorkspace(_)
-            | Self::Compare(_) => {
+            Self::OpenWorkspace(_) | Self::Compare(_) => {
                 localize!(
                     "Se descartarán los cambios sin guardar de {file} si abrís otro archivo.",
                     "Opening another file will discard unsaved changes to {file}."
@@ -850,14 +847,13 @@ impl Pending {
     fn confirm_label(&self) -> &'static str {
         match self {
             Self::Discard => tr("Descartar", "Discard"),
+            Self::CloseFile(_) => windows::close_label(),
             Self::Run(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
             Self::Overwrite(_) => tr("Guardar igual", "Save anyway"),
-            Self::OpenTarget(_)
-            | Self::GoTo(_, _)
-            | Self::OpenText(_, _)
-            | Self::OpenWorkspace(_)
-            | Self::Compare(_) => tr("Descartar y abrir", "Discard and open"),
+            Self::OpenWorkspace(_) | Self::Compare(_) => {
+                tr("Descartar y abrir", "Discard and open")
+            }
         }
     }
 }
@@ -1246,7 +1242,7 @@ impl ReviewView {
 
     /// Asks before an action that would drop an edited draft; otherwise just runs it.
     fn request_open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.draft_modified(cx) {
+        if self.unsaved_file(cx).is_some() {
             self.ask(Pending::OpenWorkspace(root), cx);
         } else {
             self.open_workspace(root, cx);
@@ -1256,11 +1252,7 @@ impl ReviewView {
     /// A press in the file list.
     fn request_open_target(&mut self, index: usize, cx: &mut Context<Self>) {
         self.leave_terminal(cx);
-        if self.draft_modified(cx) {
-            self.ask(Pending::OpenTarget(index), cx);
-        } else {
-            self.open_target(index, cx);
-        }
+        self.open_target(index, cx);
     }
 
     /// Opens the confirmation modal and takes the keyboard back so `Escape` cancels it.
@@ -1297,11 +1289,7 @@ impl ReviewView {
                 }
                 self.apply_review_colors(cx);
             }
-            Pending::OpenText(path, line) => {
-                self.open_document(None, path, line.map(Jump::Line), cx)
-            }
-            Pending::OpenTarget(index) => self.open_target(index, cx),
-            Pending::GoTo(index, jump) => self.open_at(index, Some(jump), cx),
+            Pending::CloseFile(path) => self.drop_file(&path, cx),
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
             Pending::Run(trust) => self.confirm_execution(trust, cx),
             Pending::Delete { path, .. } => self.trash_entry(path, cx),
@@ -1364,6 +1352,7 @@ impl ReviewView {
                         this.review_outdated = false;
                         // Never leave a previous root's draft editable in the new workspace.
                         this.drop_draft(cx);
+                        this.windows = Default::default();
                         this.open_target(0, cx);
                         this.remember_workspace(cx);
                         cx.notify();
@@ -1450,8 +1439,7 @@ impl ReviewView {
                         this.request_statements(cx);
                         this.selected = 0;
                         this.notice = None;
-                        this.drop_draft(cx);
-                        this.new_draft(path.clone(), cx);
+                        this.switch_draft(path.clone(), cx);
                         this.git_draft_opened(cx);
                         // The previous file's declarations must not show under the new one.
                         this.gathered = Default::default();
@@ -2492,9 +2480,9 @@ impl ReviewView {
     /// The overlay that asks before dropping the draft.
     fn discard_modal(&self, pending: &Pending, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let file = self
-            .editor
-            .as_ref()
-            .map(|d| d.path.display().to_string())
+            .unsaved_file(cx)
+            .or_else(|| self.editor.as_ref().map(|d| d.path.clone()))
+            .map(|path| path.display().to_string())
             .unwrap_or_default();
         modal_box(
             "discard-modal",
@@ -2681,6 +2669,25 @@ impl ReviewView {
                     )))
                 },
             )
+            .when(self.terminals.shown, |el| {
+                let open = self.terminals.diff.open;
+                el.child(
+                    row()
+                        .id("toggle-diff")
+                        .flex_none()
+                        .justify_center()
+                        .size(zpx(28.))
+                        .rounded(zpx(4.))
+                        .cursor_pointer()
+                        .when(open, |el| el.bg(rgb(ink::selected())))
+                        .hover(|s| s.bg(rgb(ink::selected())))
+                        .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)))
+                        .child(icon(
+                            Icon::Git,
+                            if open { ink::white() } else { ink::muted() },
+                        )),
+                )
+            })
     }
 }
 
@@ -2841,32 +2848,45 @@ impl Render for ReviewView {
                         el.child(self.sidebar(widths.side, cx))
                             .child(self.divider(Divider::Side, cx))
                     })
-                    .child(match &self.editor {
-                        _ if self.terminals.shown => self.terminal_view(
-                            f32::from(width) - layout_left(widths.side),
-                            window,
-                            cx,
-                        ),
-                        _ if self.git_view_shown() => self.git_diff(cx),
-                        Some(_) => div()
+                    .child(
+                        div()
                             .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .when(stacked, |el| el.flex_col())
-                            .when(view != View::Lean, |el| el.child(self.source(cx)))
-                            .when(view != View::Rust, |el| {
-                                el.when(!stacked && view == View::Both, |el| {
-                                    el.child(self.divider(Divider::Lean, cx))
-                                })
-                                .child(self.lean(
-                                    stacked,
-                                    widths.lean,
+                            .children(self.terminal_bar(cx))
+                            .children({
+                                let aside = (!self.terminals.shown && !self.git_view_shown())
+                                    .then(|| self.file_actions(cx))
+                                    .flatten();
+                                self.file_bar(aside, cx)
+                            })
+                            .child(match &self.editor {
+                                _ if self.terminals.shown => self.terminal_view(
+                                    f32::from(width) - layout_left(widths.side),
+                                    window,
                                     cx,
-                                ))
+                                ),
+                                _ if self.git_view_shown() => self.git_diff(cx),
+                                Some(_) => {
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .when(stacked, |el| el.flex_col())
+                                        .when(view != View::Lean, |el| el.child(self.source(cx)))
+                                        .when(view != View::Rust, |el| {
+                                            el.when(!stacked && view == View::Both, |el| {
+                                                el.child(self.divider(Divider::Lean, cx))
+                                            })
+                                            .child(self.lean(stacked, widths.lean, cx))
+                                        })
+                                }
+                                None => self.empty_state(),
                             }),
-                        None => self.empty_state(),
-                    })
+                    )
                     .when(widths.side > 0. && width < zpx(620.), |el| {
                         el.child(self.narrow_sidebar(widths.side, cx))
                     }),
@@ -3026,6 +3046,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         statements_epoch: 0,
                         confirm_clear: false,
                         modal_choice: 0,
+                        windows: Default::default(),
                         statement_filter: StatementFilter::default(),
                         visible: Vec::new(),
                         filtered: false,
@@ -3354,14 +3375,13 @@ mod tests {
             "Se perderán los cambios sin guardar de src/a.rs."
         );
         assert_eq!(Pending::Discard.confirm_label(), "Descartar");
-        for pending in [Pending::OpenTarget(1), Pending::OpenWorkspace("w".into())] {
-            assert_eq!(pending.title(), "Hay cambios sin guardar");
-            assert_eq!(
-                pending.body(file),
-                "Se descartarán los cambios sin guardar de src/a.rs si abrís otro archivo."
-            );
-            assert_eq!(pending.confirm_label(), "Descartar y abrir");
-        }
+        let pending = Pending::OpenWorkspace("w".into());
+        assert_eq!(pending.title(), "Hay cambios sin guardar");
+        assert_eq!(
+            pending.body(file),
+            "Se descartarán los cambios sin guardar de src/a.rs si abrís otro archivo."
+        );
+        assert_eq!(pending.confirm_label(), "Descartar y abrir");
     }
 
     #[test]

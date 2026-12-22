@@ -236,7 +236,7 @@ impl Navigator {
     fn query<'a>(&self, field: Field, cx: &'a App) -> &'a str {
         self.field(field).read(cx).text()
     }
-    fn focused(&self, window: &Window, cx: &App) -> Option<Field> {
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<Field> {
         Field::ALL
             .into_iter()
             .find(|f| self.field(*f).focus_handle(cx).is_focused(window))
@@ -638,8 +638,6 @@ impl ReviewView {
             {
                 self.reveal_line(line, cx);
                 self.nav.reveal(&path, cx);
-            } else if self.draft_modified(cx) {
-                self.ask(Pending::OpenText(full, line), cx);
             } else {
                 self.open_document(None, full, line.map(Jump::Line), cx);
             }
@@ -649,11 +647,7 @@ impl ReviewView {
             self.reveal_line(line, cx);
             self.nav.reveal(&path, cx);
         } else if let Some(line) = line {
-            if self.draft_modified(cx) {
-                self.ask(Pending::GoTo(index, Jump::Line(line)), cx);
-            } else {
-                self.open_at(index, Some(Jump::Line(line)), cx);
-            }
+            self.open_at(index, Some(Jump::Line(line)), cx);
         } else {
             self.request_open_target(index, cx);
         }
@@ -760,6 +754,11 @@ impl ReviewView {
         }
         // The picker and settings lie over everything, the terminals included.
         if self.nav.quick.is_none() && !self.nav.settings {
+            if self.window_keystroke(&event.keystroke, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             match self.find_key(event, window, cx) {
                 Some(true) => {
                     window.prevent_default();
@@ -886,10 +885,17 @@ impl ReviewView {
                 .editor
                 .as_ref()
                 .is_some_and(|d| d.editor.read(cx).has_selection());
-            if key == "escape" && selected {
+            // Escape drops the selection and leaves the text: the arrows with Ctrl are
+            // the file windows' again.
+            let writing = self
+                .editor
+                .as_ref()
+                .is_some_and(|d| d.editor.focus_handle(cx).contains_focused(window, cx));
+            if key == "escape" && (selected || writing) {
                 if let Some(d) = &self.editor {
                     d.editor.update(cx, |ed, cx| ed.deselect(cx));
                 }
+                window.focus(&self.focus, cx);
             } else if self.root.is_some() && plain && !selected && key == "space" {
                 self.nav.space = Some(
                     self.editor

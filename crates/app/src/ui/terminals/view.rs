@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use crate::ui::theme::ink;
+use crate::ui::windows;
 use pr00fview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
@@ -142,17 +143,6 @@ impl ReviewView {
         banners
     }
 
-    /// Closes the whole terminal: its processes and its row.
-    fn end_button(&self, session: &Session, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let id = session.id;
-        small_button(
-            "close-terminal",
-            tr("Cerrar terminal", "Close terminal").into(),
-            true,
-        )
-        .on_click(cx.listener(move |v, _, _, cx| v.request_close_terminal(id, cx)))
-    }
-
     pub(in crate::ui) fn close_terminal_modal(
         &self,
         cx: &mut Context<Self>,
@@ -196,36 +186,23 @@ impl ReviewView {
         ))
     }
 
-    /// The tabs of the visible session, as a browser shows them.
-    fn terminal_tabs(&self, session: &Session, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// The tabs of the selected terminal, shown over the code and over the terminal.
+    pub(in crate::ui) fn terminal_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let session = self
+            .terminals
+            .selected
+            .and_then(|id| self.terminals.sessions.get(id))?;
         let active = session.active_tab().id;
-        let mut strip = row()
-            .id("terminal-tabs")
-            .flex_none()
-            .h(zpx(32.))
-            .bg(rgb(ink::panel()))
-            .border_b_1()
-            .border_color(rgb(ink::line()))
-            .overflow_x_scroll();
-        for tab in &session.tabs {
+        let mut strip = windows::strip("terminal-tabs", &self.windows.tabs_scroll);
+        for (place, tab) in session.tabs.iter().enumerate() {
             let id = tab.id;
-            strip = strip.child(
-                row()
-                    .id(("terminal-tab", id as usize))
-                    .flex_none()
-                    .h_full()
-                    .px(zpx(12.))
-                    .gap(zpx(8.))
-                    .border_r_1()
-                    .border_color(rgb(ink::line()))
-                    .cursor_pointer()
-                    .when(id == active, |el| {
-                        el.bg(rgb(ink::page())).text_color(rgb(ink::white()))
-                    })
-                    .when(id != active, |el| {
-                        el.text_color(rgb(ink::muted()))
-                            .hover(|s| s.bg(rgb(ink::selected())))
-                    })
+            strip =
+                strip.child(
+                    windows::window_tab(
+                        ("terminal-tab", id as usize),
+                        place,
+                        self.terminals.shown && id == active,
+                    )
                     // The wheel button closes it, as its × does.
                     .on_mouse_down(
                         gpui::MouseButton::Middle,
@@ -237,6 +214,11 @@ impl ReviewView {
                         }),
                     )
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                        if let Some(session) = v.terminals.selected
+                            && !v.terminals.shown
+                        {
+                            v.open_terminal(session, w, cx);
+                        }
                         v.select_tab(id, w, cx);
                         if e.click_count() == 2 {
                             v.rename_tab(id, w, cx);
@@ -245,6 +227,7 @@ impl ReviewView {
                     .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
                         // A click places the cursor; it must not reach the tab.
                         div()
+                            .flex_1()
                             .id("rename-tab-input")
                             .w(zpx(120.))
                             .on_click(|_, _, cx| cx.stop_propagation())
@@ -253,6 +236,9 @@ impl ReviewView {
                     } else {
                         let name = session.tab_name(id).map(str::to_string);
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .child(name.unwrap_or_else(|| {
                                 localize!("Terminal {}", "Terminal {}", tab.number)
                             }))
@@ -286,13 +272,26 @@ impl ReviewView {
                             }))
                             .child(icon(Icon::Close, ink::muted())),
                     ),
-            );
+                );
         }
-        strip.child(
-            row().flex_none().h_full().px(zpx(4.)).child(
-                plus_button("new-tab", tr("Nueva pestaña", "New tab"))
-                    .on_click(cx.listener(|v, _, w, cx| v.open_tab(w, cx))),
-            ),
+        Some(
+            row()
+                .flex_none()
+                .h(zpx(32.))
+                .bg(rgb(ink::panel()))
+                .border_b_1()
+                .border_color(rgb(ink::line()))
+                .child(strip)
+                .child(row().flex_none().h_full().px(zpx(4.)).child(
+                    plus_button("new-tab", tr("Nueva pestaña", "New tab")).on_click(cx.listener(
+                        |v, _, w, cx| {
+                            if let Some(session) = v.terminals.selected {
+                                v.open_terminal(session, w, cx);
+                                v.open_tab(w, cx);
+                            }
+                        },
+                    )),
+                )),
         )
     }
 
@@ -306,103 +305,47 @@ impl ReviewView {
             .terminals
             .selected
             .and_then(|id| self.terminals.sessions.get(id));
-        let (name, cwd) = session.map_or_else(Default::default, |s| {
-            (s.name.clone(), s.cwd.display().to_string())
-        });
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(
-                row()
-                    .flex_none()
-                    .h(zpx(44.))
-                    .px(zpx(12.))
-                    .gap(zpx(10.))
-                    .border_b_1()
-                    .border_color(rgb(ink::line()))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(
-                        div()
+        div().flex().flex_col().flex_1().min_w_0().min_h_0().child({
+            let stacked = available < zf(640.);
+            let width = self.layout.diff_width(available);
+            let open = self.terminals.diff.open;
+            let height = f32::from(window.viewport_size().height);
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .when(stacked, |el| el.flex_col())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .children(
+                            session
+                                .map(|s| self.terminal_banners(s, cx))
+                                .unwrap_or_default(),
+                        )
+                        .child(self.terminal_screen(window, cx)),
+                )
+                .when(open && !stacked, |el| {
+                    el.child(self.divider(Divider::Diff, cx)).child(
+                        self.terminal_diff_panel(width, height, cx)
+                            .flex_none()
+                            .w(px(width)),
+                    )
+                })
+                .when(open && stacked, |el| {
+                    el.child(
+                        // Stacked, the panel has about half the height.
+                        self.terminal_diff_panel(available, height / 2., cx)
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(ink::muted()))
-                            .child(cwd),
+                            .border_t_1()
+                            .border_color(rgb(ink::line())),
                     )
-                    .children(session.map(|s| self.end_button(s, cx)))
-                    .child(
-                        small_button(
-                            "toggle-diff",
-                            if self.terminals.diff.open {
-                                tr("Ocultar diff", "Hide diff")
-                            } else {
-                                tr("Ver diff", "Show diff")
-                            }
-                            .into(),
-                            true,
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx))),
-                    )
-                    .when(self.terminals.diff.open, |el| {
-                        el.child(
-                            small_button("refresh-diff", tr("Actualizar", "Refresh").into(), true)
-                                .on_click(cx.listener(|v, _, _, cx| v.load_terminal_diff(cx))),
-                        )
-                    })
-                    .child(
-                        small_button(
-                            "back-to-code",
-                            tr("Volver al código", "Back to code").into(),
-                            true,
-                        )
-                        .on_click(cx.listener(|v, _, w, cx| v.back_to_code(w, cx))),
-                    ),
-            )
-            .child({
-                let stacked = available < zf(640.);
-                let width = self.layout.diff_width(available);
-                let open = self.terminals.diff.open;
-                let height = f32::from(window.viewport_size().height);
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .when(stacked, |el| el.flex_col())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .children(session.map(|s| self.terminal_tabs(s, cx)))
-                            .children(
-                                session
-                                    .map(|s| self.terminal_banners(s, cx))
-                                    .unwrap_or_default(),
-                            )
-                            .child(self.terminal_screen(window, cx)),
-                    )
-                    .when(open && !stacked, |el| {
-                        el.child(self.divider(Divider::Diff, cx)).child(
-                            self.terminal_diff_panel(width, height, cx)
-                                .flex_none()
-                                .w(px(width)),
-                        )
-                    })
-                    .when(open && stacked, |el| {
-                        el.child(
-                            // Stacked, the panel has about half the height.
-                            self.terminal_diff_panel(available, height / 2., cx)
-                                .flex_1()
-                                .border_t_1()
-                                .border_color(rgb(ink::line())),
-                        )
-                    })
-            })
+                })
+        })
     }
 }

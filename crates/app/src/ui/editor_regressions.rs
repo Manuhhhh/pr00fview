@@ -149,6 +149,7 @@ fn test_view(
         statements_epoch: 0,
         confirm_clear: false,
         modal_choice: 0,
+        windows: Default::default(),
         statement_filter: StatementFilter::default(),
         visible: Vec::new(),
         filtered: false,
@@ -783,6 +784,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 statements_epoch: 0,
                 confirm_clear: false,
                 modal_choice: 0,
+                windows: Default::default(),
                 statement_filter: StatementFilter::default(),
                 visible: Vec::new(),
                 filtered: false,
@@ -1412,53 +1414,57 @@ fn a_definition_jump_rechecks_links_before_replacing_the_open_file() {
 }
 
 #[test]
-fn opening_a_file_gives_it_an_editor_and_a_modified_draft_asks_before_leaving() {
+fn each_open_file_keeps_its_draft_and_closing_an_edited_one_asks() {
     let seen = Rc::new(RefCell::new(Vec::new()));
-    let (a, b, c, d) = (seen.clone(), seen.clone(), seen.clone(), seen.clone());
-    with_open_draft(vec![
-        Box::new(move |view, cx| {
+    let report = |seen: &Rc<RefCell<Vec<String>>>| {
+        let seen = seen.clone();
+        move |view: &Entity<ReviewView>, cx: &mut App| {
             let v = view.read(cx);
-            let editor = v
+            let text = v
                 .editor
                 .as_ref()
-                .map(|d| d.editor.read(cx).text().to_string());
-            a.borrow_mut()
-                .push(format!("open: {:?} {:?}", v.current, editor));
-            let draft = v.editor.as_ref().unwrap().editor.clone();
+                .map(|d| d.editor.read(cx).text().to_owned());
+            seen.borrow_mut().push(format!(
+                "current={:?} windows={} text={text:?} asking={}",
+                v.current,
+                v.windows.files.len(),
+                v.discard.is_some(),
+            ));
+        }
+    };
+    let (first, second, third, fourth) =
+        (report(&seen), report(&seen), report(&seen), report(&seen));
+    with_open_draft(vec![
+        Box::new(|view, cx| {
+            let draft = view.read(cx).editor.as_ref().unwrap().editor.clone();
             draft.update(cx, |e, cx| e.type_text("// edited\n", cx));
-            view.update(cx, |v, cx| v.request_open_target(1, cx));
+        }),
+        // Its own step, as in the app: the edit is delivered before the next open.
+        Box::new(|view, cx| view.update(cx, |v, cx| v.request_open_target(1, cx))),
+        Box::new(move |view, cx| {
+            first(view, cx);
+            view.update(cx, |v, cx| v.request_open_target(0, cx));
         }),
         Box::new(move |view, cx| {
-            let v = view.read(cx);
-            let modified = v.draft_modified(cx);
-            b.borrow_mut().push(format!(
-                "asked: {:?} current={:?} modified={modified}",
-                v.discard, v.current
-            ));
-            // Cancelling keeps the draft: the answer is simply dropped.
-            view.update(cx, |v, _| v.discard = None);
-            view.update(cx, |v, cx| v.request_open_target(1, cx));
+            second(view, cx);
+            let path = view.read(cx).editor.as_ref().unwrap().path.clone();
+            view.update(cx, |v, cx| v.close_file(path, cx));
+        }),
+        Box::new(move |view, cx| {
+            third(view, cx);
             view.update(cx, |v, cx| v.confirm_discard(cx));
         }),
-        Box::new(move |view, cx| {
-            let v = view.read(cx);
-            let editor = v.editor.as_ref().map(|d| d.editor.read(cx).modified());
-            c.borrow_mut().push(format!(
-                "left: current={:?} modified={editor:?} discard={:?} notice={:?}",
-                v.current, v.discard, v.notice
-            ));
-        }),
-        Box::new(move |_, _| d.borrow_mut().push("end".into())),
+        Box::new(move |view, cx| fourth(view, cx)),
     ]);
-    let seen = seen.borrow();
-    assert_eq!(seen[0], "open: Some(0) Some(\"fn f() {}\")");
+    let edited = "text=Some(\"// edited\\nfn f() {}\")";
     assert_eq!(
-        seen[1],
-        "asked: Some(OpenTarget(1)) current=Some(0) modified=true"
-    );
-    assert_eq!(
-        seen[2],
-        "left: current=Some(1) modified=Some(false) discard=None notice=Some(\"Se descartaron los cambios sin guardar de draft-workspace/src/a.rs\")"
+        *seen.borrow(),
+        [
+            "current=Some(1) windows=2 text=Some(\"fn f() {}\") asking=false".to_owned(),
+            format!("current=Some(0) windows=2 {edited} asking=false"),
+            format!("current=Some(0) windows=2 {edited} asking=true"),
+            "current=Some(1) windows=1 text=Some(\"fn f() {}\") asking=false".to_owned(),
+        ]
     );
 }
 
@@ -3020,7 +3026,7 @@ mod t2_acceptance {
 
     /// With a modified draft the row asks first: the draft, its file and the disk stay as they were.
     #[test]
-    fn choosing_a_row_with_a_modified_draft_asks_and_keeps_the_draft() {
+    fn choosing_a_row_of_the_open_file_keeps_the_draft_without_asking() {
         let example = Example::new();
         let before = example.read("src/counter.ts");
         let seen = Rc::new(RefCell::new(None));
@@ -3047,7 +3053,7 @@ mod t2_acceptance {
         let (path, text, modified, asking) = seen.borrow_mut().take().expect("observed");
         assert_eq!(path, example.root().join("src/counter.ts"));
         assert_eq!(text, format!("// draft\n{before}"));
-        assert!(modified && asking);
+        assert!(modified && !asking);
         assert_eq!(example.read("src/counter.ts"), before);
     }
 
@@ -3305,11 +3311,11 @@ mod native_lean {
                         .borrow_mut()
                         .push((v.terminals.shown, text(cx) == before));
 
-                    // Asking for a file goes back to the code and still protects the draft.
+                    // Asking for a file goes back to the code and keeps the draft.
                     v.request_open_target(0, cx);
                     report
                         .borrow_mut()
-                        .push((v.terminals.shown, v.discard.is_some()));
+                        .push((v.terminals.shown, text(cx) == before));
 
                     v.open_workspace(PathBuf::from("another-project"), cx);
                     report

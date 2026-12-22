@@ -114,3 +114,22 @@ fn a_tab_takes_a_name_that_blanks_remove_and_closing_it_forgets() {
     assert!(sessions.close_tab(id, second));
     assert_eq!(sessions.get(id).unwrap().tab_name(second), None);
 }
+
+#[test]
+fn a_tab_trades_places_with_another_and_stays_the_one_shown() {
+    let mut sessions = Sessions::default();
+    let id = sessions.create(std::path::Path::new("/w"));
+    let first = sessions.get(id).unwrap().active_tab().id;
+    let second = sessions.open_tab(id).unwrap();
+    let third = sessions.open_tab(id).unwrap();
+    let order = |s: &Sessions| {
+        let tabs = &s.get(id).unwrap().tabs;
+        tabs.iter().map(|t| t.id).collect::<Vec<_>>()
+    };
+    assert!(sessions.swap_tab(id, third, 0));
+    assert_eq!(order(&sessions), [third, second, first]);
+    assert_eq!(sessions.get(id).unwrap().active_tab().id, third);
+    assert!(!sessions.swap_tab(id, third, 3));
+    assert!(!sessions.swap_tab(id, 999, 0));
+    assert_eq!(order(&sessions), [third, second, first]);
+}

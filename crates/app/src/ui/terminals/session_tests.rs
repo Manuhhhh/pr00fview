@@ -500,3 +500,50 @@ fn control_t_adds_a_window_to_the_terminal_and_creates_one_only_without_any() {
         .detach();
     });
 }
+
+#[test]
+fn alt_picks_and_steps_through_the_terminal_tabs_and_shift_moves_them() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, window, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+                    v.new_window(window, cx);
+                    v.new_window(window, cx);
+                    v.new_window(window, cx);
+                    let id = v.terminals.selected.expect("terminal");
+                    let state = |v: &ReviewView| {
+                        let session = v.terminals.sessions.get(id).unwrap();
+                        let numbers: Vec<u32> = session.tabs.iter().map(|t| t.number).collect();
+                        (numbers, session.active_tab().number)
+                    };
+                    let mut press = |v: &mut ReviewView, keys: &'static str| {
+                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                        assert!(v.window_keystroke(&stroke, window, cx), "{keys}");
+                    };
+
+                    press(v, "alt-1");
+                    assert_eq!(state(v), (vec![1, 2, 3], 1));
+                    press(v, "alt-left");
+                    assert_eq!(state(v), (vec![1, 2, 3], 3));
+                    press(v, "alt-shift-right");
+                    assert_eq!(state(v), (vec![3, 2, 1], 3));
+                    press(v, "alt-shift-2");
+                    assert_eq!(state(v), (vec![2, 3, 1], 3));
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}

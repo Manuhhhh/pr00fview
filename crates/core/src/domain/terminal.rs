@@ -352,6 +352,22 @@ impl Sessions {
         }
     }
 
+    /// Puts `tab` at `place`, and what was there where `tab` was. False, changing nothing,
+    /// for a tab or a place the session does not have.
+    pub fn swap_tab(&mut self, session: u64, tab: u64, place: usize) -> bool {
+        let Some(found) = self.session_mut(session) else {
+            return false;
+        };
+        let Some(at) = found.tabs.iter().position(|t| t.id == tab) else {
+            return false;
+        };
+        if place >= found.tabs.len() {
+            return false;
+        }
+        found.tabs.swap(at, place);
+        true
+    }
+
     /// Closing the shown tab shows the one that takes its place, else the previous one.
     /// The only tab of a session cannot be closed.
     pub fn close_tab(&mut self, session: u64, tab: u64) -> bool {
