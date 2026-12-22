@@ -91,14 +91,9 @@ fn reopening_shows_the_list_at_once_and_returns_to_a_live_terminal_without_launc
         assert!(v.terminals.shown);
         assert_eq!(v.terminals.selected, Some(second_id));
         assert_eq!(host.asked(), [Command::Show(Some(second))]);
-        // The process the service no longer has stays listed, and nothing runs again.
-        assert_eq!(
-            v.terminals.sessions.tab(first).unwrap().state,
-            TabState::Interrupted
-        );
-
-        v.show_terminal(v.terminals.sessions.all()[0].id, cx);
-        assert_eq!(host.asked(), [Command::Show(Some(first))]);
+        // The terminal whose process the service no longer has is closed; nothing runs again.
+        assert!(v.terminals.sessions.tab(first).is_none());
+        assert_eq!(v.terminals.sessions.len(), 1);
     });
 }
 
@@ -289,5 +284,21 @@ fn a_background_agent_is_marked_without_moving_anything_or_answering() {
         v.poll_terminals(cx);
         let session = v.terminals.sessions.get(first_id).unwrap();
         assert_eq!(v.terminals.session_agent(session), None);
+    });
+}
+
+#[test]
+fn terminals_the_service_no_longer_holds_are_closed() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        let (list, [(_, first), (second_id, _)]) = stored();
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        host.answer([Update::Snapshot(vec![(first, TabState::Live)])]);
+
+        v.poll_terminals(cx);
+
+        assert_eq!(v.terminals.sessions.len(), 1);
+        assert!(v.terminals.sessions.get(second_id).is_none());
+        assert!(!v.terminals.shown);
     });
 }

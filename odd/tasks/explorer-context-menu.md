@@ -16,7 +16,7 @@ Menú de clic derecho sobre el árbol de archivos. Rama: `feat/explorer-context-
 
 ## Tasks
 
-- [ ] T1 (S1-S9): menú y operaciones. Route: delegada (contexto de la sesión). Commit: pending.
+- [x] T1 (S1-S9): menú y operaciones. Route: delegada (contexto de la sesión). Commit: pending.
 
 ## Log
 
@@ -26,3 +26,4 @@ Menú de clic derecho sobre el árbol de archivos. Rama: `feat/explorer-context-
 - L4: 2026-12-22, «y que se pueda volver atras con ctrl z».
 - L5: 2026-12-22, T1 implementada sin commit: `make ci` pasa (un test ajeno, `duplicates_and_dynamic_results_stay_unassigned_and_keep_failure_text`, falló una vez y pasó al repetir); papelera con crate `trash` 5 probada solo con HOME/XDG_DATA_HOME aislados; GUI sin probar; no se observó RED previo.
 - L-verificación: 2026-12-22, verificación independiente: dos bloqueantes (deshacer un borrado entre discos dejaba un archivo vacío; pegar una carpeta de solo lectura fallaba y dejaba restos), corregidos; `make ci` verde (714). Sin bloquear: deshacer un movimiento no comprueba identidad; un archivo nuevo oculto o ignorado no aparece en el árbol; cambiar de proyecto descarta el historial.
+- L-borrado: 2026-12-22, el verificador demostró pérdida de archivos al borrar carpetas con subcarpetas de solo lectura en otro disco o bind mount; ahora esas carpetas no se borran desde Proofview.

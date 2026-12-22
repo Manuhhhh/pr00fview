@@ -203,6 +203,19 @@ impl Sessions {
         }
     }
 
+    /// Closes the tabs whose process is gone, and the terminals left without any.
+    pub fn close_lost(&mut self) {
+        for session in &mut self.list {
+            session.tabs.retain(|t| t.state != TabState::Interrupted);
+            if let Some(first) = session.tabs.first()
+                && !session.tabs.iter().any(|t| t.id == session.active)
+            {
+                session.active = first.id;
+            }
+        }
+        self.list.retain(|s| !s.tabs.is_empty());
+    }
+
     /// The row that takes the place of `id` when it goes: the next one, else the previous.
     pub fn successor(&self, id: u64) -> Option<u64> {
         let at = self.list.iter().position(|s| s.id == id)?;

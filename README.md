@@ -131,7 +131,7 @@ With the terminal focused every key goes to the program, including Ctrl+C, Escap
 
 Each terminal can hold several tabs, each with its own process: `+` above the screen opens one and `×` closes it. Closing a running tab asks for a second press. `×` on the only tab, `×` on a sidebar row and **Close terminal** close the whole terminal after a question: **Accept** ends its processes and removes it, **Cancel** or Escape changes nothing, and **Don't show again** closes it and stops asking (remembered in `proofview/close-terminals` under your configuration folder; delete that file to be asked again).
 
-The list (names, folders, tabs, identifiers and last known states) is stored in `proofview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Proofview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A process lost to a reboot shows as **Interrupted**: you can open a new shell, and no command is run again. One Proofview window manages the list at a time.
+The list (names, folders, tabs, identifiers and last known states) is stored in `proofview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Proofview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A terminal whose process is gone, after a reboot or a service restart, is closed; no command is run again. A shell that fails to start shows **Interrupted** with the reason. One Proofview window manages the list at a time.
 
 ### Coding agents
 

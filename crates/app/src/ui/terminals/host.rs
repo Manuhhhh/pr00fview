@@ -76,6 +76,7 @@ impl ReviewView {
             }
             Update::Snapshot(records) => {
                 self.terminals.sessions.reconcile(&records);
+                self.close_lost_terminals(cx);
                 // The agents follow the snapshot.
                 self.terminals.agents.clear();
                 // Return to the terminal that was on screen, if it still runs.
@@ -111,6 +112,24 @@ impl ReviewView {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             Update::Failed(why) => self.terminals.problem = Some(why),
+        }
+    }
+
+    /// A terminal whose processes are gone closes instead of staying as interrupted.
+    fn close_lost_terminals(&mut self, cx: &mut Context<Self>) {
+        self.terminals.sessions.close_lost();
+        let sessions = &self.terminals.sessions;
+        let alive = |id: &u64| sessions.get(*id).is_some();
+        self.terminals.closing = self.terminals.closing.filter(alive);
+        if self.terminals.selected.is_none_or(|id| alive(&id)) {
+            return;
+        }
+        self.terminals.selected = sessions.all().first().map(|s| s.id);
+        if self.terminals.shown {
+            match self.terminals.selected {
+                Some(next) => self.show_terminal(next, cx),
+                None => self.leave_terminal(cx),
+            }
         }
     }
 

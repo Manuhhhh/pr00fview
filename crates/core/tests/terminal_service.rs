@@ -202,3 +202,19 @@ fn shift_enter_is_told_apart_from_enter_so_agents_can_break_the_line() {
     assert_eq!(encode_key(&press(false), false), Some(b"\r".to_vec()));
     assert_eq!(encode_key(&press(true), false), Some(b"\x1b\r".to_vec()));
 }
+
+#[test]
+fn a_tab_whose_process_is_gone_is_closed_and_an_emptied_terminal_with_it() {
+    let (mut sessions, id, first, second) = two_tabs();
+    sessions.set_state(first, TabState::Live);
+    sessions.set_state(second, TabState::Interrupted);
+    let gone = sessions.create(Path::new("/w/web"));
+    let third = sessions.get(gone).unwrap().active_tab().id;
+    sessions.set_state(third, TabState::Interrupted);
+
+    sessions.close_lost();
+
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions.get(gone).is_none() && sessions.tab(second).is_none());
+    assert_eq!(sessions.get(id).unwrap().active_tab().id, first);
+}
