@@ -3,8 +3,8 @@ use pr00fview_core::{
     application::pull_request::{Request, SubmitError, Submitted, prepare, submit},
     ports::{
         git::{
-            Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, History, Proposal, Query,
-            Revision, Sides, Status, Upstream, WriteError,
+            Block, Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, History, Proposal,
+            Query, Revision, Sides, Status, Upstream, WriteError,
         },
         pull_request::{
             Listing, NewPull, PrError, PrFilter, PrState, PullRequest, PullRequests, Repository,
@@ -116,6 +116,14 @@ impl GitWrite for Fake {
     fn unstage(&self, _: &Path, _: &Status, _: &[Entry]) -> Result<(), WriteError> {
         unreachable!()
     }
+    fn stage_block(&self, _: &Path, _: &Status, _: &Entry, _: &Block) -> Result<(), WriteError> {
+        unreachable!()
+    }
+
+    fn unstage_block(&self, _: &Path, _: &Status, _: &Entry, _: &Block) -> Result<(), WriteError> {
+        unreachable!()
+    }
+
     fn commit(&self, _: &Path, _: &Status, _: &str) -> Result<String, WriteError> {
         unreachable!()
     }

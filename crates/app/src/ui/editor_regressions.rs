@@ -221,6 +221,26 @@ impl pr00fview_core::ports::git::GitWrite for NoGit {
         Ok(())
     }
 
+    fn stage_block(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Status,
+        _: &pr00fview_core::ports::git::Entry,
+        _: &pr00fview_core::ports::git::Block,
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
+        Ok(())
+    }
+
+    fn unstage_block(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Status,
+        _: &pr00fview_core::ports::git::Entry,
+        _: &pr00fview_core::ports::git::Block,
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
+        Ok(())
+    }
+
     fn commit(
         &self,
         _: &Path,

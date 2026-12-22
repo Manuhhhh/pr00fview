@@ -2,11 +2,13 @@
 //! port against what the list shows, and runs off the UI thread.
 use super::*;
 use gpui::{ClipboardItem, Stateful};
-use pr00fview_core::ports::git::{Entry, Group, Upstream, WriteError};
+use pr00fview_core::ports::git::{Block, Entry, Group, Upstream, WriteError};
 
 enum Write {
     Stage(Vec<Entry>),
     Unstage(Vec<Entry>),
+    StageBlock(Entry, Block),
+    UnstageBlock(Entry, Block),
     Commit(String),
 }
 
@@ -46,6 +48,29 @@ pub(super) fn why(error: WriteError) -> String {
 }
 
 impl ReviewView {
+    /// The control of block `n` of section `at`: takes it out of a staged change and puts
+    /// it into the others.
+    pub(super) fn toggle_block(&mut self, at: usize, n: usize, cx: &mut Context<Self>) {
+        let Some((entry, block)) = self.git_block(at, n) else {
+            return;
+        };
+        match entry.group {
+            Group::Staged => self.write_git(Write::UnstageBlock(entry, block), cx),
+            _ => self.write_git(Write::StageBlock(entry, block), cx),
+        }
+    }
+
+    /// Part of the file's changes is staged and part is not.
+    pub(super) fn partially_staged(&self, entry: &Entry) -> bool {
+        let entries = &self.nav.git.status.entries;
+        let listed = |group| {
+            entries
+                .iter()
+                .any(|e| e.group == group && e.path == entry.path)
+        };
+        listed(Group::Staged) && listed(Group::Unstaged)
+    }
+
     /// The checkbox of a row: staged files are taken out, the others put in.
     pub(super) fn toggle_staged(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.nav.git.status.entries.get(at).cloned() else {
@@ -164,9 +189,12 @@ impl ReviewView {
         if self.nav.git.writing || self.discard.is_some() {
             return;
         }
-        if let Write::Stage(entries) = &write
-            && let Some(path) = self.unsaved_among(entries, cx)
-        {
+        let staging = match &write {
+            Write::Stage(entries) => entries.as_slice(),
+            Write::StageBlock(entry, _) => std::slice::from_ref(entry),
+            _ => &[],
+        };
+        if let Some(path) = self.unsaved_among(staging, cx) {
             let path = path.display().to_string();
             let text = localize!(
                 "Guardá {path} antes de prepararlo",
@@ -194,6 +222,12 @@ impl ReviewView {
             match write {
                 Write::Stage(entries) => service.stage(&root, &seen, &entries).map(|()| None),
                 Write::Unstage(entries) => service.unstage(&root, &seen, &entries).map(|()| None),
+                Write::StageBlock(entry, block) => service
+                    .stage_block(&root, &seen, &entry, &block)
+                    .map(|()| None),
+                Write::UnstageBlock(entry, block) => service
+                    .unstage_block(&root, &seen, &entry, &block)
+                    .map(|()| None),
                 Write::Commit(message) => service.commit(&root, &seen, &message).map(Some),
             }
         });
@@ -241,6 +275,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let staged = entry.group == Group::Staged;
+        let partial = self.partially_staged(entry);
         let offered = entry.group != Group::Conflict;
         div()
             .id(("stage", at))
@@ -249,7 +284,7 @@ impl ReviewView {
             .rounded(zpx(3.))
             .when(offered, |el| {
                 el.border_1()
-                    .border_color(rgb(if staged { BLUE } else { MUTED }))
+                    .border_color(rgb(if staged || partial { BLUE } else { MUTED }))
             })
             .when(staged, |el| el.bg(rgb(BLUE)))
             .flex()
@@ -257,7 +292,10 @@ impl ReviewView {
             .justify_center()
             .text_size(zpx(11.))
             .text_color(rgb(WHITE))
-            .when(staged, |el| el.child("✓"))
+            // A dash on both rows of a file that is only partly staged.
+            .when(staged || partial, |el| {
+                el.child(if partial { "−" } else { "✓" })
+            })
             .on_click(cx.listener(move |v, _, _, cx| {
                 // Choosing does not open the comparison.
                 cx.stop_propagation();

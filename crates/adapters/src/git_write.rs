@@ -1,6 +1,7 @@
 //! Staging and committing. Only these run on the user's explicit action.
 use super::*;
-use pr00fview_core::ports::git::{GitWrite, Revision, WriteError};
+use pr00fview_core::domain::compare::{align, runs, splice};
+use pr00fview_core::ports::git::{Block, GitWrite, Revision, WriteError};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -62,10 +63,14 @@ fn head(root: &Path) -> io::Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
 }
 
+fn top(root: &Path) -> io::Result<PathBuf> {
+    let top = output(git(root).args(["rev-parse", "--show-toplevel"]))?;
+    Ok(PathBuf::from(top.trim_end_matches(['\n', '\r'])))
+}
+
 fn index(root: &Path) -> io::Result<u64> {
     // Listed from the top: the index is the whole repository's, not the folder's.
-    let top = output(git(root).args(["rev-parse", "--show-toplevel"]))?;
-    let top = PathBuf::from(top.trim_end_matches(['\n', '\r']));
+    let top = top(root)?;
     let listing = output(git(&top).args(["ls-files", "--stage", "-z"]))?;
     let mut hasher = DefaultHasher::new();
     listing.hash(&mut hasher);
@@ -203,11 +208,11 @@ fn update_index(root: &Path, how: &[&str], paths: &[&Path]) -> Result<(), WriteE
     let mut cmd = writer(root);
     cmd.args(["-c", "core.hooksPath=/dev/null", "update-index"]);
     cmd.args(how).args(["-z", "--stdin"]);
-    feed(&mut cmd, &input)
+    feed(&mut cmd, &input).map(drop)
 }
 
-/// Runs `cmd` with `input`, reporting everything it said when it fails.
-fn feed(cmd: &mut Command, input: &[u8]) -> Result<(), WriteError> {
+/// Runs `cmd` with `input` and returns its answer, or everything it said when it fails.
+fn feed(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>, WriteError> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -226,7 +231,85 @@ fn feed(cmd: &mut Command, input: &[u8]) -> Result<(), WriteError> {
             String::from_utf8_lossy(&said).trim().to_owned(),
         ));
     }
-    sent.map_err(failed)
+    sent.map(|()| out.stdout).map_err(failed)
+}
+
+/// Stores `text` and returns its id. With `path`, converted as staging that file would.
+fn store(top: &Path, text: &str, path: Option<&str>) -> Result<String, WriteError> {
+    let mut cmd = writer(top);
+    cmd.args(["hash-object", "-w", "--stdin"]);
+    match path {
+        Some(path) => cmd.arg(format!("--path={path}")),
+        None => cmd.arg("--no-filters"),
+    };
+    let id = feed(&mut cmd, text.as_bytes())?;
+    Ok(String::from_utf8_lossy(&id).trim().to_owned())
+}
+
+/// Moves one block between the index and the other side of `entry`, when it is one that
+/// can be moved in `part`s. Only the index entry of that file is replaced.
+fn move_block(
+    root: &Path,
+    seen: &Status,
+    entry: &Entry,
+    block: &Block,
+    part: bool,
+) -> Result<(), WriteError> {
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_filters(root).map_err(failed)?;
+    unchanged(root, seen)?;
+    if !part {
+        return Err(WriteError::Changed);
+    }
+    // Read as the comparison read them: a text, neither a link nor a submodule.
+    let sides = Project.sides(root, entry).map_err(failed)?;
+    let sides = sides.ok_or(WriteError::Changed)?;
+    let staging = sides.new.is_none();
+    let new = match sides.new {
+        Some(new) => new,
+        None => {
+            let now = fingerprints(root, &[&entry.path]).map_err(failed)?;
+            if now.get(&entry.path) != seen.revision.files.get(&entry.path) {
+                return Err(WriteError::Changed);
+            }
+            Project.read(root, &entry.path).map_err(failed)?
+        }
+    };
+    let run = &block.run;
+    if sides.old != block.old || new != block.new || !runs(&align(&sides.old, &new)).contains(run) {
+        return Err(WriteError::Changed);
+    }
+    // `<mode> <id> <stage>\t<path from the top>`.
+    let mut cmd = writer(root);
+    cmd.args(["ls-files", "--stage", "--full-name", "-z", "--"]);
+    let listed = output(cmd.arg(&entry.path)).map_err(failed)?;
+    let (mode, path) = listed
+        .split_terminator('\0')
+        .next()
+        .and_then(|record| {
+            let (about, path) = record.split_once('\t')?;
+            Some((about.split(' ').next()?, path))
+        })
+        .ok_or(WriteError::Changed)?;
+    let top = top(root).map_err(failed)?;
+    let text = if staging {
+        // The saved file as staging all of it would store it, so that only the block's
+        // lines are converted and the other lines of the index keep their bytes.
+        let id = store(&top, &new, Some(path))?;
+        let stored = blob(root, &id).map_err(failed)?;
+        let stored = stored.ok_or(WriteError::Changed)?;
+        if stored.split('\n').count() != new.split('\n').count() {
+            return Err(WriteError::Changed);
+        }
+        splice(&sides.old, &stored, run.old.clone(), run.new.clone())
+    } else {
+        splice(&new, &sides.old, run.new.clone(), run.old.clone())
+    };
+    let id = store(&top, &text, None)?;
+    let mut cmd = writer(&top);
+    cmd.args(["-c", "core.hooksPath=/dev/null", "update-index"]);
+    cmd.args(["-z", "--index-info"]);
+    feed(&mut cmd, format!("{mode} {id}\t{path}\0").as_bytes()).map(drop)
 }
 
 fn unfinished(root: &Path) -> io::Result<bool> {
@@ -287,6 +370,29 @@ impl GitWrite for Project {
         cmd.args(["-c", "core.hooksPath=/dev/null", "reset", "-q", "--"]);
         cmd.args(paths_of(entries));
         run(&mut cmd)
+    }
+
+    fn stage_block(
+        &self,
+        root: &Path,
+        seen: &Status,
+        entry: &Entry,
+        block: &Block,
+    ) -> Result<(), WriteError> {
+        // An addition or a deletion is one block: the whole file is staged instead.
+        let part = entry.group == Group::Unstaged && entry.status == 'M';
+        move_block(root, seen, entry, block, part)
+    }
+
+    fn unstage_block(
+        &self,
+        root: &Path,
+        seen: &Status,
+        entry: &Entry,
+        block: &Block,
+    ) -> Result<(), WriteError> {
+        let part = entry.group == Group::Staged && matches!(entry.status, 'M' | 'R');
+        move_block(root, seen, entry, block, part)
     }
 
     fn commit(&self, root: &Path, seen: &Status, message: &str) -> Result<String, WriteError> {

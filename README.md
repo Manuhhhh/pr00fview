@@ -131,7 +131,10 @@ compares all of it in one scroll. A partially staged file appears once per group
   **Esc** closes the comparison.
 
 **Staging and committing.** The box on each row stages or unstages that file without opening
-it, and each group has **Stage all** / **Unstage all**. Below the list, write a message and
+it, and each group has **Stage all** / **Unstage all**. In the comparison, each block of
+changes has **Prepare block** (unstaged) or **Unstage block** (staged): only those saved
+lines move in the index, and a partly staged file shows a dash on both its rows. New and
+deleted files, binaries and files that are not UTF-8 are staged whole. Below the list, write a message and
 press **Commit staged (N)** (or Enter). The commit takes the whole index, so staged files
 outside the open folder are named first. Your hooks and signing apply. Before writing,
 Pr00fview checks that the branch, HEAD, index and files still are what the list showed; a
@@ -177,7 +180,6 @@ This needs the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`)
 its session and stores no token. Only branches of the same GitHub repository are supported: forks
 and GitLab are not. Without `gh`, everything local keeps working.
 
-Staging parts of a file is not done yet.
 
 Git must be installed. External diff commands and text conversion are disabled, and the
 view is unavailable when Git has clean or process filters configured, to avoid running them.

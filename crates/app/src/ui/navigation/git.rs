@@ -12,12 +12,12 @@ use super::*;
 use super::{history, pulls};
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
-    Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, section_at,
+    Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, runs, section_at,
     unified,
 };
 use pr00fview_core::domain::diff::{PatchKind, PatchLine, patch_view};
 use pr00fview_core::domain::wrap::{Rows, comparison_rows};
-use pr00fview_core::ports::git::{Entry, Group, Sides, Status};
+use pr00fview_core::ports::git::{Block, Entry, Group, Sides, Status};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 /// Height of a row of code, the same the editor paints.
@@ -1653,15 +1653,84 @@ impl ReviewView {
                 });
                 section.child(
                     div()
+                        .relative()
                         .flex_none()
                         .h(px(height))
                         .overflow_hidden()
                         .font_family(mono)
                         .line_height(zpx(ROW))
-                        .child(editor),
+                        .child(editor)
+                        .children(self.git_block_buttons(at, text, cx)),
                 )
             }
         }
+    }
+
+    /// The visual row each block of section `at` starts on, for the changes a block can be
+    /// moved in or out of: an addition or a deletion is one block, the box of its row.
+    pub(super) fn git_blocks(&self, at: usize) -> Vec<usize> {
+        let section = self.nav.git.view.as_ref().and_then(|v| v.sections.get(at));
+        let Some(section) = section.filter(|s| {
+            matches!(
+                (s.entry.group, s.entry.status),
+                (Group::Unstaged, 'M') | (Group::Staged, 'M' | 'R')
+            )
+        }) else {
+            return Vec::new();
+        };
+        let Body::Text(text) = &section.body else {
+            return Vec::new();
+        };
+        let changed = |visual| text.aligned.row(visual).is_some_and(|r| r.changed);
+        (0..text.aligned.shown.len())
+            .filter(|&v| changed(v) && (v == 0 || !changed(v - 1)))
+            .collect()
+    }
+
+    /// Block `n` of section `at` with the texts it is shown in.
+    pub(super) fn git_block(&self, at: usize, n: usize) -> Option<(Entry, Block)> {
+        let section = self.nav.git.view.as_ref()?.sections.get(at)?;
+        let Body::Text(text) = &section.body else {
+            return None;
+        };
+        self.git_blocks(at).get(n)?;
+        let block = Block {
+            old: text.old.to_string(),
+            new: text.new.clone(),
+            run: runs(&text.rows).into_iter().nth(n)?,
+        };
+        Some((section.entry.clone(), block))
+    }
+
+    /// The button of each block of section `at`, at the right of its first row.
+    fn git_block_buttons(&self, at: usize, text: &Text, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some(view) = &self.nav.git.view else {
+            return Vec::new();
+        };
+        let label = match view.sections[at].entry.group {
+            Group::Staged => tr("Quitar bloque", "Unstage block"),
+            _ => tr("Preparar bloque", "Prepare block"),
+        };
+        let ready = !self.nav.git.writing;
+        let blocks = self.git_blocks(at).into_iter().enumerate();
+        blocks
+            .map(|(n, visual)| {
+                div()
+                    .absolute()
+                    .top(px(text.first_screen(visual) as f32 * zf(ROW)))
+                    .right(zpx(16.))
+                    .h(zpx(ROW))
+                    .flex()
+                    .items_center()
+                    // A press on it is not a press on the code below.
+                    .occlude()
+                    .bg(rgb(PANEL))
+                    .child(
+                        small_button(("git-block", n), label.into(), ready)
+                            .on_click(cx.listener(move |v, _, _, cx| v.toggle_block(at, n, cx))),
+                    )
+            })
+            .collect()
     }
 
     /// The separator of a file: its path, what changed and where, and how to open it.

@@ -1,5 +1,6 @@
 //! A Git working tree: reading it, and the writes the user asks for. Paths are relative to
 //! the workspace.
+use crate::domain::compare::Run;
 use std::{
     collections::BTreeMap,
     io,
@@ -97,6 +98,14 @@ pub struct Sides {
     pub new: Option<String>,
     /// The file modes before and after, when a change has both and they differ.
     pub modes: Option<(String, String)>,
+}
+
+/// One block of changed lines, with the two texts it was shown in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub old: String,
+    pub new: String,
+    pub run: Run,
 }
 
 /// What to list of the current branch.
@@ -206,6 +215,24 @@ pub trait GitWrite: Send + Sync {
     fn stage(&self, root: &Path, seen: &Status, entries: &[Entry]) -> Result<(), WriteError>;
     /// Takes `entries` out of the index; working files are not touched.
     fn unstage(&self, root: &Path, seen: &Status, entries: &[Entry]) -> Result<(), WriteError>;
+    /// Puts one block of the saved working file of `entry`, an unstaged change, in the
+    /// index; the rest of the index entry and of the index stays.
+    fn stage_block(
+        &self,
+        root: &Path,
+        seen: &Status,
+        entry: &Entry,
+        block: &Block,
+    ) -> Result<(), WriteError>;
+    /// Takes one block of `entry`, a staged change, out of the index; the working file is
+    /// not touched.
+    fn unstage_block(
+        &self,
+        root: &Path,
+        seen: &Status,
+        entry: &Entry,
+        block: &Block,
+    ) -> Result<(), WriteError>;
     /// Commits the index, running the user's hooks and signing, and returns the new commit.
     fn commit(&self, root: &Path, seen: &Status, message: &str) -> Result<String, WriteError>;
     /// Sends the shown commit to the branch's remote, never forcing it.

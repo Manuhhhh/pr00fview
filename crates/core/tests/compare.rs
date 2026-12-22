@@ -1,7 +1,8 @@
 //! Rules of the two-sided comparison: which lines face each other, what is folded away and
 //! how rows survive an edit.
 use pr00fview_core::domain::compare::{
-    Row, Shown, align, change_line, counts, fold, follow, line_in, nearest_new, section_at, unified,
+    Row, Run, Shown, align, change_line, counts, fold, follow, line_in, nearest_new, runs,
+    section_at, splice, unified,
 };
 use pr00fview_core::domain::diff::{PatchKind, patch_view};
 use std::collections::BTreeSet;
@@ -194,4 +195,28 @@ fn open_file_goes_to_the_change_on_screen() {
     // A deleted line leads to the closest context.
     assert_eq!(change_line(&align("a\nb\nc", "a\nc"), 0), 1);
     assert_eq!(change_line(&align("a\nb", "a\nb"), 0), 0);
+}
+
+#[test]
+fn a_block_is_spliced_into_a_side_without_touching_its_other_bytes() {
+    let (old, new) = ("a\r\nb\r\nc\n", "a\r\nB\r\nc\nd");
+    let found = runs(&align(old, new));
+    assert_eq!(
+        found,
+        [
+            Run {
+                old: 1..2,
+                new: 1..2
+            },
+            Run {
+                old: 3..4,
+                new: 3..4
+            }
+        ]
+    );
+    let first = &found[0];
+    assert_eq!(
+        splice(old, new, first.old.clone(), first.new.clone()),
+        "a\r\nB\r\nc\n"
+    );
 }

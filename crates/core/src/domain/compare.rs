@@ -1,7 +1,7 @@
 //! Which lines of two texts face each other, what is folded away.
 //! Pure rules. The new side is the document an editor holds: its rows are presentation
 //! only and never enter the text.
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 /// Past this many edits the middle of a comparison is listed as replaced as a whole, so
 /// that two unrelated large files stay cheap.
@@ -204,6 +204,63 @@ pub fn unified(rows: &[Row]) -> Vec<Row> {
         );
     }
     out
+}
+
+/// The lines of each side one block of changes takes; an empty range is where the other
+/// side's lines would go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+}
+
+/// The blocks of two-column rows, in order.
+pub fn runs(rows: &[Row]) -> Vec<Run> {
+    let (mut old, mut new) = (0, 0);
+    let mut out = Vec::new();
+    for block in rows.chunk_by(|a, b| a.changed == b.changed) {
+        let (from_old, from_new) = (old, new);
+        old = block
+            .iter()
+            .rev()
+            .find_map(|r| r.old)
+            .map_or(old, |n| n + 1);
+        new = block
+            .iter()
+            .rev()
+            .find_map(|r| r.new)
+            .map_or(new, |n| n + 1);
+        if block[0].changed {
+            out.push(Run {
+                old: from_old..old,
+                new: from_new..new,
+            });
+        }
+    }
+    out
+}
+
+/// `base` with its lines `at` replaced by the lines `from` of `other`, where both are the
+/// sides of one block. Every other byte of `base` stays.
+pub fn splice(base: &str, other: &str, at: Range<usize>, from: Range<usize>) -> String {
+    // Split and joined at `\n`, carriage returns stay with their lines and a missing final
+    // newline stays missing.
+    let split = |text| -> Vec<&str> {
+        match text {
+            "" => Vec::new(),
+            text => str::split(text, '\n').collect(),
+        }
+    };
+    let (base, other) = (split(base), split(other));
+    let mut lines = base[..at.start].to_vec();
+    lines.extend_from_slice(&other[from.clone()]);
+    lines.extend_from_slice(&base[at.end..]);
+    // The line before the block ends as its partner does when the block makes it, or stops
+    // it from being, the last one.
+    if at.start > 0 && (at.start == base.len()) != (at.start == lines.len()) {
+        lines[at.start - 1] = other[from.start - 1];
+    }
+    lines.join("\n")
 }
 
 /// Added and removed lines.

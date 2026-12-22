@@ -1,5 +1,7 @@
 //! Staging and committing, against disposable repositories.
-use pr00fview_core::ports::git::{Entry, GitRead, GitWrite, Group, Status, WriteError};
+use pr00fview_core::domain::compare::{Run, align, runs};
+use pr00fview_core::ports::git::{Block, Entry, GitRead, GitWrite, Group, Status, WriteError};
+use pr00fview_core::ports::navigation::Navigation;
 use std::{fs, path::Path, process::Command};
 use verify_core::navigation::Project;
 
@@ -347,4 +349,223 @@ fn a_folder_replaced_by_a_file_is_still_listed() {
             (Group::Untracked, "d".into())
         ]
     );
+}
+
+/// The bytes the index holds for `path`.
+fn staged_bytes(root: &Path, path: &str) -> Vec<u8> {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(["cat-file", "blob", &format!(":{path}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{path} is not in the index");
+    out.stdout
+}
+
+/// What the comparison shows for block `n` of a change.
+fn shown(root: &Path, group: Group, path: &str, n: usize) -> (Status, Entry, Block) {
+    let seen = status(root);
+    let entry = entries(&seen, group)
+        .into_iter()
+        .find(|e| e.path == Path::new(path))
+        .unwrap();
+    let sides = Project.sides(root, &entry).unwrap().unwrap();
+    let new = sides
+        .new
+        .unwrap_or_else(|| Project.read(root, &entry.path).unwrap());
+    let run = runs(&align(&sides.old, &new))[n].clone();
+    let block = Block {
+        old: sides.old,
+        new,
+        run,
+    };
+    (seen, entry, block)
+}
+
+fn stage_block(root: &Path, path: &str, n: usize) {
+    let (seen, entry, block) = shown(root, Group::Unstaged, path, n);
+    Project.stage_block(root, &seen, &entry, &block).unwrap();
+}
+
+fn unstage_block(root: &Path, path: &str, n: usize) {
+    let (seen, entry, block) = shown(root, Group::Staged, path, n);
+    Project.unstage_block(root, &seen, &entry, &block).unwrap();
+}
+
+/// Commits `before`, saves `after` and returns the repository.
+fn changed(before: &str, after: &str) -> tempfile::TempDir {
+    let dir = repository();
+    write(dir.path(), "a.txt", before);
+    commit_all(dir.path());
+    write(dir.path(), "a.txt", after);
+    dir
+}
+
+#[test]
+fn one_block_is_staged_and_unstaged_and_nothing_else_moves() {
+    let dir = changed("1\n2\n3\n4\n5\n6\n7\n", "1\ntwo\n3\n4\n5\nsix\n7\n");
+    let root = dir.path();
+    write(root, "b.txt", "other\n");
+    git(root, &["add", "b.txt"]);
+
+    stage_block(root, "a.txt", 1);
+
+    assert_eq!(staged_bytes(root, "a.txt"), b"1\n2\n3\n4\n5\nsix\n7\n");
+    assert_eq!(staged_bytes(root, "b.txt"), b"other\n");
+    let working = "1\ntwo\n3\n4\n5\nsix\n7\n";
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), working);
+
+    stage_block(root, "a.txt", 0);
+    assert_eq!(staged_bytes(root, "a.txt"), working.as_bytes());
+
+    unstage_block(root, "a.txt", 0);
+    assert_eq!(staged_bytes(root, "a.txt"), b"1\n2\n3\n4\n5\nsix\n7\n");
+    unstage_block(root, "a.txt", 0);
+    assert_eq!(staged_bytes(root, "a.txt"), b"1\n2\n3\n4\n5\n6\n7\n");
+    assert_eq!(staged_bytes(root, "b.txt"), b"other\n");
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), working);
+}
+
+#[test]
+fn blocks_keep_line_endings_and_a_missing_final_newline() {
+    // Saved and committed text, the block staged, and the index afterwards.
+    let cases = [
+        ("a\r\nb\r\n", "a\r\nB\r\n", 0, "a\r\nB\r\n"),
+        ("a\nb", "a\nb\n", 0, "a\nb\n"),
+        ("a\nb\n", "a\nb", 0, "a\nb"),
+        ("a\nb", "a\nb\nc", 0, "a\nb\nc"),
+        ("a\nb\nc", "a\nb", 0, "a\nb"),
+        ("a\r\nb", "a\r\nb\r\nc", 0, "a\r\nb\r\nc"),
+        ("a\r\nb\r\nc", "a\r\nb", 0, "a\r\nb"),
+        ("b\nc\n", "a\nb\nc\nd\n", 0, "a\nb\nc\n"),
+        ("b\nc\n", "a\nb\nc\nd\n", 1, "b\nc\nd\n"),
+        ("a\nb\nc\nd\n", "b\nc\n", 0, "b\nc\nd\n"),
+        ("a\nb\nc\nd\n", "b\nc\n", 1, "a\nb\nc\n"),
+        ("a\nb\n", "", 0, ""),
+    ];
+    for (before, after, n, index) in cases {
+        let dir = changed(before, after);
+        stage_block(dir.path(), "a.txt", n);
+        assert_eq!(
+            staged_bytes(dir.path(), "a.txt"),
+            index.as_bytes(),
+            "{before:?} -> {after:?} block {n}"
+        );
+        // Taking it out again leaves the commit's bytes.
+        if !entries(&status(dir.path()), Group::Staged).is_empty() {
+            unstage_block(dir.path(), "a.txt", 0);
+            assert_eq!(staged_bytes(dir.path(), "a.txt"), before.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn a_staged_block_is_converted_as_staging_the_file_would() {
+    let dir = changed("1\n2\n3\n4\n5\n", "one\r\n2\r\n3\r\n4\r\nfive\r\n");
+    let root = dir.path();
+    git(root, &["config", "core.autocrlf", "true"]);
+
+    stage_block(root, "a.txt", 1);
+
+    assert_eq!(staged_bytes(root, "a.txt"), b"1\n2\n3\n4\nfive\n");
+}
+
+#[test]
+fn blocks_work_before_the_first_commit_and_keep_the_executable_mode() {
+    let dir = repository();
+    let root = dir.path();
+    write(root, "a.sh", "1\n2\n3\n");
+    git(root, &["add", "a.sh"]);
+    git(root, &["update-index", "--chmod=+x", "a.sh"]);
+    write(root, "a.sh", "1\ntwo\n3\n");
+
+    // A new file is one block: the box of its row takes it out.
+    let (seen, entry, block) = shown(root, Group::Staged, "a.sh", 0);
+    let refused = Project.unstage_block(root, &seen, &entry, &block);
+    assert_eq!(refused, Err(WriteError::Changed));
+
+    stage_block(root, "a.sh", 0);
+    assert_eq!(staged_bytes(root, "a.sh"), b"1\ntwo\n3\n");
+    assert!(git(root, &["ls-files", "--stage", "a.sh"]).starts_with("100755 "));
+}
+
+#[test]
+fn a_block_of_a_renamed_file_is_unstaged_in_a_folder_of_the_repository() {
+    let dir = repository();
+    let root = dir.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    write(root, "sub/old.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    commit_all(root);
+    git(root, &["mv", "sub/old.txt", "sub/new.txt"]);
+    write(root, "sub/new.txt", "one\n2\n3\n4\n5\n6\n7\neight\n");
+    git(root, &["add", "-A"]);
+
+    unstage_block(&root.join("sub"), "new.txt", 0);
+
+    assert_eq!(
+        staged_bytes(root, "sub/new.txt"),
+        b"1\n2\n3\n4\n5\n6\n7\neight\n"
+    );
+    assert_eq!(git(root, &["ls-files"]), "sub/new.txt");
+}
+
+#[test]
+fn a_block_is_not_written_when_anything_shown_has_changed() {
+    let dir = changed("1\n2\n", "one\n2\n");
+    let root = dir.path();
+    let (seen, entry, block) = shown(root, Group::Unstaged, "a.txt", 0);
+    let refused = |seen: &Status, block: &Block| {
+        let done = Project.stage_block(root, seen, &entry, block);
+        assert_eq!(done, Err(WriteError::Changed));
+        assert_eq!(staged_bytes(root, "a.txt"), b"1\n2\n");
+    };
+
+    // Not a block of the two texts.
+    let mut other = block.clone();
+    other.run = Run {
+        old: 0..2,
+        new: 0..2,
+    };
+    refused(&seen, &other);
+    // Texts that are not the stored and saved ones.
+    let mut other = block.clone();
+    other.new = "uno\n2\n".into();
+    refused(&seen, &other);
+
+    write(root, "a.txt", "one\n2\n3\n");
+    refused(&seen, &block);
+    write(root, "a.txt", "one\n2\n");
+
+    git(root, &["commit", "-qm", "moved", "--allow-empty"]);
+    refused(&seen, &block);
+
+    let (seen, ..) = shown(root, Group::Unstaged, "a.txt", 0);
+    write(root, "b.txt", "new\n");
+    git(root, &["add", "b.txt"]);
+    refused(&seen, &block);
+}
+
+#[test]
+fn a_file_that_is_not_text_has_no_block_to_stage() {
+    let dir = repository();
+    let root = dir.path();
+    fs::write(root.join("a.txt"), b"caf\xe9\n").unwrap();
+    commit_all(root);
+    fs::write(root.join("a.txt"), b"caf\xe9s\n").unwrap();
+    let seen = status(root);
+    let entry = entries(&seen, Group::Unstaged).remove(0);
+    assert_eq!(Project.sides(root, &entry).unwrap(), None);
+    let block = Block {
+        old: String::new(),
+        new: String::new(),
+        run: Run {
+            old: 0..0,
+            new: 0..0,
+        },
+    };
+
+    let refused = Project.stage_block(root, &seen, &entry, &block);
+
+    assert_eq!(refused, Err(WriteError::Changed));
+    assert_eq!(staged_bytes(root, "a.txt"), b"caf\xe9\n");
 }

@@ -4,8 +4,8 @@ use super::super::settings::GitTab;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use pr00fview_core::ports::git::{
-    Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal, Query,
-    Revision, Sides, Status, Upstream, WriteError,
+    Block, Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal,
+    Query, Revision, Sides, Status, Upstream, WriteError,
 };
 use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
 use pr00fview_core::ports::pull_request::{
@@ -63,6 +63,28 @@ impl GitWrite for Fake {
         Ok(())
     }
 
+    fn stage_block(
+        &self,
+        _: &Path,
+        _: &Status,
+        entry: &Entry,
+        block: &Block,
+    ) -> Result<(), WriteError> {
+        self.moved("stage", entry, block);
+        Ok(())
+    }
+
+    fn unstage_block(
+        &self,
+        _: &Path,
+        _: &Status,
+        entry: &Entry,
+        block: &Block,
+    ) -> Result<(), WriteError> {
+        self.moved("unstage", entry, block);
+        Ok(())
+    }
+
     fn publish(&self, _: &Path, seen: &Status) -> Result<(), WriteError> {
         if *self.offline.lock().unwrap() {
             return Err(WriteError::Unconfirmed("offline".into()));
@@ -104,6 +126,12 @@ impl GitWrite for Fake {
 }
 
 impl Fake {
+    fn moved(&self, how: &str, entry: &Entry, block: &Block) {
+        let (path, run) = (entry.path.display(), &block.run);
+        let line = format!("{how} {path} {:?} {:?}", run.old, run.new);
+        self.writes.lock().unwrap().push(line);
+    }
+
     fn branch(&self) -> String {
         match self.branch.lock().unwrap().as_str() {
             "" => "main".into(),
@@ -1243,4 +1271,41 @@ fn a_preview_that_arrives_after_the_form_was_closed_is_dropped() {
         ],
     );
     assert_eq!(seen[1], (false, GitTab::Pulls));
+}
+
+#[test]
+fn a_block_is_staged_or_taken_out_from_its_section_once_saved() {
+    let fake = Arc::new(Fake::default());
+    let index = text(20, &[2]);
+    let working = text(20, &[2, 15]);
+    fake.change(Group::Staged, "a.rs", &text(20, &[]), Some(&index));
+    fake.change(Group::Unstaged, "a.rs", &index, None);
+    fake.write("a.rs", &working);
+    let read = |v: &ReviewView, _: &App| {
+        let entries = &v.nav.git.status.entries;
+        let partial = entries.iter().all(|e| v.partially_staged(e));
+        let offered = (0..entries.len()).map(|at| v.git_blocks(at).len());
+        let notice = v.notice.clone().unwrap_or_default();
+        (partial, offered.collect::<Vec<_>>(), notice)
+    };
+    let seen = run(
+        fake.clone(),
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| v.toggle_block(0, 0, cx)),
+            step(|v, cx| v.toggle_block(1, 0, cx)),
+            step(|v, cx| v.open_change(1, cx)),
+            step(|v, cx| {
+                edit(v, cx, |e, cx| e.type_text("draft ", cx));
+                v.toggle_block(1, 0, cx);
+            }),
+        ],
+    );
+    assert_eq!((seen[0].0, &seen[0].1), (true, &vec![1, 1]));
+    assert!(seen[4].2.contains("a.rs"), "{seen:?}");
+    assert_eq!(
+        *fake.writes.lock().unwrap(),
+        ["unstage a.rs 2..3 2..3", "stage a.rs 15..16 15..16"]
+    );
 }
