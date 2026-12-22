@@ -1,99 +1,533 @@
-//! Which comparison the Git panel opens. The repository is faked.
+//! The comparison of the Git panel: which change it shows, how the list follows it, and how
+//! the working side shares the draft of the editor. Repository and disk are faked.
 use super::*;
 use crate::ui::editor_regressions::plain_view;
-use proofview_core::ports::git::{Entry, GitRead, Group, Status};
+use proofview_core::ports::git::{Entry, GitRead, Group, Sides, Status};
+use proofview_core::ports::navigation::{Change, Hit, Navigation};
 use std::{
     cell::RefCell,
+    collections::{BTreeMap, HashMap},
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
-#[derive(Default)]
-struct FakeGit(Mutex<Vec<(Group, &'static str)>>);
+/// Old and new of each change; no new side for a working file.
+type SideTexts = BTreeMap<(Group, &'static str), (String, Option<String>)>;
 
-impl GitRead for FakeGit {
+/// Line numbers of each row: the old one, then the new one.
+type Pairs = Vec<(Option<usize>, Option<usize>)>;
+
+/// The listed changes, the text each one compares from and the working files.
+#[derive(Default)]
+struct Fake {
+    changes: Mutex<Vec<(Group, &'static str, char)>>,
+    sides: Mutex<SideTexts>,
+    disk: Mutex<HashMap<PathBuf, String>>,
+}
+
+impl Fake {
+    fn change(&self, group: Group, path: &'static str, old: &str, new: Option<&str>) {
+        self.changes.lock().unwrap().push((group, path, 'M'));
+        self.sides
+            .lock()
+            .unwrap()
+            .insert((group, path), (old.into(), new.map(str::to_owned)));
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = PathBuf::from(path);
+        self.disk.lock().unwrap().insert(path, text.into());
+    }
+}
+
+impl GitRead for Fake {
     fn status(&self, _: &Path) -> io::Result<Status> {
-        let entries = self.0.lock().unwrap();
+        let changes = self.changes.lock().unwrap();
         Ok(Status {
             branch: Some("main".into()),
-            entries: entries
+            entries: changes
                 .iter()
-                .map(|&(group, path)| Entry {
+                .map(|&(group, path, status)| Entry {
                     group,
                     path: path.into(),
                     old_path: None,
-                    status: 'M',
+                    status,
                     lines: Some((1, 1)),
                 })
                 .collect(),
         })
     }
 
-    fn patch(&self, _: &Path, entry: &Entry) -> io::Result<String> {
-        Ok(format!("+{:?} {}\n", entry.group, entry.path.display()))
+    fn patch(&self, _: &Path, _: &Entry) -> io::Result<String> {
+        Ok("diff --git a/x b/x\n".into())
+    }
+
+    fn sides(&self, _: &Path, entry: &Entry) -> io::Result<Option<Sides>> {
+        let sides = self.sides.lock().unwrap();
+        let found = sides
+            .iter()
+            .find(|((group, path), _)| *group == entry.group && Path::new(path) == entry.path);
+        Ok(found.map(|(_, (old, new))| Sides {
+            old: old.clone(),
+            new: new.clone(),
+            modes: None,
+        }))
     }
 }
 
-/// The line the centre shows, or `-` with the code on screen.
-fn shown(v: &ReviewView) -> String {
-    match v.git_view_shown() {
-        true => v.nav.git.view.as_ref().unwrap().lines.join("|"),
-        false => "-".into(),
+impl Navigation for Fake {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec![])
+    }
+    fn read(&self, _: &Path, path: &Path) -> io::Result<String> {
+        let disk = self.disk.lock().unwrap();
+        disk.get(path)
+            .cloned()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+    fn search(&self, _: &Path, _: &[PathBuf], _: &str, _: usize) -> Vec<Hit> {
+        vec![]
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
+        Ok(vec![])
+    }
+    fn diff(&self, _: &Path, _: &Change) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn init(&self, _: &Path) -> io::Result<()> {
+        Ok(())
     }
 }
 
-#[test]
-fn the_git_panel_opens_the_last_selected_change_or_the_first_one() {
+const ROOT: &str = "git-workspace";
+
+type Step = Box<dyn FnOnce(&mut ReviewView, &mut Context<ReviewView>)>;
+
+fn step(f: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static) -> Step {
+    Box::new(f)
+}
+
+/// Runs each step, lets what it started land, and records what `read` sees after it.
+fn run<T: 'static>(fake: Arc<Fake>, read: fn(&ReviewView, &App) -> T, steps: Vec<Step>) -> Vec<T> {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let report = seen.clone();
     Application::headless().run(move |cx| {
-        let git = Arc::new(FakeGit::default());
-        *git.0.lock().unwrap() = vec![(Group::Staged, "a.rs"), (Group::Unstaged, "b.rs")];
         let view = cx.new(|cx| {
-            let mut v = plain_view(&PathBuf::from("git-workspace"), "x", cx);
-            Arc::get_mut(&mut v.services).unwrap().git = git.clone();
+            let mut v = plain_view(&PathBuf::from(ROOT), "", cx);
+            let services = Arc::get_mut(&mut v.services).unwrap();
+            services.git = fake.clone();
+            services.navigation = fake.clone();
+            let disk = fake.clone();
+            services.save = Arc::new(move |root, path, before, edited| {
+                let relative = path.strip_prefix(root.unwrap()).unwrap();
+                let mut files = disk.disk.lock().unwrap();
+                assert_eq!(files[relative], before);
+                files.insert(relative.into(), edited.into());
+                Ok(())
+            });
             v
         });
         cx.spawn(async move |cx| {
             let timers = cx.background_executor().clone();
-            let pause = || timers.timer(Duration::from_millis(100));
-            macro_rules! step {
-                ($action:expr) => {{
-                    view.update(cx, $action).unwrap();
-                    pause().await;
-                    view.update(cx, |v, _| report.borrow_mut().push(shown(v)))
-                        .unwrap();
-                }};
+            for step in steps {
+                view.update(cx, step).unwrap();
+                timers.timer(Duration::from_millis(400)).await;
+                view.update(cx, |v, cx| report.borrow_mut().push(read(v, cx)))
+                    .unwrap();
             }
-            step!(|v, cx| {
-                v.nav.panel = Some(Panel::Git);
-                v.open_git(cx);
-            });
-            step!(|v, cx| v.open_change(1, cx));
-            step!(|v, _| v.nav.panel = None);
-            step!(|v, cx| {
-                v.nav.panel = Some(Panel::Git);
-                v.open_git(cx);
-            });
-            git.0.lock().unwrap().pop();
-            step!(|v, cx| v.load_changes(cx));
-            step!(|v, cx| v.close_git_view(cx));
-            // Reading again never reopens what the user closed.
-            step!(|v, cx| v.load_changes(cx));
             cx.update(|cx| cx.quit()).unwrap();
         })
         .detach();
     });
+    seen.take()
+}
+
+fn open_panel() -> Step {
+    step(|v, cx| {
+        v.nav.panel = Some(Panel::Git);
+        v.open_git(cx);
+    })
+}
+
+/// The marked change, or `-` with the code on screen.
+fn marked(v: &ReviewView, _: &App) -> String {
+    match &v.nav.git.selected {
+        Some((group, path)) if v.git_view_shown() => format!("{group:?} {}", path.display()),
+        _ => "-".into(),
+    }
+}
+
+/// The draft, if any: its file, text and cursor line.
+fn draft(v: &ReviewView, cx: &App) -> (String, String, usize) {
+    v.editor.as_ref().map_or_else(Default::default, |d| {
+        let editor = d.editor.read(cx);
+        let file = d.path.strip_prefix(ROOT).unwrap().display().to_string();
+        (file, editor.text().to_owned(), editor.line())
+    })
+}
+
+fn edit(
+    v: &mut ReviewView,
+    cx: &mut Context<ReviewView>,
+    f: impl FnOnce(&mut Editor, &mut Context<Editor>),
+) {
+    let editor = v.editor.as_ref().unwrap().editor.clone();
+    editor.update(cx, f);
+}
+
+/// `n` numbered lines, with the ones in `changed` rewritten.
+fn text(n: usize, changed: &[usize]) -> String {
+    (0..n)
+        .map(|i| match changed.contains(&i) {
+            true => format!("changed {i}\n"),
+            false => format!("line {i}\n"),
+        })
+        .collect()
+}
+
+fn two_working_files() -> Arc<Fake> {
+    let fake = Arc::new(Fake::default());
+    for path in ["a.rs", "b.rs"] {
+        fake.change(Group::Unstaged, path, &text(60, &[]), None);
+        fake.write(path, &text(60, &[30]));
+    }
+    fake
+}
+
+#[test]
+fn the_git_panel_opens_the_last_selected_change_or_the_first_one() {
+    let fake = Arc::new(Fake::default());
+    fake.change(Group::Staged, "a.rs", "1\n", Some("2\n"));
+    fake.change(Group::Unstaged, "b.rs", "1\n", None);
+    fake.write("b.rs", "2\n");
+    let gone = fake.clone();
+    let seen = run(
+        fake,
+        marked,
+        vec![
+            open_panel(),
+            step(|v, cx| v.open_change(1, cx)),
+            step(|v, _| v.nav.panel = None),
+            open_panel(),
+            step(move |v, cx| {
+                gone.changes.lock().unwrap().pop();
+                v.load_changes(cx)
+            }),
+            step(|v, cx| v.close_git_view(cx)),
+            // Reading again never reopens what the user closed.
+            step(|v, cx| v.load_changes(cx)),
+        ],
+    );
     assert_eq!(
-        *seen.borrow(),
+        seen,
         [
-            "+Staged a.rs",
-            "+Unstaged b.rs",
+            "Staged a.rs",
+            "Unstaged b.rs",
             "-",
-            "+Unstaged b.rs",
-            "+Staged a.rs",
+            "Unstaged b.rs",
+            "Staged a.rs",
             "-",
-            "-",
+            "-"
         ]
     );
+}
+
+#[test]
+fn the_list_marks_the_file_in_view_and_a_row_scrolls_to_its_file() {
+    fn read(v: &ReviewView, cx: &App) -> (String, bool) {
+        let at_top = v.nav.git.view.as_ref().and_then(|view| {
+            let at = view.position(v.nav.git.selected.as_ref()?)?;
+            Some(view.offset() == view.top(at))
+        });
+        (marked(v, cx), at_top == Some(true))
+    }
+    let seen = run(
+        two_working_files(),
+        read,
+        vec![
+            open_panel(),
+            // The second file scrolls under the top edge.
+            step(|v, cx| {
+                let view = v.nav.git.view.as_ref().unwrap();
+                let y = view.top(1) + 5.;
+                view.scroll.set_offset(gpui::point(px(0.), px(-y)));
+                v.git_scrolled(cx);
+            }),
+            step(|v, cx| v.open_change(0, cx)),
+            step(|v, cx| v.open_change(1, cx)),
+        ],
+    );
+    assert_eq!(
+        seen,
+        [
+            ("Unstaged a.rs".into(), true),
+            ("Unstaged b.rs".into(), false),
+            ("Unstaged a.rs".into(), true),
+            ("Unstaged b.rs".into(), true),
+        ]
+    );
+}
+
+#[test]
+fn open_file_lands_on_the_change_on_screen_or_the_closest_line_left() {
+    let fake = Arc::new(Fake::default());
+    // Line 20 was removed: the line that took its place is the closest one.
+    let without: String = text(60, &[]).replace("line 20\n", "");
+    fake.change(Group::Unstaged, "a.rs", &text(60, &[]), None);
+    fake.write("a.rs", &without);
+    // The index changed line 30; the working file has five more lines above it.
+    fake.change(
+        Group::Staged,
+        "b.rs",
+        &text(60, &[]),
+        Some(&text(60, &[30])),
+    );
+    fake.write("b.rs", &("new\n".repeat(5) + &text(60, &[30])));
+    let seen = run(
+        fake,
+        draft,
+        vec![
+            open_panel(),
+            step(|v, cx| v.git_open_file(0, cx)),
+            open_panel(),
+            step(|v, cx| v.git_open_file(1, cx)),
+        ],
+    );
+    assert_eq!((seen[1].0.as_str(), seen[1].2), ("a.rs", 20));
+    assert_eq!((seen[3].0.as_str(), seen[3].2), ("b.rs", 35));
+}
+
+#[test]
+fn the_working_side_is_the_draft_and_saving_writes_it_byte_for_byte() {
+    let fake = Arc::new(Fake::default());
+    fake.change(Group::Unstaged, "a.rs", "one\r\ntwo\r\nthree\r\n", None);
+    fake.write("a.rs", "one\r\nTWO\r\nthree\r\n");
+    let disk = fake.clone();
+    fn read(v: &ReviewView, cx: &App) -> (bool, String, Pairs) {
+        let rows = v
+            .nav
+            .git
+            .view
+            .as_ref()
+            .and_then(|view| match &view.sections[0].body {
+                git::Body::Text(text) => Some(text.rows.iter().map(|r| (r.old, r.new)).collect()),
+                _ => None,
+            });
+        (
+            v.git_edits_draft(),
+            draft(v, cx).1,
+            rows.unwrap_or_default(),
+        )
+    }
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            // Pasting two lines, then deleting one and taking that back.
+            step(|v, cx| {
+                edit(v, cx, |e, cx| {
+                    e.cursor_to(1, cx);
+                    e.type_text("new\r\nmore\r\n", cx);
+                })
+            }),
+            step(|v, cx| {
+                edit(v, cx, |e, cx| {
+                    let start = e.text().find("more").unwrap();
+                    e.select_range(start..start + "more\r\n".len(), cx);
+                    e.type_text("", cx);
+                })
+            }),
+            step(|v, cx| {
+                edit(v, cx, |e, cx| {
+                    e.undo(cx);
+                })
+            }),
+            step(|v, cx| v.save(cx)),
+        ],
+    );
+    let written = "one\r\nnew\r\nmore\r\nTWO\r\nthree\r\n";
+    assert!(seen[0].0, "the draft is editable inside the comparison");
+    assert_eq!(seen[1].1, written);
+    assert_eq!(seen[2].1, "one\r\nnew\r\nTWO\r\nthree\r\n");
+    assert_eq!(seen[3].1, written);
+    // Rows follow the draft: two added lines, the changed one and the empty last line.
+    assert_eq!(
+        seen[3].2,
+        [
+            (Some(0), Some(0)),
+            (Some(1), Some(1)),
+            (None, Some(2)),
+            (None, Some(3)),
+            (Some(2), Some(4)),
+            (Some(3), Some(5)),
+        ]
+    );
+    // What alignment shows never reaches the file.
+    assert_eq!(
+        disk.disk.lock().unwrap()[Path::new("a.rs")].as_bytes(),
+        written.as_bytes()
+    );
+}
+
+#[test]
+fn sides_from_the_index_cannot_be_edited() {
+    let fake = Arc::new(Fake::default());
+    fake.change(Group::Staged, "a.rs", "1\n", Some("2\n"));
+    fn read(v: &ReviewView, cx: &App) -> (bool, String) {
+        let text = v
+            .nav
+            .git
+            .view
+            .as_ref()
+            .and_then(|view| match &view.sections[0].body {
+                git::Body::Text(text) => Some(text.editor.read(cx).text().to_owned()),
+                _ => None,
+            });
+        (v.git_edits_draft(), text.unwrap_or_default())
+    }
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| {
+                let view = v.nav.git.view.as_ref().unwrap();
+                let git::Body::Text(text) = &view.sections[0].body else {
+                    panic!("a text comparison");
+                };
+                text.editor.clone().update(cx, |e, cx| e.type_text("x", cx));
+            }),
+        ],
+    );
+    assert_eq!(seen[1], (false, "2\n".into()));
+}
+
+#[test]
+fn editing_another_file_never_drops_a_modified_draft_without_asking() {
+    fn read(v: &ReviewView, cx: &App) -> (bool, String, String, bool) {
+        let (file, text, _) = draft(v, cx);
+        let asking = matches!(v.discard, Some(Pending::Compare(_)));
+        (asking, file, text[..2].to_owned(), v.git_edits_draft())
+    }
+    let type_x = || step(|v, cx| edit(v, cx, |e, cx| e.type_text("x ", cx)));
+    let seen = run(
+        two_working_files(),
+        read,
+        vec![
+            open_panel(),
+            type_x(),
+            step(|v, cx| v.open_change(1, cx)),
+            step(|v, cx| {
+                v.discard = None;
+                cx.notify();
+            }),
+            step(|v, cx| v.open_change(1, cx)),
+            step(|v, cx| v.confirm_discard(cx)),
+            // A clean draft changes file without a question.
+            step(|v, cx| v.open_change(0, cx)),
+        ],
+    );
+    assert_eq!(seen[2], (true, "a.rs".into(), "x ".into(), false));
+    // Cancelled: the draft stays.
+    assert_eq!(seen[3].1, "a.rs");
+    assert_eq!(seen[3].2, "x ");
+    assert_eq!(seen[5], (false, "b.rs".into(), "li".into(), true));
+    assert_eq!(seen[6], (false, "a.rs".into(), "li".into(), true));
+}
+
+#[test]
+fn coming_back_from_a_terminal_reads_external_edits_and_keeps_a_draft() {
+    let fake = Arc::new(Fake::default());
+    fake.change(Group::Unstaged, "a.rs", "1\n", None);
+    fake.write("a.rs", "2\n");
+    let (first, second) = (fake.clone(), fake.clone());
+    let away = |disk: Arc<Fake>, text: &'static str| {
+        step(move |v, cx| {
+            v.terminals.shown = true;
+            disk.write("a.rs", text);
+            v.leave_terminal(cx);
+        })
+    };
+    fn read(v: &ReviewView, cx: &App) -> (String, String, bool) {
+        let compared = v
+            .nav
+            .git
+            .view
+            .as_ref()
+            .and_then(|view| match &view.sections[0].body {
+                git::Body::Text(text) => Some(text.rows.len().to_string()),
+                _ => None,
+            });
+        (
+            draft(v, cx).1,
+            compared.unwrap_or_default(),
+            v.git_edits_draft(),
+        )
+    }
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            away(first, "2\n3\n"),
+            step(|v, cx| edit(v, cx, |e, cx| e.type_text("x", cx))),
+            away(second, "4\n"),
+        ],
+    );
+    assert_eq!(seen[1], ("2\n3\n".into(), "3".into(), true));
+    assert_eq!((seen[3].0.as_str(), seen[3].2), ("x2\n3\n", true));
+}
+
+/// The text the read-only side of the first section holds, or `patch`.
+fn first_side(v: &ReviewView, cx: &App) -> String {
+    let view = v.nav.git.view.as_ref();
+    match view.map(|view| &view.sections[0].body) {
+        Some(git::Body::Text(text)) => text.editor.read(cx).text()[..2].to_owned(),
+        Some(git::Body::Patch(_)) => "patch".into(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn a_file_left_after_saving_shows_what_was_saved() {
+    let seen = run(
+        two_working_files(),
+        first_side,
+        vec![
+            open_panel(),
+            step(|v, cx| edit(v, cx, |e, cx| e.type_text("x ", cx))),
+            step(|v, cx| v.save(cx)),
+            step(|v, cx| v.load_changes(cx)),
+            step(|v, cx| v.open_change(1, cx)),
+        ],
+    );
+    assert_eq!(seen[4], "x ");
+}
+
+#[test]
+fn a_modified_draft_keeps_its_comparison_when_its_file_leaves_the_list() {
+    let fake = two_working_files();
+    let committed = fake.clone();
+    fn read(v: &ReviewView, cx: &App) -> (String, bool) {
+        (first_side(v, cx), v.git_edits_draft())
+    }
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| edit(v, cx, |e, cx| e.type_text("x ", cx))),
+            step(move |v, cx| {
+                committed.changes.lock().unwrap().remove(0);
+                committed
+                    .sides
+                    .lock()
+                    .unwrap()
+                    .remove(&(Group::Unstaged, "a.rs"));
+                v.load_changes(cx)
+            }),
+        ],
+    );
+    assert_eq!(seen[2], ("li".into(), true));
 }

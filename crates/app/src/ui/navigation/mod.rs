@@ -10,6 +10,7 @@ mod widgets;
 use super::*;
 pub(super) use explorer::ExplorerState;
 use files::{Row, Tree, ranked};
+pub(super) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
 use proofview_core::domain::diff::{FileOpen, open_file};
@@ -488,7 +489,7 @@ impl ReviewView {
 
     pub(super) fn browse(&mut self, path: PathBuf, line: Option<usize>, cx: &mut Context<Self>) {
         self.nav.quick = None;
-        self.nav.git.view = None;
+        self.drop_git_view(cx);
         self.leave_terminal(cx);
         self.refocus = true;
         cx.notify();
@@ -550,6 +551,14 @@ impl ReviewView {
         {
             d.editor.update(cx, |ed, cx| ed.type_text(" ", cx));
         }
+    }
+
+    /// The draft in the comparison has the keyboard and a selection: `Escape` drops it first.
+    fn git_selection(&self, window: &Window, cx: &App) -> bool {
+        self.git_edits_draft()
+            && self.editor.as_ref().is_some_and(|d| {
+                d.editor.read(cx).has_selection() && d.editor.focus_handle(cx).is_focused(window)
+            })
     }
 
     // Run before GPUI resolves Editor actions, so even Space followed by an arrow
@@ -686,7 +695,7 @@ impl ReviewView {
                 return;
             }
             self.nav.preview = None;
-        } else if key == "escape" && self.git_view_shown() {
+        } else if key == "escape" && self.git_view_shown() && !self.git_selection(window, cx) {
             self.close_git_view(cx);
         } else {
             let selected = self

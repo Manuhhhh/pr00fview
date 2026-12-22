@@ -3,7 +3,7 @@ use crate::navigation::{
     MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
 };
 use proofview_core::ports::{
-    git::{Entry, GitRead, Group, Status},
+    git::{Entry, GitRead, Group, Sides, Status},
     navigation::Navigation,
 };
 use std::{
@@ -64,6 +64,87 @@ fn new_file_lines(root: &Path, path: &Path) -> Option<(u32, u32)> {
     }
     let text = Project.read(root, path).ok()?;
     Some((text.lines().count().try_into().ok()?, 0))
+}
+
+/// Whether the working file is a regular text file small enough to compare.
+fn working_text(root: &Path, path: &Path) -> bool {
+    root.join(path)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_SEARCH_BYTES)
+        && Project.read(root, path).is_ok()
+}
+
+/// The text of a blob, or `None` when it is not one to compare. Blobs are read as stored:
+/// no filter or text conversion runs.
+fn blob(root: &Path, id: &str) -> io::Result<Option<String>> {
+    // The side that does not exist.
+    if id.bytes().all(|b| b == b'0') {
+        return Ok(Some(String::new()));
+    }
+    let size = output(git(root).args(["cat-file", "-s", id]))?;
+    if size
+        .trim()
+        .parse()
+        .map_or(true, |n: u64| n > MAX_SEARCH_BYTES)
+    {
+        return Ok(None);
+    }
+    let out = git(root).args(["cat-file", "blob", id]).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(String::from_utf8(out.stdout)
+        .ok()
+        .filter(|text| !text.contains('\0')))
+}
+
+fn tracked_sides(root: &Path, group: Group, entry: &Entry) -> io::Result<Option<Sides>> {
+    let mut cmd = diff(root, group);
+    cmd.args(["--raw", "--no-abbrev", "-z", "--"]);
+    cmd.args(&entry.old_path);
+    cmd.arg(&entry.path);
+    let out = output(&mut cmd)?;
+    let mut fields = out.split_terminator('\0');
+    while let Some(record) = fields.next() {
+        // `:<mode> <mode> <id> <id> <status>`, then the path, twice for a rename.
+        let parts: Vec<&str> = record.trim_start_matches(':').split(' ').collect();
+        let [old_mode, new_mode, old_id, new_id, status] = parts[..] else {
+            break;
+        };
+        let mut path = fields.next();
+        if status.starts_with(['R', 'C']) {
+            path = fields.next();
+        }
+        if path.map(Path::new) != Some(entry.path.as_path()) {
+            continue;
+        }
+        // A submodule or a link is not a text.
+        let text = |mode: &str| matches!(mode, "000000" | "100644" | "100755");
+        if !text(old_mode) || !text(new_mode) {
+            return Ok(None);
+        }
+        let Some(old) = blob(root, old_id)? else {
+            return Ok(None);
+        };
+        let new = if new_mode == "000000" {
+            Some(String::new())
+        } else if group == Group::Staged {
+            match blob(root, new_id)? {
+                Some(new) => Some(new),
+                None => return Ok(None),
+            }
+        } else if working_text(root, &entry.path) {
+            None
+        } else {
+            return Ok(None);
+        };
+        let modes = (old_mode != new_mode && old_mode != "000000" && new_mode != "000000")
+            .then(|| (old_mode.to_owned(), new_mode.to_owned()));
+        return Ok(Some(Sides { old, new, modes }));
+    }
+    Ok(None)
 }
 
 impl GitRead for Project {
@@ -157,5 +238,20 @@ impl GitRead for Project {
         cmd.args(&entry.old_path);
         cmd.arg(&entry.path);
         output(&mut cmd)
+    }
+
+    fn sides(&self, root: &Path, entry: &Entry) -> io::Result<Option<Sides>> {
+        match entry.group {
+            Group::Conflict => Ok(None),
+            Group::Untracked => Ok(working_text(root, &entry.path).then(|| Sides {
+                old: String::new(),
+                new: None,
+                modes: None,
+            })),
+            group => {
+                refuse_filters(root)?;
+                tracked_sides(root, group, entry)
+            }
+        }
     }
 }

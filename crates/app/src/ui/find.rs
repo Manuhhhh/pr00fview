@@ -45,7 +45,8 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let key = event.keystroke.key.as_str();
-        if self.terminals.shown || self.git_view_shown() || self.editor.is_none() {
+        let hidden = self.git_view_shown() && !self.git_edits_draft();
+        if self.terminals.shown || hidden || self.editor.is_none() {
             return None;
         }
         if key == "f" && event.keystroke.modifiers == Modifiers::control() {

@@ -36,9 +36,24 @@ pub struct Status {
     pub entries: Vec<Entry>,
 }
 
+/// The two texts a change compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sides {
+    /// The last commit or the index; empty when the file is new.
+    pub old: String,
+    /// The index, or empty for a deleted file; `None` when the new side is the working file,
+    /// which whoever asks reads or edits.
+    pub new: Option<String>,
+    /// The file modes before and after, when a change has both and they differ.
+    pub modes: Option<(String, String)>,
+}
+
 pub trait GitRead: Send + Sync {
     /// Fails with `ErrorKind::Unsupported` when `root` is not under version control.
     fn status(&self, root: &Path) -> io::Result<Status>;
     /// The patch between the two sides `entry.group` compares.
     fn patch(&self, root: &Path, entry: &Entry) -> io::Result<String>;
+    /// `None` when the change is not two texts to compare line by line: a conflict, a binary,
+    /// a link, a submodule or a file too large. `patch` still describes it.
+    fn sides(&self, root: &Path, entry: &Entry) -> io::Result<Option<Sides>>;
 }

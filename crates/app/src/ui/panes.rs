@@ -157,9 +157,10 @@ impl ReviewView {
         let marks = self.marks(modified);
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
-        draft
-            .editor
-            .update(cx, |editor, _| editor.set_view(marks, colored));
+        draft.editor.update(cx, |editor, _| {
+            editor.set_view(marks, colored);
+            editor.set_diff(None);
+        });
         div()
             .flex()
             .flex_col()

@@ -141,3 +141,71 @@ pub fn parse(patch: &str) -> Vec<Line> {
     }
     lines
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchKind {
+    /// What describes the files: names, modes, renames. Never a change of a line.
+    Header,
+    /// The `@@` line that says where the lines below are.
+    Hunk,
+    Context,
+    Added,
+    Removed,
+}
+
+/// One line of a patch as written, with its line number in each file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchLine {
+    pub kind: PatchKind,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: String,
+}
+
+/// Every line of a patch, to show it as it is where no comparison is possible. Reads the
+/// combined patch of a conflict too, numbering its old side from the first parent.
+pub fn patch_view(patch: &str) -> Vec<PatchLine> {
+    let mut header = patch.starts_with("diff ");
+    let (mut old, mut new, mut parents) = (1, 1, 1);
+    patch
+        .lines()
+        .map(|raw| {
+            let line = |kind, old, new| PatchLine {
+                kind,
+                old,
+                new,
+                text: raw.to_string(),
+            };
+            if raw.starts_with("diff ") {
+                header = true;
+            } else if raw.starts_with("@@") {
+                header = false;
+                parents = raw.chars().take_while(|&c| c == '@').count() - 1;
+                let mut ranges = raw.trim_start_matches(['@', ' ']).split(' ');
+                old = start(ranges.next());
+                new = start(ranges.nth(parents - 1));
+                return line(PatchKind::Hunk, None, None);
+            }
+            // `\ No newline at end of file` is not a line of either file.
+            if header || raw.starts_with('\\') {
+                return line(PatchKind::Header, None, None);
+            }
+            let signs = &raw.as_bytes()[..parents.min(raw.len())];
+            let (added, removed) = (signs.contains(&b'+'), signs.contains(&b'-'));
+            let in_first = match signs.first() {
+                Some(b'-') => true,
+                Some(b'+') => false,
+                _ => !removed,
+            };
+            let kind = match (added, removed) {
+                (true, _) => PatchKind::Added,
+                (false, true) => PatchKind::Removed,
+                _ => PatchKind::Context,
+            };
+            let numbers = (in_first.then_some(old), (!removed).then_some(new));
+            old += usize::from(in_first);
+            new += usize::from(!removed);
+            line(kind, numbers.0, numbers.1)
+        })
+        .collect()
+}

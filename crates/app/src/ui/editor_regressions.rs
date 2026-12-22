@@ -153,6 +153,13 @@ impl proofview_core::ports::git::GitRead for NoGit {
     fn patch(&self, _: &Path, _: &proofview_core::ports::git::Entry) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    fn sides(
+        &self,
+        _: &Path,
+        _: &proofview_core::ports::git::Entry,
+    ) -> io::Result<Option<proofview_core::ports::git::Sides>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// Says every move happened; nothing exists to create, copy or delete.

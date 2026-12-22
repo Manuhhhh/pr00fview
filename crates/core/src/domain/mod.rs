@@ -1,6 +1,7 @@
 //! Rules over symbols, contracts and evidence. Pure: no I/O, no processes.
 pub mod agent;
 pub mod buffer;
+pub mod compare;
 pub mod diff;
 pub mod drift;
 pub mod execution;

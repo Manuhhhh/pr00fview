@@ -8,9 +8,13 @@ use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Range,
+    rc::Rc,
 };
 
-use super::scrollbar;
+use super::{
+    aligned::{Aligned, Tint},
+    scrollbar,
+};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, HighlightStyle,
@@ -19,9 +23,9 @@ use gpui::{
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
     point, prelude::*, px, relative, rgba, size,
 };
-use proofview_core::domain::{buffer::Buffer, highlight::LineSpans};
+use proofview_core::domain::{buffer::Buffer, compare::Shown, highlight::LineSpans};
 
-use super::style::{Highlights, MUTED, SELECTED, WHITE, line_highlights};
+use super::style::{GREEN, Highlights, MUTED, RED, SELECTED, WHITE, line_highlights};
 
 actions!(
     proofview_editor,
@@ -112,6 +116,31 @@ const DIGIT: f32 = 8.;
 const MARKER_COLUMN: f32 = 24.;
 /// Space between the gutter and the text.
 const TEXT_GAP: f32 = 8.;
+
+/// Behind a changed line, and behind the words of it that changed.
+const ADDED: u32 = 0x2ea0431c;
+const ADDED_WORD: u32 = 0x2ea04366;
+const REMOVED: u32 = 0xf851491c;
+const REMOVED_WORD: u32 = 0xf8514966;
+/// Behind a row that stands for nothing: a blank facing the other side, or a fold.
+const EMPTY: u32 = 0x8080800f;
+
+fn tint_color(tint: Tint) -> gpui::Rgba {
+    rgba(match tint {
+        Tint::Added => ADDED,
+        Tint::Removed => REMOVED,
+        Tint::Blank => EMPTY,
+    })
+}
+
+/// A comparison this editor is one column of, and where it sits in the scroll around it.
+#[derive(Clone)]
+pub struct Placed {
+    pub aligned: Rc<Aligned>,
+    pub scroll: ScrollHandle,
+    /// Distance from the top of the scrolled content to the first row.
+    pub top: Pixels,
+}
 
 /// Total width of the gutter for a file of `lines` lines.
 fn gutter_width(lines: usize) -> f32 {
@@ -336,8 +365,9 @@ struct Laid {
     lines: Vec<ShapedLine>,
     /// Byte offset where each prepared line starts.
     starts: Vec<usize>,
-    /// Row of `lines[0]`: only rows near the viewport are shaped.
-    first_row: usize,
+    /// Visual row and document line of each prepared line: only rows near the viewport are
+    /// shaped, and a comparison has rows without a line.
+    places: Vec<(usize, usize)>,
     bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
 }
@@ -358,6 +388,16 @@ pub struct LineClicked(pub usize);
 
 impl EventEmitter<LineClicked> for Editor {}
 
+/// Emitted when a fold of a comparison is pressed; carries the first line it hides.
+pub struct FoldClicked(pub usize);
+
+impl EventEmitter<FoldClicked> for Editor {}
+
+/// Emitted when a side that cannot be edited is pressed; carries the line.
+pub struct Pressed(pub usize);
+
+impl EventEmitter<Pressed> for Editor {}
+
 pub struct Editor {
     shown: (usize, bool),
     text_hash: u64,
@@ -377,6 +417,12 @@ pub struct Editor {
     colored: bool,
     /// Where the gutter was last painted, for presses.
     gutter: Option<Bounds<Pixels>>,
+    /// Set by the parent on every frame while the document is shown against another text.
+    diff: Option<Placed>,
+    /// Where the old side of a two-column comparison was last painted, for presses.
+    old_column: Option<Bounds<Pixels>>,
+    /// The text of an index or of a commit: it can be read and copied, never changed.
+    read_only: bool,
 }
 
 impl Editor {
@@ -397,6 +443,80 @@ impl Editor {
             marks: Vec::new(),
             colored: true,
             gutter: None,
+            diff: None,
+            old_column: None,
+            read_only: false,
+        }
+    }
+
+    /// A side of a comparison that is not the working file.
+    pub fn read_only(text: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            read_only: true,
+            ..Self::new(text, cx)
+        }
+    }
+
+    /// Like `set_view`, set by the parent while it renders: it does not repaint. With a
+    /// comparison the editor does not scroll: its parent does.
+    pub fn set_diff(&mut self, diff: Option<Placed>) {
+        if !diff.as_ref().is_some_and(|d| d.aligned.split) {
+            self.old_column = None;
+        }
+        self.diff = diff;
+    }
+
+    fn aligned(&self) -> Option<&Aligned> {
+        self.diff.as_ref().map(|d| &*d.aligned)
+    }
+
+    /// Zero-based line of the cursor.
+    pub fn line(&self) -> usize {
+        self.buffer.line_of(self.buffer.cursor())
+    }
+
+    /// Puts the cursor at the start of `row` without selecting it, and shows it.
+    pub fn cursor_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        let row = row.min(self.line_count() - 1);
+        self.apply(cx, |b| b.set_cursor(b.line_range(row).start));
+    }
+
+    /// Scrolls the cursor on screen again, after the rows around it changed.
+    pub fn show_cursor(&mut self, cx: &mut Context<Self>) {
+        self.reveal_cursor();
+        cx.notify();
+    }
+
+    /// The scroll the rows move in, and the distance from its top to the first row.
+    fn scrolling(&self) -> (&ScrollHandle, Pixels) {
+        self.diff
+            .as_ref()
+            .map_or((&self.scroll, px(0.)), |d| (&d.scroll, d.top))
+    }
+
+    fn visual_rows(&self) -> usize {
+        self.aligned()
+            .map_or(self.buffer.line_count(), |d| d.shown.len())
+    }
+
+    fn visual_row(&self, line: usize) -> usize {
+        self.aligned().map_or(line, |d| d.row_of(line))
+    }
+
+    /// The document line shown on a visual row, if it holds one.
+    fn line_on(&self, visual: usize) -> Option<usize> {
+        match self.aligned() {
+            Some(diff) => diff.row(visual).and_then(|r| r.new),
+            None => Some(visual),
+        }
+        .filter(|&line| line < self.buffer.line_count())
+    }
+
+    fn row_height(&self) -> Pixels {
+        if self.laid.line_height > px(0.) {
+            self.laid.line_height
+        } else {
+            px(FALLBACK_LINE_HEIGHT)
         }
     }
 
@@ -456,7 +576,20 @@ impl Editor {
 
     /// Types `text` at the cursor, as the keyboard would.
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.apply(cx, |b| b.insert(text));
+        self.mutate(cx, |b| b.insert(text));
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.mutate(cx, |b| {
+            b.undo();
+        });
+    }
+
+    /// Like `apply`, for what changes the text.
+    fn mutate(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Buffer)) {
+        if !self.read_only {
+            self.apply(cx, edit);
+        }
     }
 
     pub fn go_to(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -467,13 +600,9 @@ impl Editor {
 
     /// Scrolls so `row` sits a few rows below the top edge.
     pub fn scroll_to_line(&mut self, row: usize, cx: &mut Context<Self>) {
-        let height = if self.laid.line_height > px(0.) {
-            self.laid.line_height
-        } else {
-            px(FALLBACK_LINE_HEIGHT)
-        };
-        let top = height * row.saturating_sub(4) as f32;
-        self.scroll.set_offset(point(self.scroll.offset().x, -top));
+        let (scroll, origin) = self.scrolling();
+        let top = origin + self.row_height() * self.visual_row(row).saturating_sub(4) as f32;
+        scroll.set_offset(point(scroll.offset().x, -top));
         cx.notify();
     }
 
@@ -496,6 +625,19 @@ impl Editor {
 
     pub fn line_count(&self) -> usize {
         self.buffer.line_count()
+    }
+
+    /// The widest line number the number columns must fit, of either side.
+    fn numbered_lines(&self) -> usize {
+        let old = self.aligned().map_or(0, |d| d.old.lines.len());
+        self.buffer.line_count().max(old)
+    }
+
+    /// Width of the column of old numbers a one-column comparison adds.
+    fn old_numbers(&self) -> f32 {
+        self.aligned()
+            .filter(|d| !d.split)
+            .map_or(0., |_| number_column(self.numbered_lines()))
     }
 
     /// Runs `edit`, then keeps the cursor on screen and repaints.
@@ -530,9 +672,10 @@ impl Editor {
             return;
         }
         let (line, _) = self.buffer.line_col();
-        let top = height * line as f32;
-        let view = self.scroll.bounds().size.height;
-        let shown = -self.scroll.offset().y;
+        let (scroll, origin) = self.scrolling();
+        let top = origin + height * self.visual_row(line) as f32;
+        let view = scroll.bounds().size.height;
+        let shown = -scroll.offset().y;
         let y = if top < shown {
             top
         } else if top + height > shown + view {
@@ -540,16 +683,24 @@ impl Editor {
         } else {
             return;
         };
-        self.scroll.set_offset(point(self.scroll.offset().x, -y));
+        scroll.set_offset(point(scroll.offset().x, -y));
     }
 
     fn offset_at(&self, position: Point<Pixels>) -> usize {
         let (Some(bounds), true) = (self.laid.bounds, !self.laid.lines.is_empty()) else {
             return 0;
         };
-        let row = ((position.y - bounds.top()) / self.laid.line_height).floor();
-        let last = self.laid.first_row + self.laid.lines.len() - 1;
-        let row = (row.max(0.) as usize).clamp(self.laid.first_row, last) - self.laid.first_row;
+        let visual = ((position.y - bounds.top()) / self.laid.line_height)
+            .floor()
+            .max(0.) as usize;
+        // The closest prepared line: the press may be on a row that holds none.
+        let row = self
+            .laid
+            .places
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (at, _))| at.abs_diff(visual))
+            .map_or(0, |(row, _)| row);
         let within = self.laid.lines[row].closest_index_for_x(position.x - bounds.left());
         self.laid.starts[row] + within
     }
@@ -560,13 +711,34 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let height = self.row_height();
+        let visual_at = |top: Pixels| ((event.position.y - top) / height).floor().max(0.) as usize;
+        if let Some(diff) = self.diff.as_ref().map(|d| d.aligned.clone()) {
+            let top = self
+                .old_column
+                .or(self.gutter)
+                .or(self.laid.bounds)
+                .map(|b| b.top());
+            let old = self.old_column.is_some_and(|b| b.contains(&event.position));
+            if let Some(visual) = top.map(visual_at) {
+                if let Some(line) = diff.fold_at(visual) {
+                    cx.emit(FoldClicked(line));
+                    return;
+                }
+                // The old side and the removed rows hold no text: the cursor goes to the
+                // closest line that stayed.
+                if old || self.line_on(visual).is_none() {
+                    window.focus(&self.focus);
+                    if let Some(line) = diff.nearest_line(visual) {
+                        self.cursor_to(line, cx);
+                    }
+                    return;
+                }
+            }
+        }
         if let Some(gutter) = self.gutter.filter(|g| g.contains(&event.position)) {
-            let height = if self.laid.line_height > px(0.) {
-                self.laid.line_height
-            } else {
-                px(FALLBACK_LINE_HEIGHT)
-            };
-            let row = ((event.position.y - gutter.top()) / height).floor().max(0.) as usize;
+            let row = visual_at(gutter.top());
+            let row = self.line_on(row).unwrap_or(row);
             if self
                 .marks
                 .get(row)
@@ -578,6 +750,9 @@ impl Editor {
             return;
         }
         window.focus(&self.focus);
+        if self.read_only {
+            cx.emit(Pressed(self.buffer.line_of(self.offset_at(event.position))));
+        }
         // A double click keeps its word: the pointer must not redraw it while still pressed.
         let word = event.click_count > 1 && !event.modifiers.shift;
         self.selecting = !word;
@@ -686,6 +861,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let text = if self.single_line {
             text.lines().next().unwrap_or("")
         } else {
@@ -709,6 +887,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let text = if self.single_line {
             text.lines().next().unwrap_or("")
         } else {
@@ -755,13 +936,17 @@ impl EntityInputHandler for Editor {
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
         let absolute = self.buffer.line_of(range.start);
-        let row = absolute.checked_sub(self.laid.first_row)?;
+        let row = self
+            .laid
+            .places
+            .iter()
+            .position(|&(_, line)| line == absolute)?;
         let line = self.laid.lines.get(row)?;
         let (from, to) = (
             line.x_for_index(range.start - self.laid.starts[row]),
             line.x_for_index((range.end - self.laid.starts[row]).min(line.len())),
         );
-        let top = bounds.top() + self.laid.line_height * absolute as f32;
+        let top = bounds.top() + self.laid.line_height * self.laid.places[row].0 as f32;
         Some(Bounds::new(
             point(bounds.left() + from, top),
             size(to - from, self.laid.line_height),
@@ -782,9 +967,12 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        let bar = (!self.single_line).then(|| {
+        // In a comparison the parent scrolls, so the editor is as tall as its rows.
+        let embedded = self.diff.is_some();
+        let bar = (!self.single_line && !embedded).then(|| {
             scrollbar::scrollbar("editor-bar", scrollbar::Scrolled::Area(self.scroll.clone()))
         });
+        let split = self.aligned().is_some_and(|d| d.split);
         let content = div()
             .id("editor")
             .key_context(CONTEXT)
@@ -812,39 +1000,37 @@ impl Render for Editor {
                 }),
             )
             .on_action(cx.listener(|e, _: &DeleteWordBackward, _, cx| {
-                e.apply(cx, Buffer::delete_word_backward)
+                e.mutate(cx, Buffer::delete_word_backward)
             }))
             .on_action(cx.listener(|e, _: &DeleteWordForward, _, cx| {
-                e.apply(cx, Buffer::delete_word_forward)
+                e.mutate(cx, Buffer::delete_word_forward)
             }))
-            .on_action(cx.listener(|e, _: &MoveLinesUp, _, cx| e.apply(cx, |b| b.move_lines(true))))
             .on_action(
-                cx.listener(|e, _: &MoveLinesDown, _, cx| e.apply(cx, |b| b.move_lines(false))),
+                cx.listener(|e, _: &MoveLinesUp, _, cx| e.mutate(cx, |b| b.move_lines(true))),
+            )
+            .on_action(
+                cx.listener(|e, _: &MoveLinesDown, _, cx| e.mutate(cx, |b| b.move_lines(false))),
             )
             .on_action(cx.listener(|e, _: &Home, _, cx| e.apply(cx, |b| b.move_home(false))))
             .on_action(cx.listener(|e, _: &End, _, cx| e.apply(cx, |b| b.move_end(false))))
             .on_action(cx.listener(|e, _: &SelectHome, _, cx| e.apply(cx, |b| b.move_home(true))))
             .on_action(cx.listener(|e, _: &SelectEnd, _, cx| e.apply(cx, |b| b.move_end(true))))
             .on_action(cx.listener(|e, _: &SelectAll, _, cx| e.apply(cx, Buffer::select_all)))
-            .on_action(cx.listener(|e, _: &Backspace, _, cx| e.apply(cx, Buffer::delete_backward)))
-            .on_action(cx.listener(|e, _: &Delete, _, cx| e.apply(cx, Buffer::delete_forward)))
+            .on_action(cx.listener(|e, _: &Backspace, _, cx| e.mutate(cx, Buffer::delete_backward)))
+            .on_action(cx.listener(|e, _: &Delete, _, cx| e.mutate(cx, Buffer::delete_forward)))
             .on_action(cx.listener(|e, _: &Enter, _, cx| {
                 if !e.single_line {
-                    e.apply(cx, |b| b.insert("\n"))
+                    e.mutate(cx, |b| b.insert("\n"))
                 }
             }))
             .on_action(cx.listener(|e, _: &Tab, _, cx| {
                 if !e.single_line {
-                    e.apply(cx, |b| b.insert(TAB))
+                    e.mutate(cx, |b| b.insert(TAB))
                 }
             }))
-            .on_action(cx.listener(|e, _: &Undo, _, cx| {
-                e.apply(cx, |b| {
-                    b.undo();
-                })
-            }))
+            .on_action(cx.listener(|e, _: &Undo, _, cx| e.undo(cx)))
             .on_action(cx.listener(|e, _: &Redo, _, cx| {
-                e.apply(cx, |b| {
+                e.mutate(cx, |b| {
                     b.redo();
                 })
             }))
@@ -856,7 +1042,7 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &Cut, _, cx| {
                 if let Some(text) = e.selected_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    e.apply(cx, Buffer::delete_backward);
+                    e.mutate(cx, Buffer::delete_backward);
                 }
             }))
             .on_action(cx.listener(|e, _: &Paste, _, cx| {
@@ -872,15 +1058,26 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .w_full()
+            .when(!embedded, |el| {
+                el.h_full().overflow_y_scroll().track_scroll(&self.scroll)
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_start()
                     .w_full()
+                    .when(split, |el| {
+                        el.child(
+                            div()
+                                .w(relative(0.5))
+                                .min_w_0()
+                                .flex_none()
+                                .overflow_hidden()
+                                .child(OldColumn { editor: me.clone() }),
+                        )
+                    })
                     .when(!self.single_line, |el| {
                         el.child(GutterElement { editor: me.clone() })
                     })
@@ -892,7 +1089,12 @@ impl Render for Editor {
                             .child(EditorElement { editor: me }),
                     ),
             );
-        div().relative().size_full().child(content).children(bar)
+        div()
+            .relative()
+            .w_full()
+            .when(!embedded, |el| el.h_full())
+            .child(content)
+            .children(bar)
     }
 }
 
@@ -927,7 +1129,9 @@ struct Prepaint {
     backgrounds: Vec<PaintQuad>,
     lines: Vec<ShapedLine>,
     starts: Vec<usize>,
-    first_row: usize,
+    places: Vec<(usize, usize)>,
+    /// Rows painted but not edited: removed lines and folds, by visual row.
+    ghosts: Vec<(usize, ShapedLine)>,
     selection: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
     line_height: Pixels,
@@ -960,7 +1164,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let rows = self.editor.read(cx).buffer.line_count();
+        let rows = self.editor.read(cx).visual_rows();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         style.size.height = (window.line_height() * rows as f32).into();
@@ -989,12 +1193,23 @@ impl Element for EditorElement {
             f32::from(window.content_mask().bounds.top() - bounds.top()),
             f32::from(window.content_mask().bounds.bottom() - bounds.top()),
             f32::from(line_height),
-            editor.buffer.line_count(),
+            editor.visual_rows(),
             ROW_MARGIN,
         );
-        let first_row = rows.start;
+        let diff = editor.diff.as_ref().map(|d| d.aligned.clone());
         let (mut lines, mut starts) = (Vec::new(), Vec::new());
-        for row in rows {
+        let mut places = Vec::new();
+        let mut ghosts = Vec::new();
+        for visual in rows.clone() {
+            let Some(row) = editor.line_on(visual) else {
+                if let Some(diff) = &diff
+                    && let Some(shaped) = ghost_row(diff, visual, editor.colored, window)
+                {
+                    ghosts.push((visual, shaped));
+                }
+                continue;
+            };
+            places.push((visual, row));
             let range = editor.buffer.line_range(row);
             let (start, end) = (range.start, range.end);
             let line = &text[range];
@@ -1062,29 +1277,64 @@ impl Element for EditorElement {
             px(0.)
         };
         bounds.origin.x -= shift;
-        let backgrounds = (first_row..first_row + lines.len())
-            .filter(|&row| {
+        let band = |visual: usize, color: gpui::Rgba| {
+            fill(
+                Bounds::new(
+                    point(bounds.left(), bounds.top() + line_height * visual as f32),
+                    size(bounds.size.width, line_height),
+                ),
+                color,
+            )
+        };
+        let mut backgrounds: Vec<PaintQuad> = places
+            .iter()
+            .filter(|&&(_, line)| {
                 editor
                     .marks
-                    .get(row)
+                    .get(line)
                     .and_then(Option::as_ref)
                     .is_some_and(|m| m.active)
             })
-            .map(|row| {
-                fill(
-                    Bounds::new(
-                        point(bounds.left(), bounds.top() + line_height * row as f32),
-                        size(bounds.size.width, line_height),
-                    ),
-                    gpui::rgb(SELECTED),
-                )
-            })
+            .map(|&(visual, _)| band(visual, gpui::rgb(SELECTED)))
             .collect();
+        if let Some(diff) = &diff {
+            backgrounds
+                .extend(rows.filter_map(|v| diff.tint(v).map(|tint| band(v, tint_color(tint)))));
+            for ((visual, line), shaped) in places.iter().zip(&lines) {
+                if let Some(words) = diff.words.new.get(line) {
+                    let top = bounds.top() + line_height * *visual as f32;
+                    backgrounds.extend(word_quads(
+                        shaped,
+                        words,
+                        bounds.left(),
+                        top,
+                        line_height,
+                        rgba(ADDED_WORD),
+                    ));
+                }
+            }
+            for (visual, shaped) in &ghosts {
+                let removed = diff
+                    .row(*visual)
+                    .and_then(|r| r.old.filter(|_| r.new.is_none()));
+                if let Some(words) = removed.and_then(|line| diff.words.old.get(&line)) {
+                    let top = bounds.top() + line_height * *visual as f32;
+                    backgrounds.extend(word_quads(
+                        shaped,
+                        words,
+                        bounds.left(),
+                        top,
+                        line_height,
+                        rgba(REMOVED_WORD),
+                    ));
+                }
+            }
+        }
         let mut quads = Vec::new();
         let mut caret = None;
-        for (row, (line, &start)) in lines.iter().zip(&starts).enumerate() {
+        for ((line, &start), &(visual, _)) in lines.iter().zip(&starts).zip(&places) {
             let end = start + line.len();
-            let top = bounds.top() + line_height * (first_row + row) as f32;
+            let top = bounds.top() + line_height * visual as f32;
             if selection.start <= end && selection.end >= start {
                 let (lo, hi) = (selection.start.max(start), selection.end.min(end));
                 let spans_break = selection.end > end;
@@ -1115,7 +1365,8 @@ impl Element for EditorElement {
             backgrounds,
             lines,
             starts,
-            first_row,
+            places,
+            ghosts,
             selection: quads,
             cursor: caret,
             line_height,
@@ -1146,10 +1397,16 @@ impl Element for EditorElement {
         for quad in prepaint.selection.drain(..) {
             window.paint_quad(quad);
         }
-        for (row, line) in prepaint.lines.iter().enumerate() {
+        let edited = prepaint
+            .lines
+            .iter()
+            .zip(&prepaint.places)
+            .map(|(line, &(visual, _))| (visual, line));
+        let ghosts = prepaint.ghosts.iter().map(|(visual, line)| (*visual, line));
+        for (visual, line) in edited.chain(ghosts) {
             let origin = point(
                 bounds.left(),
-                bounds.top() + prepaint.line_height * (prepaint.first_row + row) as f32,
+                bounds.top() + prepaint.line_height * visual as f32,
             );
             line.paint(origin, prepaint.line_height, window, cx).ok();
         }
@@ -1161,7 +1418,7 @@ impl Element for EditorElement {
         let laid = Laid {
             lines: std::mem::take(&mut prepaint.lines),
             starts: std::mem::take(&mut prepaint.starts),
-            first_row: prepaint.first_row,
+            places: std::mem::take(&mut prepaint.places),
             bounds: Some(bounds),
             line_height: prepaint.line_height,
         };
@@ -1176,7 +1433,10 @@ struct GutterElement {
 
 struct GutterRow {
     row: usize,
-    number: ShapedLine,
+    number: Option<ShapedLine>,
+    /// The old file's number, in a one-column comparison.
+    old: Option<ShapedLine>,
+    tint: Option<Tint>,
     glyph: Option<ShapedLine>,
     active: bool,
 }
@@ -1213,9 +1473,10 @@ impl Element for GutterElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let rows = self.editor.read(cx).buffer.line_count();
+        let editor = self.editor.read(cx);
+        let rows = editor.visual_rows();
         let mut style = Style::default();
-        style.size.width = px(gutter_width(rows)).into();
+        style.size.width = px(gutter_width(editor.numbered_lines()) + editor.old_numbers()).into();
         style.size.height = (window.line_height() * rows as f32).into();
         style.flex_shrink = 0.;
         (window.request_layout(style, [], cx), ())
@@ -1231,9 +1492,8 @@ impl Element for GutterElement {
         cx: &mut App,
     ) -> GutterPrepaint {
         let editor = self.editor.read(cx);
-        let style = window.text_style();
         let line_height = window.line_height();
-        let total = editor.buffer.line_count();
+        let total = editor.visual_rows();
         let rows = visible_rows(
             f32::from(window.content_mask().bounds.top() - bounds.top()),
             f32::from(window.content_mask().bounds.bottom() - bounds.top()),
@@ -1241,43 +1501,41 @@ impl Element for GutterElement {
             total,
             ROW_MARGIN,
         );
-        let shape = |window: &mut Window, text: &'static str, size: f32, color: u32| {
-            window.text_system().shape_line(
-                SharedString::from(text),
-                px(size),
-                &[TextRun {
-                    len: text.len(),
-                    font: style.font(),
-                    color: gpui::rgb(color).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            )
-        };
+        let diff = editor.diff.as_ref().map(|d| d.aligned.clone());
+        let one_column = diff.as_deref().is_some_and(|d| !d.split);
         let rows = rows
             .map(|row| {
-                let mark = editor.marks.get(row).and_then(Option::as_ref);
+                let line = editor.line_on(row);
+                let mark = line
+                    .and_then(|line| editor.marks.get(line))
+                    .and_then(Option::as_ref);
                 let active = mark.is_some_and(|m| m.active);
-                let number = SharedString::from((row + 1).to_string());
-                let number = window.text_system().shape_line(
-                    number.clone(),
-                    px(12.),
-                    &[TextRun {
-                        len: number.len(),
-                        font: style.font(),
-                        color: gpui::rgb(if active { WHITE } else { MUTED }).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    None,
-                );
-                let glyph = mark.map(|m| shape(window, m.glyph, 13., m.color));
+                let color = if active { WHITE } else { MUTED };
+                let mut shaped = |n: usize| label(n.to_string().into(), 12., color, window);
+                let numbers = diff.as_deref().map(|d| d.numbers(row));
+                let number = match numbers {
+                    Some((_, new)) => new,
+                    None => Some(row + 1),
+                }
+                .map(&mut shaped);
+                let old = numbers
+                    .and_then(|(old, _)| old.filter(|_| one_column))
+                    .map(&mut shaped);
+                let tint = diff.as_deref().and_then(|d| d.tint(row));
+                let sign = match tint {
+                    Some(Tint::Added) => Some(("+", GREEN)),
+                    Some(Tint::Removed) => Some(("−", RED)),
+                    _ => None,
+                };
+                let glyph = mark
+                    .map(|m| (m.glyph, m.color))
+                    .or(sign)
+                    .map(|(glyph, color)| label(glyph.into(), 13., color, window));
                 GutterRow {
                     row,
                     number,
+                    old,
+                    tint,
                     glyph,
                     active,
                 }
@@ -1297,9 +1555,25 @@ impl Element for GutterElement {
         cx: &mut App,
     ) {
         let height = prepaint.line_height;
-        let numbers = px(number_column(self.editor.read(cx).buffer.line_count()));
+        let editor = self.editor.read(cx);
+        let old_width = px(editor.old_numbers());
+        let numbers = old_width + px(number_column(editor.numbered_lines()));
         for line in &prepaint.rows {
             let top = bounds.top() + height * line.row as f32;
+            // The color of a changed row starts at its number.
+            if let Some(tint) = line.tint {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.left(), top),
+                        size(bounds.size.width + px(TEXT_GAP), height),
+                    ),
+                    tint_color(tint),
+                ));
+            }
+            if let Some(old) = &line.old {
+                let x = bounds.left() + old_width - px(6.) - old.width;
+                old.paint(point(x, top), height, window, cx).ok();
+            }
             if line.active {
                 // The text area starts after a gap; the highlight crosses it.
                 window.paint_quad(fill(
@@ -1314,8 +1588,10 @@ impl Element for GutterElement {
                     gpui::rgb(WHITE),
                 ));
             }
-            let x = bounds.left() + numbers - px(6.) - line.number.width;
-            line.number.paint(point(x, top), height, window, cx).ok();
+            if let Some(number) = &line.number {
+                let x = bounds.left() + numbers - px(6.) - number.width;
+                number.paint(point(x, top), height, window, cx).ok();
+            }
             if let Some(glyph) = &line.glyph {
                 let x = bounds.left() + numbers + (px(MARKER_COLUMN) - glyph.width) / 2.;
                 glyph.paint(point(x, top), height, window, cx).ok();
@@ -1323,6 +1599,227 @@ impl Element for GutterElement {
         }
         self.editor
             .update(cx, |editor, _| editor.gutter = Some(bounds));
+    }
+}
+
+/// A short text of one color, as the gutter and the comparison rows write them.
+fn label(text: SharedString, size: f32, color: u32, window: &mut Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: gpui::rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, px(size), &[run], None)
+}
+
+/// An old line with its own syntax colors.
+fn old_line(diff: &Aligned, line: usize, colored: bool, window: &mut Window) -> ShapedLine {
+    let style = window.text_style();
+    let text = diff.old.lines.get(line).cloned().unwrap_or_default();
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let runs = match diff.old.styles.get(line).filter(|_| colored) {
+        _ if text.is_empty() => Vec::new(),
+        Some(highlights) => styled_runs(&text, highlights, &run),
+        None => vec![run],
+    };
+    let size = style.font_size.to_pixels(window.rem_size());
+    window.text_system().shape_line(text, size, &runs, None)
+}
+
+fn fold_label(len: usize, window: &mut Window) -> ShapedLine {
+    let text = crate::language::localize!("⋯ {len} líneas sin cambios", "⋯ {len} unchanged lines");
+    label(text.into(), 12., MUTED, window)
+}
+
+/// What the document's column shows on a row without one of its lines.
+fn ghost_row(
+    diff: &Aligned,
+    visual: usize,
+    colored: bool,
+    window: &mut Window,
+) -> Option<ShapedLine> {
+    match diff.shown.get(visual)? {
+        Shown::Fold { len, .. } => Some(fold_label(*len, window)),
+        Shown::Row(row) => {
+            let old = row.old.filter(|_| !diff.split)?;
+            Some(old_line(diff, old, colored, window))
+        }
+    }
+}
+
+fn word_quads<'a>(
+    line: &'a ShapedLine,
+    words: &'a [Range<usize>],
+    left: Pixels,
+    top: Pixels,
+    height: Pixels,
+    color: gpui::Rgba,
+) -> impl Iterator<Item = PaintQuad> + 'a {
+    words
+        .iter()
+        .filter(|word| word.end <= line.len())
+        .map(move |word| {
+            let (from, to) = (line.x_for_index(word.start), line.x_for_index(word.end));
+            fill(
+                Bounds::new(point(left + from, top), size(to - from, height)),
+                color,
+            )
+        })
+}
+
+/// The old side of a two-column comparison: numbers, signs and text, never edited.
+struct OldColumn {
+    editor: Entity<Editor>,
+}
+
+struct OldPrepaint {
+    quads: Vec<PaintQuad>,
+    /// Position and text of everything written.
+    texts: Vec<(Point<Pixels>, ShapedLine)>,
+    line_height: Pixels,
+}
+
+impl IntoElement for OldColumn {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for OldColumn {
+    type RequestLayoutState = ();
+    type PrepaintState = OldPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let rows = self.editor.read(cx).visual_rows();
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = (window.line_height() * rows as f32).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> OldPrepaint {
+        let editor = self.editor.read(cx);
+        let line_height = window.line_height();
+        let mut prepaint = OldPrepaint {
+            quads: Vec::new(),
+            texts: Vec::new(),
+            line_height,
+        };
+        let Some(diff) = editor.diff.as_ref().map(|d| d.aligned.clone()) else {
+            return prepaint;
+        };
+        let colored = editor.colored;
+        let numbers = px(number_column(editor.numbered_lines()));
+        let text_left = bounds.left() + numbers + px(MARKER_COLUMN + TEXT_GAP);
+        let rows = visible_rows(
+            f32::from(window.content_mask().bounds.top() - bounds.top()),
+            f32::from(window.content_mask().bounds.bottom() - bounds.top()),
+            f32::from(line_height),
+            diff.shown.len(),
+            ROW_MARGIN,
+        );
+        for visual in rows {
+            let top = bounds.top() + line_height * visual as f32;
+            if let Some(tint) = diff.old_tint(visual) {
+                prepaint.quads.push(fill(
+                    Bounds::new(
+                        point(bounds.left(), top),
+                        size(bounds.size.width, line_height),
+                    ),
+                    tint_color(tint),
+                ));
+            }
+            let row = match diff.shown[visual] {
+                Shown::Fold { len, .. } => {
+                    let text = fold_label(len, window);
+                    prepaint.texts.push((point(text_left, top), text));
+                    continue;
+                }
+                Shown::Row(row) => row,
+            };
+            let Some(old) = row.old else {
+                continue;
+            };
+            let number = label((old + 1).to_string().into(), 12., MUTED, window);
+            let x = bounds.left() + numbers - px(6.) - number.width;
+            prepaint.texts.push((point(x, top), number));
+            let text = old_line(&diff, old, colored, window);
+            if row.changed {
+                let sign = label("−".into(), 13., RED, window);
+                let x = bounds.left() + numbers + (px(MARKER_COLUMN) - sign.width) / 2.;
+                prepaint.texts.push((point(x, top), sign));
+                if let Some(words) = diff.words.old.get(&old) {
+                    prepaint.quads.extend(word_quads(
+                        &text,
+                        words,
+                        text_left,
+                        top,
+                        line_height,
+                        rgba(REMOVED_WORD),
+                    ));
+                }
+            }
+            prepaint.texts.push((point(text_left, top), text));
+        }
+        prepaint
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        prepaint: &mut OldPrepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for quad in prepaint.quads.drain(..) {
+                window.paint_quad(quad);
+            }
+            for (origin, text) in &prepaint.texts {
+                text.paint(*origin, prepaint.line_height, window, cx).ok();
+            }
+        });
+        self.editor
+            .update(cx, |editor, _| editor.old_column = Some(bounds));
     }
 }
 

@@ -77,6 +77,8 @@ struct Facts {
     terminal: bool,
     /// A comparison covers the code.
     diff_shown: bool,
+    /// The draft is on screen inside that comparison.
+    diff_edits: bool,
     terminal_selected: bool,
     diff_open: bool,
     editor: bool,
@@ -100,14 +102,15 @@ struct Facts {
 fn entries(menu: Menu, f: &Facts) -> Vec<Vec<(Item, bool)>> {
     use Item::*;
     let code = !f.terminal && !f.diff_shown;
-    let typing = code && f.editor && f.editor_shown;
+    let typing = f.editor && ((code && f.editor_shown) || f.diff_edits);
+    let saving = f.editor && (code || f.diff_edits);
     let statements = code && f.contracts && !f.catalog;
     match menu {
         Menu::File => vec![
             vec![(OpenWorkspace, true), (GoToFile, f.has_root)],
             vec![
-                (Save, code && f.editor && f.dirty && f.idle),
-                (Discard, code && f.editor && f.dirty && f.idle),
+                (Save, saving && f.dirty && f.idle),
+                (Discard, saving && f.dirty && f.idle),
             ],
             vec![(Settings, true)],
         ],
@@ -312,6 +315,7 @@ impl ReviewView {
             has_root: root,
             terminal,
             diff_shown: self.git_view_shown(),
+            diff_edits: self.git_edits_draft(),
             terminal_selected: self.terminals.selected.is_some(),
             diff_open: self.terminals.diff.open,
             editor: editor.is_some(),
@@ -614,6 +618,7 @@ mod tests {
             has_root: true,
             terminal: false,
             diff_shown: false,
+            diff_edits: false,
             terminal_selected: true,
             diff_open: true,
             editor: true,
@@ -691,6 +696,22 @@ mod tests {
         let enabled = enabled(&facts);
         assert!(!enabled.contains(&Item::Save));
         assert!(!enabled.contains(&Item::Paste));
+    }
+
+    #[test]
+    fn a_draft_inside_the_comparison_is_edited_and_saved_but_not_reviewed() {
+        let on = enabled(&Facts {
+            diff_shown: true,
+            diff_edits: true,
+            editor_shown: false,
+            ..everything()
+        });
+        for item in [Item::Save, Item::Undo, Item::Paste, Item::SelectAll] {
+            assert!(on.contains(&item), "{item:?}");
+        }
+        for item in [Item::Verify, Item::Accept, Item::Colors] {
+            assert!(!on.contains(&item), "{item:?}");
+        }
     }
 
     #[test]

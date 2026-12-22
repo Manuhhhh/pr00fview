@@ -1,4 +1,4 @@
-use proofview_core::ports::git::{Entry, GitRead, Group, Status};
+use proofview_core::ports::git::{Entry, GitRead, Group, Sides, Status};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -162,4 +162,102 @@ fn a_status_never_runs_a_configured_filter_and_a_plain_folder_says_so() {
         &["config", "filter.example.clean", "false"]
     ));
     assert!(Project.status(dir.path()).is_err());
+}
+
+fn sides(root: &Path, group: Group, path: &str) -> Option<Sides> {
+    let status = Project.status(root).unwrap();
+    Project.sides(root, entry(&status, group, path)).unwrap()
+}
+
+fn texts(old: &str, new: Option<&str>) -> Option<Sides> {
+    Some(Sides {
+        old: old.into(),
+        new: new.map(str::to_owned),
+        modes: None,
+    })
+}
+
+#[test]
+fn each_group_compares_its_own_two_sides() {
+    let dir = repository();
+    let root = dir.path();
+    fs::write(root.join("grid size.rs"), "10\n").unwrap();
+    fs::write(root.join("gone.rs"), "gone\n").unwrap();
+    fs::write(root.join("old.rs"), "one\ntwo\nthree\n").unwrap();
+    commit_all(root);
+    fs::write(root.join("grid size.rs"), "20\n").unwrap();
+    assert!(git(root, &["add", "-A"]));
+    fs::write(root.join("grid size.rs"), "30\n").unwrap();
+    fs::remove_file(root.join("gone.rs")).unwrap();
+    assert!(git(root, &["mv", "old.rs", "new.rs"]));
+    fs::write(root.join("fresh.rs"), "a\n").unwrap();
+    fs::write(root.join("added.rs"), "b\n").unwrap();
+    assert!(git(root, &["add", "added.rs"]));
+
+    assert_eq!(
+        sides(root, Group::Staged, "grid size.rs"),
+        texts("10\n", Some("20\n"))
+    );
+    assert_eq!(
+        sides(root, Group::Unstaged, "grid size.rs"),
+        texts("20\n", None)
+    );
+    assert_eq!(
+        sides(root, Group::Unstaged, "gone.rs"),
+        texts("gone\n", Some(""))
+    );
+    assert_eq!(
+        sides(root, Group::Staged, "new.rs"),
+        texts("one\ntwo\nthree\n", Some("one\ntwo\nthree\n"))
+    );
+    assert_eq!(sides(root, Group::Untracked, "fresh.rs"), texts("", None));
+    assert_eq!(
+        sides(root, Group::Staged, "added.rs"),
+        texts("", Some("b\n"))
+    );
+    // A workspace below the repository root reads the same blobs.
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/in.rs"), "1\n").unwrap();
+    assert!(git(root, &["add", "-A"]));
+    assert!(git(root, &["commit", "-qm", "sub"]));
+    fs::write(root.join("sub/in.rs"), "2\n").unwrap();
+    assert_eq!(
+        sides(&root.join("sub"), Group::Unstaged, "in.rs"),
+        texts("1\n", None)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_not_two_texts_is_left_to_the_patch() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = repository();
+    let root = dir.path();
+    fs::write(root.join("image.bin"), b"\0\x01").unwrap();
+    fs::write(root.join("run.sh"), "echo\n").unwrap();
+    commit_all(root);
+    fs::write(root.join("image.bin"), b"\0\x02").unwrap();
+    fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("run.sh", root.join("link")).unwrap();
+    fs::write(root.join("big.rs"), "x".repeat(3 * 1024 * 1024)).unwrap();
+
+    assert_eq!(sides(root, Group::Unstaged, "image.bin"), None);
+    assert_eq!(sides(root, Group::Untracked, "link"), None);
+    assert_eq!(sides(root, Group::Untracked, "big.rs"), None);
+    assert_eq!(
+        sides(root, Group::Unstaged, "run.sh").unwrap().modes,
+        Some(("100644".into(), "100755".into()))
+    );
+}
+
+#[test]
+fn a_comparison_never_runs_a_configured_filter() {
+    let dir = repository();
+    let root = dir.path();
+    fs::write(root.join("a.rs"), "a\n").unwrap();
+    commit_all(root);
+    fs::write(root.join("a.rs"), "b\n").unwrap();
+    let status = Project.status(root).unwrap();
+    assert!(git(root, &["config", "filter.example.clean", "false"]));
+    assert!(Project.sides(root, &status.entries[0]).is_err());
 }

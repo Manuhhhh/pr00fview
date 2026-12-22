@@ -41,12 +41,14 @@ fn quick_path(path: &Path, query: &str) -> gpui::StyledText {
     gpui::StyledText::new(label).with_highlights(spans)
 }
 
+/// The file name, then its folder. In little room the folder gives way first; the name is
+/// only cut when it does not fit alone.
 pub(super) fn path_line(path: &Path) -> Div {
     row()
         .min_w_0()
         .gap(px(8.))
         .child(
-            div().flex_shrink().truncate().child(
+            div().flex_none().max_w_full().truncate().child(
                 path.file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
@@ -56,6 +58,7 @@ pub(super) fn path_line(path: &Path) -> Div {
         .when_some(path.parent(), |el, dir| {
             el.child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(11.))

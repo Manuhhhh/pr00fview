@@ -1,4 +1,5 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
+mod aligned;
 mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
@@ -703,6 +704,8 @@ enum Pending {
         folder: bool,
         unsaved: bool,
     },
+    /// Editing this change inside the comparison would drop the draft.
+    Compare(navigation::Key),
 }
 
 impl Pending {
@@ -714,7 +717,8 @@ impl Pending {
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
-            | Self::OpenWorkspace(_) => tr("Hay cambios sin guardar", "Unsaved changes"),
+            | Self::OpenWorkspace(_)
+            | Self::Compare(_) => tr("Hay cambios sin guardar", "Unsaved changes"),
         }
     }
 
@@ -752,7 +756,8 @@ impl Pending {
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
-            | Self::OpenWorkspace(_) => {
+            | Self::OpenWorkspace(_)
+            | Self::Compare(_) => {
                 localize!(
                     "Se descartarán los cambios sin guardar de {file} si abrís otro archivo.",
                     "Opening another file will discard unsaved changes to {file}."
@@ -769,7 +774,8 @@ impl Pending {
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
-            | Self::OpenWorkspace(_) => tr("Descartar y abrir", "Discard and open"),
+            | Self::OpenWorkspace(_)
+            | Self::Compare(_) => tr("Descartar y abrir", "Discard and open"),
         }
     }
 }
@@ -1218,6 +1224,7 @@ impl ReviewView {
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
             Pending::Run(trust) => self.confirm_execution(trust, cx),
             Pending::Delete { path, .. } => self.trash_entry(path, cx),
+            Pending::Compare(change) => self.git_replace_draft(change, cx),
         }
         cx.notify();
     }
@@ -1361,6 +1368,7 @@ impl ReviewView {
                         this.notice = None;
                         this.drop_draft(cx);
                         this.new_draft(path.clone(), cx);
+                        this.git_draft_opened(cx);
                         // The previous file's declarations must not show under the new one.
                         this.gathered = Default::default();
                         this.load_panel(cx);
@@ -1387,6 +1395,7 @@ impl ReviewView {
                         }
                     }
                     Err(e) => {
+                        this.git_open_failed(&path);
                         this.refresh_execution(cx);
                         this.notice = Some(localize!(
                             "No se pudo leer {}: {e}",
@@ -2009,7 +2018,11 @@ impl ReviewView {
             cx.subscribe(&editor, |this, _, _: &editor::TextChanged, cx| {
                 // An open requested before this edit must not overwrite a new draft.
                 this.epoch += 1;
-                this.schedule_highlight(cx)
+                this.schedule_highlight(cx);
+                this.git_text_changed(cx);
+            }),
+            cx.subscribe(&editor, |this, _, event: &editor::FoldClicked, cx| {
+                this.git_unfold(event.0, cx)
             }),
             cx.subscribe(&editor, |this, _, event: &editor::LineClicked, cx| {
                 // Marks exist only while the draft matches the review, so the row is a review line.
@@ -2109,7 +2122,8 @@ impl ReviewView {
             self.draft_modified(cx),
         );
         // The draft is hidden behind the terminal or a comparison: nothing saves it from there.
-        if (self.terminals.shown || self.git_view_shown()) && route == KeyRoute::Save {
+        let hidden = self.git_view_shown() && !self.git_edits_draft();
+        if (self.terminals.shown || hidden) && route == KeyRoute::Save {
             return;
         }
         match route {
@@ -2608,6 +2622,8 @@ impl Render for ReviewView {
         let width = window.viewport_size().width;
         let widths = self.widths(window);
         let stacked = widths.stacked;
+        self.git_scrolled(cx);
+        self.git_prepare(f32::from(width) - layout_left(widths.side), window, cx);
         let dirty = self.draft_modified(cx);
         let verdicts = self
             .evidence

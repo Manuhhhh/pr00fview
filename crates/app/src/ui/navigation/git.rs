@@ -1,8 +1,46 @@
-//! The Git panel: the changes of the index and of the working tree, and the comparison
-//! of the chosen one in the centre.
+//! The Git panel: the changes of the index and of the working tree, and in the centre one
+//! scroll with the comparison of every one of them.
+//!
+//! Each file is a section: a header and, below it, an editor holding the new side, which
+//! also paints the old one. The section of the file being edited shows the draft of the
+//! normal editor instead, so both are one text with one cursor and one undo history; every
+//! other side is read-only. Only the rows near the viewport are read, laid out and painted.
+use super::super::aligned::{Aligned, Side, Words};
+use super::super::editor::{Colors, FoldClicked, Placed, Pressed};
 use super::*;
-use gpui::AnyElement;
-use proofview_core::ports::git::{Entry, Group, Status};
+use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
+use proofview_core::domain::compare::{
+    Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, section_at,
+    unified, word_changes,
+};
+use proofview_core::domain::diff::{PatchKind, PatchLine, patch_view};
+use proofview_core::ports::git::{Entry, Group, Sides, Status};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+
+/// Height of a row of code, the same the editor paints.
+const ROW: f32 = 23.;
+/// Height of the header of a file.
+const HEADER: f32 = 58.;
+/// Unchanged rows kept around a change.
+const CONTEXT: usize = 3;
+/// Quiet time after the last edit before the draft is compared again.
+const COMPARE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Assumed height of the scroll before it was ever painted.
+const VIEWPORT: f32 = 800.;
+/// Narrower than this, one column unless two are asked for.
+const NARROW: f32 = 900.;
+
+/// A change: a partially staged file has one per group.
+pub(in crate::ui) type Key = (Group, PathBuf);
+
+fn key(entry: &Entry) -> Key {
+    (entry.group, entry.path.clone())
+}
+
+/// Whether the new side is a working file that can be edited.
+fn working(entry: &Entry) -> bool {
+    matches!(entry.group, Group::Unstaged | Group::Untracked) && entry.status != 'D'
+}
 
 #[derive(Default)]
 pub(super) struct GitState {
@@ -12,17 +50,220 @@ pub(super) struct GitState {
     /// The last read found no repository: initializing one is offered.
     pub(super) missing: bool,
     pub(super) epoch: u64,
-    selected: Option<(Group, PathBuf)>,
+    /// The file in view, marked in the list and opened again next time.
+    pub(super) selected: Option<Key>,
     pub(super) view: Option<GitView>,
-    /// The next read opens a comparison even with none open.
+    /// The next read opens the comparison even with none open.
     open_next: bool,
-    view_epoch: u64,
+    /// Chosen with the mode button; `None` follows the width.
+    one_column: Option<bool>,
+    views: u64,
+    list: ScrollHandle,
+    /// The marked row must be scrolled into the list.
+    reveal: Cell<bool>,
 }
 
 pub(super) struct GitView {
+    pub(super) sections: Vec<Section>,
+    pub(super) scroll: ScrollHandle,
+    /// The change whose working file is the one being edited.
+    pub(super) editing: Option<Key>,
+    /// The user accepted dropping a modified draft for `editing`.
+    replace: bool,
+    /// The document asked for and not yet open.
+    opening: Option<PathBuf>,
+    /// Where the cursor goes, and takes the keyboard, once the document is open.
+    pressed: Option<usize>,
+    focus_draft: bool,
+    split: bool,
+    /// Tells answers for this view from those for an earlier one.
+    id: u64,
+    tickets: u64,
+    compare: u64,
+}
+
+pub(super) struct Section {
     pub(super) entry: Entry,
-    pub(super) lines: Vec<SharedString>,
-    list: ListState,
+    pub(super) body: Body,
+    /// What is shown, if anything, has to be read again.
+    stale: bool,
+    ticket: u64,
+}
+
+pub(super) enum Body {
+    Pending,
+    /// What is not two texts: the patch as Git writes it.
+    Patch(Rc<Vec<PatchLine>>),
+    Text(Box<Text>),
+}
+
+pub(super) struct Text {
+    old: Arc<String>,
+    side: Rc<Side>,
+    modes: Option<(String, String)>,
+    /// Holds the new side as last read; never edited.
+    pub(super) editor: Entity<Editor>,
+    /// Two-column rows, and the same ones as laid out in the current mode.
+    pub(super) rows: Vec<Row>,
+    mode_rows: Vec<Row>,
+    words: Rc<Words>,
+    /// The new text `rows` line up with.
+    new: String,
+    /// New lines whose fold was opened.
+    expanded: BTreeSet<usize>,
+    pub(super) aligned: Rc<Aligned>,
+    cursor: usize,
+}
+
+impl Text {
+    fn lay(&mut self, split: bool) {
+        self.mode_rows = if split {
+            self.rows.clone()
+        } else {
+            unified(&self.rows)
+        };
+        let shown = fold(&self.mode_rows, CONTEXT, &self.expanded);
+        self.aligned = Rc::new(Aligned::new(
+            &self.mode_rows,
+            shown,
+            split,
+            self.side.clone(),
+            self.words.clone(),
+        ));
+    }
+
+    /// The index in the laid out rows of visual row `visual`.
+    fn row_at(&self, visual: usize) -> usize {
+        self.aligned
+            .shown
+            .iter()
+            .take(visual)
+            .map(|s| match s {
+                Shown::Row(_) => 1,
+                Shown::Fold { len, .. } => *len,
+            })
+            .sum()
+    }
+}
+
+impl Section {
+    fn rows(&self) -> usize {
+        match &self.body {
+            // A guess from what Git counted; the scroll is corrected when it is read.
+            Body::Pending => {
+                let (added, removed) = self.entry.lines.unwrap_or_default();
+                (added.saturating_add(removed) as usize)
+                    .saturating_add(2 * CONTEXT)
+                    .min(40)
+            }
+            Body::Patch(lines) => lines.len(),
+            Body::Text(text) => text.aligned.shown.len(),
+        }
+    }
+
+    fn height(&self) -> f32 {
+        HEADER + self.rows() as f32 * ROW
+    }
+}
+
+impl GitView {
+    fn heights(&self) -> Vec<f32> {
+        self.sections.iter().map(Section::height).collect()
+    }
+
+    pub(super) fn position(&self, of: &Key) -> Option<usize> {
+        self.sections
+            .iter()
+            .position(|s| s.entry.group == of.0 && s.entry.path == of.1)
+    }
+
+    /// Distance from the top of the content to section `at`.
+    pub(super) fn top(&self, at: usize) -> f32 {
+        self.sections[..at].iter().map(Section::height).sum()
+    }
+
+    pub(super) fn offset(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    fn set_offset(&self, y: f32) {
+        self.scroll
+            .set_offset(gpui::point(self.scroll.offset().x, px(-y.max(0.))));
+    }
+
+    fn viewport(&self) -> f32 {
+        let height = f32::from(self.scroll.bounds().size.height);
+        if height > 0. { height } else { VIEWPORT }
+    }
+
+    /// For each section, whether any of it lies within `margin` of the viewport.
+    fn near(&self, margin: f32) -> Vec<bool> {
+        let mut top = -self.offset();
+        self.sections
+            .iter()
+            .map(|section| {
+                let bottom = top + section.height();
+                let near = top < self.viewport() + margin && bottom > -margin;
+                top = bottom;
+                near
+            })
+            .collect()
+    }
+
+    /// The section at the top of the viewport.
+    pub(super) fn in_view(&self) -> Option<&Section> {
+        let (at, _) = section_at(&self.heights(), self.offset() + 1.);
+        self.sections.get(at)
+    }
+
+    /// Changes section heights while what is on screen stays where it is.
+    fn anchored(&mut self, change: impl FnOnce(&mut Self)) {
+        let (at, within) = section_at(&self.heights(), self.offset());
+        let anchor = self.sections.get(at).map(|s| key(&s.entry));
+        change(self);
+        if let Some(at) = anchor.and_then(|k| self.position(&k)) {
+            self.set_offset(self.top(at) + within);
+        }
+    }
+
+    fn lay_all(&mut self, split: bool) {
+        self.split = split;
+        self.anchored(|view| {
+            for section in &mut view.sections {
+                if let Body::Text(text) = &mut section.body {
+                    text.lay(split);
+                }
+            }
+        });
+    }
+}
+
+/// What a background read brings for one section.
+enum Read {
+    Patch(Vec<PatchLine>),
+    Text {
+        sides: Box<Sides>,
+        new: String,
+        rows: Vec<Row>,
+        words: Words,
+        old_spans: Vec<LineSpans>,
+        new_spans: Vec<LineSpans>,
+    },
+}
+
+/// The words that changed inside each pair of lines facing each other.
+fn words_of(old: &str, new: &str, rows: &[Row]) -> Words {
+    let old: Vec<&str> = old.split('\n').collect();
+    let new: Vec<&str> = new.split('\n').collect();
+    let mut words = Words::default();
+    for row in rows.iter().filter(|r| r.changed) {
+        if let (Some(o), Some(n)) = (row.old, row.new) {
+            let (removed, added) = word_changes(old[o], new[n]);
+            words.old.insert(o, removed);
+            words.new.insert(n, added);
+        }
+    }
+    words
 }
 
 fn group_label(group: Group) -> &'static str {
@@ -57,12 +298,46 @@ fn title(entry: &Entry) -> String {
 }
 
 impl ReviewView {
-    /// A comparison covers the code: nothing typed or saved may reach the editor.
+    /// A comparison covers the code: nothing typed or saved may reach a hidden editor.
     pub(in crate::ui) fn git_view_shown(&self) -> bool {
         self.nav.shows(Panel::Git) && self.nav.git.view.is_some()
     }
 
-    /// Reads the repository and opens the last chosen change, or the first one.
+    fn full_path(&self, path: &Path) -> Option<PathBuf> {
+        self.root.as_ref().map(|root| root.join(path))
+    }
+
+    /// Whether section `at` shows the draft of the editor.
+    pub(super) fn git_drafted(&self, at: usize) -> bool {
+        let Some(view) = &self.nav.git.view else {
+            return false;
+        };
+        let Some(section) = view.sections.get(at) else {
+            return false;
+        };
+        let full = self.full_path(&section.entry.path);
+        matches!(section.body, Body::Text(_))
+            && view.editing.as_ref() == Some(&key(&section.entry))
+            && self.editor.as_ref().map(|d| &d.path) == full.as_ref()
+    }
+
+    fn drafted_section(&self) -> Option<usize> {
+        let view = self.nav.git.view.as_ref()?;
+        let at = view.position(view.editing.as_ref()?)?;
+        self.git_drafted(at).then_some(at)
+    }
+
+    /// The draft is on screen inside the comparison: editing and saving reach it.
+    pub(in crate::ui) fn git_edits_draft(&self) -> bool {
+        !self.terminals.shown
+            && self.git_view_shown()
+            && self.drafted_section().is_some_and(|at| {
+                let view = self.nav.git.view.as_ref();
+                view.is_some_and(|view| view.near(0.)[at])
+            })
+    }
+
+    /// Reads the repository and shows the last chosen change, or the first one.
     pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
         self.nav.git.open_next = true;
         self.load_changes(cx);
@@ -106,7 +381,7 @@ impl ReviewView {
                         git.read = Some(Err(git_error(&e)));
                     }
                 }
-                v.follow_selection(cx);
+                v.follow_status(cx);
                 cx.notify();
             })
             .ok();
@@ -114,97 +389,720 @@ impl ReviewView {
         .detach();
     }
 
-    /// After a read: the open comparison follows its file, which may have changed group.
-    fn follow_selection(&mut self, cx: &mut Context<Self>) {
-        let git = &mut self.nav.git;
-        if !std::mem::take(&mut git.open_next) && git.view.is_none() {
+    /// After a read: one section per change, in the order of the list. What was read stays
+    /// on screen until it is read again, and a modified draft keeps its section.
+    fn follow_status(&mut self, cx: &mut Context<Self>) {
+        let asked = std::mem::take(&mut self.nav.git.open_next);
+        if !asked && self.nav.git.view.is_none() {
             return;
         }
-        let entries = &git.status.entries;
-        let selected = git.selected.as_ref();
-        let found = entries
-            .iter()
-            .position(|e| selected.is_some_and(|(g, p)| e.group == *g && e.path == *p))
-            .or_else(|| {
-                entries
+        let draft = self.editor.as_ref().map(|d| d.path.clone());
+        let dirty = self.draft_modified(cx);
+        let root = self.root.clone().unwrap_or_default();
+        let entries = self.nav.git.status.entries.clone();
+        let opening = self.nav.git.view.is_none();
+        if opening {
+            // Only a comparison that covers the code takes the keyboard from the editor.
+            self.refocus = true;
+            self.nav.git.views += 1;
+        }
+        let id = self.nav.git.views;
+        let split = self.nav.git.one_column != Some(true);
+        let view = self.nav.git.view.get_or_insert_with(|| GitView {
+            sections: Vec::new(),
+            scroll: ScrollHandle::new(),
+            editing: None,
+            replace: false,
+            opening: None,
+            pressed: None,
+            focus_draft: false,
+            split,
+            id,
+            tickets: 0,
+            compare: 0,
+        });
+        view.anchored(|view| {
+            let mut before: Vec<Section> = std::mem::take(&mut view.sections);
+            for entry in &entries {
+                let found = before
                     .iter()
-                    .position(|e| selected.is_some_and(|(_, p)| e.path == *p))
+                    .position(|s| key(&s.entry) == key(entry))
+                    .map(|at| before.remove(at));
+                view.sections.push(Section {
+                    body: found.map_or(Body::Pending, |s| s.body),
+                    entry: entry.clone(),
+                    stale: true,
+                    ticket: 0,
+                });
+            }
+            let kept = before.into_iter().find(|s| {
+                view.editing.as_ref() == Some(&key(&s.entry))
+                    && dirty
+                    && draft.as_deref() == Some(root.join(&s.entry.path).as_path())
             });
-        match found.or((!entries.is_empty()).then_some(0)) {
-            Some(index) => self.open_change(index, cx),
-            None => git.view = None,
+            if let Some(section) = kept {
+                view.sections.insert(0, section);
+            }
+        });
+        if view
+            .editing
+            .as_ref()
+            .is_some_and(|k| view.position(k).is_none())
+        {
+            view.editing = None;
+        }
+        if view.sections.is_empty() {
+            self.drop_git_view(cx);
+            return;
+        }
+        // A modified draft that is listed stays the file being edited.
+        if view.editing.is_none() && dirty {
+            view.editing = view
+                .sections
+                .iter()
+                .find(|s| {
+                    working(&s.entry)
+                        && draft.as_deref() == Some(root.join(&s.entry.path).as_path())
+                })
+                .map(|s| key(&s.entry));
+        }
+        let selected = self.nav.git.selected.as_ref();
+        let exact = selected.and_then(|k| view.position(k));
+        let target = exact.unwrap_or_else(|| {
+            selected
+                .and_then(|(_, path)| view.sections.iter().position(|s| s.entry.path == *path))
+                .unwrap_or(0)
+        });
+        if asked || opening || exact.is_none() {
+            self.git_show(target, cx);
+            self.git_activate(target, false, cx);
+        }
+        self.git_load_near(cx);
+    }
+
+    /// Scrolls to section `at` and marks it.
+    fn git_show(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        view.set_offset(view.top(at));
+        self.nav.git.selected = view.sections.get(at).map(|s| key(&s.entry));
+        self.nav.git.reveal.set(true);
+        cx.notify();
+    }
+
+    /// A press on a row of the list.
+    pub(super) fn open_change(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(wanted) = self.nav.git.status.entries.get(index).map(key) else {
+            return;
+        };
+        if self.nav.git.view.is_none() {
+            self.nav.git.selected = Some(wanted);
+            self.open_git(cx);
+            return;
+        }
+        let Some(at) = self.nav.git.view.as_ref().and_then(|v| v.position(&wanted)) else {
+            return;
+        };
+        self.git_show(at, cx);
+        self.git_activate(at, true, cx);
+        self.git_load_near(cx);
+    }
+
+    /// After any scroll: the list marks the file in view and its neighbours are read.
+    pub(in crate::ui) fn git_scrolled(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        let seen = view.in_view().map(|s| key(&s.entry));
+        if seen.is_some() && seen != self.nav.git.selected {
+            self.nav.git.selected = seen;
+            self.nav.git.reveal.set(true);
+            cx.notify();
+        }
+        self.git_load_near(cx);
+    }
+
+    /// Makes the working file of section `at` the one being edited. `asked` by a press: a
+    /// modified draft of another file is then offered to be discarded, never dropped.
+    pub(super) fn git_activate(&mut self, at: usize, asked: bool, cx: &mut Context<Self>) {
+        let dirty = self.draft_modified(cx);
+        let draft = self.editor.as_ref().map(|d| d.path.clone());
+        let Some(section) = self.nav.git.view.as_ref().and_then(|v| v.sections.get(at)) else {
+            return;
+        };
+        if !working(&section.entry) {
+            return;
+        }
+        let wanted = key(&section.entry);
+        let full = self.full_path(&section.entry.path);
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        if dirty && draft != full && !view.replace {
+            if asked {
+                self.ask(Pending::Compare(wanted), cx);
+            }
+            return;
+        }
+        let changed = view.editing.as_ref() != Some(&wanted);
+        if changed {
+            // The section left shows the file as it is on disk again.
+            if let Some(left) = view.editing.as_ref().and_then(|k| view.position(k)) {
+                view.sections[left].stale = true;
+            }
+            view.editing = Some(wanted);
+        }
+        let already = draft == full;
+        self.git_ensure_draft(cx);
+        if already && changed {
+            self.recheck_disk(cx);
         }
     }
 
-    /// Compares the listed change `index` in the centre.
-    pub(super) fn open_change(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (Some(root), Some(entry)) = (
-            self.root.clone(),
-            self.nav.git.status.entries.get(index).cloned(),
-        ) else {
+    /// The discard was accepted: the draft goes and the pressed change is edited.
+    pub(in crate::ui) fn git_replace_draft(&mut self, wanted: Key, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.nav.git.view else {
             return;
         };
-        let git = &mut self.nav.git;
-        // Only a comparison that covers the code takes the keyboard from the editor.
-        let opening = git.view.is_none();
-        git.selected = Some((entry.group, entry.path.clone()));
-        git.view_epoch += 1;
-        let epoch = git.view_epoch;
-        // Reading the same comparison again keeps what is on screen until it answers.
-        let same = git
-            .view
-            .as_ref()
-            .is_some_and(|v| v.entry.group == entry.group && v.entry.path == entry.path);
-        if !same {
-            git.view = Some(GitView {
-                entry: entry.clone(),
-                lines: vec![tr("Cargando…", "Loading…").into()],
-                list: ListState::new(1, ListAlignment::Top, px(100.)),
-            });
+        let Some(at) = view.position(&wanted) else {
+            return;
+        };
+        view.replace = true;
+        self.git_activate(at, true, cx);
+    }
+
+    /// Opens the document of the file being edited, once it is known to be a text.
+    fn git_ensure_draft(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.draft_modified(cx);
+        let draft = self.editor.as_ref().map(|d| d.path.clone());
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        let Some(at) = view.editing.as_ref().and_then(|k| view.position(k)) else {
+            return;
+        };
+        let section = &view.sections[at];
+        let relative = section.entry.path.clone();
+        let Some(full) = self.full_path(&relative) else {
+            return;
+        };
+        if !matches!(section.body, Body::Text(_)) {
+            return;
         }
-        let ws = self.workspace;
-        let service = self.services.git.clone();
-        let job = cx.background_executor().spawn(async move {
-            let lines = service
-                .patch(&root, &entry)
-                .map(|text| text.lines().map(SharedString::new).collect::<Vec<_>>());
-            (entry, lines)
+        let replace = view.replace;
+        if draft.as_ref() == Some(&full) {
+            if let Some(view) = &mut self.nav.git.view {
+                view.opening = None;
+                view.replace = false;
+            }
+            self.git_cursor_to_press(cx);
+            self.git_text_changed(cx);
+            return;
+        }
+        if view.opening.as_ref() == Some(&full) || (dirty && !replace) {
+            return;
+        }
+        if let Some(view) = &mut self.nav.git.view {
+            view.opening = Some(full.clone());
+            view.replace = false;
+        }
+        match self.nav.targets.get(&relative) {
+            Some(&index) => self.open_at(index, None, cx),
+            None => self.open_document(None, full, None, cx),
+        }
+    }
+
+    /// A document was opened, by the comparison or by anything else.
+    pub(in crate::ui) fn git_draft_opened(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.editor.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
+        let root = self.root.clone().unwrap_or_default();
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        let edited = view.editing.as_ref().map(|(_, p)| root.join(p));
+        if edited.as_ref() != Some(&path) {
+            if view.opening.is_none() {
+                view.editing = None;
+            }
+            return;
+        }
+        view.opening = None;
+        self.git_cursor_to_press(cx);
+        self.git_text_changed(cx);
+    }
+
+    /// The draft takes the cursor and the keyboard where its read-only side was pressed.
+    fn git_cursor_to_press(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        if let Some(line) = view.pressed.take() {
+            view.focus_draft = true;
+            if let Some(draft) = &self.editor {
+                draft.editor.update(cx, |e, cx| e.cursor_to(line, cx));
+            }
+        }
+    }
+
+    pub(in crate::ui) fn git_open_failed(&mut self, path: &Path) {
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        if view.opening.as_deref() == Some(path) {
+            view.opening = None;
+            view.editing = None;
+        }
+    }
+
+    /// The draft no longer reads as the rows of its section: keeps them usable at once and
+    /// compares again after a pause.
+    pub(in crate::ui) fn git_text_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.drafted_section() else {
+            return;
+        };
+        let Some(draft) = &self.editor else {
+            return;
+        };
+        let now = draft.editor.read(cx).text().to_owned();
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        let split = view.split;
+        let Body::Text(text) = &view.sections[at].body else {
+            return;
+        };
+        if text.new == now {
+            return;
+        }
+        view.anchored(|view| {
+            if let Body::Text(text) = &mut view.sections[at].body {
+                text.rows = follow(&text.rows, &text.new, &now);
+                text.words = Rc::default();
+                text.new = now;
+                text.lay(split);
+            }
         });
+        self.git_compare(cx);
+    }
+
+    /// Compares the draft again, off the UI thread; only the newest request lands.
+    fn git_compare(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        view.compare += 1;
+        let (id, ticket) = (view.id, view.compare);
+        let Some(at) = view.editing.as_ref().and_then(|k| view.position(k)) else {
+            return;
+        };
+        let wanted = key(&view.sections[at].entry);
+        let Body::Text(text) = &view.sections[at].body else {
+            return;
+        };
+        let (old, new) = (text.old.clone(), text.new.clone());
+        let ws = self.workspace;
+        let timer = cx.background_executor().timer(COMPARE_DEBOUNCE);
         cx.spawn(async move |this, cx| {
-            let (entry, lines) = job.await;
+            timer.await;
+            let current = |v: &ReviewView| {
+                v.workspace == ws
+                    && v.nav
+                        .git
+                        .view
+                        .as_ref()
+                        .is_some_and(|view| view.id == id && view.compare == ticket)
+            };
+            if this.read_with(cx, |v, _| current(v)).ok() != Some(true) {
+                return;
+            }
+            let (rows, words, new) = cx
+                .background_executor()
+                .spawn(async move {
+                    let rows = align(&old, &new);
+                    let words = words_of(&old, &new, &rows);
+                    (rows, words, new)
+                })
+                .await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.view_epoch != epoch {
+                if !current(v) {
                     return;
                 }
                 let Some(view) = &mut v.nav.git.view else {
                     return;
                 };
-                let lines = match lines {
-                    Ok(lines) if lines.is_empty() => vec![tr("Sin contenido", "Empty file").into()],
-                    Ok(lines) => lines,
-                    Err(e) => {
-                        vec![localize!("No se pudo abrir: {e}", "Could not open: {e}").into()]
+                let split = view.split;
+                view.anchored(|view| {
+                    let at = view.position(&wanted);
+                    if let Some(Body::Text(text)) = at.map(|at| &mut view.sections[at].body)
+                        && text.new == new
+                    {
+                        text.rows = rows;
+                        text.words = Rc::new(words);
+                        text.lay(split);
                     }
-                };
-                view.entry = entry;
-                if view.lines != lines {
-                    let top = view.list.logical_scroll_top();
-                    view.list.reset(lines.len());
-                    view.list.scroll_to(top);
-                    view.lines = lines;
-                }
+                });
                 cx.notify();
             })
             .ok();
         })
         .detach();
-        self.refocus |= opening;
+    }
+
+    /// Reads the sections in and around the viewport that have not been read.
+    fn git_load_near(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        let near = view.near(view.viewport());
+        let wanted: Vec<usize> = (0..view.sections.len())
+            .filter(|&at| {
+                let section = &view.sections[at];
+                section.stale && (near[at] || view.editing.as_ref() == Some(&key(&section.entry)))
+            })
+            .collect();
+        for at in wanted {
+            self.git_load(at, cx);
+        }
+    }
+
+    fn git_load(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        view.tickets += 1;
+        let (id, ticket) = (view.id, view.tickets);
+        let section = &mut view.sections[at];
+        section.stale = false;
+        section.ticket = ticket;
+        let entry = section.entry.clone();
+        let wanted = key(&entry);
+        let ws = self.workspace;
+        let git = self.services.git.clone();
+        let files = self.services.navigation.clone();
+        let highlight = self.services.highlight.clone();
+        let job = cx.background_executor().spawn(async move {
+            let Some(sides) = git.sides(&root, &entry)? else {
+                return git
+                    .patch(&root, &entry)
+                    .map(|p| Read::Patch(patch_view(&p)));
+            };
+            let new = match &sides.new {
+                Some(new) => new.clone(),
+                None => files.read(&root, &entry.path)?,
+            };
+            let rows = align(&sides.old, &new);
+            let words = words_of(&sides.old, &new, &rows);
+            let extension = entry.path.extension().and_then(|e| e.to_str());
+            let extension = extension.unwrap_or_default();
+            let color = |text: &str| fit(text, highlight(extension, text));
+            io::Result::Ok(Read::Text {
+                old_spans: color(&sides.old),
+                new_spans: color(&new),
+                sides: Box::new(sides),
+                new,
+                rows,
+                words,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let read = job.await;
+            this.update(cx, |v, cx| {
+                let current = v.workspace == ws
+                    && v.nav.git.view.as_ref().is_some_and(|view| {
+                        view.id == id
+                            && view
+                                .position(&wanted)
+                                .is_some_and(|at| view.sections[at].ticket == ticket)
+                    });
+                if current {
+                    v.git_loaded(wanted, read, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn git_loaded(&mut self, wanted: Key, read: io::Result<Read>, cx: &mut Context<Self>) {
+        let body = match read {
+            Ok(Read::Text {
+                sides,
+                new,
+                rows,
+                words,
+                old_spans,
+                new_spans,
+            }) => {
+                let side = Side {
+                    lines: sides
+                        .old
+                        .split('\n')
+                        .map(|l| SharedString::new(l.strip_suffix('\r').unwrap_or(l)))
+                        .collect(),
+                    styles: old_spans.iter().map(line_highlights).collect(),
+                };
+                let colors = Colors::new(new.clone(), &new_spans);
+                let text = new.clone();
+                let editor = cx.new(|cx| {
+                    let mut editor = Editor::read_only(text, cx);
+                    editor.set_colors(colors, cx);
+                    editor
+                });
+                cx.subscribe(&editor, |v, _, e: &FoldClicked, cx| v.git_unfold(e.0, cx))
+                    .detach();
+                cx.subscribe(&editor, |v, editor, e: &Pressed, cx| {
+                    v.git_pressed(editor.entity_id(), e.0, cx)
+                })
+                .detach();
+                Body::Text(Box::new(Text {
+                    old: Arc::new(sides.old),
+                    side: Rc::new(side),
+                    modes: sides.modes,
+                    editor,
+                    rows,
+                    mode_rows: Vec::new(),
+                    words: Rc::new(words),
+                    new,
+                    expanded: BTreeSet::new(),
+                    aligned: Rc::new(Aligned::new(
+                        &[],
+                        Vec::new(),
+                        true,
+                        Rc::default(),
+                        Rc::default(),
+                    )),
+                    cursor: 0,
+                }))
+            }
+            Ok(Read::Patch(lines)) => Body::Patch(Rc::new(lines)),
+            Err(e) => Body::Patch(Rc::new(vec![PatchLine {
+                kind: PatchKind::Header,
+                old: None,
+                new: None,
+                text: localize!("No se pudo abrir: {e}", "Could not open: {e}"),
+            }])),
+        };
+        // An editor already holding the new text is kept, and with it its cursor.
+        let kept = self.nav.git.view.as_ref().and_then(|view| {
+            let Body::Text(before) = &view.sections[view.position(&wanted)?].body else {
+                return None;
+            };
+            let Body::Text(text) = &body else {
+                return None;
+            };
+            (before.editor.read(cx).text() == text.new).then(|| before.editor.clone())
+        });
+        let drafted = self
+            .drafted_section()
+            .zip(self.nav.git.view.as_ref())
+            .is_some_and(|(at, view)| key(&view.sections[at].entry) == wanted);
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        let split = view.split;
+        view.anchored(|view| {
+            let Some(at) = view.position(&wanted) else {
+                return;
+            };
+            let section = &mut view.sections[at];
+            let mut body = body;
+            if let Body::Text(text) = &mut body {
+                if let Body::Text(before) = &mut section.body {
+                    text.expanded = std::mem::take(&mut before.expanded);
+                    text.cursor = before.cursor;
+                }
+                if let Some(editor) = kept {
+                    text.editor = editor;
+                }
+                text.lay(split);
+            }
+            section.body = body;
+        });
+        self.git_ensure_draft(cx);
+        if drafted {
+            self.recheck_disk(cx);
+        }
         cx.notify();
     }
 
+    fn git_section_of(&self, editor: gpui::EntityId) -> Option<usize> {
+        let view = self.nav.git.view.as_ref()?;
+        view.sections.iter().position(|s| match &s.body {
+            Body::Text(text) => text.editor.entity_id() == editor,
+            _ => false,
+        })
+    }
+
+    /// A press on a side that cannot be edited: a working file becomes the edited one.
+    fn git_pressed(&mut self, editor: gpui::EntityId, line: usize, cx: &mut Context<Self>) {
+        let Some(at) = self.git_section_of(editor) else {
+            return;
+        };
+        if let Some(view) = &mut self.nav.git.view {
+            view.pressed = working(&view.sections[at].entry).then_some(line);
+        }
+        self.git_activate(at, true, cx);
+    }
+
+    /// Opens the fold hiding `line` in every section that has one there.
+    pub(in crate::ui) fn git_unfold(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        let split = view.split;
+        let near = view.near(0.);
+        view.anchored(|view| {
+            for (at, section) in view.sections.iter_mut().enumerate() {
+                if let Body::Text(text) = &mut section.body
+                    && near[at]
+                {
+                    let folded = (0..text.aligned.shown.len())
+                        .any(|visual| text.aligned.fold_at(visual) == Some(line));
+                    if folded {
+                        text.expanded.insert(line);
+                        text.lay(split);
+                    }
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Scrolls to the next or the previous block of changes, across files.
+    fn git_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        let mut stops = Vec::new();
+        for (at, section) in view.sections.iter().enumerate() {
+            let top = view.top(at);
+            let Body::Text(text) = &section.body else {
+                stops.push(top);
+                continue;
+            };
+            let changed = |visual| text.aligned.row(visual).is_some_and(|r| r.changed);
+            let blocks = (0..text.aligned.shown.len())
+                .filter(|&v| changed(v) && (v == 0 || !changed(v - 1)))
+                // The header and a little context stay above the block.
+                .map(|v| top + v.saturating_sub(CONTEXT) as f32 * ROW);
+            let before = stops.len();
+            stops.extend(blocks);
+            if stops.len() == before {
+                stops.push(top);
+            }
+        }
+        let now = view.offset();
+        let next = if forward {
+            stops.into_iter().find(|&y| y > now + 1.)
+        } else {
+            stops.into_iter().rev().find(|&y| y < now - 1.)
+        };
+        if let Some(y) = next {
+            view.set_offset(y);
+            self.git_scrolled(cx);
+            cx.notify();
+        }
+    }
+
+    /// «Abrir archivo» of section `at`: the normal editor at the change on screen.
+    pub(super) fn git_open_file(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        let Some(section) = view.sections.get(at) else {
+            return;
+        };
+        let path = section.entry.path.clone();
+        let visual = ((view.offset() - view.top(at)) / ROW).max(0.) as usize;
+        let line = match &section.body {
+            Body::Pending => None,
+            Body::Patch(lines) => lines.iter().skip(visual).chain(lines.iter()).find_map(|l| {
+                matches!(l.kind, PatchKind::Added | PatchKind::Removed)
+                    .then_some(l.new)
+                    .flatten()
+                    .map(|n| n - 1)
+            }),
+            Body::Text(text) => Some(change_line(&text.mode_rows, text.row_at(visual))),
+        };
+        // The new side of a staged change is the index: find that line in the working file.
+        let index = match &section.body {
+            Body::Text(text) if section.entry.group == Group::Staged => Some(text.new.clone()),
+            _ => None,
+        };
+        let (Some(index), Some(root), Some(line)) = (index, self.root.clone(), line) else {
+            self.browse(path, line.map(|l| l + 1), cx);
+            return;
+        };
+        let full = root.join(&path);
+        let draft = self
+            .editor
+            .as_ref()
+            .filter(|d| d.path == full)
+            .map(|d| d.editor.read(cx).text().to_owned());
+        let files = self.services.navigation.clone();
+        let (ws, id, relative) = (self.workspace, view.id, path.clone());
+        let job = cx.background_executor().spawn(async move {
+            let now = match draft {
+                Some(draft) => Some(draft),
+                None => files.read(&root, &relative).ok(),
+            };
+            now.map_or(line, |now| line_in(&align(&index, &now), line))
+        });
+        cx.spawn(async move |this, cx| {
+            let line = job.await;
+            this.update(cx, |v, cx| {
+                let open = v.nav.git.view.as_ref().is_some_and(|view| view.id == id);
+                if v.workspace == ws && open {
+                    v.browse(path, Some(line + 1), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The old text of a deleted file, to read.
+    fn git_previous_version(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Some(section) = self.nav.git.view.as_ref().and_then(|v| v.sections.get(at)) else {
+            return;
+        };
+        let Body::Text(text) = &section.body else {
+            return;
+        };
+        let lines = text.side.lines.clone();
+        self.nav.preview_epoch += 1;
+        self.nav.preview = Some(Preview {
+            root,
+            patch: false,
+            path: section.entry.path.clone(),
+            deleted: true,
+            list: ListState::new(lines.len(), ListAlignment::Top, px(100.)),
+            lines,
+        });
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// Takes the comparison off, leaving the editor as a normal one again.
+    pub(super) fn drop_git_view(&mut self, cx: &mut Context<Self>) {
+        if self.nav.git.view.take().is_some()
+            && let Some(draft) = &self.editor
+        {
+            draft.editor.update(cx, |e, _| e.set_diff(None));
+        }
+    }
+
     pub(in crate::ui) fn close_git_view(&mut self, cx: &mut Context<Self>) {
-        self.nav.git.view = None;
-        self.nav.git.view_epoch += 1;
+        self.drop_git_view(cx);
         self.refocus = true;
         cx.notify();
     }
@@ -248,6 +1146,7 @@ impl ReviewView {
                     .count();
                 rows.push(
                     row()
+                        .flex_none()
                         .px(px(12.))
                         .pt(px(8.))
                         .pb(px(3.))
@@ -259,13 +1158,16 @@ impl ReviewView {
                         .into_any_element(),
                 );
             }
-            let open = git
-                .view
-                .as_ref()
-                .is_some_and(|v| v.entry.group == entry.group && v.entry.path == entry.path);
+            let open = git.view.is_some()
+                && git.selected.as_ref() == Some(&(entry.group, entry.path.clone()));
+            if open && git.reveal.take() {
+                git.list.scroll_to_item(rows.len());
+            }
             rows.push(
                 row()
                     .id(("diff", i))
+                    .flex_none()
+                    .overflow_hidden()
                     .px(px(12.))
                     .py(px(4.))
                     .gap(px(8.))
@@ -274,6 +1176,8 @@ impl ReviewView {
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .child(
                         div()
+                            .flex_none()
+                            .w(px(10.))
                             .font_family(self.mono)
                             .text_color(rgb(match entry.status {
                                 'A' | '?' => GREEN,
@@ -283,7 +1187,7 @@ impl ReviewView {
                             .child(entry.status.to_string()),
                     )
                     .child(file_icon(&entry.path))
-                    .child(widgets::path_line(&entry.path))
+                    .child(widgets::path_line(&entry.path).flex_1())
                     .child(counts(entry))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.leave_terminal(cx);
@@ -324,7 +1228,10 @@ impl ReviewView {
                     .id("git-files")
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
                     .overflow_y_scroll()
+                    .track_scroll(&git.list)
                     .when_some(message, |el, message| {
                         el.child(
                             div()
@@ -341,70 +1248,424 @@ impl ReviewView {
             )
     }
 
-    /// The comparison of the chosen change, in place of the code.
+    /// Brings the comparison up to date before it is rendered in `width`.
+    pub(in crate::ui) fn git_prepare(
+        &mut self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_view_shown() || self.terminals.shown {
+            return;
+        }
+        let split = !self.nav.git.one_column.unwrap_or(width < NARROW);
+        if let Some(view) = &mut self.nav.git.view
+            && view.split != split
+        {
+            view.lay_all(split);
+        }
+        self.git_follow_cursor(cx);
+        self.git_load_near(cx);
+        let editing = self.git_edits_draft();
+        if let Some(draft) = &self.editor {
+            let handle = draft.editor.focus_handle(cx);
+            let focus = self
+                .nav
+                .git
+                .view
+                .as_mut()
+                .is_some_and(|v| std::mem::take(&mut v.focus_draft));
+            if focus && editing {
+                window.focus(&handle);
+            } else if !editing && handle.is_focused(window) {
+                // A draft that is not on screen takes no keys.
+                window.focus(&self.focus);
+            }
+        }
+    }
+
+    /// Every comparison in one scroll, in place of the code.
     pub(in crate::ui) fn git_diff(&self, cx: &mut Context<Self>) -> Div {
         let panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
         let Some(view) = &self.nav.git.view else {
             return panel;
         };
-        let entry = &view.entry;
+        let split = view.split;
+        let editing = self.git_edits_draft();
+        let count = view.sections.len();
+        let toggle = if split {
+            tr("Dividido", "Split")
+        } else {
+            tr("Unificado", "Unified")
+        };
+        let toolbar = row()
+            .flex_none()
+            .h(px(36.))
+            .px(px(14.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(div().flex_1().truncate().child(localize!(
+                "Cambios · {count} archivos",
+                "Changes · {count} files"
+            )))
+            .child(
+                small_button("git-previous", "↑".into(), true)
+                    .on_click(cx.listener(|v, _, _, cx| v.git_step(false, cx))),
+            )
+            .child(
+                small_button("git-next", "↓".into(), true)
+                    .on_click(cx.listener(|v, _, _, cx| v.git_step(true, cx))),
+            )
+            .child(
+                small_button("git-mode", toggle.into(), true).on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.nav.git.one_column = Some(split);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small_button("git-close", tr("Cerrar · Esc", "Close · Esc").into(), true)
+                    .on_click(cx.listener(|v, _, _, cx| v.close_git_view(cx))),
+            );
+        let find = editing && self.find.open;
+        let scroll = self.git_sections(cx);
+        panel
+            .child(toolbar)
+            .when(find, |el| el.child(self.find_bar(cx)))
+            .child(scroll)
+    }
+
+    /// Opens the fold the cursor of the draft moved into.
+    fn git_follow_cursor(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.drafted_section() else {
+            return;
+        };
+        let Some(draft) = self.editor.as_ref().map(|d| d.editor.clone()) else {
+            return;
+        };
+        let line = draft.read(cx).line();
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        let split = view.split;
+        let Body::Text(text) = &mut view.sections[at].body else {
+            return;
+        };
+        if std::mem::replace(&mut text.cursor, line) == line {
+            return;
+        }
+        let hidden = matches!(
+            text.aligned.shown.get(text.aligned.row_of(line)),
+            Some(Shown::Fold { .. })
+        );
+        if hidden {
+            text.expanded.insert(line);
+            text.lay(split);
+            let aligned = text.aligned.clone();
+            let scroll = view.scroll.clone();
+            let top = px(view.top(at) + HEADER);
+            draft.update(cx, |e, cx| {
+                e.set_diff(Some(Placed {
+                    aligned,
+                    scroll,
+                    top,
+                }));
+                e.show_cursor(cx);
+            });
+        }
+    }
+
+    fn git_sections(&self, cx: &mut Context<Self>) -> Div {
+        let Some(view) = &self.nav.git.view else {
+            return div();
+        };
+        let (scroll, viewport) = (view.scroll.clone(), view.viewport());
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (at, near) in view.near(viewport / 2.).into_iter().enumerate() {
+            // A file out of sight is only the room it takes.
+            children.push(match near {
+                true => self.git_section(at, cx).into_any_element(),
+                false => div()
+                    .flex_none()
+                    .h(px(view.sections[at].height()))
+                    .into_any_element(),
+            });
+        }
+        // Room below the last file, so any of them can be scrolled to the top.
+        let last = view.sections.last().map_or(0., Section::height);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .id("git-sections")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                    .children(children)
+                    .child(div().flex_none().h(px((viewport - last).max(0.)))),
+            )
+            .child(super::super::scrollbar::scrollbar(
+                "git-bar",
+                super::super::scrollbar::Scrolled::Area(scroll),
+            ))
+    }
+
+    fn git_section(&self, at: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let section = div()
+            .id(("git-section", at))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(self.git_header(at, cx));
+        let drafted = self.git_drafted(at);
+        let Some(view) = &self.nav.git.view else {
+            return section;
+        };
+        let body_top = view.top(at) + HEADER;
+        let mono = self.mono;
+        match &view.sections[at].body {
+            Body::Pending => section.child(
+                div()
+                    .flex_none()
+                    .h(px(view.sections[at].rows() as f32 * ROW))
+                    .px(px(14.))
+                    .text_color(rgb(MUTED))
+                    .child(tr("Cargando…", "Loading…")),
+            ),
+            Body::Patch(lines) => {
+                // Only the rows near the viewport are built.
+                let first = ((view.offset() - body_top) / ROW).max(0.) as usize;
+                let first = first.saturating_sub(4).min(lines.len());
+                let shown = (view.viewport() / ROW) as usize + 8;
+                let end = (first + shown).min(lines.len());
+                section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .font_family(mono)
+                        .child(div().flex_none().h(px(first as f32 * ROW)))
+                        .children(lines[first..end].iter().map(patch_row))
+                        .child(div().flex_none().h(px((lines.len() - end) as f32 * ROW))),
+                )
+            }
+            Body::Text(text) => {
+                let editor = match &self.editor {
+                    Some(draft) if drafted => draft.editor.clone(),
+                    _ => text.editor.clone(),
+                };
+                let placed = Placed {
+                    aligned: text.aligned.clone(),
+                    scroll: view.scroll.clone(),
+                    top: px(body_top),
+                };
+                let height = text.aligned.shown.len() as f32 * ROW;
+                let colored = self.colors;
+                editor.update(cx, |e, _| {
+                    e.set_view(Vec::new(), colored);
+                    e.set_diff(Some(placed));
+                });
+                section.child(
+                    div()
+                        .flex_none()
+                        .h(px(height))
+                        .overflow_hidden()
+                        .font_family(mono)
+                        .line_height(px(ROW))
+                        .child(editor),
+                )
+            }
+        }
+    }
+
+    /// The separator of a file: its path, what changed and where, and how to open it.
+    fn git_header(&self, at: usize, cx: &mut Context<Self>) -> Div {
+        let drafted = self.git_drafted(at);
+        let modified = drafted && self.draft_modified(cx);
+        let Some(view) = &self.nav.git.view else {
+            return div();
+        };
+        let section = &view.sections[at];
+        let entry = &section.entry;
         let sides = match entry.group {
             Group::Staged => tr("Último commit → Índice", "Last commit → Index"),
             Group::Unstaged => tr("Índice → Trabajo", "Index → Working tree"),
             Group::Untracked => tr("Vacío → Trabajo", "Empty → Working tree"),
             Group::Conflict => tr("Conflicto sin resolver", "Unresolved conflict"),
         };
-        panel
+        let mut notes = vec![sides.to_string()];
+        let (mut totals, mut first, mut last) = (None, None, None);
+        match &section.body {
+            Body::Pending => {}
+            Body::Patch(lines) => {
+                let changed = lines
+                    .iter()
+                    .filter(|l| matches!(l.kind, PatchKind::Added | PatchKind::Removed));
+                for line in changed.filter_map(|l| l.new.or(l.old)) {
+                    first = first.or(Some(line));
+                    last = Some(line);
+                }
+            }
+            Body::Text(text) => {
+                totals = Some(row_counts(&text.rows));
+                for row in text.rows.iter().filter(|r| r.changed) {
+                    let Some(line) = row.new.or(row.old) else {
+                        continue;
+                    };
+                    first = first.or(Some(line + 1));
+                    last = Some(line + 1);
+                }
+                if let Some((before, after)) = &text.modes {
+                    notes.push(localize!(
+                        "Permisos {before} → {after}",
+                        "Mode {before} → {after}"
+                    ));
+                }
+                if text.old.contains("\r\n") != text.new.contains("\r\n")
+                    && !text.old.is_empty()
+                    && !text.new.is_empty()
+                {
+                    notes.push(tr("Cambian los finales de línea", "Line endings differ").into());
+                }
+            }
+        }
+        if modified {
+            notes.push(
+                tr(
+                    "Borrador sin guardar: guardalo antes de preparar esta versión",
+                    "Unsaved draft: save it before staging this version",
+                )
+                .into(),
+            );
+        } else if !drafted && working(entry) && matches!(section.body, Body::Text(_)) {
+            notes.push(
+                tr(
+                    "Clic a la derecha para editar",
+                    "Click the right side to edit",
+                )
+                .into(),
+            );
+        } else if !working(entry) {
+            notes.push(tr("Solo lectura", "Read-only").into());
+        }
+        let location = first.zip(last).map(|(a, b)| {
+            if a == b {
+                localize!("línea {a}", "line {a}")
+            } else {
+                localize!("líneas {a}–{b}", "lines {a}–{b}")
+            }
+        });
+        let (added, removed) = totals.map_or_else(
+            || entry.lines.unwrap_or_default(),
+            |(a, r)| (a as u32, r as u32),
+        );
+        let counted = Entry {
+            lines: Some((added, removed)),
+            ..entry.clone()
+        };
+        let deleted = entry.status == 'D';
+        let active = self.nav.git.selected.as_ref() == Some(&key(entry));
+        let first_line = row()
+            .gap(px(10.))
+            .child(file_icon(&entry.path))
+            .child(div().min_w_0().truncate().child(title(entry)))
+            .child(counts(&counted).ml(px(0.)))
             .child(
-                row()
-                    .flex_none()
-                    .h(px(40.))
-                    .px(px(14.))
-                    .gap(px(10.))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(file_icon(&entry.path))
-                    .child(div().min_w_0().truncate().child(title(entry)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(sides),
-                    )
-                    .child(counts(entry))
-                    .when(entry.status != 'D', |el| {
-                        let path = entry.path.clone();
-                        el.child(
-                            small_button("git-open", tr("Abrir archivo", "Open file").into(), true)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Some(root) = v.root.clone() {
-                                        v.close_git_view(cx);
-                                        v.open_diff_file(root, path.clone(), cx);
-                                    }
-                                })),
-                        )
-                    })
-                    .child(
-                        small_button("git-close", tr("Cerrar · Esc", "Close · Esc").into(), true)
-                            .on_click(cx.listener(|v, _, _, cx| v.close_git_view(cx))),
-                    ),
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .children(location),
             )
+            .when(!deleted || matches!(section.body, Body::Text(_)), |el| {
+                el.child(if deleted {
+                    small_button(
+                        ("git-previous-version", at),
+                        tr("Versión anterior", "Previous version").into(),
+                        true,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| v.git_previous_version(at, cx)))
+                } else {
+                    small_button(
+                        ("git-open", at),
+                        tr("Abrir archivo", "Open file").into(),
+                        true,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| v.git_open_file(at, cx)))
+                })
+            });
+        let second_line = row()
+            .gap(px(10.))
+            .text_size(px(12.))
             .child(
-                div().flex_1().min_h_0().font_family(self.mono).child(
-                    list(
-                        view.list.clone(),
-                        cx.processor(|v, i: usize, _, _| {
-                            let line = v.nav.git.view.as_ref().and_then(|d| d.lines.get(i));
-                            match line {
-                                Some(line) => widgets::patch_line(line, true).into_any_element(),
-                                None => div().into_any_element(),
-                            }
-                        }),
-                    )
-                    .size_full(),
-                ),
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(if modified { AMBER } else { MUTED }))
+                    .child(notes.join(" · ")),
             )
+            .when(modified, |el| {
+                el.child(self.save_button(cx))
+                    .child(self.discard_button(cx))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .justify_center()
+            .gap(px(3.))
+            .h(px(HEADER))
+            .overflow_hidden()
+            .px(px(14.))
+            .bg(rgb(if active { SELECTED } else { PANEL }))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(first_line)
+            .child(second_line)
+    }
+}
+
+/// One line of a patch with its numbers; a changed one is colored from edge to edge.
+fn patch_row(line: &PatchLine) -> Div {
+    let number = |n: Option<usize>| {
+        div()
+            .flex_none()
+            .w(px(48.))
+            .pr(px(6.))
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .flex()
+            .justify_end()
+            .children(n.map(|n| n.to_string()))
+    };
+    row()
+        .flex_none()
+        .w_full()
+        .h(px(ROW))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .when_some(patch_tint(line.kind), |el, tint| el.bg(rgba(tint)))
+        .when(line.kind == PatchKind::Header, |el| {
+            el.text_color(rgb(MUTED))
+        })
+        .when(line.kind == PatchKind::Hunk, |el| el.text_color(rgb(BLUE)))
+        .child(number(line.old))
+        .child(number(line.new))
+        .child(div().min_w_0().pl(px(8.)).child(line.text.clone()))
+}
+
+fn patch_tint(kind: PatchKind) -> Option<u32> {
+    match kind {
+        PatchKind::Added => Some(0x2ea0431c),
+        PatchKind::Removed => Some(0xf851491c),
+        _ => None,
     }
 }
