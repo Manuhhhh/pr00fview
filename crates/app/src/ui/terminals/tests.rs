@@ -60,3 +60,18 @@ fn only_control_shift_c_and_v_are_the_clipboard_and_the_rest_is_input() {
         ));
     }
 }
+
+#[test]
+fn control_t_opens_anywhere_and_control_w_closes_only_on_the_terminal_view() {
+    let shortcut = |keys: &str, shown| {
+        terminal_shortcut(&gpui::Keystroke::parse(keys).expect("keystroke"), shown)
+    };
+    for shown in [false, true] {
+        assert_eq!(shortcut("ctrl-t", shown), Some(Shortcut::New));
+    }
+    assert_eq!(shortcut("ctrl-w", true), Some(Shortcut::Close));
+    assert_eq!(shortcut("ctrl-w", false), None);
+    for keys in ["t", "w", "ctrl-shift-t", "ctrl-shift-w", "alt-w", "ctrl-c"] {
+        assert_eq!(shortcut(keys, true), None, "{keys}");
+    }
+}

@@ -59,6 +59,25 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
     }
 }
 
+/// The window's own chords for terminals: the program never receives them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Shortcut {
+    New,
+    /// The tab on screen; the only one closes its terminal.
+    Close,
+}
+
+fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> {
+    if stroke.modifiers != gpui::Modifiers::control() {
+        return None;
+    }
+    match stroke.key.as_str() {
+        "t" => Some(Shortcut::New),
+        "w" if shown => Some(Shortcut::Close),
+        _ => None,
+    }
+}
+
 /// What a press on the terminal does besides typing: the clipboard chords.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TerminalInput {
@@ -491,6 +510,24 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let key = &event.keystroke;
+        match terminal_shortcut(key, self.terminals.shown) {
+            Some(Shortcut::New) => {
+                self.new_terminal(window, cx);
+                return Some(true);
+            }
+            Some(Shortcut::Close) => {
+                let tab = self
+                    .terminals
+                    .selected
+                    .and_then(|id| self.terminals.sessions.get(id))
+                    .map(|s| s.active_tab().id);
+                if let Some(tab) = tab {
+                    self.close_tab(tab, cx);
+                }
+                return Some(true);
+            }
+            None => {}
+        }
         let target = self.terminals.target(window, cx);
         match route_terminal_key(target, &key.key, key.modifiers.modified()) {
             TerminalKey::Pass => return None,

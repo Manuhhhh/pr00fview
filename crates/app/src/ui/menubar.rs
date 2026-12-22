@@ -274,6 +274,7 @@ impl Item {
         match self {
             Self::GoToFile => tr("Espacio E", "Space E"),
             Self::Save => "Ctrl+S",
+            Self::NewTerminal => "Ctrl+T",
             Self::Undo => "Ctrl+Z",
             Self::Redo => "Ctrl+Shift+Z",
             Self::Cut => "Ctrl+X",
