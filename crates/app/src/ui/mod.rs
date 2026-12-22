@@ -59,7 +59,7 @@ use pr00fview_core::{
         workspace::Target,
     },
     domain::{
-        highlight::{LineSpans, fit},
+        highlight::{LineSpans, fit, language_name},
         link::Linked,
         standing::{Coverage, FunctionState, Standing, Tally},
         statement::StatementState,
@@ -2117,12 +2117,7 @@ impl ReviewView {
         self.highlight_epoch += 1;
         let epoch = self.highlight_epoch;
         let editor = draft.editor.clone();
-        let extension = draft
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_string();
+        let name = language_name(&draft.path).to_string();
         let highlight = self.services.highlight.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
@@ -2135,7 +2130,7 @@ impl ReviewView {
                 .background_executor()
                 .spawn({
                     let text = text.clone();
-                    async move { fit(&text, highlight(&extension, &text)) }
+                    async move { fit(&text, highlight(&name, &text)) }
                 })
                 .await;
             this.update(cx, |this, cx| {

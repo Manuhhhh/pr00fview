@@ -180,8 +180,8 @@ impl FileLister for MemFiles {
     }
 }
 
-/// Colors every non-empty line as one span whose color is its extension's code
-/// (`rs` = 1, anything else = 2) and records each request.
+/// Colors every non-empty line as one span whose color tells what was asked
+/// (a `.rs` file = 1, anything else = 2) and records each request.
 #[derive(Default)]
 pub struct FakeHighlighter {
     pub calls: RefCell<Vec<(String, String)>>,
@@ -192,7 +192,7 @@ impl Highlighter for FakeHighlighter {
         self.calls
             .borrow_mut()
             .push((extension.to_string(), text.to_string()));
-        let color = if extension == "rs" { 1 } else { 2 };
+        let color = if extension.ends_with(".rs") { 1 } else { 2 };
         text.lines()
             .map(|line| {
                 if line.is_empty() {

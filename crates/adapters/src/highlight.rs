@@ -77,7 +77,7 @@ pub struct SyntectHighlighter {
 
 /// A long text to color on the worker thread, answered through `reply`.
 struct Job {
-    extension: String,
+    name: String,
     text: String,
     reply: mpsc::Sender<Option<Vec<LineSpans>>>,
 }
@@ -97,7 +97,7 @@ struct Session {
 const SESSION_MIN_LINES: usize = 32;
 
 /// Most recent results, so going back to a file that did not change costs no coloring.
-/// Keyed by the exact extension and text: an edited file is a different key, never stale.
+/// Keyed by the exact file name and text: an edited file is a different key, never stale.
 #[derive(Default)]
 struct Memo {
     order: VecDeque<(String, String)>,
@@ -157,13 +157,13 @@ impl SyntectHighlighter {
 }
 
 impl Highlighter for SyntectHighlighter {
-    fn highlight(&self, extension: &str, text: &str) -> Vec<LineSpans> {
-        let key = (extension.to_owned(), text.to_owned());
+    fn highlight(&self, name: &str, text: &str) -> Vec<LineSpans> {
+        let key = (name.to_owned(), text.to_owned());
         let lock = || self.memo.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(hit) = lock().spans.get(&key) {
             return hit.clone();
         }
-        let spans = self.color(extension, text);
+        let spans = self.color(name, text);
         if text.len() <= MEMO_MAX_BYTES {
             let mut memo = lock();
             if memo.spans.insert(key.clone(), spans.clone()).is_none() {
@@ -180,15 +180,15 @@ impl Highlighter for SyntectHighlighter {
 }
 
 impl SyntectHighlighter {
-    fn color(&self, extension: &str, text: &str) -> Vec<LineSpans> {
+    fn color(&self, name: &str, text: &str) -> Vec<LineSpans> {
         let none = || text.lines().map(|_| Vec::new()).collect::<Vec<_>>();
         let state = self.state();
-        let Some(syntax) = state.syntaxes.find_syntax_by_extension(extension) else {
+        let Some(syntax) = syntax_for(&state.syntaxes, name) else {
             return none();
         };
         let lines: Vec<&str> = LinesWithEndings::from(text).collect();
         if lines.len() >= SESSION_MIN_LINES
-            && let Some(spans) = self.color_on_worker(extension, text)
+            && let Some(spans) = self.color_on_worker(name, text)
         {
             return spans;
         }
@@ -202,11 +202,11 @@ impl SyntectHighlighter {
     }
 
     /// Colors a long text on the worker thread, which remembers the previous text of the same
-    /// extension. `None` if the worker is gone or failed; the caller then colors it whole.
-    fn color_on_worker(&self, extension: &str, text: &str) -> Option<Vec<LineSpans>> {
+    /// language. `None` if the worker is gone or failed; the caller then colors it whole.
+    fn color_on_worker(&self, name: &str, text: &str) -> Option<Vec<LineSpans>> {
         let (reply, answer) = mpsc::channel();
         let job = Job {
-            extension: extension.to_owned(),
+            name: name.to_owned(),
             text: text.to_owned(),
             reply,
         };
@@ -228,22 +228,30 @@ impl SyntectHighlighter {
     }
 }
 
-/// Colors the jobs one at a time, keeping the last text of each extension as a `Session`.
+/// The grammar claiming the whole name (`Makefile`, or a bare `lean`), else its suffix.
+fn syntax_for<'a>(syntaxes: &'a SyntaxSet, name: &str) -> Option<&'a SyntaxReference> {
+    syntaxes.find_syntax_by_extension(name).or_else(|| {
+        let (_, suffix) = name.rsplit_once('.')?;
+        syntaxes.find_syntax_by_extension(suffix)
+    })
+}
+
+/// Colors the jobs one at a time, keeping the last text of each language as a `Session`.
 fn run_worker(jobs: &mpsc::Receiver<Job>, state: &OnceLock<State>, parsed: &AtomicUsize) {
     let mut sessions: HashMap<String, Session> = HashMap::new();
     for job in jobs {
         let answer = (|| {
             let state = state.get()?;
-            let syntax = state.syntaxes.find_syntax_by_extension(&job.extension)?;
+            let syntax = syntax_for(&state.syntaxes, &job.name)?;
             let lines: Vec<&str> = LinesWithEndings::from(&job.text).collect();
-            let previous = sessions.remove(&job.extension);
+            let previous = sessions.remove(&syntax.name);
             let session = catch_unwind(AssertUnwindSafe(|| {
                 advance(parsed, syntax, state, previous, &lines)
             }))
             .ok()
             .flatten()?;
             let spans = session.spans.clone();
-            sessions.insert(job.extension.clone(), session);
+            sessions.insert(syntax.name.clone(), session);
             Some(spans)
         })();
         let _ = job.reply.send(answer);

@@ -417,7 +417,8 @@ declarations: it does not check them, so none of them is shown as proved.
 
 ## Extensions
 
-Extensions color the Rust source and the Lean theorem statements. The format is a
+Extensions color any language whose grammar is installed: files in the editor, in diffs
+and in the Lean theorem statements. The format is a
 folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
 level, loaded with [`syntect`](https://crates.io/crates/syntect) (Oniguruma regex
 backend: it is about 4x faster than the pure-Rust one and needs a C compiler to build). JSON `.tmLanguage.json` grammars are not supported.
@@ -435,8 +436,9 @@ The extensions directory is `$PR00FVIEW_EXTENSIONS` if set, else
 immediate subfolder is one extension, and the installed set is read the first time a
 file is reviewed after the app starts.
 
-- The file extension selects the language. Rust and Lean both have built-in
-  highlighting. An installed grammar for the same extension takes precedence.
+- A grammar claims whole file names (`Makefile`) or suffixes (`rs`) in its
+  `file_extensions`; the whole name is tried first. An installed grammar takes precedence
+  over a built-in one.
 - Colors come from the last `.tmTheme` found (sorted by path), else from the built-in
   `base16-eighties.dark`. Only foreground color, bold and italic are used; backgrounds
   are ignored.

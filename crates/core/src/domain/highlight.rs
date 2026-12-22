@@ -15,6 +15,14 @@ pub struct Span {
 /// Spans of one line, ordered and non-overlapping.
 pub type LineSpans = Vec<Span>;
 
+/// What a highlighter picks the language from: the file's whole name, since grammars may
+/// claim names without a suffix (`Makefile`).
+pub fn language_name(path: &std::path::Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+
 /// Shapes `spans` to `text`: exactly one entry per line, and only spans that are non-empty,
 /// inside their line and on character boundaries. Whatever else a highlighter returns is dropped.
 pub fn fit(text: &str, spans: Vec<LineSpans>) -> Vec<LineSpans> {

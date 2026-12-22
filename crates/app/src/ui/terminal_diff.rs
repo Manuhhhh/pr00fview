@@ -5,6 +5,7 @@ use super::*;
 use crate::ui::theme::{self, Face, RAISED};
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
+use pr00fview_core::domain::highlight::language_name;
 use pr00fview_core::ports::navigation::Change;
 
 struct FileMenu {
@@ -104,7 +105,7 @@ impl Default for DiffPanel {
 /// Spans of one side of the file, so the other side cannot break its syntax.
 fn side_spans(
     highlight: &Highlight,
-    extension: &str,
+    name: &str,
     lines: &[pr00fview_core::domain::diff::Line],
     skipped: Kind,
 ) -> std::vec::IntoIter<LineSpans> {
@@ -113,7 +114,7 @@ fn side_spans(
         .filter(|l| l.kind != skipped)
         .map(|l| format!("{}\n", l.text))
         .collect();
-    highlight(extension, &text).into_iter()
+    highlight(name, &text).into_iter()
 }
 
 /// Reads every change under `folder`; true when lines were left out. Blocking.
@@ -138,13 +139,9 @@ fn read_changes(
         cut |= lines.len() > room;
         lines.truncate(room);
         room -= lines.len();
-        let extension = change
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default();
-        let mut new = side_spans(highlight, extension, &lines, Kind::Removed);
-        let mut old = side_spans(highlight, extension, &lines, Kind::Added);
+        let name = language_name(&change.path);
+        let mut new = side_spans(highlight, name, &lines, Kind::Removed);
+        let mut old = side_spans(highlight, name, &lines, Kind::Added);
         let lines = lines
             .into_iter()
             .map(|line| {

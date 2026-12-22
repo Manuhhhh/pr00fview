@@ -123,7 +123,7 @@ fn a_missing_lean_file_is_reported_as_not_found() {
 }
 
 #[test]
-fn source_spans_have_one_entry_per_line_and_use_the_rust_extension() {
+fn source_spans_have_one_entry_per_line_and_use_the_file_name() {
     let colors = FakeHighlighter::default();
     let review = load_review(
         &files(),
@@ -143,7 +143,7 @@ fn source_spans_have_one_entry_per_line_and_use_the_rust_extension() {
         colors
             .calls
             .borrow()
-            .contains(&("rs".to_string(), RUST.to_string()))
+            .contains(&("lib.rs".to_string(), RUST.to_string()))
     );
 }
 

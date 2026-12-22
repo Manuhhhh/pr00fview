@@ -17,6 +17,7 @@ use pr00fview_core::domain::compare::{
     unified,
 };
 use pr00fview_core::domain::diff::{PatchKind, PatchLine, patch_view};
+use pr00fview_core::domain::highlight::language_name;
 use pr00fview_core::domain::wrap::{Rows, comparison_rows};
 use pr00fview_core::ports::git::{Block, Entry, Group, Sides, Status};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
@@ -922,9 +923,8 @@ impl ReviewView {
                 None => files.read(&root, &entry.path)?,
             };
             let rows = align(&sides.old, &new);
-            let extension = entry.path.extension().and_then(|e| e.to_str());
-            let extension = extension.unwrap_or_default();
-            let color = |text: &str| fit(text, highlight(extension, text));
+            let name = language_name(&entry.path);
+            let color = |text: &str| fit(text, highlight(name, text));
             io::Result::Ok(Read::Text {
                 old_spans: color(&sides.old),
                 new_spans: color(&new),

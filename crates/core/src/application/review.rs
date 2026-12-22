@@ -5,7 +5,7 @@ use super::workspace::Target;
 
 use crate::{
     domain::{
-        highlight::{LineSpans, fit},
+        highlight::{LineSpans, fit, language_name},
         link::{Linked, link},
     },
     ports::{
@@ -60,12 +60,10 @@ pub fn load_review(
         found.extend(theorems.theorems(&read_text(files, path)?));
     }
     let linked = link(&target.module, &functions.functions(&source), &found);
-    let extension = target
-        .rust
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    let source_spans = fit(&source, highlighter.highlight(extension, &source));
+    let source_spans = fit(
+        &source,
+        highlighter.highlight(language_name(&target.rust), &source),
+    );
     let statement_spans = linked
         .iter()
         .map(|l| {

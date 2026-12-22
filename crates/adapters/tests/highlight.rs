@@ -367,3 +367,19 @@ fn an_edited_long_text_is_colored_like_a_fresh_one_with_little_work() {
         colors.parsed_lines() - before
     );
 }
+
+#[test]
+fn an_installed_grammar_colors_any_language_by_suffix_or_whole_file_name() {
+    let tmp = TempDir::new().unwrap();
+    let ext = tmp.path().join("tiny");
+    put(&ext, "Suffix.sublime-syntax", &grammar("tiny", "rule"));
+    put(&ext, "Named.sublime-syntax", &grammar("Tinyfile", "rule"));
+    put(&ext, "Tiny.tmTheme", &theme("#FF0000"));
+    let colors = SyntectHighlighter::new(Some(tmp.path().to_path_buf()));
+    let keyword = span(0, 4, 0xFF0000, true, false);
+    for name in ["a.tiny", "Tinyfile", "tiny"] {
+        assert_eq!(colors.highlight(name, "rule x")[0][0], keyword, "{name}");
+    }
+    assert_eq!(colors.highlight("a.other", "rule x"), vec![vec![]]);
+    assert!(colors.problems().is_empty(), "{:?}", colors.problems());
+}
