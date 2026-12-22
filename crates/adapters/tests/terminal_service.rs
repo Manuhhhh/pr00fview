@@ -514,3 +514,18 @@ fn a_service_of_another_version_is_reported_and_left_alone() {
     assert!(older.join().unwrap().is_empty());
     assert!(sandbox.services().is_empty());
 }
+
+#[test]
+fn closing_ends_a_foreground_program_that_ignores_the_hang_up() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    run(
+        &host,
+        "/bin/sh -c \"trap '' HUP; printf 'job=%s;\\n' \\$\\$; exec sleep 120\"",
+    );
+    let job = seen.number(&host, "job=");
+    host.send(Command::Close { tab: 1 });
+    until("the program to end", || !alive(job));
+}

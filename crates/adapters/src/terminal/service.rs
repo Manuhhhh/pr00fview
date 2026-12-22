@@ -106,7 +106,7 @@ struct Service {
     work: SyncSender<Work>,
     clients: HashMap<u64, Client>,
     terminals: HashMap<Name, Terminal>,
-    /// Processes not yet reaped, and when to kill the ones that were hung up.
+    /// Sessions still running, and when to kill the ones that were hung up.
     processes: HashMap<u64, (u32, Option<Instant>)>,
     serial: u64,
     idle_since: Instant,
@@ -384,13 +384,13 @@ impl Service {
         }
     }
 
-    /// Hangs up the process group and forgets the terminal.
+    /// Hangs up the terminal's session and forgets the terminal.
     fn close(&mut self, name: &Name) {
         let Some(terminal) = self.terminals.remove(name) else {
             return;
         };
         if let Some((leader, deadline)) = self.processes.get_mut(&terminal.serial) {
-            pty::signal_group(*leader, libc::SIGHUP);
+            pty::signal_session(*leader, libc::SIGHUP);
             *deadline = Some(Instant::now() + HANG_UP);
         }
         self.redraw(name);
@@ -474,7 +474,10 @@ impl Service {
     }
 
     fn exited(&mut self, serial: u64, code: Option<i32>) {
-        self.processes.remove(&serial);
+        // A closed terminal stays until its deadline: programs may outlive the shell.
+        if self.processes.get(&serial).is_some_and(|p| p.1.is_none()) {
+            self.processes.remove(&serial);
+        }
         let Some(name) = self.name_of(serial) else {
             return;
         };
@@ -500,12 +503,13 @@ impl Service {
 
     fn tick(&mut self) {
         let now = Instant::now();
-        for (leader, deadline) in self.processes.values_mut() {
-            if deadline.is_some_and(|at| at <= now) {
-                pty::signal_group(*leader, libc::SIGKILL);
-                *deadline = None;
+        self.processes.retain(|_, (leader, deadline)| {
+            let due = deadline.is_some_and(|at| at <= now);
+            if due {
+                pty::signal_session(*leader, libc::SIGKILL);
             }
-        }
+            !due
+        });
         for terminal in self.terminals.values_mut() {
             if terminal
                 .emulator

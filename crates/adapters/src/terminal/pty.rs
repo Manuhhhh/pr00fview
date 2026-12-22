@@ -33,14 +33,34 @@ pub fn resize(master: &File, columns: u16, rows: u16) {
     unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
 }
 
-/// Signals the whole process group a terminal started.
-pub fn signal_group(leader: u32, signal: libc::c_int) {
-    if let Ok(leader) = libc::pid_t::try_from(leader)
-        && leader > 1
-    {
-        // SAFETY: `killpg` has no memory preconditions.
-        unsafe { libc::killpg(leader, signal) };
+/// The session of a running process, from `/proc/<pid>/stat`.
+fn session_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the name, which may hold spaces: state, parent, group, session.
+    stat.rsplit_once(") ")?.1.split(' ').nth(3)?.parse().ok()
+}
+
+/// Signals every process of the session a terminal started. Job control gives each
+/// foreground program its own group, so signalling the shell's group would miss it.
+pub fn signal_session(leader: u32, signal: libc::c_int) {
+    let Ok(leader) = libc::pid_t::try_from(leader) else {
+        return;
+    };
+    if leader <= 1 {
+        return;
     }
+    let members = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid: &libc::pid_t| *pid > 1 && session_of(*pid) == Some(leader));
+    for pid in members {
+        // SAFETY: `kill` has no memory preconditions.
+        unsafe { libc::kill(pid, signal) };
+    }
+    // Where there is no `/proc`, the shell's own group is still reached.
+    // SAFETY: `killpg` has no memory preconditions.
+    unsafe { libc::killpg(leader, signal) };
 }
 
 fn close_on_exec(fd: &OwnedFd) -> io::Result<()> {

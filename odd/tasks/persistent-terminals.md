@@ -36,7 +36,7 @@ Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline sa
 - [x] T1 (S1-S4, S9): barra y navegación con sesiones simuladas. Route: inline. Evidencia: L6.
 - [x] T1b (S10): diff a la derecha de la terminal. Route: inline. Evidencia: L7.
 - [x] T1c (S11): proporción y pestañas por terminal. Route: inline. Evidencia: L9.
-- [ ] T2 (S2, S5-S7, S9, S13-S21): terminal interactiva y persistencia. Route: delegada (contexto del principal). Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
+- [x] T2 (S2, S5-S7, S9, S13-S21): terminal interactiva y persistencia. Route: delegada (contexto del principal). Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
 - [ ] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
 
 ## Diseño
@@ -228,4 +228,5 @@ sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el eq
 - L21: 2026-12-21, rendimiento (S16), medido antes → después: eco de tecla en depuración 17,1 ms → 0,8 ms y en release 16,3 ms → 0,3 ms; cambiar de terminal 16 ms → <0,5 ms. Causas: sondeo por temporizador en la ventana, cuadro gastado en una pantalla sin cambios y espera de 20 ms al conectar. Sin verificar en pantalla: dibujo sobre rejilla, barras, menú y barra superior.
 - L22: 2026-12-21, «CLAUDIO, el footer me desaparece cuando abro una terminal, eso no deberia ocurrir».
 - L14: 2026-12-21, T2 (S2, S5-S7, S9, S13-S15): servicio propio (mismo binario, socket Unix privado) probado con procesos reales en entorno aislado (reconexión con el mismo PID, un solo servicio, fin del grupo de procesos, salida al quedar ocioso); cierre con modal y diff con dos scrolls y colores TOML/TypeScript; `make ci` verde (668 pruebas, 4 ignoradas). Sin comprobar a la vista, ni en macOS ni tras reinicio.
-- L-shift-enter: 2026-12-21, «El shift enter para bajar de renglon no funciona en la terminal». Shift+Enter envía ESC CR (RED observado en `tests/terminal_service.rs`); un servicio ya en marcha conserva el comportamiento anterior.
+- L-atajo: 2026-12-21, «El shift enter para bajar de renglon no funciona en la terminal». Shift+Enter envía ESC CR (RED observado en `tests/terminal_service.rs`); un servicio ya en marcha conserva el comportamiento anterior.
+- L-verificación: 2026-12-21, verificación independiente de T2: un bloqueante (un programa que ignora SIGHUP sobrevivía al cierre), corregido señalando toda la sesión (RED y GREEN con la prueba del verificador), y Ctrl+S ya no guarda el borrador oculto (sin prueba: requiere ventana). `make ci` verde. Pendiente: aspecto visual a mano, salida sin ventana que luego se lee como «Interrumpida», tamaño de redimensionado sin límite, hilo de escritura bloqueado y cargas de diff sin cancelar.

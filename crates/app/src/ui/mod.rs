@@ -2058,13 +2058,18 @@ impl ReviewView {
             .editor
             .as_ref()
             .is_some_and(|d| d.editor.focus_handle(cx).contains_focused(window, cx));
-        match route_key(
+        let route = route_key(
             key,
             &event.keystroke.modifiers,
             self.discard.is_some(),
             editor_focused,
             self.draft_modified(cx),
-        ) {
+        );
+        // The draft is hidden behind the terminal: nothing saves it from there.
+        if self.terminals.shown && route == KeyRoute::Save {
+            return;
+        }
+        match route {
             KeyRoute::Cancel => {
                 self.cancel_discard(window, cx);
                 return;
