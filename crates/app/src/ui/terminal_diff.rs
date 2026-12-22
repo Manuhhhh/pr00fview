@@ -17,9 +17,12 @@ struct FileMenu {
 use pr00fview_core::domain::diff::{Kind, elide, is_elsewhere, is_generated, parse};
 use pr00fview_core::ports::navigation::Navigation;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Enough to review a work in progress; a larger diff says it was cut.
 const MAX_LINES: usize = 4000;
+/// How often the diff on screen asks Git again.
+const DIFF_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 /// Height of one row of the file list.
 const NAME_ROW: f32 = 22.;
 /// Advance of one character of the panel's monospace text.
@@ -68,6 +71,10 @@ pub(super) struct DiffPanel {
     /// Folder the content belongs to.
     folder: Option<PathBuf>,
     epoch: u64,
+    /// A read is running: the periodic one waits for it.
+    loading: bool,
+    /// Fingerprint of what Git answered last, so an unchanged folder is not redrawn.
+    seen: Option<u64>,
     /// `None` while the first load of this folder runs.
     pub(super) status: Option<Result<(), String>>,
     pub(super) files: Arc<Vec<FileDiff>>,
@@ -96,6 +103,8 @@ impl Default for DiffPanel {
             slides: 0,
             folder: None,
             epoch: 0,
+            loading: false,
+            seen: None,
             status: None,
             files: Arc::default(),
             cut: false,
@@ -127,20 +136,47 @@ fn side_spans(
     highlight(name, &text).into_iter()
 }
 
-/// Reads every change under `folder`; true when lines were left out. Blocking.
-fn read_changes(
-    git: &dyn Navigation,
-    highlight: &Highlight,
-    folder: &Path,
-) -> io::Result<(Vec<FileDiff>, bool)> {
+/// What Git answered about a folder, before any of it is prepared for the screen.
+type Answer = io::Result<Vec<(Change, io::Result<String>)>>;
+
+/// Asks Git for every change under `folder` and its patch. Blocking.
+fn ask_git(git: &dyn Navigation, folder: &Path) -> Answer {
     let mut changes = git.changes(folder)?;
     // Sources first: they get the room for lines.
     changes.sort_by_key(|c| is_generated(&c.path.to_string_lossy()));
+    Ok(changes
+        .into_iter()
+        .map(|change| {
+            let patch = git.diff(folder, &change);
+            (change, patch)
+        })
+        .collect())
+}
+
+fn fingerprint(answer: &Answer) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    match answer {
+        Ok(changes) => {
+            for (change, patch) in changes {
+                (&change.path, change.status).hash(&mut hasher);
+                match patch {
+                    Ok(patch) => (true, patch).hash(&mut hasher),
+                    Err(e) => (false, e.to_string()).hash(&mut hasher),
+                }
+            }
+        }
+        Err(e) => (e.kind(), e.to_string()).hash(&mut hasher),
+    }
+    hasher.finish()
+}
+
+/// The files of an answer, ready to draw; true when lines were left out. Blocking.
+fn prepare(highlight: &Highlight, answer: Answer) -> io::Result<(Vec<FileDiff>, bool)> {
     let mut room = MAX_LINES;
     let mut cut = false;
     let mut files = Vec::new();
-    for change in changes {
-        let (mut lines, error) = match git.diff(folder, &change) {
+    for (change, patch) in answer? {
+        let (mut lines, error) = match patch {
             Ok(patch) => (parse(&patch), None),
             Err(e) => (Vec::new(), Some(e.to_string())),
         };
@@ -272,7 +308,31 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Keeps the diff on screen up to date while other programs edit the folder.
+    pub(super) fn watch_diff(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DIFF_POLL).await;
+                let looked = this.update(cx, |v, cx| {
+                    let seen = &v.terminals;
+                    if seen.shown && seen.window_active && !seen.diff.loading {
+                        v.read_terminal_diff(true, cx);
+                    }
+                });
+                if looked.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn load_terminal_diff(&mut self, cx: &mut Context<Self>) {
+        self.read_terminal_diff(false, cx);
+    }
+
+    /// With `only_news`, an answer equal to the last one is dropped unprepared.
+    fn read_terminal_diff(&mut self, only_news: bool, cx: &mut Context<Self>) {
         let Some(folder) = self
             .terminals
             .selected
@@ -286,10 +346,12 @@ impl ReviewView {
             return;
         }
         diff.epoch += 1;
+        diff.loading = true;
         let epoch = diff.epoch;
         if diff.folder.as_ref() != Some(&folder) {
             diff.folder = Some(folder.clone());
             diff.status = None;
+            diff.seen = None;
             diff.missing = false;
             diff.files = Arc::default();
             diff.rows.clear();
@@ -298,16 +360,25 @@ impl ReviewView {
             diff.collapsed.clear();
             diff.clear_selection();
         }
+        let seen = diff.seen.filter(|_| only_news);
         let git = self.services.navigation.clone();
         let highlight = self.services.highlight.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { read_changes(&*git, &highlight, &folder) });
+        let job = cx.background_executor().spawn(async move {
+            let answer = ask_git(&*git, &folder);
+            let found = fingerprint(&answer);
+            (seen != Some(found)).then(|| (found, prepare(&highlight, answer)))
+        });
         cx.spawn(async move |this, cx| {
-            let read = job.await;
+            let news = job.await;
             this.update(cx, |v, cx| {
-                if v.terminals.diff.epoch == epoch {
-                    v.terminals.diff.show(read);
+                let diff = &mut v.terminals.diff;
+                if diff.epoch != epoch {
+                    return;
+                }
+                diff.loading = false;
+                if let Some((found, read)) = news {
+                    diff.seen = Some(found);
+                    diff.show(read);
                     cx.notify();
                 }
             })
@@ -902,14 +973,16 @@ impl DiffPanel {
         if start == end || here < (start.0, start.1) || here > (end.0, end.1) {
             return None;
         }
-        let length = self.files.get(file)?.lines.get(line)?.text.len();
+        // A reload may have changed the line: an old offset can fall inside a character.
+        let text = &self.files.get(file)?.lines.get(line)?.text;
+        let length = text.len();
         let from = if here == (start.0, start.1) {
-            start.2.min(length)
+            text.floor_char_boundary(start.2)
         } else {
             0
         };
         let to = if here == (end.0, end.1) {
-            end.2.min(length)
+            text.floor_char_boundary(end.2)
         } else {
             length
         };
@@ -956,7 +1029,15 @@ impl DiffPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pr00fview_core::ports::navigation::{Change, Hit};
+    use pr00fview_core::ports::navigation::Hit;
+
+    fn read_changes(
+        git: &dyn Navigation,
+        highlight: &Highlight,
+        folder: &Path,
+    ) -> io::Result<(Vec<FileDiff>, bool)> {
+        prepare(highlight, ask_git(git, folder))
+    }
 
     struct Fake;
     impl Navigation for Fake {
@@ -1062,6 +1143,31 @@ mod tests {
         assert_eq!(panel.selected_text().as_deref(), Some("old"));
         panel.collapsed.insert("a.rs".into());
         panel.rebuild();
+        assert_eq!(panel.selected_text(), None);
+    }
+
+    #[test]
+    fn an_accented_edit_under_a_selection_drops_it_instead_of_crashing() {
+        let highlight: Highlight = Arc::new(|_, _| vec![]);
+        let read = |patch: &str| {
+            let change = Change {
+                path: "a.rs".into(),
+                status: 'M',
+            };
+            prepare(&highlight, Ok(vec![(change, Ok(patch.to_string()))]))
+        };
+        let mut panel = DiffPanel::default();
+        panel.show(read("@@ -1 +1 @@\n+abcdef\n"));
+        let line = panel.files[0]
+            .lines
+            .iter()
+            .position(|l| &*l.text == "abcdef");
+        let line = line.expect("the added line");
+        panel.select_from((0, line, 1), 1);
+        panel.select_to((0, line, 4));
+        assert_eq!(panel.selected_text().as_deref(), Some("bcd"));
+
+        panel.show(read("@@ -1 +1 @@\n+\u{e9}xito\n"));
         assert_eq!(panel.selected_text(), None);
     }
 

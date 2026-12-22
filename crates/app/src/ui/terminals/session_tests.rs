@@ -732,3 +732,84 @@ fn the_diff_slides_and_then_settles() {
         });
     });
 }
+
+/// One changed file whose patch the test rewrites, as an agent editing it would.
+#[derive(Clone, Default)]
+struct Edited(Arc<Mutex<&'static str>>);
+
+impl pr00fview_core::ports::navigation::Navigation for Edited {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec![])
+    }
+    fn search(
+        &self,
+        _: &Path,
+        _: &[PathBuf],
+        _: &str,
+    ) -> Vec<pr00fview_core::ports::navigation::Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<pr00fview_core::ports::navigation::Change>> {
+        Ok(vec![pr00fview_core::ports::navigation::Change {
+            path: "a.rs".into(),
+            status: 'M',
+        }])
+    }
+    fn diff(&self, _: &Path, _: &pr00fview_core::ports::navigation::Change) -> io::Result<String> {
+        Ok(self.0.lock().unwrap().to_string())
+    }
+}
+
+#[test]
+fn the_diff_follows_edits_by_itself_only_while_the_window_is_active() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let patch = Edited::default();
+        *patch.0.lock().unwrap() = "+one\n";
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.navigation = Arc::new(patch.clone());
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let (list, [_, (session, _)]) = stored();
+            v.adopt_terminals(list, Box::new(FakeHost::default()), cx);
+            v.show_terminal(session, cx);
+            v.terminals.window_active = true;
+            v.watch_diff(cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
+            let shown =
+                |cx: &gpui::AsyncApp| view.read_with(cx, |v, _| v.terminals.diff.files.clone());
+            wait(200).await;
+            assert_eq!(shown(cx)[0].added, 1);
+
+            *patch.0.lock().unwrap() = "+one\n+two\n";
+            wait(1500).await;
+            let second = shown(cx);
+            assert_eq!(second[0].added, 2);
+
+            // Nothing changed: what is on screen is left alone.
+            wait(1200).await;
+            assert!(Arc::ptr_eq(&second, &shown(cx)));
+
+            view.update(cx, |v, _| v.terminals.window_active = false);
+            *patch.0.lock().unwrap() = "+one\n+two\n+three\n";
+            wait(1500).await;
+            assert_eq!(shown(cx)[0].added, 2);
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}

@@ -2970,7 +2970,11 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     focus.focus(window, cx);
                     let intercept = cx.listener(ReviewView::intercept);
                     cx.intercept_keystrokes(intercept).detach();
-                    cx.defer_in(window, |v, _, cx| v.watch_disk(cx));
+                    cx.defer_in(window, |v, window, cx| {
+                        v.terminals.window_active = window.is_window_active();
+                        v.watch_disk(cx);
+                        v.watch_diff(cx);
+                    });
                     cx.observe_window_activation(window, |v, window, cx| {
                         v.release_space(cx);
                         v.layout.drag = None;
