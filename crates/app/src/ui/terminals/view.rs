@@ -219,6 +219,16 @@ impl ReviewView {
                     .when(id != active, |el| {
                         el.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(SELECTED)))
                     })
+                    // The wheel button closes it, as its × does.
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(move |v, _, w, cx| {
+                            v.close_tab(id, cx);
+                            if v.terminals.shown {
+                                w.focus(&v.terminals.focus);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                         v.select_tab(id, w, cx);
                         if e.click_count() == 2 {
