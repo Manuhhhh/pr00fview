@@ -135,6 +135,17 @@ impl Buffer {
         self.select(start..end);
     }
 
+    /// What `clicks` presses on the same spot select. Over text: the word, the line, the
+    /// whole text. Away from it there is no word to take, so each step comes one click sooner.
+    pub fn select_click(&mut self, offset: usize, clicks: usize, on_text: bool) {
+        match clicks + usize::from(!on_text) {
+            0 | 1 => self.set_cursor(offset),
+            2 => self.select_word(offset),
+            3 => self.select(self.line_range(self.line_of(self.clamp(offset)))),
+            _ => self.select_all(),
+        }
+    }
+
     /// Replaces the selection with `text` and puts the cursor after it.
     pub fn insert(&mut self, text: &str) {
         let range = self.selection();
