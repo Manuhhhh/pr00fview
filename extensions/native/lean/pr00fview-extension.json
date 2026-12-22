@@ -1,0 +1,12 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "lean",
+  "name": "Lean",
+  "category": "catalog",
+  "detect": {
+    "file_suffixes": [
+      ".lean"
+    ]
+  }
+}

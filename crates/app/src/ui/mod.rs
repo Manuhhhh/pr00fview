@@ -16,7 +16,7 @@ mod find;
 mod lint;
 mod lsp;
 mod menubar;
-pub use extensions::{External, Prefs};
+pub use extensions::{External, NativeInfo, Prefs};
 pub use lint::LinterInfo;
 pub use lsp::ServerInfo;
 pub use style::set_file_icons;

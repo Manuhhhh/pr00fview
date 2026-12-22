@@ -467,6 +467,8 @@ declarations: it does not check them, so none of them is shown as proved.
 
 ## Extensions
 
+What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring and the monochrome palette. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
+
 An extension folder can also give files their own icons, with an `icons.json` at its top
 that maps whole file names or lowercase suffixes to SVG or PNG files beside it:
 

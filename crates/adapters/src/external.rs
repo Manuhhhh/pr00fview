@@ -105,13 +105,19 @@ fn files(folder: &Path) -> io::Result<BTreeMap<String, fs::Metadata>> {
     Ok(out)
 }
 
-fn manifest(folder: &Path) -> io::Result<Installed> {
-    let entries = files(folder)?;
-    if !entries.contains_key(MANIFEST) {
-        return Err(refuse(format!("no {MANIFEST}")));
-    }
-    let value: Value = serde_json::from_slice(&fs::read(folder.join(MANIFEST))?)
-        .map_err(|error| refuse(format!("invalid {MANIFEST}: {error}")))?;
+fn text(value: &Value) -> Option<String> {
+    value.as_str().filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+fn list(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .and_then(|items| items.iter().map(text).collect())
+}
+
+/// What every manifest declares first: versions this build reads, and a well-formed id.
+fn header(value: &Value) -> io::Result<String> {
     for field in ["manifest", "protocol"] {
         if value[field].as_u64() != Some(VERSION) {
             return Err(refuse(format!(
@@ -119,19 +125,61 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
             )));
         }
     }
-    let text = |value: &Value| value.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
-    let list = |value: &Value| {
-        value
-            .as_array()
-            .filter(|items| !items.is_empty())
-            .and_then(|items| items.iter().map(text).collect::<Option<Vec<_>>>())
-    };
-    let id = text(&value["id"])
+    text(&value["id"])
         .filter(|id| {
             id.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
-        .ok_or_else(|| refuse("id must use a-z, 0-9 and -"))?;
+        .ok_or_else(|| refuse("id must use a-z, 0-9 and -"))
+}
+
+/// An integration compiled into Pr00fview, declared like an installed extension. It has no
+/// command: the declaration names it and runs nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Native {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub suffixes: Vec<String>,
+}
+
+macro_rules! native {
+    ($($id:literal),+) => {[$(include_str!(concat!(
+        "../../../extensions/native/", $id, "/pr00fview-extension.json"
+    ))),+]};
+}
+
+/// The built-in integrations, in the order they are listed.
+pub fn natives() -> Vec<Native> {
+    native!(
+        "vitest",
+        "tla-ts",
+        "lean",
+        "aeneas-lean",
+        "rust",
+        "monochrome"
+    )
+    .into_iter()
+    .filter_map(|manifest| {
+        let value: Value = serde_json::from_str(manifest).ok()?;
+        Some(Native {
+            id: header(&value).ok()?,
+            name: text(&value["name"])?,
+            category: text(&value["category"])?,
+            suffixes: list(&value["detect"]["file_suffixes"]).unwrap_or_default(),
+        })
+    })
+    .collect()
+}
+
+fn manifest(folder: &Path) -> io::Result<Installed> {
+    let entries = files(folder)?;
+    if !entries.contains_key(MANIFEST) {
+        return Err(refuse(format!("no {MANIFEST}")));
+    }
+    let value: Value = serde_json::from_slice(&fs::read(folder.join(MANIFEST))?)
+        .map_err(|error| refuse(format!("invalid {MANIFEST}: {error}")))?;
+    let id = header(&value)?;
     if RESERVED.contains(&id.as_str()) {
         return Err(refuse(format!("id {id} is built in")));
     }

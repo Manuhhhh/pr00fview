@@ -1,0 +1,7 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "vitest",
+  "name": "Vitest",
+  "category": "tests"
+}

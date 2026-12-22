@@ -37,9 +37,20 @@ enum Runs {
     Server,
 }
 
+/// An integration that ships with Pr00fview, as its manifest declares it.
+#[derive(Clone)]
+pub struct NativeInfo {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub suffixes: Vec<String>,
+}
+
 /// Installed providers and their per-project permission to run.
 #[derive(Clone)]
 pub struct External {
+    /// What ships with Pr00fview; listed in Settings, never asking for permission.
+    pub natives: Vec<NativeInfo>,
     /// Id and display name of each one.
     pub names: Vec<(String, String)>,
     /// The providers for a workspace; the flag cancels their running reads.
@@ -62,6 +73,7 @@ pub struct External {
 impl Default for External {
     fn default() -> Self {
         Self {
+            natives: Vec::new(),
             names: Vec::new(),
             bind: Arc::new(|_, _| Vec::new()),
             allowed: Arc::new(|_| HashSet::new()),
@@ -117,6 +129,10 @@ pub(super) fn mode_label(mode: Mode) -> &'static str {
         Mode::On => tr("Activada", "On"),
         Mode::Off => tr("Desactivada", "Off"),
     }
+}
+
+fn built_in() -> &'static str {
+    tr("Extensión nativa", "Built-in extension")
 }
 
 pub(super) fn provider_name(id: &str) -> String {
@@ -210,6 +226,32 @@ impl ReviewView {
         }
     }
 
+    fn native(&self, id: &str) -> Option<&NativeInfo> {
+        self.services.external.natives.iter().find(|n| n.id == id)
+    }
+
+    /// The built-in integrations without a row of their own: nothing to choose in them.
+    pub(super) fn native_lines(&self) -> Vec<String> {
+        let rows = self.extension_rows();
+        let natives = self.services.external.natives.iter();
+        natives
+            .filter(|n| rows.iter().all(|r| r.id != n.id))
+            .map(|n| {
+                let kind = match n.category.as_str() {
+                    "contracts" => tr("contratos", "contracts"),
+                    "coloring" => tr("coloreado", "coloring"),
+                    "palette" => tr("paleta", "palette"),
+                    _ => tr("integración", "integration"),
+                };
+                let suffixes = match n.suffixes.is_empty() {
+                    true => String::new(),
+                    false => format!(" {}", n.suffixes.join(", ")),
+                };
+                format!("{} · {kind}{suffixes} · {}", n.name, built_in())
+            })
+            .collect()
+    }
+
     /// One row per integration, native Lean last.
     pub(super) fn extension_rows(&self) -> Vec<IntegrationRow> {
         let mut ids = self.provider_ids();
@@ -234,6 +276,9 @@ impl ReviewView {
         }
         let mut rows = integration_rows(&ids, &self.ext.settings, &detections, &self.ext.tools);
         for row in &mut rows {
+            if let Some(native) = self.native(&row.id) {
+                row.name = native.name.clone();
+            }
             if let Some((_, name)) = self.services.external.names.iter().find(|n| n.0 == row.id) {
                 row.name = name.clone();
                 row.permission = Some(self.ext.allowed.contains(&row.id));
@@ -512,6 +557,10 @@ impl ReviewView {
                             })),
                     ),
             )
+            .children(
+                self.native(&row_model.id)
+                    .map(|_| muted(built_in().to_owned())),
+            )
             .children(row_model.reason.clone().map(muted))
             .children(row_model.tool_missing.clone().map(muted))
             .children(
@@ -594,7 +643,12 @@ impl ReviewView {
     pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let linters = &self.services.external.linters;
         let servers = &self.services.external.servers;
-        if self.provider_ids().is_empty() && linters.is_empty() && servers.is_empty() {
+        let natives = self.native_lines();
+        if self.provider_ids().is_empty()
+            && linters.is_empty()
+            && servers.is_empty()
+            && natives.is_empty()
+        {
             return None;
         }
         let rows = self.extension_rows();
@@ -610,7 +664,8 @@ impl ReviewView {
                 )
                 .children(rows.into_iter().map(|r| self.extension_row(r, cx)))
                 .children(linters.iter().map(|l| self.linter_row(l, cx)))
-                .children(servers.iter().map(|s| self.server_row(s, cx))),
+                .children(servers.iter().map(|s| self.server_row(s, cx)))
+                .children(natives.into_iter().map(|line| div().child(line))),
         )
     }
 }

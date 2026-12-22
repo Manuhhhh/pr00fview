@@ -3548,6 +3548,29 @@ mod native_lean {
     }
 
     #[test]
+    fn declaring_the_built_ins_changes_no_existing_row_and_lists_the_rest() {
+        let natives = |id: &str, name: &str, category: &str| NativeInfo {
+            id: id.into(),
+            name: name.into(),
+            category: category.into(),
+            suffixes: Vec::new(),
+        };
+        let plain = services(Mode::Auto, &[]);
+        let before = observe(plain, false, |v| v.extension_rows());
+        let mut declared = services(Mode::Auto, &[]);
+        declared.external.natives = vec![
+            natives("vitest", "Vitest", "tests"),
+            natives("lean", "Lean", "catalog"),
+            natives("monochrome", "Monochrome", "palette"),
+        ];
+        let (after, lines) = observe(declared, false, |v| (v.extension_rows(), v.native_lines()));
+        assert_eq!(before, after);
+        assert!(after.iter().all(|r| r.permission.is_none()));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("Monochrome · "), "{lines:?}");
+    }
+
+    #[test]
     fn settings_show_lean_with_its_detection_reason() {
         let rows = observe(services(Mode::Auto, &[]), false, |v| v.extension_rows());
         let lean = rows.iter().find(|r| r.id == "lean").expect("Lean row");
@@ -3580,6 +3603,7 @@ mod installed_providers {
         let (bound, allowed) = (log.clone(), log.clone());
         let granted = |log: &Log| log.lock().unwrap().last().is_some_and(|l| l.1);
         services.external = External {
+            natives: Vec::new(),
             linters: Vec::new(),
             lint: Arc::new(|_| Vec::new()),
             servers: Vec::new(),

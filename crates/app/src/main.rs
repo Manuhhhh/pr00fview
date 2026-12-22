@@ -116,7 +116,10 @@ fn main() {
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
-        external: external_services(),
+        external: ui::External {
+            natives: native_extensions(),
+            ..external_services()
+        },
         execution: Some(Arc::new(verify_core::execution::LocalExecution)),
         providers: Arc::new(vec![
             Box::new(verify_core::vitest::Vitest),
@@ -315,6 +318,19 @@ fn undo_target_statements(root: &Path, target: &Target) -> Result<(), String> {
     undo_statements(&FsBaseline::new(root), &key)
 }
 
+/// What ships with Pr00fview, from the manifests compiled into it.
+fn native_extensions() -> Vec<ui::NativeInfo> {
+    external::natives()
+        .into_iter()
+        .map(|n| ui::NativeInfo {
+            id: n.id,
+            name: n.name,
+            category: n.category,
+            suffixes: n.suffixes,
+        })
+        .collect()
+}
+
 /// The providers installed by the user. Listing them runs nothing from them.
 fn external_services() -> ui::External {
     let Ok(directory) = external::directory() else {
@@ -353,6 +369,7 @@ fn external_services() -> ui::External {
     let killing = processes.clone();
     let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);
     ui::External {
+        natives: Vec::new(),
         names,
         linters,
         servers,

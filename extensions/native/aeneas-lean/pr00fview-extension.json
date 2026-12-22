@@ -1,0 +1,13 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "aeneas-lean",
+  "name": "Aeneas + Lean",
+  "category": "contracts",
+  "detect": {
+    "file_suffixes": [
+      ".rs",
+      ".lean"
+    ]
+  }
+}

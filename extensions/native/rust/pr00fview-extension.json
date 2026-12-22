@@ -1,0 +1,12 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "rust",
+  "name": "Rust",
+  "category": "coloring",
+  "detect": {
+    "file_suffixes": [
+      ".rs"
+    ]
+  }
+}
