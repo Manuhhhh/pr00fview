@@ -4,11 +4,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A file that holds the searched text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub path: PathBuf,
+    /// The first line that matches.
     pub line: usize,
-    pub snippet: String,
+    /// Every occurrence in the file.
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +22,8 @@ pub struct Change {
 
 pub trait Navigation: Send + Sync {
     fn files(&self, root: &Path) -> io::Result<Vec<PathBuf>>;
-    fn search(&self, root: &Path, files: &[PathBuf], query: &str, limit: usize) -> Vec<Hit>;
+    /// One hit for each of `files` holding `query`, ignoring case, in the order given.
+    fn search(&self, root: &Path, files: &[PathBuf], query: &str) -> Vec<Hit>;
     fn read(&self, root: &Path, path: &Path) -> io::Result<String>;
     /// Puts `root` under version control.
     fn init(&self, root: &Path) -> io::Result<()> {

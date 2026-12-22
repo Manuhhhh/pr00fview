@@ -612,53 +612,73 @@ impl ReviewView {
     }
 
     fn hits(&self, cx: &mut Context<Self>) -> Div {
-        div().flex_1().min_h_0().child(
-            div()
-                .id("hits")
-                .size_full()
-                .overflow_y_scroll()
-                .child(note(&match self.nav.results.len() {
-                    _ if self.nav.searching => tr("Buscando…", "Searching…").into(),
-                    _ if self.nav.query(Field::Code, cx).is_empty() => tr(
-                        "Buscá texto en los archivos guardados.",
-                        "Search text in saved files.",
-                    )
-                    .into(),
-                    0 => tr("Sin coincidencias", "No matches").into(),
-                    LIMIT => localize!("Primeras {LIMIT} líneas", "First {LIMIT} lines"),
-                    1 => tr("1 línea", "1 line").into(),
-                    n => localize!("{n} líneas", "{n} lines"),
-                }))
-                .children(self.nav.results.iter().enumerate().map(|(i, hit)| {
-                    let hit = hit.clone();
-                    div()
-                        .id(("hit", i))
-                        .px(px(12.))
-                        .py(px(5.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(SELECTED)))
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .child(file_icon(&hit.path))
-                                .child(path_line(&hit.path)),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(rgb(MUTED))
-                                .text_size(px(12.))
-                                .font_family(self.mono)
-                                .child(format!("{}  {}", hit.line, hit.snippet)),
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if w.viewport_size().width < px(620.) {
-                                v.nav.panel = None;
-                            }
-                            v.browse(hit.path.clone(), Some(hit.line), cx)
-                        }))
-                })),
-        )
+        let files = self.nav.results.len();
+        let matches: usize = self.nav.results.iter().map(|hit| hit.count).sum();
+        let total = localize!(
+            "{matches} coincidencias en {files} archivos",
+            "{matches} matches in {files} files"
+        );
+        let status = if self.nav.query(Field::Code, cx).is_empty() {
+            tr(
+                "Buscá texto en los archivos guardados.",
+                "Search text in saved files.",
+            )
+            .into()
+        } else if self.nav.searching && files == 0 {
+            tr("Buscando…", "Searching…").into()
+        } else if self.nav.searching {
+            localize!("{total} · buscando…", "{total} · searching…")
+        } else if files == 0 {
+            tr("Sin coincidencias", "No matches").into()
+        } else {
+            total
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(note(&status))
+            .child(
+                list(
+                    self.nav.results_list.clone(),
+                    cx.processor(|v, i: usize, _, cx| match v.nav.results.get(i) {
+                        Some(hit) => v.hit_row(i, hit, cx),
+                        None => div().into_any_element(),
+                    }),
+                )
+                .flex_1(),
+            )
+    }
+
+    /// A file of the search results, with how often it matches.
+    fn hit_row(&self, i: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
+        let (path, line) = (hit.path.clone(), hit.line);
+        row()
+            .id(("hit", i))
+            .px(px(12.))
+            .py(px(4.))
+            .gap(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(SELECTED)))
+            .child(file_icon(&hit.path))
+            .child(path_line(&hit.path))
+            .child(
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .font_family(self.mono)
+                    .child(hit.count.to_string()),
+            )
+            .on_click(cx.listener(move |v, _, w, cx| {
+                if w.viewport_size().width < px(620.) {
+                    v.nav.panel = None;
+                }
+                v.browse(path.clone(), Some(line), cx)
+            }))
+            .into_any_element()
     }
 
     pub(in crate::ui) fn navigation_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

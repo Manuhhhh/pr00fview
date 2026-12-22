@@ -5,6 +5,8 @@ mod git;
 #[cfg(test)]
 mod git_tests;
 mod layout;
+#[cfg(test)]
+mod search_tests;
 mod widgets;
 
 use super::*;
@@ -17,7 +19,8 @@ use proofview_core::domain::terminal::CloseAnswer;
 use proofview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
-const LIMIT: usize = 300;
+/// Files read between two updates of the search results.
+const SEARCH_BATCH: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -85,6 +88,7 @@ pub(super) struct Navigator {
     rows: Vec<Row>,
     tree_list: ListState,
     results: Vec<Hit>,
+    results_list: ListState,
     searching: bool,
     git: git::GitState,
     files_note: String,
@@ -148,6 +152,7 @@ impl Navigator {
             rows: vec![],
             tree_list: list_state(),
             results: vec![],
+            results_list: list_state(),
             searching: false,
             git: Default::default(),
             files_note: String::new(),
@@ -353,6 +358,7 @@ impl ReviewView {
         self.nav.search_epoch += 1;
         let epoch = self.nav.search_epoch;
         self.nav.results.clear();
+        self.nav.results_list.reset(0);
         self.nav.searching = false;
         let Some(root) = self.root.clone() else {
             return;
@@ -374,17 +380,33 @@ impl ReviewView {
             {
                 return;
             }
-            let results = cx
-                .background_executor()
-                .spawn(async move { service.search(&root, &files, &query, LIMIT) })
-                .await;
-            this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.search_epoch != epoch {
+            // A batch at a time, so the counts grow on screen and a newer search stops this one.
+            for batch in files.chunks(SEARCH_BATCH) {
+                let (service, root, query) = (service.clone(), root.clone(), query.clone());
+                let batch = batch.to_vec();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { service.search(&root, &batch, &query) })
+                    .await;
+                let current = this.update(cx, |v, cx| {
+                    let current = v.workspace == ws && v.nav.search_epoch == epoch;
+                    if current && !found.is_empty() {
+                        let end = v.nav.results.len();
+                        v.nav.results_list.splice(end..end, found.len());
+                        v.nav.results.extend(found);
+                        cx.notify();
+                    }
+                    current
+                });
+                if current.ok() != Some(true) {
                     return;
                 }
-                v.nav.searching = false;
-                v.nav.results = results;
-                cx.notify();
+            }
+            this.update(cx, |v, cx| {
+                if v.workspace == ws && v.nav.search_epoch == epoch {
+                    v.nav.searching = false;
+                    cx.notify();
+                }
             })
             .ok();
         })

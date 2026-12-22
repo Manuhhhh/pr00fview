@@ -1314,7 +1314,6 @@ impl Navigation for MemoryProject {
         _: &Path,
         _: &[PathBuf],
         _: &str,
-        _: usize,
     ) -> Vec<proofview_core::ports::navigation::Hit> {
         unreachable!()
     }
