@@ -19,7 +19,6 @@ pub(super) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
-use pr00fview_core::domain::terminal::CloseAnswer;
 use pr00fview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
@@ -237,7 +236,7 @@ impl Navigator {
     fn query<'a>(&self, field: Field, cx: &'a App) -> &'a str {
         self.field(field).read(cx).text()
     }
-    fn focused(&self, window: &Window, cx: &App) -> Option<Field> {
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<Field> {
         Field::ALL
             .into_iter()
             .find(|f| self.field(*f).focus_handle(cx).is_focused(window))
@@ -639,8 +638,6 @@ impl ReviewView {
             {
                 self.reveal_line(line, cx);
                 self.nav.reveal(&path, cx);
-            } else if self.draft_modified(cx) {
-                self.ask(Pending::OpenText(full, line), cx);
             } else {
                 self.open_document(None, full, line.map(Jump::Line), cx);
             }
@@ -650,11 +647,7 @@ impl ReviewView {
             self.reveal_line(line, cx);
             self.nav.reveal(&path, cx);
         } else if let Some(line) = line {
-            if self.draft_modified(cx) {
-                self.ask(Pending::GoTo(index, Jump::Line(line)), cx);
-            } else {
-                self.open_at(index, Some(Jump::Line(line)), cx);
-            }
+            self.open_at(index, Some(Jump::Line(line)), cx);
         } else {
             self.request_open_target(index, cx);
         }
@@ -732,7 +725,11 @@ impl ReviewView {
         }
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();
-        if self.discard.is_some() {
+        // A confirmation modal takes every key: nothing behind it may act.
+        if self.discard.is_some() || self.terminals.closing.is_some() {
+            self.modal_keystroke(&event.keystroke, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         if self.menu_keystroke(event, window, cx) {
@@ -755,17 +752,13 @@ impl ReviewView {
             cx.stop_propagation();
             return;
         }
-        // «Close this terminal?» is open: no key may reach a process or anything behind it.
-        if self.terminals.closing.is_some() {
-            if key == "escape" {
-                self.answer_close(CloseAnswer::Cancel, cx);
-            }
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
         // The picker and settings lie over everything, the terminals included.
         if self.nav.quick.is_none() && !self.nav.settings {
+            if self.window_keystroke(&event.keystroke, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             match self.find_key(event, window, cx) {
                 Some(true) => {
                     window.prevent_default();
@@ -892,10 +885,17 @@ impl ReviewView {
                 .editor
                 .as_ref()
                 .is_some_and(|d| d.editor.read(cx).has_selection());
-            if key == "escape" && selected {
+            // Escape drops the selection and leaves the text: the arrows with Ctrl are
+            // the file windows' again.
+            let writing = self
+                .editor
+                .as_ref()
+                .is_some_and(|d| d.editor.focus_handle(cx).contains_focused(window, cx));
+            if key == "escape" && (selected || writing) {
                 if let Some(d) = &self.editor {
                     d.editor.update(cx, |ed, cx| ed.deselect(cx));
                 }
+                window.focus(&self.focus, cx);
             } else if self.root.is_some() && plain && !selected && key == "space" {
                 self.nav.space = Some(
                     self.editor

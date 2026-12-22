@@ -737,6 +737,8 @@ impl ReviewView {
             view.opening = Some(full.clone());
             view.replace = false;
         }
+        // The accepted discard is of the draft being left, not one to keep in its window.
+        self.windows.replacing = replace;
         match self.nav.targets.get(&relative) {
             Some(&index) => self.open_at(index, None, cx),
             None => self.open_document(None, full, None, cx),
@@ -1229,7 +1231,7 @@ impl ReviewView {
     }
 
     /// Takes the comparison off, leaving the editor as a normal one again.
-    pub(super) fn drop_git_view(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn drop_git_view(&mut self, cx: &mut Context<Self>) {
         // A commit still on its way must not cover what is asked for now.
         self.nav.git.history.cancel_opening();
         if self.nav.git.view.take().is_some()

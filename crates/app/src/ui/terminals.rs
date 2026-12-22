@@ -6,6 +6,7 @@ mod list;
 mod screen;
 mod view;
 
+use super::windows;
 use super::*;
 use gpui::ScrollHandle;
 use pr00fview_core::{
@@ -69,23 +70,28 @@ enum Renaming {
 /// The window's own chords for terminals: the program never receives them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Shortcut {
+    /// One more tab in the selected terminal.
+    Window,
+    /// Another terminal.
     New,
     /// The tab on screen; the only one closes its terminal.
     Close,
-    /// The tab at this place, counted from zero.
-    Pick(usize),
 }
 
 fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> {
+    let shifted = gpui::Modifiers {
+        shift: true,
+        ..gpui::Modifiers::control()
+    };
+    if stroke.modifiers == shifted {
+        return (stroke.key == "t").then_some(Shortcut::New);
+    }
     if stroke.modifiers != gpui::Modifiers::control() {
         return None;
     }
     match stroke.key.as_str() {
-        "t" => Some(Shortcut::New),
+        "t" => Some(Shortcut::Window),
         "w" if shown => Some(Shortcut::Close),
-        digit @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") if shown => {
-            digit.parse::<usize>().ok().map(|n| Shortcut::Pick(n - 1))
-        }
         _ => None,
     }
 }
@@ -197,6 +203,11 @@ impl Terminals {
 
     fn query<'a>(&self, cx: &'a App) -> &'a str {
         self.filter.read(cx).text()
+    }
+
+    /// Whether the keys are going into a program, the list filter or a new name.
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.target(window, cx) != KeyTarget::Elsewhere
     }
 
     fn target(&self, window: &Window, cx: &App) -> KeyTarget {
@@ -355,6 +366,18 @@ impl ReviewView {
         self.open_terminal(id, window, cx);
     }
 
+    /// One more shell in the selected terminal, or a first terminal without any.
+    pub(super) fn new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.terminals.selected;
+        match selected.filter(|&id| self.terminals.sessions.get(id).is_some()) {
+            Some(id) => {
+                self.open_terminal(id, window, cx);
+                self.open_tab(window, cx);
+            }
+            None => self.new_terminal(window, cx),
+        }
+    }
+
     pub(super) fn back_to_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.shown = false;
         self.reload_git(cx);
@@ -441,18 +464,59 @@ impl ReviewView {
         }
     }
 
-    fn tab_at(&self, place: usize) -> Option<u64> {
-        let session = self.terminals.sessions.get(self.terminals.selected?)?;
-        session.tabs.get(place).map(|t| t.id)
-    }
-
     fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.terminals.selected {
             self.terminals.sessions.select_tab(id, tab);
+            let tabs = self.terminals.sessions.get(id).map(|s| &s.tabs);
+            if let Some(place) = tabs.and_then(|t| t.iter().position(|t| t.id == tab)) {
+                self.windows.tabs_scroll.scroll_to_item(place);
+            }
             self.sync_terminals();
             window.focus(&self.terminals.focus, cx);
             cx.notify();
         }
+    }
+
+    /// What a chord does to the tabs of the selected terminal. False without one.
+    pub(super) fn tab_chord(
+        &mut self,
+        chord: windows::Chord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use windows::Chord;
+        let selected = self.terminals.selected;
+        let Some((id, session)) =
+            selected.and_then(|id| Some((id, self.terminals.sessions.get(id)?)))
+        else {
+            return false;
+        };
+        let active = session.active_tab().id;
+        let current = session
+            .tabs
+            .iter()
+            .position(|t| t.id == active)
+            .unwrap_or(0);
+        let Some(place) = windows::target_place(chord, current, session.tabs.len()) else {
+            return true;
+        };
+        match chord {
+            Chord::Pick(_) | Chord::Step(_) => {
+                let tab = session.tabs[place].id;
+                if !self.terminals.shown {
+                    self.open_terminal(id, window, cx);
+                }
+                self.select_tab(tab, window, cx);
+            }
+            Chord::Swap(_) | Chord::Move(_) => {
+                if self.terminals.sessions.swap_tab(id, active, place) {
+                    self.windows.tabs_scroll.scroll_to_item(place);
+                    self.sync_terminals();
+                    cx.notify();
+                }
+            }
+        }
+        true
     }
 
     /// The × of a tab. Closing one of several is immediate; closing the only one closes the
@@ -496,6 +560,7 @@ impl ReviewView {
         }
         if closing_terminal(self.terminals.close_without_asking) == Closing::Ask {
             self.terminals.closing = Some(id);
+            self.modal_choice = 0;
             cx.notify();
         } else {
             self.close_terminal(id, cx);
@@ -554,6 +619,10 @@ impl ReviewView {
     ) -> Option<bool> {
         let key = &event.keystroke;
         match terminal_shortcut(key, self.terminals.shown) {
+            Some(Shortcut::Window) => {
+                self.new_window(window, cx);
+                return Some(true);
+            }
             Some(Shortcut::New) => {
                 self.new_terminal(window, cx);
                 return Some(true);
@@ -566,12 +635,6 @@ impl ReviewView {
                     .map(|s| s.active_tab().id);
                 if let Some(tab) = tab {
                     self.close_tab(tab, cx);
-                }
-                return Some(true);
-            }
-            Some(Shortcut::Pick(place)) => {
-                if let Some(tab) = self.tab_at(place) {
-                    self.select_tab(tab, window, cx);
                 }
                 return Some(true);
             }

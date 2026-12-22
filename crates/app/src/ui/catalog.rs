@@ -278,8 +278,6 @@ impl ReviewView {
                     if let Some((function, contract)) = definition(&v.review, &theorem) {
                         v.reveal_definition(function, contract, cx);
                     }
-                } else if v.draft_modified(cx) {
-                    v.ask(Pending::GoTo(index, Jump::Definition(theorem)), cx);
                 } else {
                     v.open_at(index, Some(Jump::Definition(theorem)), cx);
                 }

@@ -6,6 +6,10 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 
+# Full debuginfo for every dependency made builds write gigabytes and stall the machine.
+[profile.dev]
+debug = "line-tables-only"
+
 # A search or a comparison in an unoptimized build is slow enough to be felt.
 [profile.dev.package.verify-core]
 opt-level = 2
@@ -15,3 +19,4 @@ opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false

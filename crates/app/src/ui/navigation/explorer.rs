@@ -692,12 +692,14 @@ impl ReviewView {
 
     /// Whether the unsaved draft is `path` or lies under it.
     fn draft_under(&self, path: &Path, cx: &App) -> bool {
-        self.draft_modified(cx)
-            && self
-                .editor
-                .as_ref()
-                .zip(self.root.as_ref())
-                .is_some_and(|(draft, root)| draft.path.starts_with(root.join(path)))
+        let Some(root) = self.root.as_ref() else {
+            return false;
+        };
+        let under = root.join(path);
+        self.editor
+            .iter()
+            .chain(&self.windows.parked)
+            .any(|d| d.path.starts_with(&under) && d.editor.read(cx).modified())
     }
 
     fn ask_delete(&mut self, path: PathBuf, folder: bool, cx: &mut Context<Self>) {
@@ -883,6 +885,20 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let moved = |full: &Path| {
+            let relative = full.strip_prefix(&root).ok()?;
+            Some(root.join(rebase(relative, from, to)?))
+        };
+        for file in &mut self.windows.files {
+            if let Some(full) = moved(file) {
+                *file = full;
+            }
+        }
+        for draft in &mut self.windows.parked {
+            if let Some(full) = moved(&draft.path) {
+                draft.path = full;
+            }
+        }
         let Some(draft) = &mut self.editor else {
             return;
         };
@@ -917,6 +933,11 @@ impl ReviewView {
             .is_some_and(|c| c.path.starts_with(path))
         {
             self.nav.explorer.clip = None;
+        }
+        if let Some(root) = &self.root {
+            let gone = root.join(path);
+            self.windows.files.retain(|f| !f.starts_with(&gone));
+            self.windows.parked.retain(|d| !d.path.starts_with(&gone));
         }
         let open = self
             .editor

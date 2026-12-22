@@ -16,7 +16,7 @@ use pr00fview_core::domain::{
 };
 use std::path::Path;
 
-fn filename(path: &str) -> &str {
+pub(super) fn filename(path: &str) -> &str {
     Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -153,15 +153,52 @@ impl ReviewView {
             .collect()
     }
 
-    fn draft_pane(&self, draft: &super::Draft, cx: &mut Context<Self>) -> Div {
+    /// What concerns the file on screen: coverage, length and its actions.
+    pub(super) fn file_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let draft = self.editor.as_ref()?;
         let (count, modified) = {
             let editor = draft.editor.read(cx);
             (editor.line_count(), editor.modified())
         };
+        let lintable = !modified && self.lintable(&draft.path);
+        let coverage = self.contracts_shown().then(|| {
+            row()
+                .gap(zpx(6.))
+                .font_family(self.mono)
+                .text_size(zpx(11.))
+                .children(
+                    super::coverage_parts(&self.states.coverage())
+                        .map(|(label, color)| div().text_color(rgb(color)).child(label)),
+                )
+        });
+        Some(
+            row()
+                .gap(zpx(8.))
+                .children(coverage)
+                .child(
+                    div()
+                        .text_color(rgb(ink::muted()))
+                        .text_size(zpx(12.))
+                        .child(source_detail(count, modified)),
+                )
+                .when(modified, |el| {
+                    el.child(self.save_button(cx))
+                        .child(self.discard_button(cx))
+                })
+                .when(lintable, |el| {
+                    el.child(
+                        small_button("lint", "Lint".into(), true)
+                            .on_click(cx.listener(|v, _, _, cx| v.lint_open(cx))),
+                    )
+                }),
+        )
+    }
+
+    fn draft_pane(&self, draft: &super::Draft, cx: &mut Context<Self>) -> Div {
+        let modified = draft.editor.read(cx).modified();
         let mut marks = self.marks(modified);
         self.lint_marks(draft, cx, &mut marks);
         self.lsp_marks(draft, cx, &mut marks);
-        let lintable = !modified && self.lintable(&draft.path);
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
         draft.editor.update(cx, |editor, _| {
@@ -174,25 +211,6 @@ impl ReviewView {
             .min_h_0()
             .min_w_0()
             .flex_1()
-            .child(self.heading_with(
-                Icon::Source,
-                &draft.path.display().to_string(),
-                source_detail(count, modified),
-                (modified || lintable).then(|| {
-                    row()
-                        .gap(zpx(8.))
-                        .when(modified, |el| {
-                            el.child(self.save_button(cx))
-                                .child(self.discard_button(cx))
-                        })
-                        .when(lintable, |el| {
-                            el.child(
-                                small_button("lint", "Lint".into(), true)
-                                    .on_click(cx.listener(|v, _, _, cx| v.lint_open(cx))),
-                            )
-                        })
-                }),
-            ))
             .when(self.find.open, |el| el.child(self.find_bar(cx)))
             .child(
                 self.text_surface(ink::page(), div().flex_1().min_h_0())

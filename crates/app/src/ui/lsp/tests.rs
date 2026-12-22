@@ -274,7 +274,7 @@ fn a_definition_opens_inside_the_workspace_and_is_only_named_outside() {
                 view.update(cx, |v, cx| v.lsp_definition(0, cx));
                 after(cx, 100, move |cx| {
                     assert_eq!(editor(view.read(cx)).read(cx).selection(), 5..5);
-                    // Another file asks before dropping the draft.
+                    // Another file keeps the edited draft waiting, so nothing is asked.
                     *log.target.lock().unwrap() = at("other.demo");
                     view.update(cx, |v, cx| {
                         editor(v).update(cx, |e, cx| e.type_text("x", cx));
@@ -285,7 +285,7 @@ fn a_definition_opens_inside_the_workspace_and_is_only_named_outside() {
                         after(cx, 100, move |cx| {
                             let pending = view.read(cx).discard.clone();
                             let file = Path::new(ROOT).join("other.demo");
-                            assert_eq!(pending, Some(Pending::OpenText(file, Some(2))));
+                            assert_eq!(pending, None, "{file:?} opens beside the edited draft");
                             cx.quit();
                         });
                     });
@@ -431,6 +431,35 @@ fn a_dead_server_does_not_silence_the_one_beside_it() {
                 assert_eq!(document.problems, ["dead: the server exited"]);
                 cx.quit();
             });
+        });
+    });
+}
+
+#[test]
+fn the_server_follows_drafts_between_file_windows() {
+    gpui_platform::headless().run(|cx| {
+        let log = Arc::new(Log::default());
+        let view = fixture(cx, log.clone(), true, "a.demo");
+        after(cx, 100, move |cx| {
+            let (a, b) = (
+                Path::new(ROOT).join("a.demo"),
+                Path::new(ROOT).join("b.demo"),
+            );
+            view.update(cx, |v, cx| {
+                v.switch_draft(a.clone(), false, cx);
+                v.review.source = "b\n".into();
+                v.switch_draft(b.clone(), false, cx);
+                v.review.source = "one\ntwo\n".into();
+                // The draft that waited comes back.
+                v.switch_draft(a.clone(), false, cx);
+            });
+            let synced = log.synced.lock().unwrap().last().unwrap().0.clone();
+            assert_eq!(synced, PathBuf::from("a.demo"));
+            assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
+            log.closed.lock().unwrap().clear();
+            view.update(cx, |v, cx| v.drop_file(&a, cx));
+            assert_eq!(*log.closed.lock().unwrap(), [PathBuf::from("a.demo")]);
+            cx.quit();
         });
     });
 }

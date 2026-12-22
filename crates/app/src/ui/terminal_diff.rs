@@ -653,8 +653,8 @@ impl ReviewView {
                 let file = &diff.files[f];
                 let folded = diff.collapsed.contains(&file.path);
                 let path = file.path.clone();
-                line.id(("diff-title", f))
-                    .mt(zpx(10.))
+                let title = line
+                    .id(("diff-title", f))
                     .py(zpx(5.))
                     .border_t_1()
                     .border_b_1()
@@ -692,8 +692,10 @@ impl ReviewView {
                         ink::blue(),
                         ink::blue(),
                     ))
-                    .child(counts(file.added, file.removed))
-                    .into_any_element()
+                    .child(counts(file.added, file.removed));
+                // Padding, not a margin: the list leaves margins out of a row's height, and
+                // the next row would be drawn over the title.
+                div().w_full().pt(zpx(10.)).child(title).into_any_element()
             }
             DiffRow::Code(f, l) => {
                 let code = &diff.files[f].lines[l];

@@ -417,3 +417,139 @@ fn only_the_terminal_on_screen_in_an_active_window_is_silent() {
         ["/s/ask.oga", "/s/ask.oga", "/s/done.oga"].map(std::path::PathBuf::from)
     );
 }
+
+#[test]
+fn arrows_and_tab_choose_a_button_of_the_close_question_and_enter_presses_it() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, window, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+                    let id = v.add_terminal(cx);
+                    let mut press = |v: &mut ReviewView, keys: &'static str| {
+                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                        v.modal_keystroke(&stroke, window, cx);
+                    };
+
+                    v.terminals.closing = Some(id);
+                    // It starts on «Cancel», which Enter presses.
+                    press(v, "enter");
+                    assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
+
+                    v.terminals.closing = Some(id);
+                    for keys in ["right", "tab", "tab", "shift-tab", "left", "down"] {
+                        press(v, keys);
+                    }
+                    assert_eq!(v.modal_choice, 2);
+                    press(v, "enter");
+                    assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 0));
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn control_t_adds_a_window_to_the_terminal_and_creates_one_only_without_any() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, window, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+                    let count = |v: &ReviewView| {
+                        let selected = v.terminals.selected.expect("terminal");
+                        let tabs = v.terminals.sessions.get(selected).unwrap().tabs.len();
+                        (v.terminals.sessions.len(), tabs)
+                    };
+
+                    v.new_window(window, cx);
+                    assert_eq!(count(v), (1, 1));
+                    v.new_window(window, cx);
+                    assert_eq!(count(v), (1, 2));
+                    // From the code, it goes to the terminal that was selected.
+                    v.back_to_code(window, cx);
+                    v.new_window(window, cx);
+                    assert_eq!(count(v), (1, 3));
+                    assert!(v.terminals.shown);
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn alt_picks_and_steps_through_the_terminal_tabs_and_shift_moves_them() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, window, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+                    v.new_window(window, cx);
+                    v.new_window(window, cx);
+                    v.new_window(window, cx);
+                    let id = v.terminals.selected.expect("terminal");
+                    let state = |v: &ReviewView| {
+                        let session = v.terminals.sessions.get(id).unwrap();
+                        let numbers: Vec<u32> = session.tabs.iter().map(|t| t.number).collect();
+                        (numbers, session.active_tab().number)
+                    };
+                    // A focused program keeps the Ctrl arrows, even with files open.
+                    v.windows.files.push("/w/a.rs".into());
+                    for keys in ["ctrl-left", "ctrl-right", "ctrl-shift-left"] {
+                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                        assert!(!v.window_keystroke(&stroke, window, cx), "{keys}");
+                    }
+                    let mut press = |v: &mut ReviewView, keys: &'static str| {
+                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                        assert!(v.window_keystroke(&stroke, window, cx), "{keys}");
+                    };
+
+                    press(v, "alt-1");
+                    assert_eq!(state(v), (vec![1, 2, 3], 1));
+                    press(v, "alt-left");
+                    assert_eq!(state(v), (vec![1, 2, 3], 3));
+                    press(v, "alt-shift-right");
+                    assert_eq!(state(v), (vec![3, 2, 1], 3));
+                    press(v, "alt-shift-2");
+                    assert_eq!(state(v), (vec![2, 3, 1], 3));
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
