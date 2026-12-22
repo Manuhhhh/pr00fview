@@ -26,16 +26,23 @@ fn search_is_relative_bounded_and_skips_binary_and_build_output() {
     let found: Vec<_> = hits[0]
         .matches
         .iter()
-        .map(|m| (m.number, m.column.clone(), &m.snippet[m.at.clone()]))
+        .map(|m| {
+            let (snippet, at) = m.snippet();
+            (m.number, m.column.clone(), snippet[at].to_owned())
+        })
         .collect();
-    assert_eq!(found, [(2, 0..5, "Token"), (3, 0..5, "token")]);
+    assert_eq!(
+        found,
+        [(2, 0..5, "Token".to_owned()), (3, 0..5, "token".to_owned())]
+    );
     // A line matching twice is listed twice, and a long one keeps its word in the snippet.
     let long = format!("  Ñ token {} Token", "x".repeat(400));
     fs::write(root.join("a/b/file.lean"), &long).unwrap();
     let matches = &Project.search(root, &files, "token")[0].matches;
     assert_eq!(matches.len(), 2);
     for m in matches {
-        assert_eq!(m.snippet[m.at.clone()].to_lowercase(), "token");
+        let (snippet, at) = m.snippet();
+        assert_eq!(snippet[at].to_lowercase(), "token");
         assert_eq!(long[m.column.clone()].to_lowercase(), "token");
     }
     assert!(Project.search(root, &files, "").is_empty());

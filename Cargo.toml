@@ -10,5 +10,12 @@ edition = "2024"
 # xattr 0.2.3 references libc::ENOATTR, which recent libc no longer exposes on Linux.
 xattr = { path = "vendor/xattr" }
 
+# A search or a comparison in an unoptimized build is slow enough to be felt.
+[profile.dev.package.verify-core]
+opt-level = 2
+
+[profile.dev.package.proofview-core]
+opt-level = 2
+
 [profile.dev.package."*"]
 opt-level = 3

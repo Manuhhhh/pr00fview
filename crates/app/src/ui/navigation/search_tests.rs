@@ -26,8 +26,7 @@ impl Navigation for Twice {
                     .map(|number| Match {
                         number,
                         column: 0..1,
-                        snippet: "a".into(),
-                        at: 0..1,
+                        line: "a".into(),
                     })
                     .into(),
             })
@@ -84,5 +83,5 @@ fn every_batch_adds_its_files_to_the_results() {
         .detach();
     });
     assert_eq!(*seen.borrow(), Some((70, 70, (72, 70), 140, false)));
-    assert_eq!(*service.0.lock().unwrap(), [32, 32, 6]);
+    assert_eq!(*service.0.lock().unwrap(), [64, 6]);
 }

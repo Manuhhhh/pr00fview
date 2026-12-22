@@ -21,7 +21,9 @@ use proofview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
 /// Files read between two updates of the search results.
-const SEARCH_BATCH: usize = 32;
+const SEARCH_BATCH: usize = 64;
+/// The window is not drawn again more often than this while a search runs.
+const SEARCH_REDRAW: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -386,7 +388,11 @@ impl ReviewView {
     fn search_code(&mut self, query: String, cx: &mut Context<Self>) {
         self.nav.search_epoch += 1;
         let epoch = self.nav.search_epoch;
-        self.nav.results.clear();
+        // Freeing a great many matches takes long enough to be felt while typing.
+        let old = std::mem::take(&mut self.nav.results);
+        cx.background_executor()
+            .spawn(async move { drop(old) })
+            .detach();
         self.nav.result_rows.clear();
         self.nav.open_hits.clear();
         self.nav.chosen_match = None;
@@ -413,13 +419,26 @@ impl ReviewView {
                 return;
             }
             // A batch at a time, so the counts grow on screen and a newer search stops this one.
-            for batch in files.chunks(SEARCH_BATCH) {
+            let mut gathered = Vec::new();
+            let mut drawn = None;
+            let mut batches = files.chunks(SEARCH_BATCH).peekable();
+            while let Some(batch) = batches.next() {
                 let (service, root, query) = (service.clone(), root.clone(), query.clone());
                 let batch = batch.to_vec();
-                let found = cx
-                    .background_executor()
-                    .spawn(async move { service.search(&root, &batch, &query) })
-                    .await;
+                gathered.extend(
+                    cx.background_executor()
+                        .spawn(async move { service.search(&root, &batch, &query) })
+                        .await,
+                );
+                // The first results at once, then at a pace the window can keep up with.
+                let due = drawn.is_none_or(|at: std::time::Instant| at.elapsed() >= SEARCH_REDRAW);
+                let last = batches.peek().is_none();
+                let found = if (due && !gathered.is_empty()) || last {
+                    drawn = Some(std::time::Instant::now());
+                    std::mem::take(&mut gathered)
+                } else {
+                    Vec::new()
+                };
                 let current = this.update(cx, |v, cx| {
                     let current = v.workspace == ws && v.nav.search_epoch == epoch;
                     if current && !found.is_empty() {

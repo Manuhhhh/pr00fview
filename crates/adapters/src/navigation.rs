@@ -5,16 +5,17 @@ use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
 pub struct Project;
 
-/// Characters kept before a match, so a long line still shows it.
-const BEFORE_MATCH: usize = 24;
-const SNIPPET_CHARS: usize = 240;
-
 /// Where `needle`, already lowercased, appears in `line`, as byte ranges of `line`.
 fn occurrences(line: &str, needle: &str) -> Vec<Range<usize>> {
+    // ASCII is compared in place: copying every line would be most of a search.
+    if line.is_ascii() {
+        return ascii_occurrences(line.as_bytes(), needle.as_bytes());
+    }
     if !line.to_lowercase().contains(needle) {
         return vec![];
     }
@@ -36,24 +37,24 @@ fn occurrences(line: &str, needle: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn found(line: &str, number: usize, column: Range<usize>) -> Match {
-    let indent = line.len() - line.trim_start().len();
-    let start = line[..column.start]
-        .char_indices()
-        .rev()
-        .nth(BEFORE_MATCH - 1)
-        .map_or(0, |(at, _)| at)
-        .max(indent.min(column.start));
-    let cut = if start > indent { "…" } else { "" };
-    let shown: String = line[start..].chars().take(SNIPPET_CHARS).collect();
-    let at = cut.len() + column.start - start;
-    let end = (at + column.len()).min(cut.len() + shown.len());
-    Match {
-        number,
-        snippet: format!("{cut}{shown}"),
-        at: at..end,
-        column,
+fn ascii_occurrences(line: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
+    let mut found = vec![];
+    let Some(&first) = needle.first() else {
+        return found;
+    };
+    let other = first.to_ascii_uppercase();
+    let mut at = 0;
+    while at + needle.len() <= line.len() {
+        if (line[at] == first || line[at] == other)
+            && line[at..at + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            found.push(at..at + needle.len());
+            at += needle.len();
+        } else {
+            at += 1;
+        }
     }
+    found
 }
 
 pub(crate) const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
@@ -173,6 +174,34 @@ fn diff_command(root: &Path) -> io::Result<Command> {
     Ok(cmd)
 }
 
+fn search_file(root: &Path, path: &Path, needle: &str) -> Option<Hit> {
+    if root
+        .join(path)
+        .symlink_metadata()
+        .is_ok_and(|m| m.len() > MAX_SEARCH_BYTES)
+    {
+        return None;
+    }
+    let text = Project.read(root, path).ok()?;
+    let mut matches = vec![];
+    for (row, line) in text.lines().enumerate() {
+        let found = occurrences(line, needle);
+        if found.is_empty() {
+            continue;
+        }
+        let line: Arc<str> = line.into();
+        matches.extend(found.into_iter().map(|column| Match {
+            number: row + 1,
+            column,
+            line: line.clone(),
+        }));
+    }
+    (!matches.is_empty()).then(|| Hit {
+        path: path.to_owned(),
+        matches,
+    })
+}
+
 impl Navigation for Project {
     fn files(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
         let mut files = Vec::new();
@@ -213,38 +242,28 @@ impl Navigation for Project {
 
     fn search(&self, root: &Path, files: &[PathBuf], query: &str) -> Vec<Hit> {
         let needle = query.to_lowercase();
-        let mut hits = vec![];
-        if needle.is_empty() {
-            return hits;
+        if needle.is_empty() || files.is_empty() {
+            return vec![];
         }
-        for path in files {
-            if root
-                .join(path)
-                .symlink_metadata()
-                .is_ok_and(|m| m.len() > MAX_SEARCH_BYTES)
-            {
-                continue;
-            }
-            let Ok(text) = self.read(root, path) else {
-                continue;
-            };
-            let matches: Vec<_> = text
-                .lines()
-                .enumerate()
-                .flat_map(|(row, line)| {
-                    occurrences(line, &needle)
-                        .into_iter()
-                        .map(move |column| found(line, row + 1, column))
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let share = files.len().div_ceil(threads.min(files.len()));
+        // Each thread takes a run of files, so the order given is the order returned.
+        std::thread::scope(|scope| {
+            let needle = &needle;
+            files
+                .chunks(share)
+                .map(|run| {
+                    scope.spawn(move || {
+                        run.iter()
+                            .filter_map(|path| search_file(root, path, needle))
+                            .collect::<Vec<_>>()
+                    })
                 })
-                .collect();
-            if !matches.is_empty() {
-                hits.push(Hit {
-                    path: path.clone(),
-                    matches,
-                });
-            }
-        }
-        hits
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|run| run.join().unwrap_or_default())
+                .collect()
+        })
     }
 
     fn init(&self, root: &Path) -> io::Result<()> {

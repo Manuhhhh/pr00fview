@@ -756,8 +756,8 @@ impl ReviewView {
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
-        let snippet = gpui::StyledText::new(found.snippet.clone())
-            .with_highlights([(found.at.clone(), mark)]);
+        let (text, at) = found.snippet();
+        let snippet = gpui::StyledText::new(text).with_highlights([(at, mark)]);
         let place = localize!("Línea {number}", "Line {number}");
         div()
             .id(gpui::SharedString::from(format!("hit-{file}-{index}")))
