@@ -12,6 +12,7 @@ use alacritty_terminal::{
 use proofview_core::{
     domain::{
         agent::Report,
+        keys::encode_wheel,
         screen::{Color, Run, Screen, Style},
     },
     ports::terminal::{SelectPoint, Selecting},
@@ -137,6 +138,13 @@ impl Emulator {
         let mode = self.term.mode();
         mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
             && !mode.intersects(TermMode::MOUSE_MODE)
+    }
+
+    /// The bytes for one wheel step at `at`, when the program captures the mouse.
+    pub fn wheel_report(&self, up: bool, at: SelectPoint) -> Option<Vec<u8>> {
+        let mode = self.term.mode();
+        mode.intersects(TermMode::MOUSE_MODE)
+            .then(|| encode_wheel(up, at.column, at.row, mode.contains(TermMode::SGR_MOUSE)))
     }
 
     /// Positive goes back into history.

@@ -13,7 +13,7 @@ use proofview_core::{
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
-    ports::terminal::{Command, Fault, Update},
+    ports::terminal::{Command, Fault, SelectPoint, Update},
 };
 use serde_json::Value;
 use std::{
@@ -324,6 +324,7 @@ impl Service {
             Command::Key(press) => self.key(shown, &press),
             Command::Paste(text) => self.paste(id, shown, &text),
             Command::Scroll(lines) => self.scroll(shown, lines),
+            Command::Wheel { lines, at } => self.wheel(shown, lines, at),
             Command::Select(selecting) => {
                 if let Some(name) = shown
                     && let Some(terminal) = self.terminals.get_mut(&name)
@@ -506,20 +507,36 @@ impl Service {
         let Some(name) = name else {
             return;
         };
-        let Some(terminal) = self.terminals.get_mut(&name) else {
+        if let Some(terminal) = self.terminals.get_mut(&name) {
+            terminal.emulator.scroll(lines);
+            self.redraw(&name);
+        }
+    }
+
+    /// The wheel belongs to a program that captures the mouse or fills the screen.
+    fn wheel(&mut self, name: Option<Name>, lines: i32, at: SelectPoint) {
+        let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) else {
             return;
         };
-        if terminal.state == TabState::Live && terminal.emulator.wheel_sends_arrows() {
+        let steps = lines.unsigned_abs().min(10) as usize;
+        let bytes = if terminal.state != TabState::Live {
+            None
+        } else if let Some(report) = terminal.emulator.wheel_report(lines > 0, at) {
+            Some(report.repeat(steps))
+        } else if terminal.emulator.wheel_sends_arrows() {
             let press = KeyPress {
                 key: if lines > 0 { "up" } else { "down" }.into(),
                 ..KeyPress::default()
             };
-            let arrow = encode_key(&press, terminal.emulator.app_cursor()).unwrap_or_default();
-            let repeated = arrow.repeat(lines.unsigned_abs().min(10) as usize);
-            let _ = terminal.input.try_send(repeated);
+            encode_key(&press, terminal.emulator.app_cursor()).map(|arrow| arrow.repeat(steps))
         } else {
-            terminal.emulator.scroll(lines);
-            self.redraw(&name);
+            None
+        };
+        match bytes {
+            Some(bytes) => {
+                let _ = terminal.input.try_send(bytes);
+            }
+            None => self.scroll(name, lines),
         }
     }
 

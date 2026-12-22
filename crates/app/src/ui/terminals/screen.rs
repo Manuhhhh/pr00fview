@@ -278,12 +278,19 @@ impl ReviewView {
     }
 
     fn wheel_terminal(&mut self, event: &ScrollWheelEvent) {
+        let at = self.pointed_cell(event.position);
         let surface = &mut self.terminals.surface;
         surface.wheel += f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y);
         let lines = (surface.wheel / LINE_HEIGHT).trunc();
         if lines != 0. {
             surface.wheel -= lines * LINE_HEIGHT;
-            self.terminals.command(Command::Scroll(lines as i32));
+            let lines = lines as i32;
+            // Shift keeps the wheel on the history even when a program captures the mouse.
+            self.terminals.command(if event.modifiers.shift {
+                Command::Scroll(lines)
+            } else {
+                Command::Wheel { lines, at }
+            });
         }
     }
 

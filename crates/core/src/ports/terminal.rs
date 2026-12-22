@@ -58,6 +58,12 @@ pub enum Command {
     Paste(String),
     /// Positive goes back into history.
     Scroll(i32),
+    /// The mouse wheel over a cell: a program that captures the mouse receives it,
+    /// otherwise it scrolls. Positive goes up.
+    Wheel {
+        lines: i32,
+        at: SelectPoint,
+    },
     Select(Selecting),
     Copy,
     Save(SavedList),

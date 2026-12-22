@@ -8,7 +8,7 @@ use proofview_core::{
         screen::Screen,
         terminal::TabState,
     },
-    ports::terminal::{Command, Link, SavedList, TerminalHost, Unavailable, Update},
+    ports::terminal::{Command, Link, SavedList, SelectPoint, TerminalHost, Unavailable, Update},
 };
 use std::{
     fs,
@@ -685,4 +685,35 @@ fn a_piped_agent_is_recognized_and_a_folder_named_like_one_is_not() {
             .iter()
             .any(|u| matches!(u, Update::Agent(_, Some(p)) if p.agent == Agent::ClaudeCode))
     });
+}
+
+#[test]
+fn the_wheel_reaches_a_program_that_captures_the_mouse_and_scrolls_history_otherwise() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    let wheel = |lines| Command::Wheel {
+        lines,
+        at: SelectPoint {
+            column: 4,
+            row: 2,
+            right_half: false,
+        },
+    };
+
+    run(&host, "seq 200");
+    seen.shows(&host, "200");
+    host.send(wheel(5));
+    seen.until(&host, "history", |s| s.screen.scrolled == 5);
+
+    run(
+        &host,
+        "printf '\\033[?1000h\\033[?1006h'; echo ready-$((1+1)); cat -v",
+    );
+    seen.shows(&host, "ready-2");
+    host.send(wheel(1));
+    host.send(wheel(-1));
+    press(&host, "enter", false);
+    seen.shows(&host, "^[[<64;5;3M^[[<65;5;3M");
 }

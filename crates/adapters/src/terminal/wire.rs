@@ -88,6 +88,9 @@ pub fn encode_command(command: &Command) -> Option<Value> {
         }),
         Command::Paste(text) => json!({"do": "paste", "text": text}),
         Command::Scroll(lines) => json!({"do": "scroll", "lines": lines}),
+        Command::Wheel { lines, at } => {
+            json!({"do": "wheel", "lines": lines, "at": point(*at)})
+        }
         Command::Select(Selecting::Start(at, clicks)) => {
             json!({"do": "select", "start": point(*at), "clicks": clicks})
         }
@@ -123,6 +126,10 @@ pub fn decode_command(value: &Value) -> Option<Command> {
         }),
         "paste" => Command::Paste(value["text"].as_str()?.into()),
         "scroll" => Command::Scroll(i32::try_from(value["lines"].as_i64()?).ok()?),
+        "wheel" => Command::Wheel {
+            lines: i32::try_from(value["lines"].as_i64()?).ok()?,
+            at: read_point(&value["at"])?,
+        },
         "select" => Command::Select(match read_point(&value["start"]) {
             Some(at) => Selecting::Start(at, number(&value["clicks"])?),
             None => Selecting::Extend(read_point(&value["extend"])?),
@@ -411,6 +418,7 @@ mod tests {
             Command::Key(key),
             Command::Paste("a\nb".into()),
             Command::Scroll(-3),
+            Command::Wheel { lines: 2, at },
             Command::Select(Selecting::Start(at, 2)),
             Command::Select(Selecting::Extend(at)),
             Command::Copy,

@@ -119,6 +119,18 @@ fn control_code(key: &str) -> Option<u8> {
     }
 }
 
+/// One wheel step over a cell, for a program that captures the mouse: the SGR form, or
+/// the older one, whose coordinates stop at column and row 223.
+pub fn encode_wheel(up: bool, column: u16, row: u16, sgr: bool) -> Vec<u8> {
+    let button: u8 = if up { 64 } else { 65 };
+    if sgr {
+        let (column, row) = (u32::from(column) + 1, u32::from(row) + 1);
+        return format!("\x1b[<{button};{column};{row}M").into_bytes();
+    }
+    let byte = |cell: u16| 33 + u8::try_from(cell.min(222)).unwrap_or(222);
+    vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
+}
+
 /// Pasted text. Escape characters are dropped from a bracketed paste, so the text cannot
 /// close the bracket and run as typed input; unbracketed line breaks arrive as Enter.
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
