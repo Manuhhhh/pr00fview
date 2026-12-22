@@ -2219,7 +2219,16 @@ impl ReviewView {
                     .text_color(rgb(WHITE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(Icon::Logo, WHITE))
-                    .child("Pr00fview"),
+                    .child(
+                        // The monospace font's slashed zero, so the name is not read as "OO".
+                        div()
+                            .font(gpui::Font {
+                                features: gpui::FontFeatures(Arc::new(vec![("zero".into(), 1)])),
+                                weight: FontWeight::SEMIBOLD,
+                                ..gpui::font(self.mono)
+                            })
+                            .child("Pr00fview"),
+                    ),
             )
             .child(self.menu_titles(cx))
             .child(self.workspace_selector(cx))
