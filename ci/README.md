@@ -61,7 +61,7 @@ The preflight runs only on Linux.
 |------|-------|
 | File | `.gitlab-ci.yml` |
 | Job | `quality`, stage `test` (no global `stages:` key) |
-| Image | `rust:1.99.1` (official image; keep it in step with the local toolchain) |
+| Image | `rust:1.100.1` (official image; keep it in step with `rust-toolchain.toml`) |
 | Pipelines | Merge request events, and pushes to the default branch |
 | Duplicates | A push to a branch with an open MR starts one pipeline (the MR one) |
 | Cache | `.cargo-home/registry/` and `.cargo-home/git/`, keyed by `Cargo.lock` |
@@ -76,7 +76,7 @@ Both branches introduce `.gitlab-ci.yml`. When integrating `feat/release-semver`
 
 ## Limits
 
-- **Not run on a GitLab runner yet.** The YAML was checked by parsing it and by a local simulation of the rules. The `rust:1.99.1` tag and the apt package names are not verified on a runner. The first pipeline is the real check.
+- **Not run on a GitLab runner yet.** The YAML was checked by parsing it and by a local simulation of the rules. The `rust:1.100.1` tag and the apt package names are not verified on a runner. The first pipeline is the real check.
 - **Linux only.** The preflight skips native checks on other systems, and the CI image is Debian.
 - **Cold builds.** `target/` is not cached (about 6 GB locally). Each pipeline compiles GPUI from scratch, so that is most of the time. Warm local runs take a few seconds.
 - **Offline needs a warm cache.** `CARGO_NET_OFFLINE=true` works only when the registry is already populated. The script installs nothing.

@@ -140,7 +140,7 @@ impl ReviewView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(0x151515)))
             .on_click(cx.listener(move |v, _, w, cx| {
-                w.focus(&v.focus);
+                w.focus(&v.focus, cx);
                 v.activate_theorem(&key, position, cx);
             }))
             .child(title.when(selected, |el| el.bg(rgb(SELECTED))))
@@ -232,7 +232,7 @@ impl ReviewView {
                             row()
                                 .flex_basis(relative(0.5))
                                 .min_w(zpx(146.))
-                                .flex_grow()
+                                .flex_grow(1.)
                                 .gap(zpx(6.))
                                 .child(
                                     div()

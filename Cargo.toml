@@ -6,10 +6,6 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 
-[patch.crates-io]
-# xattr 0.2.3 references libc::ENOATTR, which recent libc no longer exposes on Linux.
-xattr = { path = "vendor/xattr" }
-
 # A search or a comparison in an unoptimized build is slow enough to be felt.
 [profile.dev.package.verify-core]
 opt-level = 2

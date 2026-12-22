@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 fn a_moved_file_keeps_its_draft_and_undo_brings_it_back() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let report = seen.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("explorer-workspace");
         let view = cx.new(|cx| plain_view(&root, "theorem", cx));
         view.update(cx, |v, cx| {
@@ -26,8 +26,7 @@ fn a_moved_file_keeps_its_draft_and_undo_brings_it_back() {
                     .borrow_mut()
                     .push(format!("{:?}", v.discard.take().unwrap()));
                 v.move_into("a.txt".into(), "sub".into(), cx);
-            })
-            .unwrap();
+            });
             for _ in 0..2 {
                 pause().await;
                 view.update(cx, |v, cx| {
@@ -43,10 +42,9 @@ fn a_moved_file_keeps_its_draft_and_undo_brings_it_back() {
                         draft.editor.read(cx).modified(),
                     ));
                     v.undo_file_operation(cx);
-                })
-                .unwrap();
+                });
             }
-            cx.update(|cx| cx.quit()).unwrap();
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });
@@ -64,7 +62,7 @@ fn a_moved_file_keeps_its_draft_and_undo_brings_it_back() {
 fn each_file_operation_is_announced_and_the_notice_leaves_by_itself() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let report = seen.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("explorer-workspace");
         let view = cx.new(|cx| plain_view(&root, "theorem", cx));
         cx.spawn(async move |cx| {
@@ -75,21 +73,18 @@ fn each_file_operation_is_announced_and_the_notice_leaves_by_itself() {
                 toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
             };
             pause().await;
-            view.update(cx, |v, cx| v.move_into("a.txt".into(), "sub".into(), cx))
-                .unwrap();
+            view.update(cx, |v, cx| v.move_into("a.txt".into(), "sub".into(), cx));
             pause().await;
             view.update(cx, |v, cx| {
                 report.borrow_mut().push(shown(v));
                 v.move_into("sub".into(), "sub/inner".into(), cx);
                 report.borrow_mut().push(shown(v));
-            })
-            .unwrap();
+            });
             timers
                 .timer(TOAST_LIFETIME + Duration::from_millis(500))
                 .await;
-            view.update(cx, |v, _| report.borrow_mut().push(shown(v)))
-                .unwrap();
-            cx.update(|cx| cx.quit()).unwrap();
+            view.update(cx, |v, _| report.borrow_mut().push(shown(v)));
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });

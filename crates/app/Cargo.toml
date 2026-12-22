@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-gpui = "0.2.2"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 pr00fview-core = { path = "../core" }
 smol = "2.0.2"
 verify-core = { path = "../adapters" }

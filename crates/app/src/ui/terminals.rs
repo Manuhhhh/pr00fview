@@ -319,7 +319,7 @@ impl ReviewView {
             self.terminals.return_focus = window.focused(cx);
         }
         self.show_terminal(id, cx);
-        window.focus(&self.terminals.focus);
+        window.focus(&self.terminals.focus, cx);
         // In a narrow window the sidebar covers the terminal.
         if window.viewport_size().width < zpx(620.) {
             self.nav.close_panel();
@@ -351,8 +351,8 @@ impl ReviewView {
         self.terminals.shown = false;
         self.reload_git(cx);
         match self.terminals.return_focus.take() {
-            Some(focus) => window.focus(&focus),
-            None => window.focus(&self.focus),
+            Some(focus) => window.focus(&focus, cx),
+            None => window.focus(&self.focus, cx),
         }
         self.sync_terminals();
         self.recheck_disk(cx);
@@ -397,7 +397,7 @@ impl ReviewView {
             input.clear_query(cx);
             input.type_text(name, cx);
         });
-        window.focus(&self.terminals.rename.focus_handle(cx));
+        window.focus(&self.terminals.rename.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -411,12 +411,15 @@ impl ReviewView {
     }
 
     /// The visible terminal takes the keyboard back; otherwise the review does.
-    fn focus_after_list_input(&self, window: &mut Window) {
-        window.focus(if self.terminals.shown {
-            &self.terminals.focus
-        } else {
-            &self.focus
-        });
+    fn focus_after_list_input(&self, window: &mut Window, cx: &mut App) {
+        window.focus(
+            if self.terminals.shown {
+                &self.terminals.focus
+            } else {
+                &self.focus
+            },
+            cx,
+        );
     }
 
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -425,7 +428,7 @@ impl ReviewView {
         {
             self.launch(id, tab);
             self.sync_terminals();
-            window.focus(&self.terminals.focus);
+            window.focus(&self.terminals.focus, cx);
             cx.notify();
         }
     }
@@ -439,7 +442,7 @@ impl ReviewView {
         if let Some(id) = self.terminals.selected {
             self.terminals.sessions.select_tab(id, tab);
             self.sync_terminals();
-            window.focus(&self.terminals.focus);
+            window.focus(&self.terminals.focus, cx);
             cx.notify();
         }
     }
@@ -529,7 +532,7 @@ impl ReviewView {
             self.launch(id, tab);
             self.terminals.screen = None;
             self.sync_terminals();
-            window.focus(&self.terminals.focus);
+            window.focus(&self.terminals.focus, cx);
             cx.notify();
         }
     }
@@ -629,7 +632,7 @@ impl ReviewView {
             TerminalKey::Commit => {
                 let name = self.terminals.rename.read(cx).text().to_string();
                 self.commit_rename(&name);
-                self.focus_after_list_input(window);
+                self.focus_after_list_input(window, cx);
             }
             TerminalKey::Cancel => {
                 if target == KeyTarget::Filter {
@@ -638,7 +641,7 @@ impl ReviewView {
                         .update(cx, |input, cx| input.clear_query(cx));
                 }
                 self.terminals.renaming = None;
-                self.focus_after_list_input(window);
+                self.focus_after_list_input(window, cx);
             }
         }
         cx.notify();

@@ -225,7 +225,7 @@ impl ReviewView {
                         cx.listener(move |v, _, w, cx| {
                             v.close_tab(id, cx);
                             if v.terminals.shown {
-                                w.focus(&v.terminals.focus);
+                                w.focus(&v.terminals.focus, cx);
                             }
                         }),
                     )
@@ -274,7 +274,7 @@ impl ReviewView {
                                 cx.stop_propagation();
                                 v.close_tab(id, cx);
                                 if v.terminals.shown {
-                                    w.focus(&v.terminals.focus);
+                                    w.focus(&v.terminals.focus, cx);
                                 }
                             }))
                             .child(icon(Icon::Close, MUTED)),

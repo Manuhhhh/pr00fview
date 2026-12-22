@@ -391,7 +391,7 @@ impl ReviewView {
         } else {
             window.focused(cx)
         };
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         held
     }
 
@@ -401,7 +401,7 @@ impl ReviewView {
         }
         self.confirm_clear = false;
         if let Some(back) = self.menus.back.take() {
-            window.focus(&back);
+            window.focus(&back, cx);
         }
         cx.notify();
     }
@@ -510,7 +510,7 @@ impl ReviewView {
     /// The editor's own action, as its shortcut would run it.
     fn edit(&mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.editor {
-            window.focus(&draft.editor.focus_handle(cx));
+            window.focus(&draft.editor.focus_handle(cx), cx);
             window.dispatch_action(action.boxed_clone(), cx);
         }
     }

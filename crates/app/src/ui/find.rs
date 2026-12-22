@@ -88,14 +88,14 @@ impl ReviewView {
                 input.type_text(&selected, cx);
             });
         }
-        window.focus(&self.find.query.focus_handle(cx));
+        window.focus(&self.find.query.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = false;
         if let Some(draft) = &self.editor {
-            window.focus(&draft.editor.focus_handle(cx));
+            window.focus(&draft.editor.focus_handle(cx), cx);
         }
         cx.notify();
     }

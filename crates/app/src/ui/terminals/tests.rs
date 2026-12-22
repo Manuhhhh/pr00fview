@@ -47,7 +47,7 @@ fn the_list_inputs_keep_their_keys_to_themselves() {
 
 #[test]
 fn only_control_shift_c_and_v_are_the_clipboard_and_the_rest_is_input() {
-    let stroke = |text: &str| gpui::Keystroke::parse(text).expect("keystroke");
+    let stroke = |text: &'static str| gpui::Keystroke::parse(text).expect("keystroke");
     assert_eq!(terminal_input(&stroke("ctrl-shift-c")), TerminalInput::Copy);
     assert_eq!(
         terminal_input(&stroke("ctrl-shift-v")),
@@ -63,7 +63,7 @@ fn only_control_shift_c_and_v_are_the_clipboard_and_the_rest_is_input() {
 
 #[test]
 fn control_t_opens_anywhere_and_control_w_closes_only_on_the_terminal_view() {
-    let shortcut = |keys: &str, shown| {
+    let shortcut = |keys: &'static str, shown| {
         terminal_shortcut(&gpui::Keystroke::parse(keys).expect("keystroke"), shown)
     };
     for shown in [false, true] {

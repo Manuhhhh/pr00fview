@@ -59,12 +59,12 @@ impl Scrolled {
         match self {
             Self::Area(handle) => (
                 handle.bounds().size.height.into(),
-                handle.max_offset().height.into(),
+                handle.max_offset().y.into(),
                 -f32::from(handle.offset().y),
             ),
             Self::List(list) => (
                 list.viewport_bounds().size.height.into(),
-                list.max_offset_for_scrollbar().height.into(),
+                list.max_offset_for_scrollbar().y.into(),
                 -f32::from(list.scroll_px_offset_for_scrollbar().y),
             ),
             Self::Rows { list, row } => {
@@ -91,7 +91,7 @@ impl Scrolled {
             Self::Area(handle) => {
                 handle.set_offset(point(handle.offset().x, px(-offset)));
             }
-            Self::List(list) => list.set_offset_from_scrollbar(point(px(0.), px(offset))),
+            Self::List(list) => list.set_offset_from_scrollbar(point(px(0.), px(-offset))),
             Self::Rows { list, .. } => {
                 let (_, max, _) = self.read();
                 // Past the last row the list fills itself from the bottom.
@@ -282,5 +282,45 @@ mod tests {
         let (top, _) = thumb(track, viewport, max, 1234.).unwrap();
         assert!((offset_at(top, track, length, max) - 1234.).abs() < 1.);
         assert_eq!(offset_at(10., 20., 20., max), 0.);
+    }
+
+    struct Rows(ListState);
+
+    impl gpui::Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            use gpui::{Styled, div};
+            gpui::list(self.0.clone(), |_, _, _| {
+                div().h(px(100.)).into_any_element()
+            })
+            .size_full()
+        }
+    }
+
+    #[test]
+    fn dragging_a_list_bar_moves_the_list() {
+        use gpui::AppContext;
+        gpui_platform::headless().run(|cx| {
+            let list = ListState::new(100, gpui::ListAlignment::Top, px(0.)).measure_all();
+            let view = list.clone();
+            let size = gpui::size(px(200.), px(400.));
+            let options = gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::centered(
+                    None, size, cx,
+                ))),
+                ..Default::default()
+            };
+            let open = cx.open_window(options, |_, cx| cx.new(|_| Rows(view)));
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| {
+                    let scrolled = Scrolled::List(list.clone());
+                    assert_eq!(scrolled.read(), (400., 9600., 0.));
+                    scrolled.scroll_to(250., cx);
+                    assert_eq!(scrolled.read().2, 250.);
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
     }
 }

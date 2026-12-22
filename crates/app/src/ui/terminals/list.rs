@@ -117,7 +117,7 @@ impl ReviewView {
                     .bg(rgb(PAGE))
                     .rounded(zpx(4.))
                     .cursor_text()
-                    .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
                     .child(
                         div()
                             .relative()

@@ -160,8 +160,8 @@ fn until(
     let bg = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         for _ in 0..300 {
-            if cx.update(|cx| ready(view.read(cx))).unwrap() {
-                cx.update(next).unwrap();
+            if cx.update(|cx| ready(view.read(cx))) {
+                cx.update(next);
                 return;
             }
             bg.timer(Duration::from_millis(10)).await;
@@ -173,7 +173,7 @@ fn until(
 
 #[test]
 fn extension_execution_requires_confirmation_and_keeps_report_and_rows_separate() {
-    Application::headless().run(|cx| {
+    gpui_platform::headless().run(|cx| {
         let fake = Arc::new(Fake::default());
         let (view, file) = fixture(cx, fake.clone(), "vitest", Category::Tests);
         view.update(cx, |v, cx| {
@@ -228,7 +228,7 @@ fn extension_execution_requires_confirmation_and_keeps_report_and_rows_separate(
 
 #[test]
 fn extension_execution_retains_original_evidence_when_draft_or_inputs_change() {
-    Application::headless().run(|cx| {
+    gpui_platform::headless().run(|cx| {
         let fake = Arc::new(Fake::default());
         let (view, file) = fixture(cx, fake.clone(), "tla-ts", Category::Properties);
         view.update(cx, |v, cx| {
@@ -286,7 +286,7 @@ fn extension_execution_retains_original_evidence_when_draft_or_inputs_change() {
 
 #[test]
 fn extension_execution_malformed_output_and_unknown_inputs_never_claim_current_evidence() {
-    Application::headless().run(|cx| {
+    gpui_platform::headless().run(|cx| {
         let fake = Arc::new(Fake::default());
         fake.malformed.store(true, Ordering::Relaxed);
         fake.input.store(2, Ordering::Relaxed);
@@ -379,7 +379,7 @@ fn release_late_run(view: &Entity<ReviewView>, fake: &Fake, cx: &mut App) {
 }
 
 fn late_run(cancel: fn(Entity<ReviewView>, Arc<Fake>, &mut App)) {
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let fake = Arc::new(Fake::default());
         fake.blocked.store(true, Ordering::Relaxed);
         let (view, file) = fixture(cx, fake.clone(), "vitest", Category::Tests);
@@ -426,7 +426,7 @@ fn t3_acceptance(category: Category, query: &'static str, path: &'static str) {
     let root = example.root();
     let files = example.files();
     example.install_replay_tools(&mut services);
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let view = cx.new(|cx| test_view(services, &root, vec![], cx));
         view.update(cx, |v, cx| {
             v.nav.files = Arc::new(files);

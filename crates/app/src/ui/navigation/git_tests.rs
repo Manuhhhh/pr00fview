@@ -176,7 +176,7 @@ fn step(f: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static) -> 
 fn run<T: 'static>(fake: Arc<Fake>, read: fn(&ReviewView, &App) -> T, steps: Vec<Step>) -> Vec<T> {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let report = seen.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let view = cx.new(|cx| {
             let mut v = plain_view(&PathBuf::from(ROOT), "", cx);
             let services = Arc::get_mut(&mut v.services).unwrap();
@@ -196,12 +196,11 @@ fn run<T: 'static>(fake: Arc<Fake>, read: fn(&ReviewView, &App) -> T, steps: Vec
         cx.spawn(async move |cx| {
             let timers = cx.background_executor().clone();
             for step in steps {
-                view.update(cx, step).unwrap();
+                view.update(cx, step);
                 timers.timer(Duration::from_millis(400)).await;
-                view.update(cx, |v, cx| report.borrow_mut().push(read(v, cx)))
-                    .unwrap();
+                view.update(cx, |v, cx| report.borrow_mut().push(read(v, cx)));
             }
-            cx.update(|cx| cx.quit()).unwrap();
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });

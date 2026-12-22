@@ -283,7 +283,7 @@ fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
     let timer = cx.background_executor().timer(Duration::from_millis(ms));
     cx.spawn(async move |cx| {
         timer.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             finish(cx);
             cx.quit();
         });
@@ -295,7 +295,7 @@ fn stop_after(cx: &mut App, ms: u64, finish: impl FnOnce(&mut App) + 'static) {
 fn a_slow_statement_answer_never_replaces_a_newer_file() {
     let seen = Rc::new(RefCell::new(None));
     let report = seen.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-stale-workspace");
         let targets = vec![
             target_at(&root, "src/slow.rs"),
@@ -353,7 +353,7 @@ fn accepting_writes_the_shown_snapshot_rechecks_and_leaves_review_states_alone()
     let accepted = Arc::new(AtomicBool::new(false));
     let written = Arc::new(std::sync::Mutex::new(Vec::new()));
     let writes = written.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-accept-workspace");
         let flag = accepted.clone();
         let services = services_with(
@@ -419,7 +419,7 @@ fn undoing_returns_to_the_pre_accept_states_rechecks_and_leaves_review_states_al
     let accepted = Arc::new(AtomicBool::new(false));
     let undone = Arc::new(AtomicUsize::new(0));
     let undo_calls = undone.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-undo-workspace");
         let (on_check, on_accept, on_undo) = (accepted.clone(), accepted.clone(), accepted);
         let services = services_with(
@@ -488,7 +488,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
     let observed = summaries.clone();
     let verify_calls = Arc::new(AtomicUsize::new(0));
     let counted = verify_calls.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("editor-test-workspace");
         let other = PathBuf::from("other-test-workspace");
         let cached = Verdict {
@@ -621,7 +621,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
         let timeout = cx.background_executor().timer(Duration::from_secs(5));
         cx.spawn(async move |cx| {
             timeout.await;
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
         let first_root = root.clone();
@@ -719,7 +719,7 @@ fn accepting_one_writes_only_that_change_rechecks_and_leaves_review_states_alone
     let accepted = Arc::new(AtomicBool::new(false));
     let written = Arc::new(std::sync::Mutex::new(Vec::new()));
     let writes = written.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-accept-one-workspace");
         let flag = accepted.clone();
         let mut services = services_with(
@@ -813,7 +813,7 @@ fn revoking_one_writes_only_that_removal_rechecks_and_leaves_the_rest_alone() {
     let revoked = Arc::new(AtomicBool::new(false));
     let written = Arc::new(std::sync::Mutex::new(Vec::new()));
     let writes = written.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-revoke-workspace");
         let flag = revoked.clone();
         let mut services = services_with(
@@ -890,7 +890,7 @@ fn clearing_needs_two_presses_and_both_removals_are_undone_by_start_undo() {
     let cleared = Arc::new(AtomicUsize::new(0));
     let clear_calls = cleared.clone();
     let total = cleared.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-clear-workspace");
         let (on_check, on_clear, on_undo) = (phase.clone(), phase.clone(), phase);
         let mut services = services_with(
@@ -1018,7 +1018,7 @@ fn the_pending_filter_shows_only_pending_functions_follows_accepts_and_leaves_st
     let seen = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = seen.clone();
     let accepted = Arc::new(AtomicBool::new(false));
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("statements-filter-workspace");
         let flag = accepted.clone();
         let mut services = services_with(
@@ -1123,7 +1123,7 @@ type Step = Box<dyn FnOnce(&Entity<ReviewView>, &mut App)>;
 
 /// Opens target 0 of a two-file workspace and runs `steps` at 300 ms intervals.
 fn with_open_draft(steps: Vec<Step>) {
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("draft-workspace");
         let targets = vec![target_at(&root, "src/a.rs"), target_at(&root, "src/b.rs")];
         let services = services_with(
@@ -1139,9 +1139,9 @@ fn with_open_draft(steps: Vec<Step>) {
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
                     .await;
-                let _ = cx.update(|cx| step(&view, cx));
+                cx.update(|cx| step(&view, cx));
             }
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });
@@ -1336,7 +1336,7 @@ fn discarding_asks_first_and_only_the_confirmation_restores_the_saved_text() {
 
 #[test]
 fn theorem_search_must_match_the_same_contract_as_pending() {
-    Application::headless().run(|cx| {
+    gpui_platform::headless().run(|cx| {
         let services = services_with(
             Arc::new(|_| unreachable!()),
             Arc::new(|_, _| unreachable!()),
@@ -1393,7 +1393,7 @@ fn workspace_text_is_editable_and_saved_without_rust_analysis() {
     let disk = files.clone();
     let saved = Rc::new(RefCell::new(false));
     let report = saved.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("demo");
         let mut services = services_with(
             Arc::new(|_| unreachable!()),
@@ -1446,7 +1446,7 @@ fn the_panel_is_only_the_editor_when_no_theorem_pane_is_available() {
     use pr00fview_core::{application::panel::Layout as PanelLayout, domain::panel::Category};
     let seen = Rc::new(RefCell::new(Vec::new()));
     let report = seen.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("panel-layout-workspace");
         let services = || {
             services_with(
@@ -1609,7 +1609,7 @@ mod gathered_panel {
     ) -> PanelLayout {
         let seen = Rc::new(RefCell::new(None));
         let report = seen.clone();
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let root = PathBuf::from("gathered-panel-workspace");
             let view = cx.new(|cx| test_view(with_providers(providers), &root, vec![], cx));
             view.update(cx, |v, cx| {
@@ -1718,7 +1718,7 @@ mod gathered_panel {
         let timer = cx.background_executor().timer(Duration::from_millis(ms));
         cx.spawn(async move |cx| {
             timer.await;
-            let _ = cx.update(step);
+            cx.update(step);
         })
         .detach();
     }
@@ -1730,7 +1730,7 @@ mod gathered_panel {
         quit: u64,
         script: impl FnOnce(&Entity<ReviewView>, &mut App) + 'static,
     ) {
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let root = PathBuf::from("gathered-panel-workspace");
             let view = cx.new(|cx| test_view(with_providers(providers), &root, vec![], cx));
             view.update(cx, |v, cx| {
@@ -2359,7 +2359,7 @@ mod gathered_panel {
         quit: u64,
         script: impl FnOnce(&Entity<ReviewView>, &mut App) + 'static,
     ) {
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let root = PathBuf::from("gathered-panel-workspace");
             let view = cx.new(|cx| test_view(services, &root, vec![], cx));
             view.update(cx, |v, cx| {
@@ -2625,7 +2625,7 @@ mod t2_acceptance {
             Arc::new(|_, _| Ok(())),
         ));
         let (root, files) = (example.root(), example.files());
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let view = cx.new(|cx| test_view(services, &root, vec![], cx));
             view.update(cx, |v, cx| {
                 v.nav.files = Arc::new(files);
@@ -3051,7 +3051,7 @@ mod native_lean {
         targets: bool,
         script: impl FnOnce(&Entity<ReviewView>, &mut App) + 'static,
     ) {
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let root = PathBuf::from("native-lean-workspace");
             let targets = if targets {
                 let mut target = target_at(&root, "src/b.rs");
@@ -3347,7 +3347,7 @@ mod installed_providers {
         let log = Log::default();
         let seen = Rc::new(RefCell::new(vec![]));
         let (report, calls) = (seen.clone(), log.clone());
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let root = PathBuf::from("installed-provider-workspace");
             let view = cx.new(|cx| test_view(services(log), &root, vec![], cx));
             view.update(cx, |v, cx| {
@@ -3448,7 +3448,7 @@ mod workspace_selector {
         let log = Log::default();
         let remembered = log.clone();
         let root = root.map(PathBuf::from);
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let mut services = services_with(
                 Arc::new(|_| Ok(review_with("t"))),
                 Arc::new(|_, _| Err("not under test".into())),
@@ -3567,7 +3567,7 @@ mod workspace_selector {
 #[test]
 fn a_zoom_or_wrap_choice_is_stored_and_the_last_one_stays() {
     static STORED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
-    Application::headless().run(|cx| {
+    gpui_platform::headless().run(|cx| {
         let view = cx.new(|cx| {
             let mut view = plain_view(&PathBuf::from("preferences-workspace"), "", cx);
             let services = Arc::get_mut(&mut view.services).unwrap();
@@ -3612,7 +3612,7 @@ fn with_open_file(root: PathBuf, initial: &str, watch: bool, steps: Vec<FileStep
     *files.0.lock().unwrap() = initial.into();
     let finished = Rc::new(RefCell::new(false));
     let report = finished.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let mut services = services_with(
             Arc::new(|_| unreachable!()),
             Arc::new(|_, _| unreachable!()),
@@ -3646,12 +3646,10 @@ fn with_open_file(root: PathBuf, initial: &str, watch: bool, steps: Vec<FileStep
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(10))
                     .await;
-                let done = driven
-                    .update(cx, |v, cx| match &mut step {
-                        Some(run) if v.editor.is_some() => run(v, &files, cx),
-                        _ => false,
-                    })
-                    .unwrap();
+                let done = driven.update(cx, |v, cx| match &mut step {
+                    Some(run) if v.editor.is_some() => run(v, &files, cx),
+                    _ => false,
+                });
                 if done {
                     step = steps.next();
                 }
@@ -3660,7 +3658,7 @@ fn with_open_file(root: PathBuf, initial: &str, watch: bool, steps: Vec<FileStep
                     break;
                 }
             }
-            cx.update(|cx| cx.quit()).unwrap();
+            cx.update(|cx| cx.quit());
         })
         .detach();
         stop_after(cx, 8000, move |_| drop(view));

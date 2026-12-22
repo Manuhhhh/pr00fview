@@ -429,7 +429,7 @@ impl ReviewView {
                         )
                         .child(tr("Solo este archivo", "Current file only"))
                         .on_click(cx.listener(move |v, _, w, cx| {
-                            w.focus(&v.focus);
+                            w.focus(&v.focus, cx);
                             v.nav.catalog.all = only;
                             v.remeasure_theorems();
                             v.confirm_clear = false;

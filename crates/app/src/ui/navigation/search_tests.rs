@@ -49,7 +49,7 @@ fn every_batch_adds_its_files_to_the_results() {
     let report = seen.clone();
     let service = Arc::new(Twice::default());
     let used = service.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let view = cx.new(|cx| {
             let mut v = plain_view(&PathBuf::from("search-workspace"), "x", cx);
             Arc::get_mut(&mut v.services).unwrap().navigation = used;
@@ -58,10 +58,9 @@ fn every_batch_adds_its_files_to_the_results() {
         cx.spawn(async move |cx| {
             let timers = cx.background_executor().clone();
             let pause = || timers.timer(Duration::from_millis(400));
-            view.update(cx, |v, cx| v.index_files(cx)).unwrap();
+            view.update(cx, |v, cx| v.index_files(cx));
             pause().await;
-            view.update(cx, |v, cx| v.search_code("a".into(), cx))
-                .unwrap();
+            view.update(cx, |v, cx| v.search_code("a".into(), cx));
             pause().await;
             view.update(cx, |v, cx| {
                 *report.borrow_mut() = Some((
@@ -76,9 +75,8 @@ fn every_batch_adds_its_files_to_the_results() {
                     v.nav.results.iter().map(|h| h.matches.len()).sum::<usize>(),
                     v.nav.searching,
                 ));
-            })
-            .unwrap();
-            cx.update(|cx| cx.quit()).unwrap();
+            });
+            cx.update(|cx| cx.quit());
         })
         .detach();
     });

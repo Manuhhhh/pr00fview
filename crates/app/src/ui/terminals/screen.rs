@@ -1,8 +1,8 @@
 //! Draws the emulator's grid and turns the pointer into cells.
 use super::*;
 use gpui::{
-    BorderStyle, Bounds, Corners, Edges, Font, FontStyle, MouseButton, Pixels, Point,
-    ScrollWheelEvent, TextRun, canvas, fill, font, point, quad,
+    BorderStyle, Bounds, Corners, Edges, Font, FontStyle, MouseButton, Pixels, Point, ScrollEvent,
+    TextAlign, TextRun, canvas, fill, font, point, quad,
 };
 use pr00fview_core::{
     domain::screen::{Color, Run, Style},
@@ -249,7 +249,14 @@ impl Painter {
             single_width.then(|| px(self.cell_width)),
         );
         // A glyph that cannot be drawn leaves its cell empty; the rest stays in place.
-        let _ = line.paint(point(px(left), px(top)), zpx(LINE_HEIGHT), window, cx);
+        let _ = line.paint(
+            point(px(left), px(top)),
+            zpx(LINE_HEIGHT),
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
     }
 }
 
@@ -277,7 +284,7 @@ impl ReviewView {
         }
     }
 
-    fn wheel_terminal(&mut self, event: &ScrollWheelEvent) {
+    fn wheel_terminal(&mut self, event: &ScrollEvent) {
         let at = self.pointed_cell(event.position);
         let surface = &mut self.terminals.surface;
         surface.wheel += f32::from(event.delta.pixel_delta(zpx(LINE_HEIGHT)).y);
@@ -393,8 +400,8 @@ impl ReviewView {
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |v, e: &gpui::MouseDownEvent, w, _| {
-                    w.focus(&focus);
+                cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {
+                    w.focus(&focus, cx);
                     v.terminals.diff.clear_selection();
                     v.terminals.surface.selecting = true;
                     let at = v.pointed_cell(e.position);
@@ -416,7 +423,7 @@ impl ReviewView {
                 MouseButton::Left,
                 cx.listener(|v, _, _, _| v.terminals.surface.selecting = false),
             )
-            .on_scroll_wheel(cx.listener(|v, e, _, _| v.wheel_terminal(e)))
+            .on_scroll(cx.listener(|v, e, _, _| v.wheel_terminal(e)))
             .child(
                 div()
                     .relative()

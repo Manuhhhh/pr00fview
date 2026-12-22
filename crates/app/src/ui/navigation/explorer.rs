@@ -359,7 +359,7 @@ impl ReviewView {
         self.close_file_menu();
         self.nav.explorer.menu = Some(Menu { at, target });
         self.nav.explorer.keep = true;
-        window.focus(&self.nav.explorer.focus);
+        window.focus(&self.nav.explorer.focus, cx);
         cx.notify();
     }
 
@@ -454,7 +454,7 @@ impl ReviewView {
         let parent = path.parent().unwrap_or(Path::new("")).to_path_buf();
         // The press on the menu was outside the tree: give it the keyboard back.
         self.nav.explorer.keep = true;
-        window.focus(&self.nav.explorer.focus);
+        window.focus(&self.nav.explorer.focus, cx);
         match action {
             Action::NewFile => self.start_naming(into, None, false, window, cx),
             Action::NewFolder => self.start_naming(into, None, true, window, cx),
@@ -510,7 +510,7 @@ impl ReviewView {
         {
             self.nav.tree_list.scroll_to_reveal_item(i);
         }
-        window.focus(&self.nav.explorer.name.focus_handle(cx));
+        window.focus(&self.nav.explorer.name.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1107,7 +1107,7 @@ impl ReviewView {
                 "enter" => self.commit_naming(cx),
                 "escape" => {
                     self.cancel_naming(cx);
-                    window.focus(&self.nav.explorer.focus);
+                    window.focus(&self.nav.explorer.focus, cx);
                 }
                 // Typing goes to the input and to nothing else.
                 _ => return Some(false),

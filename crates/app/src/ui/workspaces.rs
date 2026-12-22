@@ -128,7 +128,7 @@ impl ReviewView {
             return;
         }
         if let Some(back) = self.selector.back.take() {
-            window.focus(&back);
+            window.focus(&back, cx);
         }
         cx.notify();
     }

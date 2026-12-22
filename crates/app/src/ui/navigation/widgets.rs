@@ -90,7 +90,7 @@ impl ReviewView {
             .rounded(zpx(4.))
             .bg(rgb(PAGE))
             .cursor_text()
-            .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
             .child(icon(Icon::Search, MUTED))
             .child(
                 div()
@@ -134,11 +134,11 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         match self.nav.panel {
             Some(Panel::Git) => self.open_git(cx),
             Some(Panel::Search) => {
-                window.focus(&self.nav.field(Field::Code).focus_handle(cx));
+                window.focus(&self.nav.field(Field::Code).focus_handle(cx), cx);
                 self.search_code(self.nav.query(Field::Code, cx).to_owned(), cx);
             }
             _ => {}
@@ -147,7 +147,7 @@ impl ReviewView {
     }
 
     pub(in crate::ui) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.nav.settings = true;
         self.confirm_clear = false;
         cx.notify();
@@ -347,7 +347,7 @@ impl ReviewView {
                     .bg(rgba(0x00000088))
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.nav.panel = None;
-                        w.focus(&v.focus);
+                        w.focus(&v.focus, cx);
                         cx.notify();
                     })),
             )
@@ -551,7 +551,7 @@ impl ReviewView {
                                             v.nav.expanded.insert(action.clone());
                                         }
                                         v.nav.rebuild("", false);
-                                        w.focus(&v.nav.explorer.focus);
+                                        w.focus(&v.nav.explorer.focus, cx);
                                         cx.notify();
                                     } else {
                                         if w.viewport_size().width < zpx(620.) {
@@ -813,7 +813,7 @@ impl ReviewView {
                 v.nav.settings = false;
                 v.nav.preview = None;
                 v.nav.quick = None;
-                w.focus(&v.focus);
+                w.focus(&v.focus, cx);
                 cx.notify();
             }));
         let surface = div()

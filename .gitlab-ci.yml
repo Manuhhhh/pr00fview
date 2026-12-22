@@ -11,7 +11,7 @@ workflow:
 
 quality:
   stage: test
-  image: rust:1.99.1
+  image: rust:1.100.1
   interruptible: true
   timeout: 1h
   # Explicit, so the job never falls back to implicit defaults (e.g. except: merge_requests).

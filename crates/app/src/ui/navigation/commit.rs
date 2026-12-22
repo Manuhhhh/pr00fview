@@ -326,7 +326,7 @@ impl ReviewView {
                         .rounded(zpx(4.))
                         .bg(rgb(PAGE))
                         .cursor_text()
-                        .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
+                        .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
                         .when(input.read(cx).text().is_empty(), |el| {
                             el.child(
                                 div()

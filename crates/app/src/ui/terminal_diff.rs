@@ -706,7 +706,7 @@ impl ReviewView {
                         MouseButton::Left,
                         cx.listener(move |v, e: &gpui::MouseDownEvent, window, cx| {
                             // Keys stay with the terminal, which also copies this selection.
-                            window.focus(&focus);
+                            window.focus(&focus, cx);
                             window.prevent_default();
                             let at = pressed.index_for_position(e.position);
                             let at = at.unwrap_or_else(|nearest| nearest);

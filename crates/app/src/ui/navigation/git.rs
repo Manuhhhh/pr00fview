@@ -1360,10 +1360,10 @@ impl ReviewView {
                 .as_mut()
                 .is_some_and(|v| std::mem::take(&mut v.focus_draft));
             if focus && editing {
-                window.focus(&handle);
+                window.focus(&handle, cx);
             } else if !editing && handle.is_focused(window) {
                 // A draft that is not on screen takes no keys.
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
         }
     }
@@ -1492,7 +1492,7 @@ impl ReviewView {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .children(children)
                     .child(div().flex_none().h(px((viewport - last).max(0.)))),
             )

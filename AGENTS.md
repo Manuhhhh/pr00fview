@@ -18,7 +18,7 @@ Pr00fview helps people compare Rust code with Lean contracts. Preserve the disti
 | Parsing, filesystem, Aeneas and Lean execution | `crates/adapters/` | The package is `verify-core`. Preserve its public Rust paths unless a migration is explicit. No GPUI. |
 | Startup, CLI and presentation | `crates/app/` | Wire concrete adapters in `main.rs`. Render review data in `src/ui/`; do not parse files or run verification there. |
 
-Use the existing Cargo workspace and inherited version. Prefer a module over a new crate unless the change needs a separate dependency boundary. Keep the `vendor/xattr` patch intact unless addressing that dependency directly.
+Use the existing Cargo workspace and inherited version. Prefer a module over a new crate unless the change needs a separate dependency boundary.
 
 ## Protect verification evidence
 

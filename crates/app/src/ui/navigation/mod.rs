@@ -663,7 +663,7 @@ impl ReviewView {
         self.refocus = false;
         self.nav.clear(Field::Picker, cx);
         self.nav.rank("");
-        window.focus(&self.nav.field(Field::Picker).focus_handle(cx));
+        window.focus(&self.nav.field(Field::Picker).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -774,7 +774,7 @@ impl ReviewView {
             match key {
                 "escape" => {
                     self.nav.quick = None;
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                 }
                 "enter" => {
                     if let Some(path) = files.get(self.nav.chosen).cloned() {
@@ -793,7 +793,7 @@ impl ReviewView {
             match key {
                 "escape" => {
                     self.nav.clear(field, cx);
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                 }
                 "enter" => match field {
                     Field::Files => {
@@ -813,7 +813,7 @@ impl ReviewView {
                         }
                     }
                     Field::Theorems => {
-                        window.focus(&self.focus);
+                        window.focus(&self.focus, cx);
                         if self.provider_tab().is_some() {
                             self.open_selected_row(cx);
                         } else if self.using_catalog() {

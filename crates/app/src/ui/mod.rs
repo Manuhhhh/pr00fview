@@ -39,7 +39,7 @@ use crate::{
 };
 use editor::Editor;
 use gpui::{
-    App, Application, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    App, Bounds, Context, CursorHideMode, Div, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, ListAlignment, ListOffset, ListState, Modifiers, PathPromptOptions, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
@@ -1221,7 +1221,7 @@ impl ReviewView {
     fn cancel_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.discard.take().is_some() {
             if let Some(draft) = &self.editor {
-                window.focus(&draft.editor.focus_handle(cx));
+                window.focus(&draft.editor.focus_handle(cx), cx);
             }
             cx.notify();
         }
@@ -2499,7 +2499,7 @@ impl ReviewView {
                 el.child(
                     div()
                         .min_w_0()
-                        .flex_shrink()
+                        .flex_shrink(1.)
                         .truncate()
                         .child(self.verification_line(verdicts)),
                 )
@@ -2508,11 +2508,11 @@ impl ReviewView {
                 self.statements
                     .footer_note()
                     .filter(|_| !self.using_catalog() && lean),
-                |el, note| el.child(div().min_w_0().flex_shrink().truncate().child(note)),
+                |el, note| el.child(div().min_w_0().flex_shrink(1.).truncate().child(note)),
             )
             .when_some(
                 self.notice.clone(), // Empty workspaces can also discard a draft.
-                |el, n| el.child(div().min_w_0().flex_shrink().truncate().child(n)),
+                |el, n| el.child(div().min_w_0().flex_shrink(1.).truncate().child(n)),
             )
             .when(contracts && wide && self.evidence.run.is_some(), |el| {
                 el.child(div().flex_none().child(tr(
@@ -2658,13 +2658,16 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
-            window.focus(if self.terminals.shown {
-                &self.terminals.focus
-            } else if self.nav.explorer.keep {
-                &self.nav.explorer.focus
-            } else {
-                &self.focus
-            });
+            window.focus(
+                if self.terminals.shown {
+                    &self.terminals.focus
+                } else if self.nav.explorer.keep {
+                    &self.nav.explorer.focus
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
         }
         let view = if self.panel_offered() {
             self.view
@@ -2793,8 +2796,10 @@ pub type TerminalService = (
 
 /// Opens the review window and blocks until it closes.
 pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         editor::bind_keys(cx);
+        // GPUI would otherwise hide the pointer on typing and shortcuts.
+        cx.set_cursor_hide_mode(CursorHideMode::Never);
         let bounds = Bounds::centered(None, size(px(1280.), px(760.)), cx);
         let fonts = cx.text_system().all_font_names();
         let mono = [
@@ -2808,117 +2813,125 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
         .into_iter()
         .find(|name| fonts.iter().any(|font| font == name))
         .unwrap_or("DejaVu Sans Mono");
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(380.), px(360.))),
-                    app_id: Some("pr00fview".into()),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Pr00fview".into()),
-                        ..Default::default()
-                    }),
+        let open = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(380.), px(360.))),
+                app_id: Some("pr00fview".into()),
+                // No frame cap while unfocused or on battery: terminals keep their pace.
+                inactive_frame_interval: None,
+                low_power_frame_interval: None,
+                thermal_frame_interval: None,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Pr00fview".into()),
                     ..Default::default()
-                },
-                |window, cx| {
-                    cx.new(|cx| {
-                        let focus = cx.focus_handle();
-                        focus.focus(window);
-                        let intercept = cx.listener(ReviewView::intercept);
-                        cx.intercept_keystrokes(intercept).detach();
-                        cx.defer_in(window, |v, _, cx| v.watch_disk(cx));
-                        cx.observe_window_activation(window, |v, window, cx| {
-                            v.release_space(cx);
-                            v.layout.drag = None;
-                            if window.is_window_active() {
-                                v.invalidate_execution();
-                                v.refresh_execution(cx);
-                                if v.terminals.shown {
-                                    v.load_terminal_diff(cx);
-                                } else {
-                                    v.reload_git(cx);
-                                }
-                                cx.notify();
+                }),
+                ..Default::default()
+            },
+            |window, cx| {
+                cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    focus.focus(window, cx);
+                    let intercept = cx.listener(ReviewView::intercept);
+                    cx.intercept_keystrokes(intercept).detach();
+                    cx.defer_in(window, |v, _, cx| v.watch_disk(cx));
+                    cx.observe_window_activation(window, |v, window, cx| {
+                        v.release_space(cx);
+                        v.layout.drag = None;
+                        if window.is_window_active() {
+                            v.invalidate_execution();
+                            v.refresh_execution(cx);
+                            if v.terminals.shown {
+                                v.load_terminal_diff(cx);
+                            } else {
+                                v.reload_git(cx);
                             }
-                        })
-                        .detach();
-                        ReviewView {
-                            panel: Default::default(),
-                            gathered: Default::default(),
-                            gather_epoch: 0,
-                            ext: Default::default(),
-                            execution: Default::default(),
-                            nav: Navigator::new(cx),
-                            terminals: terminals::Terminals::new(cx),
-                            find: find::Find::new(cx),
-                            menus: Default::default(),
-                            selector: Default::default(),
-                            saving_language: false,
-                            unsaved: Default::default(),
-                            persisting: false,
-                            readings: Vec::new(),
-                            layout: Layout::default(),
-                            services: Arc::new(services),
-                            root: None,
-                            targets: Vec::new(),
-                            current: None,
-                            notice: None,
-                            epoch: 0,
-                            review: empty_review(),
-                            lines: Vec::new(),
-                            line_styles: Vec::new(),
-                            statement_styles: Vec::new(),
-                            colors: true,
-                            evidence: Evidence::default(),
-                            invalidated_evidence: HashMap::new(),
-                            states: ReviewStates::default(),
-                            activity: Activity::Idle,
-                            review_outdated: false,
-                            missing: None,
-                            workspace: 0,
-                            verdict_epoch: 0,
-                            analysed: HashMap::new(),
-                            mono,
-                            selected: 0,
-                            view: View::Both,
-                            focus,
-                            editor: None,
-                            discard: None,
-                            highlight_epoch: 0,
-                            refocus: false,
-                            contracts: ListState::new(0, ListAlignment::Top, zpx(300.))
-                                .measure_all(),
-                            function_at: Vec::new(),
-                            statements: StatementsView::default(),
-                            statements_epoch: 0,
-                            confirm_clear: false,
-                            statement_filter: StatementFilter::default(),
-                            visible: Vec::new(),
-                            filtered: false,
+                            cx.notify();
                         }
                     })
-                },
-            )
-            .expect("failed to open window");
-        window
-            .update(cx, |view, _, cx| {
-                let (list, host) = terminals;
-                view.connect_terminals(list, host, cx);
-            })
-            .ok();
-        window
-            .update(cx, |view, _, cx| match mode {
-                Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
-                Mode::Workspace(None) => view.open_last_workspace(cx),
-                // `main` runs an install and exits before a window opens.
-                Mode::Install(_) => {}
-                Mode::Files(target) => {
-                    view.targets = vec![target];
-                    view.open_target(0, cx);
-                }
-            })
-            .ok();
-        cx.activate(true);
+                    .detach();
+                    ReviewView {
+                        panel: Default::default(),
+                        gathered: Default::default(),
+                        gather_epoch: 0,
+                        ext: Default::default(),
+                        execution: Default::default(),
+                        nav: Navigator::new(cx),
+                        terminals: terminals::Terminals::new(cx),
+                        find: find::Find::new(cx),
+                        menus: Default::default(),
+                        selector: Default::default(),
+                        saving_language: false,
+                        unsaved: Default::default(),
+                        persisting: false,
+                        readings: Vec::new(),
+                        layout: Layout::default(),
+                        services: Arc::new(services),
+                        root: None,
+                        targets: Vec::new(),
+                        current: None,
+                        notice: None,
+                        epoch: 0,
+                        review: empty_review(),
+                        lines: Vec::new(),
+                        line_styles: Vec::new(),
+                        statement_styles: Vec::new(),
+                        colors: true,
+                        evidence: Evidence::default(),
+                        invalidated_evidence: HashMap::new(),
+                        states: ReviewStates::default(),
+                        activity: Activity::Idle,
+                        review_outdated: false,
+                        missing: None,
+                        workspace: 0,
+                        verdict_epoch: 0,
+                        analysed: HashMap::new(),
+                        mono,
+                        selected: 0,
+                        view: View::Both,
+                        focus,
+                        editor: None,
+                        discard: None,
+                        highlight_epoch: 0,
+                        refocus: false,
+                        contracts: ListState::new(0, ListAlignment::Top, zpx(300.)).measure_all(),
+                        function_at: Vec::new(),
+                        statements: StatementsView::default(),
+                        statements_epoch: 0,
+                        confirm_clear: false,
+                        statement_filter: StatementFilter::default(),
+                        visible: Vec::new(),
+                        filtered: false,
+                    }
+                })
+            },
+        );
+        // The window opens on the next turn of the event loop; the rest waits for it.
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("failed to open window");
+            cx.update(|cx| {
+                window
+                    .update(cx, |view, _, cx| {
+                        let (list, host) = terminals;
+                        view.connect_terminals(list, host, cx);
+                    })
+                    .ok();
+                window
+                    .update(cx, |view, _, cx| match mode {
+                        Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
+                        Mode::Workspace(None) => view.open_last_workspace(cx),
+                        // `main` runs an install and exits before a window opens.
+                        Mode::Install(_) => {}
+                        Mode::Files(target) => {
+                            view.targets = vec![target];
+                            view.open_target(0, cx);
+                        }
+                    })
+                    .ok();
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 

@@ -25,9 +25,9 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, HighlightStyle,
     InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, rgba, size,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, point, prelude::*, px, relative, rgba, size,
 };
 use pr00fview_core::domain::{
     buffer::Buffer,
@@ -691,7 +691,7 @@ impl Editor {
     }
 
     /// Scrolls sideways by the wheel; `true` when the gesture was taken.
-    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window) -> bool {
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window) -> bool {
         let delta = event.delta.pixel_delta(window.line_height());
         let pan = self.pan.get();
         if pan.max <= 0. || f32::from(delta.x).abs() <= f32::from(delta.y).abs() {
@@ -1102,7 +1102,7 @@ impl Editor {
                 // The old side and the removed rows hold no text: the cursor goes to the
                 // closest line that stayed.
                 if old || self.line_on(visual).is_none() {
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                     if let Some(line) = diff.nearest_line(visual) {
                         self.cursor_to(line, cx);
                     }
@@ -1123,7 +1123,7 @@ impl Editor {
             }
             return;
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self.read_only {
             cx.emit(Pressed(self.buffer.line_of(self.offset_at(event.position))));
         }
@@ -1448,7 +1448,7 @@ impl Render for Editor {
                     .w_full()
                     // Room for the sideways scrollbar under the last line.
                     .when(sideways, |el| el.pb(zpx(scrollbar::WIDTH)))
-                    .on_scroll_wheel(cx.listener(|e, event, window, cx| {
+                    .on_scroll(cx.listener(|e, event, window, cx| {
                         if e.wheel(event, window) {
                             cx.stop_propagation();
                             cx.notify();
@@ -1571,14 +1571,6 @@ struct Prepaint {
     selection: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
     line_height: Pixels,
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for EditorElement {
@@ -1864,7 +1856,15 @@ impl Element for EditorElement {
                     bounds.left(),
                     bounds.top() + prepaint.line_height * screen as f32,
                 );
-                line.paint(origin, prepaint.line_height, window, cx).ok();
+                line.paint(
+                    origin,
+                    prepaint.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
             }
             if focus.is_focused(window)
                 && let Some(caret) = prepaint.cursor.take()
@@ -1902,14 +1902,6 @@ struct GutterRow {
 struct GutterPrepaint {
     rows: Vec<GutterRow>,
     line_height: Pixels,
-}
-
-impl IntoElement for GutterElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for GutterElement {
@@ -2034,7 +2026,8 @@ impl Element for GutterElement {
             }
             if let Some(old) = &line.old {
                 let x = bounds.left() + old_width - zpx(6.) - old.width;
-                old.paint(point(x, top), height, window, cx).ok();
+                old.paint(point(x, top), height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
             if line.active {
                 // The text area starts after a gap; the highlight crosses it.
@@ -2052,11 +2045,15 @@ impl Element for GutterElement {
             }
             if let Some(number) = &line.number {
                 let x = bounds.left() + numbers - zpx(6.) - number.width;
-                number.paint(point(x, top), height, window, cx).ok();
+                number
+                    .paint(point(x, top), height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
             if let Some(glyph) = &line.glyph {
                 let x = bounds.left() + numbers + (zpx(MARKER_COLUMN) - glyph.width) / 2.;
-                glyph.paint(point(x, top), height, window, cx).ok();
+                glyph
+                    .paint(point(x, top), height, TextAlign::Left, None, window, cx)
+                    .ok();
             }
         }
         self.editor
@@ -2153,14 +2150,6 @@ struct OldPrepaint {
     /// Where the lines may be painted.
     text_area: Bounds<Pixels>,
     line_height: Pixels,
-}
-
-impl IntoElement for OldColumn {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for OldColumn {
@@ -2287,14 +2276,30 @@ impl Element for OldColumn {
                 window.paint_quad(quad);
             }
             for (origin, text) in &prepaint.numbers {
-                text.paint(*origin, prepaint.line_height, window, cx).ok();
+                text.paint(
+                    *origin,
+                    prepaint.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
             }
             let mask = gpui::ContentMask {
                 bounds: prepaint.text_area,
             };
             window.with_content_mask(Some(mask), |window| {
                 for (origin, text) in &prepaint.texts {
-                    text.paint(*origin, prepaint.line_height, window, cx).ok();
+                    text.paint(
+                        *origin,
+                        prepaint.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .ok();
                 }
             });
         });
@@ -2313,7 +2318,7 @@ mod tests {
         check: impl FnOnce(&mut super::Editor, &mut gpui::Context<super::Editor>) + 'static,
     ) {
         use gpui::AppContext;
-        gpui::Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             crate::ui::settings::set_wrapped(columns > 0);
             let editor = cx.new(|cx| super::Editor::new(text.into(), cx));
             editor.update(cx, |e, cx| {
@@ -2412,8 +2417,6 @@ mod tests {
 
     use std::{cell::Cell, cell::RefCell, rc::Rc};
 
-    use gpui::Application;
-
     use super::*;
     use pr00fview_core::domain::highlight::Span;
 
@@ -2422,7 +2425,7 @@ mod tests {
         let events = Rc::new(Cell::new(0));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let (counted, record) = (events.clone(), seen.clone());
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let editor = cx.new(|cx| Editor::new("a\nb".into(), cx));
             cx.subscribe(&editor, move |_, _: &SummaryChanged, _| {
                 counted.set(counted.get() + 1)
@@ -2444,7 +2447,7 @@ mod tests {
             record.borrow_mut().push(events.get());
             // Quitting needs a turn of the loop, like the workspace regression test.
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });
@@ -2650,7 +2653,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let (texts, summaries) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let (record, counted, summarized) = (seen.clone(), texts.clone(), summaries.clone());
-        Application::headless().run(move |cx| {
+        gpui_platform::headless().run(move |cx| {
             let editor = cx.new(|cx| Editor::new("a\nb".into(), cx));
             cx.subscribe(&editor, move |_, _: &TextChanged, _| {
                 counted.set(counted.get() + 1)
@@ -2687,7 +2690,7 @@ mod tests {
                 .borrow_mut()
                 .push(usize::from(modified) + text.len() * 10);
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });

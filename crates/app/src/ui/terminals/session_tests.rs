@@ -41,7 +41,7 @@ impl FakeHost {
 
 /// Runs `script` on a window without a project.
 fn with_view(script: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static) {
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let services = services_with(
             Arc::new(|_| Err(io::Error::other("not under test"))),
             no_statements().check,
