@@ -1,6 +1,9 @@
 use super::*;
 #[path = "execution/tests.rs"]
 mod execution;
+#[path = "lsp/tests.rs"]
+mod language_servers;
+
 #[path = "lint/tests.rs"]
 mod lint_runs;
 #[path = "terminals/session_tests.rs"]
@@ -104,6 +107,7 @@ fn test_view(
         gather_epoch: 0,
         ext: Default::default(),
         lint: Default::default(),
+        lsp: Default::default(),
         execution: Default::default(),
         nav: Navigator::new(cx),
         terminals: terminals::Terminals::new(cx),
@@ -737,6 +741,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 gather_epoch: 0,
                 ext: Default::default(),
                 lint: Default::default(),
+                lsp: Default::default(),
                 execution: Default::default(),
                 nav: Navigator::new(cx),
                 terminals: terminals::Terminals::new(cx),
@@ -3486,6 +3491,8 @@ mod installed_providers {
         services.external = External {
             linters: Vec::new(),
             lint: Arc::new(|_| Vec::new()),
+            servers: Vec::new(),
+            serve: Arc::new(|_| Vec::new()),
             names: vec![("demo".into(), "Demo tests".into())],
             bind: Arc::new(move |_, _| {
                 let rows = usize::from(granted(&bound));

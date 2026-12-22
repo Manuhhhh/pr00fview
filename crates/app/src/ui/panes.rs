@@ -160,6 +160,7 @@ impl ReviewView {
         };
         let mut marks = self.marks(modified);
         self.lint_marks(draft, cx, &mut marks);
+        self.lsp_marks(draft, cx, &mut marks);
         let lintable = !modified && self.lintable(&draft.path);
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
@@ -202,6 +203,7 @@ impl ReviewView {
                     .child(draft.editor.clone()),
             )
             .children(self.lint_panel(draft, cx))
+            .children(self.lsp_panel(draft))
     }
 
     /// One function with its contracts, read at render time.

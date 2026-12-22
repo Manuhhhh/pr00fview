@@ -8,6 +8,7 @@ use pr00fview_core::{
     ports::{
         extension::{Detection, Provider},
         lint::Linter,
+        lsp::LanguageServer,
     },
 };
 use std::{
@@ -26,6 +27,15 @@ pub type Allowed = Arc<dyn Fn(&Path) -> HashSet<String> + Send + Sync>;
 pub type Allow = Arc<dyn Fn(&Path, &str, bool) -> std::io::Result<()> + Send + Sync>;
 
 pub type BindLinters = Arc<dyn Fn(&Path) -> Vec<Box<dyn Linter>> + Send + Sync>;
+pub type BindServers = Arc<dyn Fn(&Path) -> Vec<Box<dyn LanguageServer>> + Send + Sync>;
+
+/// What a program that is not a provider does, for the permission it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    Provider,
+    Linter,
+    Server,
+}
 
 /// Installed providers and their per-project permission to run.
 #[derive(Clone)]
@@ -41,6 +51,10 @@ pub struct External {
     pub linters: Vec<LinterInfo>,
     /// The linters for a workspace.
     pub lint: BindLinters,
+    /// Installed language servers; like linters, they have no panel.
+    pub servers: Vec<ServerInfo>,
+    /// The language servers for a workspace.
+    pub serve: BindServers,
 }
 
 impl Default for External {
@@ -52,6 +66,8 @@ impl Default for External {
             allow: Arc::new(|_, _, _| Ok(())),
             linters: Vec::new(),
             lint: Arc::new(|_| Vec::new()),
+            servers: Vec::new(),
+            serve: Arc::new(|_| Vec::new()),
         }
     }
 }
@@ -294,8 +310,10 @@ impl ReviewView {
         // Stop what is running before the permission changes.
         self.ext.cancel.store(true, Ordering::Relaxed);
         self.cancel_lint();
+        self.lsp_block(id, cx);
         self.gathered = Default::default();
         let (store, id) = (self.services.external.allow.clone(), id.to_owned());
+        let server = id.clone();
         let job = cx
             .background_executor()
             .spawn(async move { store(&root, &id, allow) });
@@ -312,6 +330,7 @@ impl ReviewView {
                         "Could not save the permission: {e}"
                     ));
                 }
+                v.lsp_unblock(&server, cx);
                 v.load_panel(cx);
                 cx.notify();
             })
@@ -321,13 +340,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn permission_line(
-        &self,
-        id: &str,
-        allowed: bool,
-        linter: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn permission_line(&self, id: &str, allowed: bool, runs: Runs, cx: &mut Context<Self>) -> Div {
         let confirming = self.ext.confirming.as_deref() == Some(id);
         let (state, action) = match (allowed, confirming) {
             (true, _) => (
@@ -345,16 +358,19 @@ impl ReviewView {
                 tr("Permitir…", "Allow…"),
             ),
             (false, true) => (
-                if linter {
-                    tr(
+                match runs {
+                    Runs::Linter => tr(
                         "Correrá con tus permisos al pedir «Lint» y puede ejecutar código del proyecto; no es un sandbox",
                         "It will run with your permissions when you press Lint and may run code of the project; it is not a sandbox",
-                    )
-                } else {
-                    tr(
+                    ),
+                    Runs::Provider => tr(
                         "Correrá con tus permisos al abrir archivos; no es un sandbox",
                         "It will run with your permissions when files open; it is not a sandbox",
-                    )
+                    ),
+                    Runs::Server => tr(
+                        "Correrá con tus permisos mientras haya archivos abiertos y puede ejecutar código del proyecto (scripts de compilación, macros); no es un sandbox",
+                        "It will run with your permissions while files are open and may execute code of the project (build scripts, macros); it is not a sandbox",
+                    ),
                 },
                 tr("Confirmar", "Confirm"),
             ),
@@ -499,7 +515,9 @@ impl ReviewView {
                 row_model
                     .permission
                     .filter(|_| row_model.mode != Mode::Off)
-                    .map(|allowed| self.permission_line(&row_model.id, allowed, false, cx)),
+                    .map(|allowed| {
+                        self.permission_line(&row_model.id, allowed, Runs::Provider, cx)
+                    }),
             )
             .when(row_model.mode == Mode::On, |el| {
                 el.children(row_model.manual.iter().enumerate().map(|(i, file)| {
@@ -552,13 +570,28 @@ impl ReviewView {
                 linter.name,
                 linter.suffixes.join(", ")
             )))
-            .child(self.permission_line(&linter.id, allowed, true, cx))
+            .child(self.permission_line(&linter.id, allowed, Runs::Linter, cx))
+    }
+
+    fn server_row(&self, server: &ServerInfo, cx: &mut Context<Self>) -> Div {
+        let allowed = self.ext.allowed.contains(&server.id);
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .child(div().child(format!(
+                "{} · LSP {}",
+                server.name,
+                server.suffixes.join(", ")
+            )))
+            .child(self.permission_line(&server.id, allowed, Runs::Server, cx))
     }
 
     /// The «Extensiones» block of the settings overlay; empty without providers.
     pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let linters = &self.services.external.linters;
-        if self.provider_ids().is_empty() && linters.is_empty() {
+        let servers = &self.services.external.servers;
+        if self.provider_ids().is_empty() && linters.is_empty() && servers.is_empty() {
             return None;
         }
         let rows = self.extension_rows();
@@ -573,7 +606,8 @@ impl ReviewView {
                         .child(tr("Extensiones", "Extensions")),
                 )
                 .children(rows.into_iter().map(|r| self.extension_row(r, cx)))
-                .children(linters.iter().map(|l| self.linter_row(l, cx))),
+                .children(linters.iter().map(|l| self.linter_row(l, cx)))
+                .children(servers.iter().map(|s| self.server_row(s, cx))),
         )
     }
 }

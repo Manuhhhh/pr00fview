@@ -1,0 +1,316 @@
+use super::*;
+use crate::ui::lsp::ServerInfo;
+use pr00fview_core::{
+    domain::diagnostic::{Diagnostic, Severity},
+    ports::lsp::{LanguageServer, LanguageSession, Location, Position},
+};
+use std::{
+    sync::{Mutex, atomic::AtomicUsize},
+    time::Duration,
+};
+
+#[derive(Default)]
+struct Log {
+    starts: AtomicUsize,
+    stops: AtomicUsize,
+    synced: Mutex<Vec<(PathBuf, String)>>,
+    closed: Mutex<Vec<PathBuf>>,
+    target: Mutex<Option<Location>>,
+    problem: Mutex<Option<String>>,
+    /// Milliseconds the start and every question take.
+    delay: AtomicUsize,
+}
+
+impl Log {
+    fn wait(&self) {
+        std::thread::sleep(Duration::from_millis(
+            self.delay.load(Ordering::Relaxed) as u64
+        ));
+    }
+    fn starts(&self) -> usize {
+        self.starts.load(Ordering::Relaxed)
+    }
+    fn stops(&self) -> usize {
+        self.stops.load(Ordering::Relaxed)
+    }
+}
+
+struct Server(Arc<Log>);
+
+impl LanguageServer for Server {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    fn name(&self) -> &str {
+        "Fake"
+    }
+    fn handles(&self, file: &Path) -> bool {
+        file.extension().is_some_and(|e| e == "demo")
+    }
+    fn start(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn LanguageSession>, String> {
+        self.0.starts.fetch_add(1, Ordering::Relaxed);
+        self.0.wait();
+        Ok(Box::new(Session(self.0.clone())))
+    }
+}
+
+struct Session(Arc<Log>);
+
+impl LanguageSession for Session {
+    fn sync(&self, file: &Path, text: &str) -> Result<(), String> {
+        let mut synced = self.0.synced.lock().unwrap();
+        synced.push((file.to_owned(), text.to_owned()));
+        Ok(())
+    }
+    fn saved(&self, _: &Path) {}
+    fn close(&self, file: &Path) {
+        self.0.closed.lock().unwrap().push(file.to_owned());
+    }
+    fn diagnostics(&self, _: &Path) -> Vec<Diagnostic> {
+        vec![Diagnostic {
+            line: 2,
+            severity: Severity::Error,
+            message: "broken".into(),
+            source: "Fake".into(),
+        }]
+    }
+    fn problem(&self) -> Option<String> {
+        self.0.problem.lock().unwrap().clone()
+    }
+    fn hover(&self, _: &Path, at: Position) -> Result<Option<String>, String> {
+        self.0.wait();
+        Ok(Some(format!("hover {}:{}", at.line, at.column)))
+    }
+    fn definition(&self, _: &Path, _: Position) -> Result<Option<Location>, String> {
+        self.0.wait();
+        Ok(self.0.target.lock().unwrap().clone())
+    }
+    fn stop(&self) {
+        self.0.stops.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+const ROOT: &str = "/lsp-workspace";
+
+fn fixture(cx: &mut App, log: Arc<Log>, allowed: bool, file: &str) -> Entity<ReviewView> {
+    let mut services = services_with(
+        Arc::new(|_| Ok(empty_review())),
+        Arc::new(|_, _| Err("not under test".into())),
+        Arc::new(|_, _, _| unreachable!()),
+        Arc::new(|_, _| unreachable!()),
+    );
+    services.external.servers = vec![ServerInfo {
+        id: "fake".into(),
+        name: "Fake".into(),
+        suffixes: vec![".demo".into()],
+    }];
+    services.external.serve = Arc::new(move |_| vec![Box::new(Server(log.clone()))]);
+    if allowed {
+        services.external.allowed = Arc::new(|_| ["fake".to_owned()].into_iter().collect());
+    }
+    let view = cx.new(|cx| test_view(services, Path::new(ROOT), vec![], cx));
+    open(&view, file, cx);
+    view
+}
+
+fn open(view: &Entity<ReviewView>, file: &str, cx: &mut App) {
+    let path = Path::new(ROOT).join(file);
+    view.update(cx, |v, cx| {
+        v.drop_draft(cx);
+        v.review.source = "one\ntwo\n".into();
+        v.new_draft(path, cx);
+    });
+}
+
+fn editor(v: &ReviewView) -> Entity<crate::ui::editor::Editor> {
+    v.editor.as_ref().unwrap().editor.clone()
+}
+
+fn glyphs(v: &ReviewView, cx: &App) -> Vec<Option<&'static str>> {
+    let mut marks = Vec::new();
+    v.lsp_marks(v.editor.as_ref().unwrap(), cx, &mut marks);
+    marks.into_iter().map(|m| m.map(|m| m.glyph)).collect()
+}
+
+fn after(cx: &App, ms: u64, then: impl FnOnce(&mut App) + 'static) {
+    let timer = cx.background_executor().timer(Duration::from_millis(ms));
+    cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(then);
+    })
+    .detach();
+}
+
+#[test]
+fn a_server_starts_only_when_allowed_for_a_file_it_handles() {
+    gpui_platform::headless().run(|cx| {
+        let (denied, other) = (Arc::new(Log::default()), Arc::new(Log::default()));
+        let first = fixture(cx, denied.clone(), false, "a.demo");
+        let second = fixture(cx, other.clone(), true, "a.rs");
+        after(cx, 100, move |cx| {
+            assert_eq!((denied.starts(), other.starts()), (0, 0));
+            assert!(glyphs(first.read(cx), cx).is_empty());
+            let _ = second;
+            cx.quit();
+        });
+    });
+}
+
+#[test]
+fn findings_are_marked_and_follow_the_unsaved_draft() {
+    gpui_platform::headless().run(|cx| {
+        let log = Arc::new(Log::default());
+        let view = fixture(cx, log.clone(), true, "a.demo");
+        after(cx, 100, move |cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(glyphs(v, cx), [None, Some("✕"), None]);
+                assert_eq!(v.lsp.document.as_ref().unwrap().findings.len(), 1);
+                editor(v).update(cx, |e, cx| e.type_text("x", cx));
+            });
+            assert!(glyphs(view.read(cx), cx).is_empty(), "not sent yet");
+            after(cx, 600, move |cx| {
+                let synced = log.synced.lock().unwrap().clone();
+                assert_eq!(synced.last().unwrap().1, "xone\ntwo\n");
+                assert_eq!(synced.len(), 2);
+                assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
+                // A second file of the language reuses the session and closes the first.
+                open(&view, "b.demo", cx);
+                assert_eq!(log.starts(), 1);
+                assert_eq!(*log.closed.lock().unwrap(), [PathBuf::from("a.demo")]);
+                *log.problem.lock().unwrap() = Some("Fake: the server exited".into());
+                after(cx, 400, move |cx| {
+                    let document = view.read(cx).lsp.document.as_ref().unwrap();
+                    assert_eq!(document.problems, ["Fake: the server exited"]);
+                    cx.quit();
+                });
+            });
+        });
+    });
+}
+
+#[test]
+fn revoking_or_switching_workspace_stops_the_session() {
+    gpui_platform::headless().run(|cx| {
+        let (revoked, switched) = (Arc::new(Log::default()), Arc::new(Log::default()));
+        let first = fixture(cx, revoked.clone(), true, "a.demo");
+        let second = fixture(cx, switched.clone(), true, "a.demo");
+        after(cx, 100, move |cx| {
+            first.update(cx, |v, cx| {
+                v.set_permission("fake", false, cx);
+                assert!(glyphs(v, cx).is_empty());
+            });
+            second.update(cx, |v, cx| v.open_workspace(PathBuf::from("/another"), cx));
+            after(cx, 200, move |_| {
+                assert_eq!((revoked.stops(), switched.stops()), (1, 1));
+                let _ = (first, second);
+            });
+            after(cx, 300, |cx| cx.quit());
+        });
+    });
+}
+
+#[test]
+fn a_session_that_arrives_late_is_stopped_and_quitting_stops_at_once() {
+    gpui_platform::headless().run(|cx| {
+        let (late, quit) = (Arc::new(Log::default()), Arc::new(Log::default()));
+        late.delay.store(200, Ordering::Relaxed);
+        let first = fixture(cx, late.clone(), true, "a.demo");
+        let second = fixture(cx, quit.clone(), true, "a.demo");
+        after(cx, 50, move |cx| {
+            first.update(cx, |v, cx| v.stop_servers(cx));
+            after(cx, 400, move |cx| {
+                assert_eq!((late.starts(), late.stops()), (1, 1));
+                drop(first);
+                second.update(cx, |v, _| v.stop_servers_now());
+                assert_eq!(quit.stops(), 1);
+                cx.quit();
+            });
+        });
+    });
+}
+
+#[test]
+fn a_definition_opens_inside_the_workspace_and_is_only_named_outside() {
+    gpui_platform::headless().run(|cx| {
+        let log = Arc::new(Log::default());
+        let view = fixture(cx, log.clone(), true, "a.demo");
+        let at = |path: &str| {
+            Some(Location {
+                path: path.into(),
+                at: Position { line: 2, column: 1 },
+            })
+        };
+        after(cx, 100, move |cx| {
+            *log.target.lock().unwrap() = at("/elsewhere/lib.demo");
+            view.update(cx, |v, cx| v.lsp_definition(0, cx));
+            after(cx, 100, move |cx| {
+                let notice = view.read(cx).notice.clone().unwrap();
+                assert!(notice.contains("/elsewhere/lib.demo"), "{notice}");
+                // In the open file, the cursor goes there.
+                *log.target.lock().unwrap() = at("a.demo");
+                view.update(cx, |v, cx| v.lsp_definition(0, cx));
+                after(cx, 100, move |cx| {
+                    assert_eq!(editor(view.read(cx)).read(cx).selection(), 5..5);
+                    // Another file asks before dropping the draft.
+                    *log.target.lock().unwrap() = at("other.demo");
+                    view.update(cx, |v, cx| {
+                        editor(v).update(cx, |e, cx| e.type_text("x", cx));
+                    });
+                    // Asked once the edit was taken in, as a key press after typing is.
+                    after(cx, 10, move |cx| {
+                        view.update(cx, |v, cx| v.lsp_definition(0, cx));
+                        after(cx, 100, move |cx| {
+                            let pending = view.read(cx).discard.clone();
+                            let file = Path::new(ROOT).join("other.demo");
+                            assert_eq!(pending, Some(Pending::OpenText(file, Some(2))));
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
+
+#[test]
+fn hover_waits_for_a_rest_and_late_answers_are_dropped() {
+    gpui_platform::headless().run(|cx| {
+        let log = Arc::new(Log::default());
+        let view = fixture(cx, log.clone(), true, "a.demo");
+        let here = gpui::point(px(10.), px(10.));
+        after(cx, 100, move |cx| {
+            view.update(cx, |v, cx| v.lsp_pointed(Some((5, here)), cx));
+            assert!(view.read(cx).lsp.hover.is_none());
+            after(cx, 800, move |cx| {
+                view.update(cx, |v, cx| {
+                    assert_eq!(v.lsp.hover.as_ref().unwrap().text, "hover 2:1");
+                    // Within the same word it stays; away from it, it goes.
+                    v.lsp_pointed(Some((6, here)), cx);
+                    assert!(v.lsp.hover.is_some());
+                    v.lsp_pointed(None, cx);
+                    assert!(v.lsp.hover.is_none());
+                    // Answers for a file that was left never show.
+                    log.delay.store(300, Ordering::Relaxed);
+                    *log.target.lock().unwrap() = Some(Location {
+                        path: "/elsewhere/lib.demo".into(),
+                        at: Position { line: 1, column: 0 },
+                    });
+                    v.lsp_definition(0, cx);
+                });
+                after(cx, 100, move |cx| {
+                    open(&view, "b.demo", cx);
+                    view.update(cx, |v, cx| v.lsp_pointed(Some((0, here)), cx));
+                    // The hover is asked at 500 ms and answers at 800.
+                    after(cx, 600, move |cx| {
+                        open(&view, "c.demo", cx);
+                        after(cx, 500, move |cx| {
+                            let v = view.read(cx);
+                            assert!(v.lsp.hover.is_none() && v.notice.is_none());
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+}

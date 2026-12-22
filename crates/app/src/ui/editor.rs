@@ -471,6 +471,17 @@ pub struct TextChanged;
 
 impl EventEmitter<TextChanged> for Editor {}
 
+/// Emitted when the pointer comes over another character, with its byte offset and where
+/// it is in the window; `None` when it is over no text.
+pub struct Pointed(pub Option<(usize, Point<Pixels>)>);
+
+impl EventEmitter<Pointed> for Editor {}
+
+/// Emitted on Ctrl+click on a character; carries its byte offset.
+pub struct DefinitionAsked(pub usize);
+
+impl EventEmitter<DefinitionAsked> for Editor {}
+
 /// Emitted when the gutter is pressed on a row that has a function; carries the row.
 pub struct LineClicked(pub usize);
 
@@ -519,6 +530,8 @@ pub struct Editor {
     pan: Rc<Cell<Pan>>,
     /// The cursor moved: the next paint brings it into view sideways.
     reveal_x: bool,
+    /// The character the pointer was last reported over.
+    pointed: Option<usize>,
 }
 
 impl Editor {
@@ -547,6 +560,21 @@ impl Editor {
             columns: 0,
             pan: Rc::default(),
             reveal_x: false,
+            pointed: None,
+        }
+    }
+
+    /// The byte offset of the cursor.
+    pub fn cursor(&self) -> usize {
+        self.buffer.cursor()
+    }
+
+    /// Reports the character under the pointer when it is another one.
+    fn point_at(&mut self, over: Option<(usize, Point<Pixels>)>, cx: &mut Context<Self>) {
+        let offset = over.map(|o| o.0);
+        if offset != self.pointed {
+            self.pointed = offset;
+            cx.emit(Pointed(over));
         }
     }
 
@@ -1019,6 +1047,7 @@ impl Editor {
         let hash = hash_of(self.buffer.text());
         if hash != self.text_hash {
             self.text_hash = hash;
+            self.pointed = None;
             if let Some(colors) = &self.colors {
                 self.align = colors.align(&self.buffer);
             }
@@ -1166,6 +1195,9 @@ impl Editor {
         }
         // What was pressed is already on screen: the view does not move sideways.
         self.reveal_x = false;
+        if (event.modifiers.control || event.modifiers.platform) && self.over_text(event.position) {
+            cx.emit(DefinitionAsked(at));
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1173,6 +1205,9 @@ impl Editor {
             let at = self.offset_at(event.position);
             self.apply(cx, |b| b.select_to(at));
         }
+        let over = (!self.selecting && self.over_text(event.position))
+            .then(|| (self.offset_at(event.position), event.position));
+        self.point_at(over, cx);
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -1458,6 +1493,12 @@ impl Render for Editor {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(cx.listener(|e, over: &bool, _, cx| {
+                if !over {
+                    e.point_at(None, cx);
+                }
+            }))
+            .on_scroll(cx.listener(|e, _, _, cx| e.point_at(None, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .w_full()

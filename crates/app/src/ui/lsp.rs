@@ -1,0 +1,667 @@
+//! Language servers: one session per server and workspace, started when a file it serves
+//! opens and the project allows it. It gives diagnostics, hover and go to definition.
+//! A diagnostic is never verification evidence.
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use gpui::{Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
+use pr00fview_core::{
+    domain::diagnostic::Diagnostic,
+    ports::lsp::{LanguageSession, Location, Position},
+};
+
+use super::editor::Mark;
+use super::lint::severity_mark;
+use super::settings::zpx;
+use super::style::*;
+use super::theme::ink;
+use super::{Context, Draft, ReviewView, localize, tr};
+
+/// An installed language server: what it is called and which files it serves.
+#[derive(Debug, Clone)]
+pub struct ServerInfo {
+    pub id: String,
+    pub name: String,
+    pub suffixes: Vec<String>,
+}
+
+impl ServerInfo {
+    fn handles(&self, file: &Path) -> bool {
+        let name = file.as_os_str().as_encoded_bytes();
+        self.suffixes
+            .iter()
+            .any(|suffix| name.ends_with(suffix.as_bytes()))
+    }
+}
+
+/// Typing has to pause this long before the text is sent.
+const SYNC_DEBOUNCE: Duration = Duration::from_millis(300);
+/// The pointer has to rest this long before the server is asked about it.
+const HOVER_DELAY: Duration = Duration::from_millis(500);
+/// How often what the servers published is looked at.
+const POLL: Duration = Duration::from_millis(200);
+
+enum Slot {
+    Starting {
+        ticket: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    Running(Arc<dyn LanguageSession>),
+    /// Not retried until the permission or the workspace changes.
+    Failed(String),
+}
+
+/// The open file, as the servers know it.
+pub(super) struct Document {
+    path: PathBuf,
+    /// Relative to the workspace.
+    file: PathBuf,
+    /// The text last sent: findings and positions are about it.
+    synced: String,
+    pub(super) findings: Vec<Diagnostic>,
+    pub(super) problems: Vec<String>,
+}
+
+pub(super) struct Hover {
+    pub(super) text: String,
+    at: Point<Pixels>,
+}
+
+#[derive(Default)]
+pub(super) struct Lsp {
+    slots: HashMap<String, Slot>,
+    ticket: u64,
+    /// Servers whose permission is being written: nothing starts them meanwhile.
+    blocked: HashSet<String>,
+    pub(super) document: Option<Document>,
+    sync_epoch: u64,
+    hover_epoch: u64,
+    definition_epoch: u64,
+    /// The word the pointer is on, as a byte range.
+    pointed: Option<(usize, usize)>,
+    pub(super) hover: Option<Hover>,
+    polling: bool,
+}
+
+/// The word around `offset`, or the character there.
+fn word(text: &str, offset: usize) -> (usize, usize) {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let offset = offset.min(text.len());
+    let Some(after) = text.get(offset..) else {
+        return (offset, offset);
+    };
+    if !after.starts_with(part) {
+        return (
+            offset,
+            offset + after.chars().next().map_or(0, char::len_utf8),
+        );
+    }
+    let start = text[..offset].trim_end_matches(part).len();
+    let end = text.len() - after.trim_start_matches(part).len();
+    (start, end)
+}
+
+fn position(text: &str, offset: usize) -> Position {
+    let before = &text.as_bytes()[..offset.min(text.len())];
+    let start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |n| n + 1);
+    Position {
+        line: before.iter().filter(|&&b| b == b'\n').count() + 1,
+        column: before.len() - start,
+    }
+}
+
+impl ReviewView {
+    /// The ids of the installed servers for `file`, in order.
+    fn servers_for(&self, file: &Path) -> Vec<String> {
+        self.services
+            .external
+            .servers
+            .iter()
+            .filter(|s| s.handles(file))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// The running sessions that serve `file`, in the servers' order.
+    fn sessions_for(&self, file: &Path) -> Vec<Arc<dyn LanguageSession>> {
+        self.servers_for(file)
+            .iter()
+            .filter_map(|id| match self.lsp.slots.get(id) {
+                Some(Slot::Running(session)) => Some(session.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The open draft, when it is the file the servers were told about.
+    fn served(&self) -> Option<(&Draft, &Document)> {
+        let (draft, document) = (self.editor.as_ref()?, self.lsp.document.as_ref()?);
+        (draft.path == document.path).then_some((draft, document))
+    }
+
+    /// The draft on screen changed place or is new: tells the servers, starting the ones
+    /// allowed here that are not running.
+    pub(super) fn lsp_open(&mut self, cx: &mut Context<Self>) {
+        let open = self.editor.as_ref().and_then(|draft| {
+            let file = draft.path.strip_prefix(self.root.as_ref()?).ok()?;
+            let text = draft.editor.read(cx).text().to_owned();
+            Some((draft.path.clone(), file.to_owned(), text))
+        });
+        let Some((path, file, text)) =
+            open.filter(|(_, file, _)| !self.servers_for(file).is_empty())
+        else {
+            self.lsp_leave();
+            return;
+        };
+        if self.lsp.document.as_ref().is_none_or(|d| d.path != path) {
+            self.lsp_leave();
+            self.lsp.document = Some(Document {
+                path,
+                file: file.clone(),
+                synced: text,
+                findings: Vec::new(),
+                problems: Vec::new(),
+            });
+        }
+        self.lsp_sync(cx);
+        for id in self.servers_for(&file) {
+            if !self.lsp.slots.contains_key(&id) && !self.lsp.blocked.contains(&id) {
+                self.lsp_start(id, cx);
+            }
+        }
+    }
+
+    /// The file on screen is left: the servers forget it and late answers are dropped.
+    pub(super) fn lsp_leave(&mut self) {
+        self.lsp.sync_epoch += 1;
+        self.lsp.definition_epoch += 1;
+        self.lsp_hide_hover();
+        if let Some(document) = self.lsp.document.take() {
+            for session in self.sessions_for(&document.file) {
+                session.close(&document.file);
+            }
+        }
+    }
+
+    /// Sends the draft as it reads now.
+    fn lsp_sync(&mut self, cx: &mut Context<Self>) {
+        let Some((draft, document)) = self.served() else {
+            return;
+        };
+        let (text, file) = (
+            draft.editor.read(cx).text().to_owned(),
+            document.file.clone(),
+        );
+        for session in self.sessions_for(&file) {
+            // A dead server says why in `problem`.
+            if let Err(error) = session.sync(&file, &text)
+                && session.problem().is_none()
+            {
+                self.notice = Some(error);
+            }
+        }
+        if let Some(document) = &mut self.lsp.document {
+            document.synced = text;
+        }
+        self.lsp_refresh(cx);
+    }
+
+    /// Every edit: what was asked is stale, and the text goes out after a pause.
+    pub(super) fn lsp_edited(&mut self, cx: &mut Context<Self>) {
+        if self.lsp.document.is_none() {
+            return;
+        }
+        self.lsp_hide_hover();
+        self.lsp.definition_epoch += 1;
+        self.lsp.sync_epoch += 1;
+        let epoch = self.lsp.sync_epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SYNC_DEBOUNCE).await;
+            this.update(cx, |v, cx| {
+                if v.lsp.sync_epoch == epoch {
+                    v.lsp_sync(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The draft was written to disk.
+    pub(super) fn lsp_saved(&mut self, cx: &mut Context<Self>) {
+        self.lsp_sync(cx);
+        if let Some((_, document)) = self.served() {
+            for session in self.sessions_for(&document.file) {
+                session.saved(&document.file);
+            }
+        }
+    }
+
+    fn lsp_start(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.lsp.ticket += 1;
+        let ticket = self.lsp.ticket;
+        let cancel: Arc<AtomicBool> = Arc::default();
+        self.lsp.slots.insert(
+            id.clone(),
+            Slot::Starting {
+                ticket,
+                cancel: cancel.clone(),
+            },
+        );
+        let (serve, allowed) = (
+            self.services.external.serve.clone(),
+            self.services.external.allowed.clone(),
+        );
+        let wanted = id.clone();
+        let job = cx.background_executor().spawn(async move {
+            // Without permission nothing is even asked to start.
+            if cancel.load(Ordering::Relaxed) || !allowed(&root).contains(&wanted) {
+                return Ok(None);
+            }
+            let server = serve(&root).into_iter().find(|s| s.id() == wanted);
+            server.map(|s| s.start(&cancel)).transpose()
+        });
+        cx.spawn(async move |this, cx| {
+            let started = job.await;
+            this.update(cx, |v, cx| {
+                let wanted = matches!(
+                    v.lsp.slots.get(&id),
+                    Some(Slot::Starting { ticket: t, .. }) if *t == ticket
+                );
+                if !wanted {
+                    if let Ok(Some(session)) = started {
+                        cx.background_executor()
+                            .spawn(async move { session.stop() })
+                            .detach();
+                    }
+                    return;
+                }
+                match started {
+                    Ok(Some(session)) => {
+                        v.lsp.slots.insert(id, Slot::Running(Arc::from(session)));
+                        v.lsp_sync(cx);
+                        v.lsp_poll(cx);
+                    }
+                    Ok(None) => {
+                        v.lsp.slots.remove(&id);
+                    }
+                    Err(error) => {
+                        v.lsp.slots.insert(id, Slot::Failed(error));
+                        v.lsp_refresh(cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes up what the servers published and why any of them stopped.
+    fn lsp_refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.lsp.document.as_ref().map(|d| d.file.clone()) else {
+            return;
+        };
+        let (mut findings, mut problems) = (Vec::new(), Vec::new());
+        for id in self.servers_for(&file) {
+            match self.lsp.slots.get(&id) {
+                Some(Slot::Running(session)) => {
+                    findings.extend(session.diagnostics(&file));
+                    problems.extend(session.problem());
+                }
+                Some(Slot::Failed(why)) => problems.push(why.clone()),
+                _ => {}
+            }
+        }
+        findings.sort_by_key(|d| (d.line, d.severity));
+        if let Some(document) = &mut self.lsp.document
+            && (document.findings != findings || document.problems != problems)
+        {
+            (document.findings, document.problems) = (findings, problems);
+            cx.notify();
+        }
+    }
+
+    /// Looks at the sessions while there is any.
+    fn lsp_poll(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.lsp.polling, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let again = this.update(cx, |v, cx| {
+                    v.lsp_refresh(cx);
+                    v.lsp.polling = v.lsp.slots.values().any(|s| matches!(s, Slot::Running(_)));
+                    v.lsp.polling
+                });
+                if !matches!(again, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Takes one server out; the caller stops the session it returns.
+    fn lsp_remove(&mut self, id: &str) -> Option<Arc<dyn LanguageSession>> {
+        match self.lsp.slots.remove(id)? {
+            Slot::Starting { cancel, .. } => {
+                cancel.store(true, Ordering::Relaxed);
+                None
+            }
+            Slot::Running(session) => Some(session),
+            Slot::Failed(_) => None,
+        }
+    }
+
+    /// Stops one server, off the UI thread.
+    pub(super) fn stop_server(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.lsp_hide_hover();
+        self.lsp.definition_epoch += 1;
+        if let Some(session) = self.lsp_remove(id) {
+            cx.background_executor()
+                .spawn(async move { session.stop() })
+                .detach();
+        }
+        self.lsp_refresh(cx);
+    }
+
+    /// Stops every server, off the UI thread: the workspace is being left.
+    pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
+        self.lsp_leave();
+        self.lsp.blocked.clear();
+        let ids: Vec<String> = self.lsp.slots.keys().cloned().collect();
+        for id in ids {
+            self.stop_server(&id, cx);
+        }
+    }
+
+    /// The app is quitting: nothing would run a background stop.
+    pub(super) fn stop_servers_now(&mut self) {
+        let ids: Vec<String> = self.lsp.slots.keys().cloned().collect();
+        for id in ids {
+            if let Some(session) = self.lsp_remove(&id) {
+                session.stop();
+            }
+        }
+    }
+
+    /// The permission of `id` is being written: it stops and waits.
+    pub(super) fn lsp_block(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.lsp.blocked.insert(id.to_owned());
+        self.stop_server(id, cx);
+    }
+
+    /// The permission of `id` was written.
+    pub(super) fn lsp_unblock(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.lsp.blocked.remove(id);
+        self.lsp_open(cx);
+    }
+
+    fn lsp_hide_hover(&mut self) {
+        self.lsp.hover_epoch += 1;
+        self.lsp.pointed = None;
+        self.lsp.hover = None;
+    }
+
+    /// The pointer is over byte `offset` of the draft, at `at` in the window; `None` when
+    /// it is over no text.
+    pub(super) fn lsp_pointed(
+        &mut self,
+        pointed: Option<(usize, Point<Pixels>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let over = pointed.and_then(|(offset, at)| {
+            let (draft, _) = self.served()?;
+            Some((offset, at, word(draft.editor.read(cx).text(), offset)))
+        });
+        if over.map(|o| o.2) == self.lsp.pointed {
+            return;
+        }
+        let shown = self.lsp.hover.is_some();
+        self.lsp_hide_hover();
+        if shown {
+            cx.notify();
+        }
+        let Some((offset, at, word)) = over else {
+            return;
+        };
+        self.lsp.pointed = Some(word);
+        let epoch = self.lsp.hover_epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOVER_DELAY).await;
+            let Ok(Some((sessions, file, position))) = this.update(cx, |v, cx| {
+                if v.lsp.hover_epoch != epoch {
+                    return None;
+                }
+                v.lsp_sync(cx);
+                let (_, document) = v.served()?;
+                Some((
+                    v.sessions_for(&document.file),
+                    document.file.clone(),
+                    position(&document.synced, offset),
+                ))
+            }) else {
+                return;
+            };
+            let answer = cx
+                .background_executor()
+                .spawn(async move {
+                    // A server that cannot answer a hover is quiet: it is not a failure to
+                    // interrupt the reading with.
+                    sessions
+                        .iter()
+                        .find_map(|s| s.hover(&file, position).ok().flatten())
+                })
+                .await;
+            this.update(cx, |v, cx| {
+                if v.lsp.hover_epoch != epoch {
+                    return;
+                }
+                v.lsp.hover = answer.map(|text| Hover { text, at });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Go to where what is at byte `offset` of the draft is defined.
+    pub(super) fn lsp_definition(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.lsp_sync(cx);
+        self.lsp_hide_hover();
+        let Some((_, document)) = self.served() else {
+            return;
+        };
+        let (file, at) = (document.file.clone(), position(&document.synced, offset));
+        let sessions = self.sessions_for(&file);
+        if sessions.is_empty() {
+            return;
+        }
+        self.lsp.definition_epoch += 1;
+        let (epoch, workspace) = (self.lsp.definition_epoch, self.workspace);
+        let job = cx.background_executor().spawn(async move {
+            let mut failed = None;
+            for session in sessions {
+                match session.definition(&file, at) {
+                    Ok(Some(found)) => return Ok(Some(found)),
+                    Ok(None) => {}
+                    Err(error) => failed = Some(error),
+                }
+            }
+            failed.map_or(Ok(None), Err)
+        });
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            this.update(cx, |v, cx| {
+                if v.lsp.definition_epoch != epoch || v.workspace != workspace {
+                    return;
+                }
+                v.show_definition(found, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_definition(&mut self, found: Result<Option<Location>, String>, cx: &mut Context<Self>) {
+        match found {
+            Ok(Some(Location { path, at })) if path.is_relative() => {
+                self.browse_match(path, at.line, at.column..at.column, cx);
+            }
+            Ok(Some(Location { path, .. })) => {
+                let path = path.display();
+                self.notice = Some(localize!(
+                    "La definición está fuera del workspace: {path}",
+                    "The definition is outside the workspace: {path}"
+                ));
+            }
+            Ok(None) => {
+                self.notice = Some(tr("Sin definición", "No definition").into());
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Adds the findings to the margin while the draft is the text the server has. A line
+    /// that already has a mark keeps it.
+    pub(super) fn lsp_marks(&self, draft: &Draft, cx: &gpui::App, marks: &mut Vec<Option<Mark>>) {
+        let editor = draft.editor.read(cx);
+        let Some(document) = self.lsp.document.as_ref().filter(|d| {
+            !d.findings.is_empty() && d.path == draft.path && d.synced == editor.text()
+        }) else {
+            return;
+        };
+        let lines = editor.line_count();
+        if marks.len() < lines {
+            marks.resize(lines, None);
+        }
+        for found in &document.findings {
+            if let Some(mark @ None) = marks.get_mut(found.line - 1) {
+                let (glyph, color) = severity_mark(found.severity);
+                *mark = Some(Mark {
+                    glyph,
+                    color,
+                    active: false,
+                    function: None,
+                });
+            }
+        }
+    }
+
+    /// The list under the editor; nothing without findings or problems.
+    pub(super) fn lsp_panel(&self, draft: &Draft) -> Option<Stateful<Div>> {
+        let document = self.lsp.document.as_ref().filter(|d| {
+            d.path == draft.path && !(d.findings.is_empty() && d.problems.is_empty())
+        })?;
+        let count = document.findings.len();
+        let file = document.file.display().to_string();
+        let editor = draft.editor.clone();
+        Some(
+            div()
+                .id("lsp-panel")
+                .flex_none()
+                .max_h(zpx(140.))
+                .overflow_y_scroll()
+                .border_t_1()
+                .border_color(rgb(ink::line()))
+                .text_size(zpx(12.))
+                .line_height(zpx(22.))
+                .child(
+                    div()
+                        .px(zpx(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(localize!(
+                            "LSP · {count} diagnósticos",
+                            "LSP · {count} diagnostics"
+                        )),
+                )
+                .children(document.problems.iter().map(|problem| {
+                    div()
+                        .px(zpx(16.))
+                        .text_color(rgb(ink::amber()))
+                        .child(problem.clone())
+                }))
+                .children(document.findings.iter().enumerate().map(|(at, found)| {
+                    let (glyph, color) = severity_mark(found.severity);
+                    let (line, editor) = (found.line, editor.clone());
+                    row()
+                        .id(("lsp-finding", at))
+                        .px(zpx(16.))
+                        .gap(zpx(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(ink::selected())))
+                        .child(div().w(zpx(10.)).text_color(rgb(color)).child(glyph))
+                        .child(
+                            div()
+                                .text_color(rgb(ink::muted()))
+                                .child(format!("{file}:{line}")),
+                        )
+                        .child(div().flex_1().min_w_0().child(found.message.clone()))
+                        .child(
+                            div()
+                                .text_color(rgb(ink::muted()))
+                                .child(found.source.clone()),
+                        )
+                        .on_click(move |_, _, cx| {
+                            editor.update(cx, |e, cx| e.go_to(line - 1, cx));
+                        })
+                })),
+        )
+    }
+
+    /// What the server says about what the pointer rests on.
+    pub(super) fn lsp_popup(&self) -> Option<Div> {
+        let hover = self.lsp.hover.as_ref()?;
+        if self.terminals.shown || self.discard.is_some() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .left(hover.at.x)
+                .top(hover.at.y + zpx(18.))
+                .max_w(zpx(520.))
+                .max_h(zpx(260.))
+                .overflow_hidden()
+                .px(zpx(10.))
+                .py(zpx(6.))
+                .bg(rgb(ink::panel()))
+                .border_1()
+                .border_color(rgb(ink::line()))
+                .rounded(zpx(4.))
+                .font_family(self.mono)
+                .text_size(zpx(12.))
+                .line_height(zpx(18.))
+                .child(hover.text.clone()),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_count_lines_from_one_and_columns_in_bytes() {
+        let text = "one\né𝄞x\n";
+        assert_eq!(position(text, 0), Position { line: 1, column: 0 });
+        assert_eq!(position(text, 10), Position { line: 2, column: 6 });
+        assert_eq!(word("a foo_1 b", 4), (2, 7));
+        assert_eq!(word("a + b", 2), (2, 3));
+    }
+}

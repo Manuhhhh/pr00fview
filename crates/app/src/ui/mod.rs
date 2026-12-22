@@ -11,9 +11,11 @@ mod execution;
 mod extensions;
 mod find;
 mod lint;
+mod lsp;
 mod menubar;
 pub use extensions::{External, Prefs};
 pub use lint::LinterInfo;
+pub use lsp::ServerInfo;
 pub use style::set_file_icons;
 pub use theme::set_palettes;
 mod navigation;
@@ -628,6 +630,7 @@ struct ReviewView {
     gather_epoch: u64,
     ext: extensions::Extensions,
     lint: lint::Lint,
+    lsp: lsp::Lsp,
     execution: execution::State,
     saving_language: bool,
     /// Preferences waiting to be written, and whether a write is running.
@@ -1324,6 +1327,7 @@ impl ReviewView {
                         this.analysed.clear();
                         this.notice = None;
                         this.current = None;
+                        this.stop_servers(cx);
                         this.review = empty_review();
                         this.review_outdated = false;
                         // Never leave a previous root's draft editable in the new workspace.
@@ -1925,6 +1929,7 @@ impl ReviewView {
                     }
                     Ok(reloaded) => {
                         editor.update(cx, |editor, cx| editor.mark_persisted(written, cx));
+                        this.lsp_saved(cx);
                         this.evidence.invalidate_after_save();
                         this.verdict_epoch += 1;
                         if path.extension().is_some_and(|e| e == "lean") {
@@ -1960,6 +1965,7 @@ impl ReviewView {
     /// Forgets the draft of the file being left. An edited one is reported in `notice`;
     /// nothing was written to disk.
     fn drop_draft(&mut self, cx: &App) {
+        self.lsp_leave();
         let Some(draft) = self.editor.take() else {
             return;
         };
@@ -2081,6 +2087,13 @@ impl ReviewView {
                 this.epoch += 1;
                 this.schedule_highlight(cx);
                 this.git_text_changed(cx);
+                this.lsp_edited(cx);
+            }),
+            cx.subscribe(&editor, |this, _, event: &editor::Pointed, cx| {
+                this.lsp_pointed(event.0, cx)
+            }),
+            cx.subscribe(&editor, |this, _, event: &editor::DefinitionAsked, cx| {
+                this.lsp_definition(event.0, cx)
             }),
             cx.subscribe(&editor, |this, _, event: &editor::FoldClicked, cx| {
                 this.git_unfold(event.0, cx)
@@ -2097,6 +2110,7 @@ impl ReviewView {
             editor,
             _subscriptions: subscriptions,
         });
+        self.lsp_open(cx);
     }
 
     /// Colors the editor from the review on screen (same text right after a load or a save).
@@ -2170,6 +2184,16 @@ impl ReviewView {
             .editor
             .as_ref()
             .is_some_and(|d| d.editor.focus_handle(cx).contains_focused(window, cx));
+        if key == "f12" {
+            if editor_focused
+                && self.discard.is_none()
+                && let Some(draft) = &self.editor
+            {
+                let cursor = draft.editor.read(cx).cursor();
+                self.lsp_definition(cursor, cx);
+            }
+            return;
+        }
         let route = route_key(
             key,
             &event.keystroke.modifiers,
@@ -2808,6 +2832,7 @@ impl Render for ReviewView {
             .children(self.toasts(cx))
             .children(self.font_warning(cx))
             .children(self.drag_label())
+            .children(self.lsp_popup())
             .when(self.dragging(), |el| {
                 el.cursor(gpui::CursorStyle::ClosedHand)
             })
@@ -2890,6 +2915,11 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     let intercept = cx.listener(ReviewView::intercept);
                     cx.intercept_keystrokes(intercept).detach();
                     cx.defer_in(window, |v, _, cx| v.watch_disk(cx));
+                    cx.on_app_quit(|v: &mut ReviewView, _| {
+                        v.stop_servers_now();
+                        async {}
+                    })
+                    .detach();
                     cx.observe_window_activation(window, |v, window, cx| {
                         v.release_space(cx);
                         v.layout.drag = None;
@@ -2912,6 +2942,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         gather_epoch: 0,
                         ext: Default::default(),
                         lint: Default::default(),
+                        lsp: Default::default(),
                         execution: Default::default(),
                         nav: Navigator::new(cx),
                         terminals: terminals::Terminals::new(cx),

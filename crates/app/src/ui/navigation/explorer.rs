@@ -896,6 +896,7 @@ impl ReviewView {
         };
         draft.path = root.join(&path);
         let full = draft.path.clone();
+        self.lsp_open(cx);
         self.current = self.targets.iter().position(|t| t.rust == full);
         self.nav.reveal(&path, cx);
         if self.draft_modified(cx) {

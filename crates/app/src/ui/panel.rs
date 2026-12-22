@@ -502,7 +502,11 @@ impl ReviewView {
             self.sync_search(cx);
             return;
         };
-        if providers.is_empty() && external.names.is_empty() && external.linters.is_empty() {
+        if providers.is_empty()
+            && external.names.is_empty()
+            && external.linters.is_empty()
+            && external.servers.is_empty()
+        {
             self.gathered = Gathered::default();
             return;
         }

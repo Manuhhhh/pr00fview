@@ -68,7 +68,7 @@ impl FileReader for Saved {
     }
 }
 
-fn severity_mark(severity: Severity) -> (&'static str, u32) {
+pub(super) fn severity_mark(severity: Severity) -> (&'static str, u32) {
     match severity {
         Severity::Error => ("✕", ink::red()),
         Severity::Warning => ("!", ink::amber()),

@@ -425,6 +425,36 @@ macros): the permission covers only the files of the folder.
 rejects the whole answer, as does an answer over 1 MiB. A finding is never verification
 evidence.
 
+### Language servers
+
+A folder whose manifest says `"category": "lsp"` declares a language server (LSP over
+stdio). It also needs `"language"`, the LSP `languageId`:
+
+    {"manifest":1,"protocol":1,"id":"rust-lsp","name":"rust-analyzer","category":"lsp",
+     "language":"rust","detect":{"file_suffixes":[".rs"]},"command":["run.sh"]}
+
+`command` must be a file of the folder; a script such as `#!/bin/sh` +
+`exec rust-analyzer` can start a server installed on the system.
+
+Installing and **Allow…** work as above. An allowed server starts, in the workspace, when
+you open a file it serves, and stays running: one per server and workspace, until you
+change workspace, revoke the permission or quit. **It runs with your permissions and may
+execute code of the project (build scripts, macros). It is not a sandbox**, and the
+permission covers only the files of the folder.
+
+- **Diagnostics** are marked in the margin and listed under the editor with file, line,
+  severity, message and server. They follow the unsaved draft, shortly after you stop
+  typing. Contract and linter marks keep their line.
+- **Hover**: rest the pointer about half a second over the code.
+- **Go to definition**: **F12** or **Ctrl+click**. A target outside the workspace is only
+  named, not opened.
+
+There is no completion, rename or code actions. A server that fails or sends something
+invalid is stopped and reported under the editor; it is retried when you reopen the
+workspace or grant the permission again. A request has 10 seconds (the handshake 30), a
+document 4 MiB, a message 8 MiB, a file 1,000 diagnostics and a hover 4,000 characters.
+A diagnostic is never verification evidence.
+
 ## Native Lean theorems
 
 **Settings → Extensions** also lists **Lean**, the theorem list read from `.lean`
