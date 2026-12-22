@@ -96,6 +96,11 @@ pub fn wrap_code(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// A stored choice; long lines wrap unless sideways scrolling was chosen.
+pub fn wrap_from(code: Option<&str>) -> bool {
+    code.is_none_or(|code| code.trim() != wrap_code(false))
+}
+
 /// What a list measured at another size is measured again, without losing its place.
 fn remeasure(list: &ListState) {
     let top = list.logical_scroll_top();
@@ -213,5 +218,18 @@ mod tests {
         set_zoom(150);
         assert_eq!(zpx(10.), px(15.));
         set_zoom(DEFAULT_ZOOM);
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_wrap_unless_scrolling_was_chosen() {
+        assert!(wrap_from(None));
+        assert!(wrap_from(Some("unreadable")));
+        assert!(wrap_from(Some("on\n")));
+        assert!(!wrap_from(Some("off\n")));
     }
 }

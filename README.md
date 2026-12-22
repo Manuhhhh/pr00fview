@@ -1,7 +1,21 @@
 # proofview
 
-GPUI app for human review of AI-written Rust: shows each function next to the
-Lean (Aeneas) theorems that state its contract.
+A desktop workspace for reviewing code that agents write: read and edit it, compare
+every Git change, run terminals beside it and, for Rust, check each function against
+the Lean (Aeneas) theorems that state its contract.
+
+| You want to | Go to |
+| --- | --- |
+| Open a project and move around | [Workspace navigation](#workspace-navigation) |
+| Review and edit what changed | [Git changes](#git-changes) |
+| Find text in the project | [Search](#search) |
+| Run a shell or a coding agent | [Terminals](#terminals) |
+| Check Rust against its Lean contracts | [Verification states](#verification-states), [Statement changes](#statement-changes) |
+| Build from source | [Local development](#local-development) |
+
+Aeneas and Lean are optional: without them it is a code editor with Git, search and terminals.
+
+## Layout of the code
 
 - `crates/core` (`proofview-core`): dependency-free domain rules, ports and use cases, tested with fakes.
 - `crates/adapters` (package `verify-core`): Rust and Lean scanners, the Aeneas/Lean check runner and the filesystem.
@@ -77,8 +91,8 @@ Click a title, or press **F10** (not while a terminal has the keyboard); with a 
 
 ## Workspace navigation
 
-The three icons on the left toggle **Explorador**, **Cambios de Git** and **Buscar**.
-Drag the vertical dividers to resize the sidebar and the theorem pane. Double-click
+The three icons on the left toggle **Explorer**, **Git changes** and **Search**.
+Drag the vertical dividers to resize the sidebar and the right pane. Double-click
 a divider to restore its default width. The panes stack when space is tight.
 
 - Expand folders and filter files by name or path. Git workspaces include tracked and
@@ -91,13 +105,37 @@ a divider to restore its default width. The panes stack when space is tight.
   fragments such as `sim grid`. Matches appear in bold blue in the relative path.
   Use the arrows and **Enter** to open, or **Esc** to cancel. Search fields accept
   normal spaces. A single space in the editor is inserted on release.
-- **Buscar** searches saved text case-insensitively. Select a result to open its line.
-  Results are limited to 300 matching lines and skip binary files and files over 2 MiB.
-- **Cambios de Git** compares saved files with HEAD, including staged and unstaged
-  changes, and lists untracked files. Select a file for its patch and use **Abrir archivo**
-  to edit it. **Actualizar** refreshes the list. Git must be installed. External diff
-  commands and text conversion are disabled. The diff is unavailable when Git has
-  clean or process filters configured, to avoid executing them.
+
+### Search
+
+**Search** looks for text in the saved files, ignoring case. Results appear while the
+project is still being read.
+
+- One row per file with its number of matches, closed by default.
+- Opening a file lists every match on its own, with its line number and the word marked.
+- Choosing a match opens the file there, bringing the word into view.
+- There is no cap on matches. Binary files and files over 2 MiB are skipped.
+
+### Git changes
+
+Lists what changed, grouped as **Conflicts**, **Staged**, **Unstaged** and **New**, and
+compares all of it in one scroll. A partially staged file appears once per group.
+
+- Each file has a header with its name, changed lines and **Open file**. The sidebar marks
+  the one you are on.
+- Changed lines are colored across the whole row, with line numbers on both sides.
+- Click the right side of a working file to edit it. It is the same draft, undo and
+  `Ctrl+S` as in the editor.
+- Switch between **Split** and **Unified**; narrow windows start unified.
+- **Find changes** filters the list; **↑/↓** in the toolbar jump between changes and
+  **Esc** closes the comparison.
+
+It only reads and edits: staging, committing, pushing and pull requests are not done yet.
+Git must be installed. External diff commands and text conversion are disabled, and the
+view is unavailable when Git has clean or process filters configured, to avoid running them.
+
+### Contracts and theorems
+
 - **Solo este archivo** starts on. For Rust it shows linked contracts, for Lean the
   declarations in that file. Switch it off to browse theorems and lemmas detected
   in all indexed Lean files, including unlinked declarations. Use **Abrir archivo** to
@@ -105,8 +143,8 @@ a divider to restore its default width. The panes stack when space is tight.
   belong to the linked Rust view.
 - **Buscar teoremas** filters names and statements in either scope. It combines
   with **Todos** or **Pendientes** in a linked review. **Esc** clears the search.
-- Open **Configuración** with the gear at the bottom of the activity bar. The
-  **Idioma** switch changes the interface and summaries between Spanish (default)
+- Open **Settings** with the gear at the bottom of the activity bar. The
+  **Language** switch changes the interface and summaries between Spanish (default)
   and English immediately. The preference is saved in
   `$XDG_CONFIG_HOME/proofview/language` or `~/.config/proofview/language`.
 - Lean statements are always visible. Click a theorem name or its statement
@@ -203,7 +241,8 @@ The open Rust file is always an editor, with line numbers, syntax colors (recolo
 after you stop typing) and the function markers in the margin; pressing a marked line selects
 its contract. Click into the text to type: while the editor has focus every key types or moves
 the cursor (`c`, `v`, `1`–`3` and the arrows included); click outside it, or open another file,
-to use the shortcuts again. Undo is `Ctrl+Z`, redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows
+to use the shortcuts again. Double click selects a word, triple the line and four the whole
+file; beside the text, double click selects the line and triple the file. Undo is `Ctrl+Z`, redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows
 `modificado` while the draft differs from the text opened or last saved, and the editor header then
 offers `Guardar` and `Descartar`. `Descartar` asks for confirmation in a modal (`Esc` cancels)
 before restoring the saved text. Opening another file or workspace with unsaved changes asks the
@@ -233,7 +272,7 @@ overlap: requests made while the other operation is in progress are ignored, not
 
 ### Long lines
 
-A long line scrolls sideways by default: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put. The cursor and any jump that selects text (Find, a project search result) are brought into view. **Settings → Long lines → Wrap** wraps them instead: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/proofview/wrap` or `~/.config/proofview/wrap`.
+Long lines wrap by default: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. **Settings → Long lines** can scroll them sideways instead: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put, and the cursor and any jump that selects text (Find, a search result) are brought into view. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/proofview/wrap` or `~/.config/proofview/wrap`.
 
 ## TypeScript tests and models
 
