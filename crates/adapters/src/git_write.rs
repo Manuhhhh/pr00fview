@@ -234,16 +234,41 @@ fn feed(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>, WriteError> {
     sent.map(|()| out.stdout).map_err(failed)
 }
 
-/// Stores `text` and returns its id. With `path`, converted as staging that file would.
-fn store(top: &Path, text: &str, path: Option<&str>) -> Result<String, WriteError> {
+/// Stores `text` as it is and returns its id.
+fn store(top: &Path, text: &str) -> Result<String, WriteError> {
     let mut cmd = writer(top);
-    cmd.args(["hash-object", "-w", "--stdin"]);
-    match path {
-        Some(path) => cmd.arg(format!("--path={path}")),
-        None => cmd.arg("--no-filters"),
-    };
+    cmd.args(["hash-object", "-w", "--stdin", "--no-filters"]);
     let id = feed(&mut cmd, text.as_bytes())?;
     Ok(String::from_utf8_lossy(&id).trim().to_owned())
+}
+
+/// The text the index would hold for `path` after staging the whole file. Git converts line
+/// endings according to what the index already holds, so the file is added to a copy of it.
+fn as_added(root: &Path, top: &Path, path: &str) -> Result<String, WriteError> {
+    let index = output(git(top).args(["rev-parse", "--git-path", "index"])).map_err(failed)?;
+    let index = top.join(index.trim_end_matches(['\n', '\r']));
+    let scratch = tempfile::tempdir().map_err(failed)?;
+    let copy = scratch.path().join("index");
+    std::fs::copy(&index, &copy).map_err(failed)?;
+    // Git rereads a file saved as late as the index was written: the copy keeps that time.
+    let written = std::fs::metadata(&index)
+        .and_then(|m| m.modified())
+        .map_err(failed)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&copy)
+        .and_then(|file| file.set_modified(written))
+        .map_err(failed)?;
+    let mut cmd = writer(top);
+    cmd.env("GIT_INDEX_FILE", &copy);
+    cmd.args(["-c", "core.hooksPath=/dev/null", "update-index", "--add"]);
+    run(cmd.args(["--", path]))?;
+    let mut cmd = writer(top);
+    cmd.env("GIT_INDEX_FILE", &copy);
+    let listed = output(cmd.args(["ls-files", "--stage", "-z", "--", path])).map_err(failed)?;
+    let id = listed.split(' ').nth(1).ok_or(WriteError::Changed)?;
+    let stored = blob(root, id).map_err(failed)?;
+    stored.ok_or(WriteError::Changed)
 }
 
 /// Moves one block between the index and the other side of `entry`, when it is one that
@@ -279,25 +304,24 @@ fn move_block(
     if sides.old != block.old || new != block.new || !runs(&align(&sides.old, &new)).contains(run) {
         return Err(WriteError::Changed);
     }
-    // `<mode> <id> <stage>\t<path from the top>`.
+    // `<tag> <mode> <id> <stage>\t<path from the top>`.
     let mut cmd = writer(root);
-    cmd.args(["ls-files", "--stage", "--full-name", "-z", "--"]);
+    cmd.args(["ls-files", "-v", "--stage", "--full-name", "-z", "--"]);
     let listed = output(cmd.arg(&entry.path)).map_err(failed)?;
-    let (mode, path) = listed
+    let (tag, mode, path) = listed
         .split_terminator('\0')
         .next()
         .and_then(|record| {
             let (about, path) = record.split_once('\t')?;
-            Some((about.split(' ').next()?, path))
+            let mut about = about.split(' ');
+            Some((about.next()?.chars().next()?, about.next()?, path))
         })
         .ok_or(WriteError::Changed)?;
     let top = top(root).map_err(failed)?;
     let text = if staging {
         // The saved file as staging all of it would store it, so that only the block's
         // lines are converted and the other lines of the index keep their bytes.
-        let id = store(&top, &new, Some(path))?;
-        let stored = blob(root, &id).map_err(failed)?;
-        let stored = stored.ok_or(WriteError::Changed)?;
+        let stored = as_added(root, &top, path)?;
         if stored.split('\n').count() != new.split('\n').count() {
             return Err(WriteError::Changed);
         }
@@ -305,11 +329,20 @@ fn move_block(
     } else {
         splice(&new, &sides.old, run.new.clone(), run.old.clone())
     };
-    let id = store(&top, &text, None)?;
+    let id = store(&top, &text)?;
     let mut cmd = writer(&top);
     cmd.args(["-c", "core.hooksPath=/dev/null", "update-index"]);
     cmd.args(["-z", "--index-info"]);
-    feed(&mut cmd, format!("{mode} {id}\t{path}\0").as_bytes()).map(drop)
+    feed(&mut cmd, format!("{mode} {id}\t{path}\0").as_bytes())?;
+    // The new entry starts without the flags the user had set on the old one.
+    let kept = [
+        (tag.is_ascii_lowercase(), "--assume-unchanged"),
+        (tag.eq_ignore_ascii_case(&'S'), "--skip-worktree"),
+    ];
+    for (_, flag) in kept.iter().filter(|(set, _)| *set) {
+        update_index(&top, &[flag], &[Path::new(path)])?;
+    }
+    Ok(())
 }
 
 fn unfinished(root: &Path) -> io::Result<bool> {

@@ -471,6 +471,40 @@ fn a_staged_block_is_converted_as_staging_the_file_would() {
 }
 
 #[test]
+fn a_staged_block_keeps_the_endings_git_add_keeps_for_a_file_committed_with_crlf() {
+    for (key, value) in [("core.autocrlf", "true"), ("core.autocrlf", "input")] {
+        let dir = repository();
+        let root = dir.path();
+        git(root, &["config", "core.autocrlf", "false"]);
+        write(root, "a.txt", "a\r\nb\r\nc\r\n");
+        commit_all(root);
+        git(root, &["config", key, value]);
+        write(root, "a.txt", "a\r\nB\r\nc\r\n");
+
+        stage_block(root, "a.txt", 0);
+
+        assert_eq!(staged_bytes(root, "a.txt"), b"a\r\nB\r\nc\r\n", "{value}");
+        assert_eq!(git(root, &["status", "--porcelain"]), "M  a.txt", "{value}");
+    }
+}
+
+#[test]
+fn unstaging_a_block_keeps_the_flags_of_the_index_entry() {
+    for (flag, tag) in [("--assume-unchanged", "h"), ("--skip-worktree", "S")] {
+        let dir = changed("1\n2\n3\n", "1\ntwo\n3\n");
+        let root = dir.path();
+        git(root, &["add", "a.txt"]);
+        git(root, &["update-index", flag, "a.txt"]);
+
+        unstage_block(root, "a.txt", 0);
+
+        assert_eq!(staged_bytes(root, "a.txt"), b"1\n2\n3\n", "{flag}");
+        let listed = git(root, &["ls-files", "-v", "a.txt"]);
+        assert_eq!(listed, format!("{tag} a.txt"), "{flag}");
+    }
+}
+
+#[test]
 fn blocks_work_before_the_first_commit_and_keep_the_executable_mode() {
     let dir = repository();
     let root = dir.path();
