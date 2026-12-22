@@ -25,6 +25,9 @@ const NAME_ROW: f32 = 22.;
 /// Advance of one character of the panel's monospace text.
 const CHAR: f32 = 7.3;
 
+/// How long the panel takes to come in or go out.
+pub(super) const SLIDE: std::time::Duration = std::time::Duration::from_millis(180);
+
 /// A place in the diffs: file, line within it, byte within the line. Ordered as displayed.
 type Spot = (usize, usize, usize);
 
@@ -58,6 +61,10 @@ enum DiffRow {
 
 pub(super) struct DiffPanel {
     pub(super) open: bool,
+    /// The panel is on its way in or out: the terminal keeps its size until it arrives.
+    pub(super) sliding: bool,
+    /// Toggles so far: a slide ends only itself, and each one animates from its start.
+    pub(super) slides: usize,
     /// Folder the content belongs to.
     folder: Option<PathBuf>,
     epoch: u64,
@@ -85,6 +92,8 @@ impl Default for DiffPanel {
     fn default() -> Self {
         Self {
             open: true,
+            sliding: false,
+            slides: 0,
             folder: None,
             epoch: 0,
             status: None,
@@ -242,7 +251,23 @@ impl ReviewView {
     /// Reads the changes of the selected terminal's folder again. The previous content
     /// stays on screen meanwhile, unless it belongs to another folder.
     pub(super) fn toggle_diff(&mut self, cx: &mut Context<Self>) {
-        self.terminals.diff.open = !self.terminals.diff.open;
+        let diff = &mut self.terminals.diff;
+        diff.open = !diff.open;
+        diff.sliding = true;
+        diff.slides += 1;
+        let slide = diff.slides;
+        let arrived = cx.background_executor().timer(SLIDE);
+        cx.spawn(async move |this, cx| {
+            arrived.await;
+            this.update(cx, |v, cx| {
+                if v.terminals.diff.slides == slide {
+                    v.terminals.diff.sliding = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         self.load_terminal_diff(cx);
         cx.notify();
     }

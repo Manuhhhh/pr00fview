@@ -6,7 +6,9 @@ use super::{
 };
 use crate::ui::theme::ink;
 use crate::ui::windows::{self, WindowRef};
-use gpui::relative;
+use gpui::{
+    Animation, AnimationExt, PathBuilder, Pixels, canvas, ease_in_out, point, px, relative,
+};
 use pr00fview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
@@ -320,12 +322,12 @@ impl ReviewView {
         )
     }
 
-    /// The arrow that shows and hides the diff: it sticks out of the diff's near edge, or
-    /// of the window's where the diff would be.
-    fn diff_handle(&self, open: bool, stacked: bool, cx: &mut Context<Self>) -> Div {
+    /// The arrow that shows and hides the diff: a tab raised out of the diff's near edge,
+    /// or of the window's where the diff would be.
+    fn diff_handle(&self, open: bool, beside: bool, stacked: bool, cx: &mut Context<Self>) -> Div {
         let mark = match (stacked, open) {
-            (false, true) => Icon::Next,
-            (false, false) => Icon::Previous,
+            (false, true) => Icon::Right,
+            (false, false) => Icon::Left,
             (true, true) => Icon::Down,
             (true, false) => Icon::Up,
         };
@@ -333,14 +335,9 @@ impl ReviewView {
             .id("toggle-diff")
             .absolute()
             .justify_center()
-            .bg(rgb(ink::panel()))
-            .border_1()
-            .border_color(rgb(ink::line()))
             .cursor_pointer()
             .occlude()
-            .hover(|s| s.bg(rgb(ink::selected())))
-            .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)))
-            .child(icon(mark, ink::text()));
+            .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)));
         // A line of no size where the diff begins; only the handle takes room, over it.
         let edge = div().relative().flex_none();
         if stacked {
@@ -350,18 +347,50 @@ impl ReviewView {
                     .left(relative(0.5))
                     .w(zpx(48.))
                     .h(zpx(16.))
-                    .rounded_t(zpx(6.)),
+                    .rounded_t(zpx(6.))
+                    .bg(rgb(ink::panel()))
+                    .border_1()
+                    .border_color(rgb(ink::line()))
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .child(icon(mark, ink::text())),
             )
         } else {
             edge.h_full().w_0().child(
                 handle
                     .right_0()
-                    .top(relative(0.5))
-                    .w(zpx(16.))
-                    .h(zpx(48.))
-                    .rounded_l(zpx(6.)),
+                    .bottom(zpx(16.))
+                    // Beside a diff it also covers the whole divider: anything left of it
+                    // would show as a dark line between the tab and the panel.
+                    .w(zpx(if beside { 21. } else { 19. }))
+                    .h(zpx(72.))
+                    .pr(zpx(if beside { 5. } else { 3. }))
+                    // The painted shape follows the pointer only if the view is redrawn.
+                    .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
+                    .child(side_tab())
+                    .child(icon(mark, ink::text())),
             )
         }
+    }
+
+    /// The diff at the side of the terminal, growing into place or shrinking away.
+    fn sliding_diff(&self, width: f32, height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let diff = &self.terminals.diff;
+        // The panel keeps its width throughout, so its text does not wrap anew each frame.
+        let room = div().flex().flex_none().overflow_hidden().child(
+            self.terminal_diff_panel(width, height, cx)
+                .flex_none()
+                .w(px(width)),
+        );
+        if !diff.sliding {
+            return room.into_any_element();
+        }
+        let open = diff.open;
+        room.with_animation(
+            ("diff-slide", diff.slides),
+            Animation::new(crate::ui::terminal_diff::SLIDE).with_easing(ease_in_out),
+            move |room, done| room.w(px(width * if open { done } else { 1. - done })),
+        )
+        .into_any_element()
     }
 
     pub(in crate::ui) fn terminal_view(
@@ -378,6 +407,8 @@ impl ReviewView {
             let stacked = available < zf(640.);
             let width = self.layout.diff_width(available);
             let open = self.terminals.diff.open;
+            // Still there while it slides out.
+            let beside = !stacked && (open || self.terminals.diff.sliding);
             let height = f32::from(window.viewport_size().height);
             div()
                 .flex()
@@ -399,14 +430,10 @@ impl ReviewView {
                         )
                         .child(self.terminal_screen(window, cx)),
                 )
-                .child(self.diff_handle(open, stacked, cx))
-                .when(open && !stacked, |el| {
-                    el.child(self.divider(Divider::Diff, cx)).child(
-                        self.terminal_diff_panel(width, height, cx)
-                            .flex_none()
-                            .w(px(width)),
-                    )
-                })
+                // Before the handle, which covers the divider's line where they meet.
+                .when(beside, |el| el.child(self.divider(Divider::Diff, cx)))
+                .child(self.diff_handle(open, beside, stacked, cx))
+                .when(beside, |el| el.child(self.sliding_diff(width, height, cx)))
                 .when(open && stacked, |el| {
                     el.child(
                         // Stacked, the panel has about half the height.
@@ -418,4 +445,50 @@ impl ReviewView {
                 })
         })
     }
+}
+
+/// The outline of the handle beside a diff: it leaves the edge on its right in one curve,
+/// runs straight and returns in another.
+fn side_tab() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let fill = if bounds.contains(&window.mouse_position()) {
+                ink::selected()
+            } else {
+                ink::panel()
+            };
+            let (width, height) = (bounds.size.width, bounds.size.height);
+            let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
+            // `far` is where the divider's line runs; the fill goes on to the right edge.
+            let (near, far, bend) = (zpx(0.5), zpx(18.5), zpx(18.));
+            let outline = |path: &mut PathBuilder| {
+                path.move_to(at(far, px(0.)));
+                path.cubic_bezier_to(at(near, bend), at(far, bend / 2.), at(near, bend / 2.));
+                path.line_to(at(near, height - bend));
+                path.cubic_bezier_to(
+                    at(far, height),
+                    at(near, height - bend / 2.),
+                    at(far, height - bend / 2.),
+                );
+            };
+            let mut body = PathBuilder::fill();
+            outline(&mut body);
+            body.line_to(at(width, height));
+            body.line_to(at(width, px(0.)));
+            body.close();
+            if let Ok(body) = body.build() {
+                window.paint_path(body, rgb(fill));
+            }
+            let mut line = PathBuilder::stroke(zpx(1.));
+            outline(&mut line);
+            if let Ok(line) = line.build() {
+                window.paint_path(line, rgb(ink::line()));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }

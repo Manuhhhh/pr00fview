@@ -340,6 +340,8 @@ pub enum Icon {
     Next,
     Up,
     Down,
+    Left,
+    Right,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
@@ -390,6 +392,8 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
         ],
         Icon::Up => &[&[(3, 10), (8, 5), (13, 10)]],
         Icon::Down => &[&[(3, 6), (8, 11), (13, 6)]],
+        Icon::Left => &[&[(10, 4), (6, 8), (10, 12)]],
+        Icon::Right => &[&[(6, 4), (10, 8), (6, 12)]],
         Icon::Logo => &[
             &[(1, 2), (6, 2), (6, 14), (1, 14), (1, 2)],
             &[(10, 2), (15, 2), (15, 10), (10, 10), (10, 2)],
