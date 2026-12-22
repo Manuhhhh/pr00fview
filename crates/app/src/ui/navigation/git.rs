@@ -1476,10 +1476,33 @@ impl ReviewView {
                     .children(children)
                     .child(div().flex_none().h(px((viewport - last).max(0.)))),
             )
+            .child(self.git_width_watch(cx))
             .child(super::super::scrollbar::scrollbar(
                 "git-bar",
                 super::super::scrollbar::Scrolled::Area(scroll),
             ))
+    }
+
+    /// Lines are wrapped to the width painted last: when a resize changes it, one more frame
+    /// wraps them to the new one.
+    fn git_width_watch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        gpui::canvas(
+            move |_, window, cx| {
+                let stale = view.read(cx).nav.git.view.as_ref().is_some_and(|git| {
+                    let painted = f32::from(git.scroll.bounds().size.width);
+                    git.wrap
+                        .is_some_and(|(room, _)| painted > 0. && room != painted)
+                });
+                if stale {
+                    let view = view.clone();
+                    window.on_next_frame(move |_, cx| view.update(cx, |_, cx| cx.notify()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 
     fn git_section(&self, at: usize, cx: &mut Context<Self>) -> Stateful<Div> {

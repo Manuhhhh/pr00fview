@@ -893,10 +893,6 @@ impl Editor {
         self.apply(cx, |b| b.select(b.line_range(row)));
         // The line is read from its start, not from the end the selection leaves the cursor at.
         self.reveal_x = false;
-        self.pan.set(Pan {
-            offset: 0.,
-            ..self.pan.get()
-        });
         self.scroll_to_line(row, cx);
     }
 
@@ -912,8 +908,12 @@ impl Editor {
         self.scroll_to_screen(self.screen_of(self.buffer.selection().start), cx);
     }
 
-    /// Scrolls so `row` sits a few rows below the top edge.
+    /// Scrolls so `row` sits a few rows below the top edge, read from its start.
     pub fn scroll_to_line(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.pan.set(Pan {
+            offset: 0.,
+            ..self.pan.get()
+        });
         self.scroll_to_screen(self.first_screen(self.visual_row(row)), cx);
     }
 
@@ -2320,6 +2320,19 @@ mod tests {
         assert_eq!(pan_to(0., 100., 10., 20., 40.), 0.);
         // Wider than the viewport: the cursor wins.
         assert_eq!(pan_to(0., 100., 10., 20., 400.), 310.);
+    }
+
+    #[test]
+    fn a_function_jump_is_read_from_its_start() {
+        with_editor("x\nfn keyword() {}", 0, |e, cx| {
+            e.pan.set(super::Pan {
+                offset: 500.,
+                max: 900.,
+                view: 100.,
+            });
+            e.scroll_to_line(1, cx);
+            assert_eq!(e.pan.get().offset, 0.);
+        });
     }
 
     #[test]
