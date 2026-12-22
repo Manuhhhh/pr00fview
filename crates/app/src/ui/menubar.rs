@@ -158,7 +158,7 @@ fn entries(menu: Menu, f: &Facts) -> Vec<Vec<(Item, bool)>> {
 
 /// What a key does while a menu is open. Every key is the menu's: none goes further.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuKey {
+pub(super) enum MenuKey {
     Close,
     /// To the menu at the left or right.
     Switch(isize),
@@ -168,7 +168,7 @@ enum MenuKey {
     Swallow,
 }
 
-fn menu_key(key: &str, modified: bool) -> MenuKey {
+pub(super) fn menu_key(key: &str, modified: bool) -> MenuKey {
     match key {
         _ if modified => MenuKey::Swallow,
         "escape" | "f10" => MenuKey::Close,
@@ -188,7 +188,7 @@ fn sibling(menu: Menu, step: isize) -> Menu {
 }
 
 /// The next entry that can act, wrapping around; `None` when none can.
-fn step_entry(enabled: &[bool], from: Option<usize>, step: isize) -> Option<usize> {
+pub(super) fn step_entry(enabled: &[bool], from: Option<usize>, step: isize) -> Option<usize> {
     let len = enabled.len() as isize;
     let start = match from {
         Some(at) => at as isize,
@@ -337,12 +337,7 @@ impl ReviewView {
 
     fn open_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         if self.menus.open.is_none() {
-            self.cancel_naming(cx);
-            self.cancel_drag(cx);
-            // A held space must not be typed when it is released over the menu.
-            self.nav.forget_space();
-            self.menus.back = window.focused(cx);
-            window.focus(&self.focus);
+            self.menus.back = self.take_keys(window, cx);
         }
         self.close_file_menu();
         self.close_explorer_menu();
@@ -350,6 +345,31 @@ impl ReviewView {
         self.menus.open = Some(menu);
         self.menus.highlight = None;
         cx.notify();
+    }
+
+    /// Gives the window the keyboard before a list of the top bar opens, and returns who
+    /// had it. An open list hands that over to the next one.
+    pub(super) fn take_keys(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
+        self.cancel_naming(cx);
+        self.cancel_drag(cx);
+        // A held space must not be typed when it is released over the list.
+        self.nav.forget_space();
+        self.close_file_menu();
+        self.close_explorer_menu();
+        self.confirm_clear = false;
+        let held = if std::mem::take(&mut self.selector.open) {
+            self.selector.back.take()
+        } else if self.menus.open.take().is_some() {
+            self.menus.back.take()
+        } else {
+            window.focused(cx)
+        };
+        window.focus(&self.focus);
+        held
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,6 +390,10 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.selector.open {
+            self.selector_keystroke(event, window, cx);
+            return true;
+        }
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         let Some(menu) = self.menus.open else {

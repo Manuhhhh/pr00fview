@@ -1,0 +1,287 @@
+//! The workspace selector of the top bar: the open folder and the recent ones.
+use gpui::{
+    Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, ScrollHandle, Window, div,
+    prelude::*, px, rgb,
+};
+use proofview_core::ports::recent::Recent;
+
+use super::{
+    ReviewView,
+    menubar::{MenuKey, menu_key, step_entry},
+    style::*,
+};
+use crate::language::{localize, tr};
+
+#[derive(Default)]
+pub(super) struct Selector {
+    pub(super) open: bool,
+    pub(super) entries: Vec<Recent>,
+    /// Entry chosen with the arrows; `entries.len()` is «Open folder…».
+    highlight: Option<usize>,
+    /// Who had the keyboard before the list took it.
+    pub(super) back: Option<FocusHandle>,
+    /// The name of the open workspace, once read.
+    pub(super) name: Option<String>,
+    /// Where the button is: a press there is not a press outside the list.
+    button: ScrollHandle,
+    list: ScrollHandle,
+}
+
+impl ReviewView {
+    /// Start-up without a path: the last workspace that still exists, or the folder picker.
+    pub(super) fn open_last_workspace(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.epoch;
+        let recent = self.services.recent.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { recent.list(None) });
+        cx.spawn(async move |this, cx| {
+            let last = task.await.into_iter().next();
+            this.update(cx, |this, cx| {
+                // Anything opened meanwhile is newer than the stored list.
+                if this.epoch != epoch {
+                    return;
+                }
+                match last {
+                    Some(last) => this.open_workspace(last.root, cx),
+                    None => this.pick_workspace(cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stores the folder just opened and reads its name.
+    pub(super) fn remember_workspace(&mut self, cx: &mut Context<Self>) {
+        self.selector.name = None;
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let recent = self.services.recent.clone();
+        let workspace = self.workspace;
+        let task = cx
+            .background_executor()
+            .spawn(async move { (recent.remember(&root), recent.name(&root)) });
+        cx.spawn(async move |this, cx| {
+            let (stored, name) = task.await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = stored {
+                    this.notice = Some(localize!(
+                        "No se pudo guardar el workspace reciente: {e}",
+                        "Could not save the recent workspace: {e}"
+                    ));
+                }
+                if this.workspace == workspace {
+                    this.selector.name = Some(name);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The name of the open workspace; the folder name until the manifest is read.
+    fn workspace_name(&self) -> String {
+        match (&self.selector.name, &self.root) {
+            (_, None) => tr("Sin workspace", "No workspace").into(),
+            (Some(name), _) => name.clone(),
+            (None, Some(root)) => root
+                .file_name()
+                .unwrap_or(root.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+
+    /// Takes the keyboard like a menu does and reads the list again.
+    fn open_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selector.back = self.take_keys(window, cx);
+        self.selector.open = true;
+        self.selector.highlight = None;
+        self.selector.entries.clear();
+        let recent = self.services.recent.clone();
+        let root = self.root.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { recent.list(root.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let entries = task.await;
+            this.update(cx, |this, cx| {
+                // The arrows may already be on «Open folder…», which moves down.
+                if this.selector.highlight.is_some() {
+                    this.selector.highlight = Some(entries.len());
+                }
+                this.selector.entries = entries;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn close_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.selector.open) {
+            return;
+        }
+        if let Some(back) = self.selector.back.take() {
+            window.focus(&back);
+        }
+        cx.notify();
+    }
+
+    /// Every key of the open list is the list's: none goes further.
+    pub(super) fn selector_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = menu_key(
+            event.keystroke.key.as_str(),
+            event.keystroke.modifiers.modified(),
+        );
+        if self.selector_key(key, cx) {
+            self.close_selector(window, cx);
+        }
+    }
+
+    /// What the keyboard does in the open list. True when the list must close.
+    pub(super) fn selector_key(&mut self, key: MenuKey, cx: &mut Context<Self>) -> bool {
+        match key {
+            MenuKey::Close => true,
+            MenuKey::Step(step) => {
+                let entries = vec![true; self.selector.entries.len() + 1];
+                self.selector.highlight = step_entry(&entries, self.selector.highlight, step);
+                if let Some(at) = self.selector.highlight {
+                    self.selector.list.scroll_to_item(at);
+                }
+                cx.notify();
+                false
+            }
+            MenuKey::Run => match self.selector.highlight {
+                Some(at) => {
+                    self.choose_workspace(at, cx);
+                    true
+                }
+                None => false,
+            },
+            MenuKey::Switch(_) | MenuKey::Swallow => false,
+        }
+    }
+
+    /// A press on an entry of the list.
+    pub(super) fn choose_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+        match self.selector.entries.get(index) {
+            // Reopening it would only drop what is on screen.
+            Some(entry) if entry.current => {}
+            Some(entry) => self.request_open_workspace(entry.root.clone(), cx),
+            None => self.pick_workspace(cx),
+        }
+    }
+
+    /// The button of the top bar; while open it carries the list.
+    pub(super) fn workspace_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.selector.open;
+        div()
+            .id("workspace-anchor")
+            .relative()
+            .flex_none()
+            .track_scroll(&self.selector.button)
+            .child(
+                div()
+                    .id("workspace-selector")
+                    .max_w(px(220.))
+                    .truncate()
+                    .px(px(8.))
+                    .line_height(px(22.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .text_size(px(12.))
+                    .text_color(rgb(if open { WHITE } else { TEXT }))
+                    .when(open, |el| el.bg(rgb(SELECTED)))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, window, cx| {
+                            // The root would take the keyboard before it is remembered.
+                            window.prevent_default();
+                            if v.selector.open {
+                                v.close_selector(window, cx);
+                            } else {
+                                v.open_selector(window, cx);
+                            }
+                        }),
+                    )
+                    .child(format!("{} ▾", self.workspace_name())),
+            )
+            .when(open, |el| el.child(dropdown(self.workspace_list(cx))))
+    }
+
+    fn workspace_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let highlight = self.selector.highlight;
+        let count = self.selector.entries.len();
+        menu_panel("workspace-list")
+            .min_w(px(280.))
+            .max_w(px(360.))
+            // The smallest window still reaches every entry.
+            .max_h(px(300.))
+            .overflow_y_scroll()
+            .track_scroll(&self.selector.list)
+            .whitespace_nowrap()
+            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, window, cx| {
+                // The button opens and closes by itself.
+                if !v.selector.button.bounds().contains(&e.position) {
+                    v.close_selector(window, cx);
+                }
+            }))
+            .children(
+                self.selector
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        let mark = if entry.current { "✓ " } else { "" };
+                        div()
+                            .id(("workspace", index))
+                            .flex_none()
+                            .px(px(14.))
+                            .py(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(SELECTED)))
+                            .when(highlight == Some(index), |el| el.bg(rgb(SELECTED)))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(WHITE))
+                                    .child(format!("{mark}{}", entry.name)),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(MUTED))
+                                    .child(entry.root.display().to_string()),
+                            )
+                            .on_click(cx.listener(move |v, _, window, cx| {
+                                v.close_selector(window, cx);
+                                v.choose_workspace(index, cx);
+                            }))
+                    }),
+            )
+            .child(
+                menu_entry("workspace-open", tr("Abrir carpeta…", "Open folder…"), true)
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .when(highlight == Some(count), |el| el.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.close_selector(window, cx);
+                        v.choose_workspace(count, cx);
+                    })),
+            )
+    }
+}

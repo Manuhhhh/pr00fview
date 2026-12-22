@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod keys;
 pub mod link;
 pub mod panel;
+pub mod recent;
 pub mod screen;
 pub mod standing;
 pub mod statement;
