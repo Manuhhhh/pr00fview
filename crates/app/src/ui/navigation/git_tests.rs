@@ -3,7 +3,8 @@
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use pr00fview_core::ports::git::{
-    Entry, GitRead, GitWrite, Group, Revision, Sides, Status, Upstream, WriteError,
+    Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Query, Revision,
+    Sides, Status, Upstream, WriteError,
 };
 use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
 use std::{
@@ -33,6 +34,8 @@ struct Fake {
     offline: Mutex<bool>,
     /// How long a commit takes, as with a slow hook or a signing prompt.
     slow: Mutex<u64>,
+    /// The commits of the branch, newest first.
+    log: Mutex<Vec<Commit>>,
 }
 
 impl GitWrite for Fake {
@@ -135,6 +138,55 @@ impl GitRead for Fake {
         Ok(found.map(|(_, (old, new))| Sides {
             old: old.clone(),
             new: new.clone(),
+            modes: None,
+        }))
+    }
+
+    fn history(&self, _: &Path, query: &Query) -> io::Result<History> {
+        let log = self.log.lock().unwrap();
+        let found: Vec<Commit> = log
+            .iter()
+            .filter(|c| c.subject.contains(&query.text))
+            .cloned()
+            .collect();
+        let end = (query.skip + query.limit).min(found.len());
+        Ok(History {
+            branch: Some("main".into()),
+            tip: log.first().map(|c| c.sha.clone()),
+            commits: found[query.skip.min(end)..end].to_vec(),
+            more: end < found.len(),
+        })
+    }
+
+    fn show(&self, _: &Path, sha: &str) -> io::Result<Commit> {
+        let log = self.log.lock().unwrap();
+        let found = log.iter().find(|c| c.sha == sha);
+        found.cloned().ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    /// Every commit changes one file, named after the parent it is compared with.
+    fn commit_files(&self, _: &Path, compared: &Compared) -> io::Result<CommitFiles> {
+        let parent = compared.parent.as_deref().unwrap_or("nothing");
+        Ok(CommitFiles {
+            entries: vec![Entry {
+                group: Group::Committed,
+                path: format!("from-{parent}.rs").into(),
+                old_path: None,
+                status: 'M',
+                lines: Some((1, 1)),
+            }],
+            outside: 0,
+        })
+    }
+
+    fn commit_patch(&self, _: &Path, _: &Compared, _: &Entry) -> io::Result<String> {
+        Ok(String::new())
+    }
+
+    fn commit_sides(&self, _: &Path, compared: &Compared, _: &Entry) -> io::Result<Option<Sides>> {
+        Ok(Some(Sides {
+            old: "before\n".into(),
+            new: Some(format!("{}\n", compared.sha)),
             modes: None,
         }))
     }

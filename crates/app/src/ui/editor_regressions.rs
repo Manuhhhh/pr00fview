@@ -200,6 +200,39 @@ impl pr00fview_core::ports::git::GitRead for NoGit {
     ) -> io::Result<Option<pr00fview_core::ports::git::Sides>> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    fn history(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Query,
+    ) -> io::Result<pr00fview_core::ports::git::History> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn show(&self, _: &Path, _: &str) -> io::Result<pr00fview_core::ports::git::Commit> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn commit_files(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Compared,
+    ) -> io::Result<pr00fview_core::ports::git::CommitFiles> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn commit_patch(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Compared,
+        _: &pr00fview_core::ports::git::Entry,
+    ) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn commit_sides(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Compared,
+        _: &pr00fview_core::ports::git::Entry,
+    ) -> io::Result<Option<pr00fview_core::ports::git::Sides>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// Says every move happened; nothing exists to create, copy or delete.

@@ -333,6 +333,7 @@ fn group_label(group: Group) -> &'static str {
         Group::Staged => tr("Preparados", "Staged"),
         Group::Unstaged => tr("Sin preparar", "Unstaged"),
         Group::Untracked => tr("Nuevos", "New"),
+        Group::Committed => "Commit",
     }
 }
 
@@ -1609,6 +1610,7 @@ impl ReviewView {
         let section = &view.sections[at];
         let entry = &section.entry;
         let sides = match entry.group {
+            Group::Committed => "Commit",
             Group::Staged => tr("Último commit → Índice", "Last commit → Index"),
             Group::Unstaged => tr("Índice → Trabajo", "Index → Working tree"),
             Group::Untracked => tr("Vacío → Trabajo", "Empty → Working tree"),

@@ -1,5 +1,7 @@
 //! Git status with the index and the working tree kept apart. Reading writes to neither;
 //! the writes are in `write`.
+#[path = "git_history.rs"]
+mod history;
 #[path = "git_publish.rs"]
 mod publish;
 #[path = "git_write.rs"]
@@ -8,7 +10,7 @@ use crate::navigation::{
     MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
 };
 use pr00fview_core::ports::{
-    git::{Entry, GitRead, Group, Sides, Status},
+    git::{Commit, CommitFiles, Compared, Entry, GitRead, Group, History, Query, Sides, Status},
     navigation::Navigation,
 };
 use std::{
@@ -37,9 +39,9 @@ fn diff(root: &Path, group: Group) -> Command {
     cmd
 }
 
-/// Added and removed lines of every tracked change of `group`, by current path.
-fn counts(root: &Path, group: Group) -> io::Result<HashMap<PathBuf, (u32, u32)>> {
-    let out = output(diff(root, group).args(["--numstat", "-z"]))?;
+/// Added and removed lines of every tracked change of a `diff` command, by current path.
+fn counts(mut cmd: Command) -> io::Result<HashMap<PathBuf, (u32, u32)>> {
+    let out = output(cmd.args(["--numstat", "-z"]))?;
     let mut fields = out.split_terminator('\0');
     let mut counts = HashMap::new();
     while let Some(record) = fields.next() {
@@ -105,8 +107,14 @@ fn blob(root: &Path, id: &str) -> io::Result<Option<String>> {
         .filter(|text| !text.contains('\0')))
 }
 
-fn tracked_sides(root: &Path, group: Group, entry: &Entry) -> io::Result<Option<Sides>> {
-    let mut cmd = diff(root, group);
+/// The two sides `cmd`, a `diff` command, compares. `stored` when the new one is a blob
+/// rather than the working file.
+fn tracked_sides(
+    root: &Path,
+    mut cmd: Command,
+    stored: bool,
+    entry: &Entry,
+) -> io::Result<Option<Sides>> {
     cmd.args(["--raw", "--no-abbrev", "-z", "--"]);
     cmd.args(&entry.old_path);
     cmd.arg(&entry.path);
@@ -135,7 +143,7 @@ fn tracked_sides(root: &Path, group: Group, entry: &Entry) -> io::Result<Option<
         };
         let new = if new_mode == "000000" {
             Some(String::new())
-        } else if group == Group::Staged {
+        } else if stored {
             match blob(root, new_id)? {
                 Some(new) => Some(new),
                 None => return Ok(None),
@@ -217,14 +225,14 @@ impl GitRead for Project {
                 _ => {}
             }
         }
-        let staged = counts(root, Group::Staged)?;
-        let unstaged = counts(root, Group::Unstaged)?;
+        let staged = counts(diff(root, Group::Staged))?;
+        let unstaged = counts(diff(root, Group::Unstaged))?;
         for entry in &mut entries {
             entry.lines = match entry.group {
                 Group::Staged => staged.get(&entry.path).copied(),
                 Group::Unstaged => unstaged.get(&entry.path).copied(),
                 Group::Untracked => new_file_lines(root, &entry.path),
-                Group::Conflict => None,
+                Group::Conflict | Group::Committed => None,
             };
         }
         entries.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
@@ -264,8 +272,44 @@ impl GitRead for Project {
             })),
             group => {
                 refuse_filters(root)?;
-                tracked_sides(root, group, entry)
+                tracked_sides(root, diff(root, group), group == Group::Staged, entry)
             }
         }
+    }
+
+    fn history(&self, root: &Path, query: &Query) -> io::Result<History> {
+        history::history(root, query)
+    }
+
+    fn show(&self, root: &Path, sha: &str) -> io::Result<Commit> {
+        history::show(root, sha)
+    }
+
+    fn commit_files(&self, root: &Path, compared: &Compared) -> io::Result<CommitFiles> {
+        history::files(root, compared)
+    }
+
+    fn commit_patch(&self, root: &Path, compared: &Compared, entry: &Entry) -> io::Result<String> {
+        let mut cmd = history::between(root, compared)?;
+        cmd.args(["--patch", "--"]);
+        cmd.args(&entry.old_path);
+        cmd.arg(&entry.path);
+        // A file in another encoding is still worth showing.
+        let out = cmd.output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn commit_sides(
+        &self,
+        root: &Path,
+        compared: &Compared,
+        entry: &Entry,
+    ) -> io::Result<Option<Sides>> {
+        tracked_sides(root, history::between(root, compared)?, true, entry)
     }
 }

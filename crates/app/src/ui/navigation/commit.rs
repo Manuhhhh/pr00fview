@@ -54,7 +54,7 @@ impl ReviewView {
         match entry.group {
             Group::Staged => self.write_git(Write::Unstage(vec![entry]), cx),
             Group::Unstaged | Group::Untracked => self.write_git(Write::Stage(vec![entry]), cx),
-            Group::Conflict => {}
+            Group::Conflict | Group::Committed => {}
         }
     }
 
@@ -270,7 +270,7 @@ impl ReviewView {
             Group::Staged => ("unstage-all", tr("Quitar todos", "Unstage all")),
             Group::Unstaged => ("stage-unstaged", tr("Preparar todos", "Stage all")),
             Group::Untracked => ("stage-new", tr("Preparar todos", "Stage all")),
-            Group::Conflict => return None,
+            Group::Conflict | Group::Committed => return None,
         };
         let button = small_button(id, label.into(), !self.nav.git.writing);
         Some(button.on_click(cx.listener(move |v, _, _, cx| v.toggle_group(group, cx))))

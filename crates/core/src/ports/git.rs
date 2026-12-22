@@ -15,6 +15,8 @@ pub enum Group {
     /// The index compared with the working file.
     Unstaged,
     Untracked,
+    /// A commit compared with one of its parents. Never listed by `status`.
+    Committed,
 }
 
 /// One file in one group: a partially staged file has two entries.
@@ -97,6 +99,62 @@ pub struct Sides {
     pub modes: Option<(String, String)>,
 }
 
+/// What to list of the current branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Query {
+    /// Part of the message or the author, or the start of the SHA, ignoring case.
+    pub text: String,
+    /// Only commits that touched this file or folder, relative to the workspace.
+    pub path: Option<PathBuf>,
+    /// The commit to list from, so later pages do not shift; `None` is the current one.
+    pub from: Option<String>,
+    pub skip: usize,
+    pub limit: usize,
+}
+
+/// One commit, as known without asking any server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    /// More than one for a merge, none for the first commit.
+    pub parents: Vec<String>,
+    pub author: String,
+    /// The author's date in local time, ready to show.
+    pub date: String,
+    pub subject: String,
+    /// The branch's remote had it at the last exchange.
+    pub published: bool,
+    /// Its web page, when published on a host whose links are known.
+    pub link: Option<String>,
+}
+
+/// A page of commits, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    /// `None` on a detached HEAD.
+    pub branch: Option<String>,
+    /// The commit the list starts at; `None` before the first commit.
+    pub tip: Option<String>,
+    pub commits: Vec<Commit>,
+    /// There are older matches.
+    pub more: bool,
+}
+
+/// A commit and the parent it is compared with; `None` compares with nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compared {
+    pub sha: String,
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitFiles {
+    /// Sorted by path, all of group `Committed`.
+    pub entries: Vec<Entry>,
+    /// Changed files outside the workspace, which cannot be shown.
+    pub outside: usize,
+}
+
 pub trait GitRead: Send + Sync {
     /// Fails with `ErrorKind::Unsupported` when `root` is not under version control.
     fn status(&self, root: &Path) -> io::Result<Status>;
@@ -105,6 +163,20 @@ pub trait GitRead: Send + Sync {
     /// `None` when the change is not two texts to compare line by line: a conflict, a binary,
     /// a link, a submodule or a file too large. `patch` still describes it.
     fn sides(&self, root: &Path, entry: &Entry) -> io::Result<Option<Sides>>;
+
+    /// The commits of the current branch, without using the network.
+    fn history(&self, root: &Path, query: &Query) -> io::Result<History>;
+    fn show(&self, root: &Path, sha: &str) -> io::Result<Commit>;
+    fn commit_files(&self, root: &Path, compared: &Compared) -> io::Result<CommitFiles>;
+    /// Like `patch`, for a file of a commit.
+    fn commit_patch(&self, root: &Path, compared: &Compared, entry: &Entry) -> io::Result<String>;
+    /// Like `sides`, for a file of a commit: both sides are stored texts.
+    fn commit_sides(
+        &self,
+        root: &Path,
+        compared: &Compared,
+        entry: &Entry,
+    ) -> io::Result<Option<Sides>>;
 }
 
 /// Each write first checks that the repository still is what `seen` showed.

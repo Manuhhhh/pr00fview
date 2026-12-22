@@ -23,7 +23,7 @@ fn setting(root: &Path, key: &str) -> Option<String> {
 }
 
 /// The remote a push of `branch` goes to, as Git would choose it.
-fn remote_of(root: &Path, branch: &str) -> Option<String> {
+pub(super) fn remote_of(root: &Path, branch: &str) -> Option<String> {
     let listed = output(git(root).arg("remote")).ok()?;
     let listed: Vec<&str> = listed.lines().collect();
     let chosen = setting(root, &format!("branch.{branch}.pushRemote"))
@@ -38,7 +38,7 @@ fn remote_of(root: &Path, branch: &str) -> Option<String> {
 }
 
 /// The addresses a push goes to.
-fn addresses(root: &Path, remote: &str) -> Vec<String> {
+pub(super) fn addresses(root: &Path, remote: &str) -> Vec<String> {
     let listed = output(git(root).args(["remote", "get-url", "--push", "--all", remote]));
     listed
         .map(|urls| urls.lines().map(str::to_owned).collect())
