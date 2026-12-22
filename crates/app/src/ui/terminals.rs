@@ -331,6 +331,7 @@ impl ReviewView {
             self.refocus = true;
             self.sync_terminals();
             self.recheck_disk(cx);
+            self.reload_git(cx);
             cx.notify();
         }
     }
@@ -346,6 +347,7 @@ impl ReviewView {
 
     pub(super) fn back_to_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.shown = false;
+        self.reload_git(cx);
         match self.terminals.return_focus.take() {
             Some(focus) => window.focus(&focus),
             None => window.focus(&self.focus),

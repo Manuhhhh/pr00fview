@@ -1,5 +1,7 @@
 //! Git status with the index and the working tree kept apart. Never writes to either.
-use crate::navigation::{MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters};
+use crate::navigation::{
+    MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
+};
 use proofview_core::ports::{
     git::{Entry, GitRead, Group, Status},
     navigation::Navigation,

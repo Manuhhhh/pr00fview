@@ -157,6 +157,9 @@ fn a_status_never_runs_a_configured_filter_and_a_plain_folder_says_so() {
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
 
     let dir = repository();
-    assert!(git(dir.path(), &["config", "filter.example.clean", "false"]));
+    assert!(git(
+        dir.path(),
+        &["config", "filter.example.clean", "false"]
+    ));
     assert!(Project.status(dir.path()).is_err());
 }

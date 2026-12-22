@@ -1,6 +1,9 @@
 //! Workspace tree, quick open, project search and Git diff.
 mod explorer;
 mod files;
+mod git;
+#[cfg(test)]
+mod git_tests;
 mod layout;
 mod widgets;
 
@@ -29,6 +32,7 @@ pub(super) enum Field {
     Code,
     Theorems,
     Picker,
+    Changes,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -48,7 +52,13 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 4] = [Self::Files, Self::Code, Self::Theorems, Self::Picker];
+    const ALL: [Self; 5] = [
+        Self::Files,
+        Self::Code,
+        Self::Theorems,
+        Self::Picker,
+        Self::Changes,
+    ];
 }
 
 struct Preview {
@@ -65,7 +75,7 @@ struct Preview {
 pub(super) struct Navigator {
     settings: bool,
     panel: Option<Panel>,
-    inputs: [Entity<Editor>; 4],
+    inputs: [Entity<Editor>; 5],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -75,11 +85,8 @@ pub(super) struct Navigator {
     rows: Vec<Row>,
     tree_list: ListState,
     results: Vec<Hit>,
-    changes: Vec<Change>,
     searching: bool,
-    git_status: Option<Result<(), String>>,
-    /// The last read found no repository: initializing one is offered.
-    git_missing: bool,
+    git: git::GitState,
     files_note: String,
     quick: Option<Vec<PathBuf>>,
     quick_list: ListState,
@@ -87,7 +94,6 @@ pub(super) struct Navigator {
     preview: Option<Preview>,
     space: Option<bool>,
     search_epoch: u64,
-    git_epoch: u64,
     preview_epoch: u64,
     pub(super) theorem_query: String,
     /// What Lean's search showed, untrimmed, while a provider tab borrows the input.
@@ -107,6 +113,7 @@ impl Navigator {
                 let query = input.read(cx).text().to_string();
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
+                    Field::Changes => cx.notify(),
                     Field::Code => view.search_code(query, cx),
                     Field::Theorems => match view.provider_tab() {
                         // The input belongs to the provider tab on show; Lean's filter stays.
@@ -141,10 +148,8 @@ impl Navigator {
             rows: vec![],
             tree_list: list_state(),
             results: vec![],
-            changes: vec![],
             searching: false,
-            git_status: None,
-            git_missing: false,
+            git: Default::default(),
             files_note: String::new(),
             quick: None,
             quick_list: list_state(),
@@ -152,7 +157,6 @@ impl Navigator {
             preview: None,
             space: None,
             search_epoch: 0,
-            git_epoch: 0,
             preview_epoch: 0,
             theorem_query: String::new(),
             theorem_text: String::new(),
@@ -387,41 +391,6 @@ impl ReviewView {
         .detach();
     }
 
-    fn load_changes(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let ws = self.workspace;
-        self.nav.git_epoch += 1;
-        let epoch = self.nav.git_epoch;
-        self.nav.changes.clear();
-        self.nav.git_status = None;
-        self.nav.git_missing = false;
-        let service = self.services.navigation.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { service.changes(&root) });
-        cx.spawn(async move |this, cx| {
-            let changes = job.await;
-            this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git_epoch != epoch {
-                    return;
-                }
-                v.nav.git_missing = changes
-                    .as_ref()
-                    .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
-                v.nav.git_status = Some(
-                    changes
-                        .map(|list| v.nav.changes = list)
-                        .map_err(|e| git_error(&e)),
-                );
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub(super) fn refresh_navigation(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.load_panel(cx);
         if path.extension().is_some_and(|e| e == "lean") && self.using_catalog() {
@@ -446,21 +415,14 @@ impl ReviewView {
                 v.load_changes(cx);
                 v.load_terminal_diff(cx);
                 if let Err(e) = done {
-                    v.nav.git_epoch += 1;
-                    v.nav.git_status = Some(Err(e.to_string()));
+                    v.nav.git.epoch += 1;
+                    v.nav.git.read = Some(Err(e.to_string()));
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
-    }
-
-    fn show_diff(&mut self, change: Change, cx: &mut Context<Self>) {
-        self.leave_terminal(cx);
-        if let Some(root) = self.root.clone() {
-            self.show_diff_in(root, change, cx);
-        }
     }
 
     /// The Git diff of a file of `root`, over whatever is on screen.
@@ -526,6 +488,7 @@ impl ReviewView {
 
     pub(super) fn browse(&mut self, path: PathBuf, line: Option<usize>, cx: &mut Context<Self>) {
         self.nav.quick = None;
+        self.nav.git.view = None;
         self.leave_terminal(cx);
         self.refocus = true;
         cx.notify();
@@ -714,7 +677,7 @@ impl ReviewView {
                             self.select(i, View::Both, cx);
                         }
                     }
-                    Field::Picker => {}
+                    Field::Picker | Field::Changes => {}
                 },
                 _ => return,
             }
@@ -723,6 +686,8 @@ impl ReviewView {
                 return;
             }
             self.nav.preview = None;
+        } else if key == "escape" && self.git_view_shown() {
+            self.close_git_view(cx);
         } else {
             let selected = self
                 .editor

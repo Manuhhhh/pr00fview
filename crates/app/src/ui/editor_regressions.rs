@@ -144,6 +144,17 @@ pub(super) fn plain_view(root: &Path, content: &str, cx: &mut Context<ReviewView
     test_view(services, root, vec![], cx)
 }
 
+/// A folder without a repository.
+struct NoGit;
+impl proofview_core::ports::git::GitRead for NoGit {
+    fn status(&self, _: &Path) -> io::Result<proofview_core::ports::git::Status> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn patch(&self, _: &Path, _: &proofview_core::ports::git::Entry) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Says every move happened; nothing exists to create, copy or delete.
 struct FakeExplorer;
 impl Explorer for FakeExplorer {
@@ -195,6 +206,7 @@ fn services_with(
         explain: |_| None,
         save_language: |_| Ok(()),
         navigation: Arc::new(MemoryProject::default()),
+        git: Arc::new(NoGit),
         explorer: Arc::new(FakeExplorer),
         discover: Arc::new(|_| Ok(vec![])),
         load_first: load.clone(),
@@ -458,6 +470,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             explain: |_| None,
             save_language: |_| Ok(()),
             navigation: Arc::new(MemoryProject::default()),
+            git: Arc::new(NoGit),
             explorer: Arc::new(FakeExplorer),
             discover: Arc::new(|root| {
                 Ok(vec![Target {

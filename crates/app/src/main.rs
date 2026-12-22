@@ -137,6 +137,7 @@ fn main() {
         read_text: Arc::new(|root, rel| ProjectFiles::new(root).read(rel)),
         save_language: verify_core::preferences::save_language,
         navigation: Arc::new(verify_core::navigation::Project),
+        git: Arc::new(verify_core::navigation::Project),
         explorer: Arc::new(verify_core::explorer::LocalExplorer),
         declarations: verify_core::lean::parse_theorems,
         functions: verify_core::rust::parse_functions,
@@ -662,6 +663,7 @@ mod t2_support {
                 tool_status: Arc::new(tool_status),
                 read_text: Arc::new(|root, rel| ProjectFiles::new(root).read(rel)),
                 navigation: Arc::new(verify_core::navigation::Project),
+                git: Arc::new(verify_core::navigation::Project),
                 ..base
             }
         }

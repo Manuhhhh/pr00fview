@@ -67,6 +67,8 @@ pub struct Services {
     pub explain: fn(&str) -> Option<Summary>,
     pub save_language: fn(&str) -> io::Result<()>,
     pub navigation: Arc<dyn Navigation>,
+    /// Blocking; never called on the GPUI thread.
+    pub git: Arc<dyn proofview_core::ports::git::GitRead>,
     /// The file operations of the explorer. Blocking; never called on the GPUI thread.
     pub explorer: Arc<dyn proofview_core::ports::explorer::Explorer>,
     pub discover: Discover,
@@ -2106,8 +2108,8 @@ impl ReviewView {
             editor_focused,
             self.draft_modified(cx),
         );
-        // The draft is hidden behind the terminal: nothing saves it from there.
-        if self.terminals.shown && route == KeyRoute::Save {
+        // The draft is hidden behind the terminal or a comparison: nothing saves it from there.
+        if (self.terminals.shown || self.git_view_shown()) && route == KeyRoute::Save {
             return;
         }
         match route {
@@ -2123,7 +2125,7 @@ impl ReviewView {
             KeyRoute::Shortcut => {}
         }
         // The review is hidden: its shortcuts must not act on it.
-        if self.terminals.shown {
+        if self.terminals.shown || self.git_view_shown() {
             return;
         }
         let step = match event.keystroke.key.as_str() {
@@ -2219,7 +2221,9 @@ impl ReviewView {
                     .when(self.panel_offered(), |el| {
                         el.child(row().p(px(2.)).rounded(px(6.)).bg(rgb(0x171717)).children(
                             views.into_iter().map(|(view, label)| {
-                                let active = view == self.view && !self.terminals.shown;
+                                let active = view == self.view
+                                    && !self.terminals.shown
+                                    && !self.git_view_shown();
                                 div()
                                     .id(label)
                                     .px(px(10.))
@@ -2277,6 +2281,9 @@ impl ReviewView {
     /// The Rust / Both / Lean choice; it goes back to the code.
     fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.leave_terminal(cx);
+        if self.git_view_shown() {
+            self.close_git_view(cx);
+        }
         self.confirm_clear = false;
         self.view = view;
         cx.notify();
@@ -2662,6 +2669,7 @@ impl Render for ReviewView {
                             window,
                             cx,
                         ),
+                        _ if self.git_view_shown() => self.git_diff(cx),
                         Some(_) => div()
                             .flex()
                             .flex_1()
@@ -2743,6 +2751,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                                 v.refresh_execution(cx);
                                 if v.terminals.shown {
                                     v.load_terminal_diff(cx);
+                                } else {
+                                    v.reload_git(cx);
                                 }
                                 cx.notify();
                             }

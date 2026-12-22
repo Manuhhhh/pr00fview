@@ -1,6 +1,22 @@
 use super::*;
 use gpui::{AnyElement, relative};
 
+/// One line of a patch, colored by its sign; plain when `patch` is off.
+pub(super) fn patch_line(line: &SharedString, patch: bool) -> Div {
+    let color = match line.chars().next().filter(|_| patch) {
+        Some('+') => GREEN,
+        Some('-') => RED,
+        Some('@') => BLUE,
+        _ => TEXT,
+    };
+    row()
+        .min_h(px(21.))
+        .px(px(12.))
+        .gap(px(12.))
+        .text_color(rgb(color))
+        .child(div().min_w_0().flex_1().child(line.clone()))
+}
+
 fn note(message: &str) -> Div {
     div()
         .px(px(12.))
@@ -25,7 +41,7 @@ fn quick_path(path: &Path, query: &str) -> gpui::StyledText {
     gpui::StyledText::new(label).with_highlights(spans)
 }
 
-fn path_line(path: &Path) -> Div {
+pub(super) fn path_line(path: &Path) -> Div {
     row()
         .min_w_0()
         .gap(px(8.))
@@ -117,7 +133,7 @@ impl ReviewView {
         self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
         window.focus(&self.focus);
         match self.nav.panel {
-            Some(Panel::Git) => self.load_changes(cx),
+            Some(Panel::Git) => self.open_git(cx),
             Some(Panel::Search) => {
                 window.focus(&self.nav.field(Field::Code).focus_handle(cx));
                 self.search_code(self.nav.query(Field::Code, cx).to_owned(), cx);
@@ -595,52 +611,6 @@ impl ReviewView {
         )
     }
 
-    fn changes(&self, cx: &mut Context<Self>) -> Div {
-        div().flex_1().min_h_0().child(
-            div()
-                .id("git-files")
-                .size_full()
-                .overflow_y_scroll()
-                .child(note(&match &self.nav.git_status {
-                    _ if self.nav.git_missing => git_missing_text().into(),
-                    None => tr("Consultando Git…", "Checking Git…").into(),
-                    Some(Err(e)) => {
-                        localize!("No se pudo leer Git: {e}", "Could not read Git: {e}")
-                    }
-                    Some(Ok(())) if self.nav.changes.is_empty() => {
-                        tr("Sin cambios", "No changes").into()
-                    }
-                    Some(Ok(())) => tr("Cambios en disco", "Changes on disk").into(),
-                }))
-                .when(self.nav.git_missing, |el| {
-                    el.child(self.init_git_button(self.root.clone(), cx))
-                })
-                .children(self.nav.changes.iter().enumerate().map(|(i, change)| {
-                    let change = change.clone();
-                    row()
-                        .id(("diff", i))
-                        .px(px(12.))
-                        .py(px(4.))
-                        .gap(px(8.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(SELECTED)))
-                        .child(
-                            div()
-                                .font_family(self.mono)
-                                .text_color(rgb(match change.status {
-                                    'A' | '?' => GREEN,
-                                    'D' => RED,
-                                    _ => AMBER,
-                                }))
-                                .child(change.status.to_string()),
-                        )
-                        .child(file_icon(&change.path))
-                        .child(path_line(&change.path))
-                        .on_click(cx.listener(move |v, _, _, cx| v.show_diff(change.clone(), cx)))
-                })),
-        )
-    }
-
     fn hits(&self, cx: &mut Context<Self>) -> Div {
         div().flex_1().min_h_0().child(
             div()
@@ -876,19 +846,7 @@ impl ReviewView {
                                         let Some(line) = p.lines.get(i) else {
                                             return div().into_any_element();
                                         };
-                                        let color = match line.chars().next().filter(|_| p.patch) {
-                                            Some('+') => GREEN,
-                                            Some('-') => RED,
-                                            Some('@') => BLUE,
-                                            _ => TEXT,
-                                        };
-                                        row()
-                                            .min_h(px(21.))
-                                            .px(px(12.))
-                                            .gap(px(12.))
-                                            .text_color(rgb(color))
-                                            .child(div().min_w_0().flex_1().child(line.clone()))
-                                            .into_any_element()
+                                        patch_line(line, p.patch).into_any_element()
                                     }),
                                 )
                                 .size_full(),

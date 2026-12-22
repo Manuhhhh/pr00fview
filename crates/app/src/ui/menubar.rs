@@ -75,6 +75,8 @@ struct Facts {
     has_root: bool,
     /// A terminal is shown instead of the code.
     terminal: bool,
+    /// A comparison covers the code.
+    diff_shown: bool,
     terminal_selected: bool,
     diff_open: bool,
     editor: bool,
@@ -97,7 +99,7 @@ struct Facts {
 /// The groups of a menu, each entry with whether it can act now.
 fn entries(menu: Menu, f: &Facts) -> Vec<Vec<(Item, bool)>> {
     use Item::*;
-    let code = !f.terminal;
+    let code = !f.terminal && !f.diff_shown;
     let typing = code && f.editor && f.editor_shown;
     let statements = code && f.contracts && !f.catalog;
     match menu {
@@ -309,6 +311,7 @@ impl ReviewView {
         Facts {
             has_root: root,
             terminal,
+            diff_shown: self.git_view_shown(),
             terminal_selected: self.terminals.selected.is_some(),
             diff_open: self.terminals.diff.open,
             editor: editor.is_some(),
@@ -610,6 +613,7 @@ mod tests {
         Facts {
             has_root: true,
             terminal: false,
+            diff_shown: false,
             terminal_selected: true,
             diff_open: true,
             editor: true,
@@ -676,6 +680,17 @@ mod tests {
         ] {
             assert!(on.contains(&item), "{item:?}");
         }
+    }
+
+    #[test]
+    fn a_comparison_over_the_code_disables_saving_it() {
+        let facts = Facts {
+            diff_shown: true,
+            ..everything()
+        };
+        let enabled = enabled(&facts);
+        assert!(!enabled.contains(&Item::Save));
+        assert!(!enabled.contains(&Item::Paste));
     }
 
     #[test]
