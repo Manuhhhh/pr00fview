@@ -163,12 +163,15 @@ fn paste_is_bracketed_only_when_asked_and_cannot_close_the_bracket_itself() {
 
 #[test]
 fn closing_the_only_tab_closes_the_terminal_after_asking_unless_told_not_to() {
-    assert_eq!(closing_tab(2, false), Closing::Tab);
-    assert_eq!(closing_tab(2, true), Closing::Tab);
-    assert_eq!(closing_tab(1, false), Closing::Ask);
-    assert_eq!(closing_tab(1, true), Closing::Terminal);
-    assert_eq!(closing_terminal(false), Closing::Ask);
-    assert_eq!(closing_terminal(true), Closing::Terminal);
+    assert_eq!(closing_tab(2, false, false), Closing::Tab);
+    assert_eq!(closing_tab(2, true, false), Closing::Tab);
+    assert_eq!(closing_tab(1, false, false), Closing::Ask);
+    assert_eq!(closing_tab(1, true, false), Closing::Terminal);
+    assert_eq!(closing_terminal(false, false), Closing::Ask);
+    assert_eq!(closing_terminal(true, false), Closing::Terminal);
+    // An agent in progress is always asked about.
+    assert_eq!(closing_tab(2, true, true), Closing::Ask);
+    assert_eq!(closing_terminal(true, true), Closing::Ask);
 }
 
 #[test]

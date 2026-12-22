@@ -509,9 +509,7 @@ impl ReviewView {
                     .map(|t| t.id)
                     .filter(|tab| *tab != keep)
                     .collect();
-                for tab in others {
-                    self.close_tab(tab, cx);
-                }
+                self.close_tabs(others, cx);
             }
         }
     }

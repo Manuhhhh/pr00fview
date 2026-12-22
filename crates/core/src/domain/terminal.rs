@@ -26,24 +26,27 @@ pub fn needs_confirmation(state: TabState) -> bool {
 pub enum Closing {
     /// Only the tab; the terminal keeps the others.
     Tab,
-    /// Ask before closing the whole terminal.
+    /// Ask before closing.
     Ask,
     /// Close the whole terminal at once: the user asked not to be asked.
     Terminal,
 }
 
-/// The close control of a tab in a session with `tabs` of them.
-pub fn closing_tab(tabs: usize, skip_question: bool) -> Closing {
-    if tabs > 1 {
+/// The close control of a tab in a session with `tabs` of them. `busy`: an agent in it
+/// is still in progress.
+pub fn closing_tab(tabs: usize, skip_question: bool, busy: bool) -> Closing {
+    if busy {
+        Closing::Ask
+    } else if tabs > 1 {
         Closing::Tab
     } else {
-        closing_terminal(skip_question)
+        closing_terminal(skip_question, busy)
     }
 }
 
-/// The close control of a whole terminal.
-pub fn closing_terminal(skip_question: bool) -> Closing {
-    if skip_question {
+/// The close control of a whole terminal. An agent in progress is always asked about.
+pub fn closing_terminal(skip_question: bool, busy: bool) -> Closing {
+    if skip_question && !busy {
         Closing::Terminal
     } else {
         Closing::Ask

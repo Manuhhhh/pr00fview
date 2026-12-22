@@ -124,6 +124,14 @@ impl ReviewView {
         let sessions = &self.terminals.sessions;
         let alive = |id: &u64| sessions.get(*id).is_some();
         self.terminals.closing = self.terminals.closing.filter(alive);
+        // A question about tabs that are all gone is not one about their whole session.
+        let tabs = &mut self.terminals.closing_tabs;
+        if !tabs.is_empty() {
+            tabs.retain(|tab| sessions.tab(*tab).is_some());
+            if tabs.is_empty() {
+                self.terminals.closing = None;
+            }
+        }
         if self.terminals.selected.is_none_or(|id| alive(&id)) {
             return;
         }

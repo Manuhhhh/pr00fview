@@ -149,41 +149,56 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
         self.terminals.closing?;
-        let answer = |id, label, place, answer, cx: &mut Context<Self>| {
-            modal_button(id, label, self.modal_choice == place)
-                .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))
+        let answers = self.close_answers();
+        // Without «Don't show again» the question is about an agent in progress.
+        let about_agent = !answers.contains(&CloseAnswer::DontAskAgain);
+        let tabs = self.terminals.closing_tabs.len();
+        let title = match tabs {
+            0 => tr("¿Cerrar este workspace?", "Close this workspace?"),
+            1 => tr("¿Cerrar esta terminal?", "Close this terminal?"),
+            _ => tr("¿Cerrar estas terminales?", "Close these terminals?"),
         };
-        Some(modal_box(
-            "close-terminal-modal",
-            tr("¿Cerrar este workspace?", "Close this workspace?"),
-            tr(
+        let body = match tabs {
+            0 if about_agent => tr(
+                "Hay un agente en progreso. Se terminarán los procesos de sus terminales y \
+                 saldrá de la lista.",
+                "An agent is still in progress. Its terminals' processes will be ended and it \
+                 leaves the list.",
+            ),
+            0 => tr(
                 "Se terminarán los procesos de sus terminales y saldrá de la lista.",
                 "Its terminals' processes will be ended and it leaves the list.",
-            )
-            .into(),
-            [
-                answer(
-                    "close-terminal-cancel",
-                    tr("Cancelar", "Cancel"),
-                    0,
-                    CloseAnswer::Cancel,
-                    cx,
-                ),
-                answer(
-                    "close-terminal-always",
-                    tr("No mostrar de nuevo", "Don't show again"),
-                    1,
-                    CloseAnswer::DontAskAgain,
-                    cx,
-                ),
-                answer(
-                    "close-terminal-accept",
-                    tr("Aceptar", "Accept"),
-                    2,
-                    CloseAnswer::Accept,
-                    cx,
-                ),
-            ],
+            ),
+            1 => tr(
+                "Hay un agente en progreso. Al cerrarla se pierde su trabajo.",
+                "Its agent is still in progress. Closing it ends that work.",
+            ),
+            _ => tr(
+                "Hay agentes en progreso. Al cerrarlas se pierde su trabajo.",
+                "Their agents are still in progress. Closing them ends that work.",
+            ),
+        };
+        let buttons: Vec<_> = answers
+            .iter()
+            .enumerate()
+            .map(|(place, &answer)| {
+                let (id, label) = match answer {
+                    CloseAnswer::Cancel => ("close-terminal-cancel", tr("Cancelar", "Cancel")),
+                    CloseAnswer::DontAskAgain => (
+                        "close-terminal-always",
+                        tr("No mostrar de nuevo", "Don't show again"),
+                    ),
+                    CloseAnswer::Accept => ("close-terminal-accept", tr("Aceptar", "Accept")),
+                };
+                modal_button(id, label, self.modal_choice == place)
+                    .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))
+            })
+            .collect();
+        Some(modal_box(
+            "close-terminal-modal",
+            title,
+            body.into(),
+            buttons,
         ))
     }
 

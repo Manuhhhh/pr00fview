@@ -297,6 +297,16 @@ pub struct Presence {
     pub activity: Option<Activity>,
 }
 
+impl Presence {
+    /// Closing now would lose unfinished work. An agent that said nothing does not count.
+    pub fn in_progress(self) -> bool {
+        matches!(
+            self.activity,
+            Some(Activity::Working | Activity::AwaitingReply)
+        )
+    }
+}
+
 fn urgency(presence: Presence) -> u8 {
     match presence.activity {
         None => 0,
