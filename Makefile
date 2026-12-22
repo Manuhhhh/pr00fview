@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := run
-.PHONY: run build check test fmt lint release ci clean help
+.PHONY: run build check test fmt lint release appimage ci clean help
 
 COMPILER ?= flint
 ifeq ($(COMPILER),flint)
@@ -33,6 +33,9 @@ lint:
 release:
 	cargo build --locked --release -p pr00fview
 
+appimage:
+	bash ci/appimage.sh
+
 ci:
 	bash ci/quality.sh
 
@@ -50,6 +53,7 @@ help:
 	  'make fmt    Format the workspace with Cargo' \
 	  'make lint   Run Cargo Clippy with warnings as errors' \
 	  'make release  Build the release binary with Cargo' \
+	  'make appimage  Package HEAD as a Linux AppImage (needs Docker)' \
 	  'make ci     Run the standard Cargo quality gate' \
 	  'make help   Show these commands' \
 	  'Use COMPILER=cargo instead of Flint for run, build, check, test or clean.'

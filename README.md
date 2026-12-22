@@ -36,6 +36,12 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 
 `COMPILER=cargo` also works with `build`, `check`, `test` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, `make lint`, `make release` and `make ci` always use standard Cargo.
 
+### Linux AppImage
+
+    make appimage            # writes target/appimage/Pr00fview-<version>-x86_64.AppImage and SHA256SUMS
+
+It packages the committed `HEAD` (uncommitted changes are left out) and needs Docker and network access. The build runs in a Debian bookworm container, so the result needs glibc 2.35 or newer; `libxkbcommon`, `libxkbcommon-x11` and the graphics drivers come from the host. Downloads and build output are cached in `target/appimage/`.
+
 `./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
 
 Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. The launcher never replaces `cargo`: use standard Cargo for release builds, reference benchmarks and the final `bash ci/quality.sh` check, just like CI. Cargo uses the Rust version pinned in `rust-toolchain.toml` (1.100.1; GPUI needs 1.100 or newer).
