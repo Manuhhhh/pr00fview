@@ -142,6 +142,21 @@ kept. Without a connection it says **Publication not confirmed** and you can ret
 alone. Once published, GitHub and GitLab repositories offer **Open in browser** and **Copy
 link**. Git cannot prompt for a password here: use an SSH agent or a credential helper.
 
+**History.** **Changes** and **History** switch the panel; the choice is remembered for each
+folder in `$XDG_CONFIG_HOME/pr00fview/git-history`. History lists the commits of the current
+branch, 50 at a time (**Load more**), with subject, author, date, short SHA and **Published** or
+**Local only**. It reads only the local repository, so it works offline: "published" means the
+branch's remote had the commit at the last push or fetch.
+
+- Search by part of the message or the author, or by the start of the SHA (4 characters or
+  more). **File or folder** takes a path relative to the open folder; **History** in a file
+  header fills it in. A renamed file is listed from its rename on.
+- Choosing a commit opens its files in the same comparison, read-only. A merge is compared
+  with its first parent; **Parent N of M · Change** picks another. In a subfolder, files
+  outside it are counted but not shown.
+- **Copy SHA** is always offered; **Open in browser** and **Copy link** appear for published
+  commits on GitHub and GitLab. **View commit** after committing opens it here.
+
 Staging parts of a file and pull requests are not done yet.
 
 Git must be installed. External diff commands and text conversion are disabled, and the

@@ -358,6 +358,7 @@ impl ReviewView {
                 .children(self.publication(cx))
                 .when_some(git.committed.clone(), |el, sha| {
                     let short: String = sha.chars().take(8).collect();
+                    let viewed = sha.clone();
                     el.child(
                         row()
                             .gap(zpx(8.))
@@ -365,6 +366,18 @@ impl ReviewView {
                             .text_color(rgb(GREEN))
                             .child(localize!("Commit {short} creado", "Committed {short}"))
                             .child(div().flex_1())
+                            .child(
+                                small_button(
+                                    "view-commit",
+                                    tr("Ver commit", "View commit").into(),
+                                    true,
+                                )
+                                .on_click(
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.view_commit(viewed.clone(), cx)
+                                    }),
+                                ),
+                            )
                             .child(
                                 small_button("copy-sha", tr("Copiar SHA", "Copy SHA").into(), true)
                                     .on_click(cx.listener(move |_, _, _, cx| {

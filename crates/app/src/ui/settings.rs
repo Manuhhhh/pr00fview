@@ -7,7 +7,10 @@
 //! already real pixels and use `px`.
 use super::{Context, ReviewView, localize};
 use gpui::{ListState, Modifiers, Pixels, px};
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+};
 
 /// Zoom in percent: its bounds, its step and where it starts.
 pub const MIN_ZOOM: u16 = 50;
@@ -18,6 +21,41 @@ pub const DEFAULT_ZOOM: u16 = 100;
 /// Names under which the preferences are stored.
 pub const ZOOM: &str = "zoom";
 pub const WRAP: &str = "wrap";
+/// The repositories whose Git panel was last left on the history, one root per line.
+pub const HISTORY: &str = "git-history";
+/// Older choices are forgotten past this many.
+const REMEMBERED: usize = 50;
+
+thread_local! {
+    /// Read and written on the GPUI thread only, like the preferences it mirrors.
+    static HISTORY_ROOTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn load_history_roots(stored: &str) {
+    HISTORY_ROOTS.with_borrow_mut(|roots| {
+        *roots = stored.lines().map(str::to_owned).collect();
+    });
+}
+
+/// Whether the Git panel of `root` shows its history.
+pub fn history_shown(root: &Path) -> bool {
+    let root = root.to_string_lossy();
+    HISTORY_ROOTS.with_borrow(|roots| roots.iter().any(|r| *r == root))
+}
+
+/// Remembers the choice for `root` and returns what to store.
+fn remember_history(root: &Path, shown: bool) -> String {
+    let root = root.to_string_lossy().into_owned();
+    HISTORY_ROOTS.with_borrow_mut(|roots| {
+        roots.retain(|r| *r != root);
+        if shown {
+            roots.push(root);
+        }
+        let old = roots.len().saturating_sub(REMEMBERED);
+        roots.drain(..old);
+        roots.join("\n")
+    })
+}
 
 thread_local! {
     static PERCENT: Cell<u16> = const { Cell::new(DEFAULT_ZOOM) };
@@ -134,6 +172,11 @@ impl ReviewView {
     pub(super) fn choose_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
         set_wrapped(on);
         self.persist(WRAP, wrap_code(on).into(), cx);
+    }
+
+    pub(super) fn choose_git_view(&mut self, root: &Path, history: bool, cx: &mut Context<Self>) {
+        let roots = remember_history(root, history);
+        self.persist(HISTORY, roots, cx);
     }
 
     /// Stores a preference off the UI thread. One write runs at a time, so the last value

@@ -912,3 +912,125 @@ fn a_read_during_a_slow_commit_does_not_drop_the_publication() {
         ["stage a.rs", "commit fix", "publish 0123456789abcdef"]
     );
 }
+
+fn logged(n: usize) -> Commit {
+    Commit {
+        sha: format!("sha{n}"),
+        parents: vec![format!("sha{}", n + 1)],
+        subject: format!("commit {n}"),
+        ..Commit::default()
+    }
+}
+
+/// The tab, the listed commits, the commit on screen with its files, and the draft's text.
+fn history_seen(v: &ReviewView, cx: &App) -> (bool, usize, String, String) {
+    let listed = v
+        .nav
+        .git
+        .history
+        .read
+        .as_ref()
+        .and_then(|r| r.as_ref().ok());
+    let view = v.nav.git.view.as_ref().filter(|_| v.git_view_shown());
+    let opened = view.and_then(|view| {
+        let opened = view.commit.as_ref()?;
+        let section = view.sections.first()?;
+        let new = match &section.body {
+            git::Body::Text(text) => text.editor.read(cx).text().trim().to_owned(),
+            _ => "?".into(),
+        };
+        let file = section.entry.path.display().to_string();
+        Some(format!("{} {file} {new}", opened.commit.sha))
+    });
+    (
+        v.history_tab(),
+        listed.map_or(0, |page| page.commits.len()),
+        opened.unwrap_or_else(|| marked(v, cx)),
+        draft(v, cx).1,
+    )
+}
+
+#[test]
+fn the_history_pages_searches_and_shows_a_commit_read_only() {
+    let fake = two_working_files();
+    let mut log: Vec<Commit> = (0..60).map(logged).collect();
+    log[0].parents.push("side".into());
+    *fake.log.lock().unwrap() = log;
+    let seen = run(
+        fake,
+        history_seen,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_history(true, cx)),
+            step(|v, cx| v.load_history(true, cx)),
+            step(|v, cx| {
+                let commit = v.services.git.show(Path::new(ROOT), "sha0").unwrap();
+                v.open_commit(commit, 0, cx);
+            }),
+            // The other parent of the merge.
+            step(|v, cx| {
+                let commit = v.services.git.show(Path::new(ROOT), "sha0").unwrap();
+                v.open_commit(commit, 1, cx);
+            }),
+            // A refresh of the repository keeps the commit on screen.
+            step(|v, cx| v.load_changes(cx)),
+            step(|v, cx| {
+                let field = v.nav.field(Field::History).clone();
+                field.update(cx, |f, cx| f.type_text("commit 7", cx));
+            }),
+            step(|v, cx| v.show_history(false, cx)),
+        ],
+    );
+    let draft = text(60, &[30]);
+    let row = |tab, listed, on: &str| (tab, listed, on.to_owned(), draft.clone());
+    assert_eq!(seen[0], row(false, 0, "Unstaged a.rs"));
+    // The draft stays untouched all along, and no commit is opened by itself.
+    assert_eq!(seen[1], row(true, 50, "-"));
+    assert_eq!(seen[2], row(true, 60, "-"));
+    assert_eq!(seen[3], row(true, 60, "sha0 from-sha1.rs sha0"));
+    assert_eq!(seen[4], row(true, 60, "sha0 from-side.rs sha0"));
+    assert_eq!(seen[5], row(true, 60, "sha0 from-side.rs sha0"));
+    assert_eq!(seen[6], row(true, 1, "sha0 from-side.rs sha0"));
+    assert_eq!(seen[7], row(false, 1, "Unstaged a.rs"));
+}
+
+#[test]
+fn a_commit_is_viewed_from_the_commit_form_and_the_choice_of_tab_is_remembered() {
+    let fake = two_working_files();
+    *fake.log.lock().unwrap() = vec![logged(0)];
+    let seen = run(
+        fake,
+        history_seen,
+        vec![
+            open_panel(),
+            step(|v, cx| v.view_commit("sha0".into(), cx)),
+            // The panel is closed and opened again.
+            step(|v, cx| {
+                v.close_git_view(cx);
+                v.nav.panel = None;
+            }),
+            open_panel(),
+        ],
+    );
+    assert_eq!(seen[1].2, "sha0 from-sha1.rs sha0");
+    assert_eq!((seen[3].0, seen[3].1, seen[3].2.as_str()), (true, 1, "-"));
+}
+
+#[test]
+fn a_late_commit_does_not_cover_what_was_asked_for_next() {
+    let fake = two_working_files();
+    *fake.log.lock().unwrap() = vec![logged(0)];
+    let seen = run(
+        fake,
+        history_seen,
+        vec![
+            open_panel(),
+            step(|v, cx| {
+                v.show_history(true, cx);
+                v.open_commit(logged(0), 0, cx);
+                v.show_history(false, cx);
+            }),
+        ],
+    );
+    assert_eq!((seen[1].0, seen[1].2.as_str()), (false, "Unstaged a.rs"));
+}

@@ -1,0 +1,579 @@
+//! The history of the current branch in the Git panel, and a commit in the comparison of the
+//! changes, read-only. Everything is read through the `GitRead` port off the UI thread.
+use super::git::{GitView, Section};
+use super::*;
+use gpui::{AnyElement, ClipboardItem, Stateful};
+use pr00fview_core::ports::git::{Commit, Compared, Entry, History, Query};
+
+/// Commits asked for at a time.
+const PAGE: usize = 50;
+/// Quiet time after the last key before a search runs.
+const DEBOUNCE: Duration = Duration::from_millis(200);
+
+#[derive(Default)]
+pub(super) struct HistoryState {
+    /// `None` until the first read answers.
+    pub(super) read: Option<Result<History, String>>,
+    missing: bool,
+    /// Tells the newest list asked for from earlier ones.
+    epoch: u64,
+    loading: bool,
+    /// The same for the commit being opened.
+    opening: u64,
+    /// The change that was marked before a commit took the comparison.
+    before: Option<Key>,
+}
+
+impl HistoryState {
+    pub(super) fn cancel_opening(&mut self) {
+        self.opening += 1;
+    }
+}
+
+/// The commit the comparison shows.
+pub(super) struct Opened {
+    pub(super) commit: Commit,
+    /// Which of `commit.parents` it is compared with.
+    pub(super) parent: usize,
+    /// Changed files outside the open folder.
+    outside: usize,
+}
+
+impl Opened {
+    pub(super) fn compared(&self) -> Compared {
+        compared(&self.commit, self.parent)
+    }
+
+    pub(super) fn title(&self, files: usize) -> String {
+        let short = short(&self.commit.sha);
+        let title = localize!(
+            "Commit {short} · {files} archivos",
+            "Commit {short} · {files} files"
+        );
+        match self.outside {
+            0 => title,
+            n => localize!(
+                "{title} · {n} fuera de esta carpeta",
+                "{title} · {n} outside this folder"
+            ),
+        }
+    }
+}
+
+fn compared(commit: &Commit, parent: usize) -> Compared {
+    Compared {
+        sha: commit.sha.clone(),
+        parent: commit.parents.get(parent).cloned(),
+    }
+}
+
+fn short(sha: &str) -> String {
+    sha.chars().take(8).collect()
+}
+
+/// What is known about the remote having it; `unconfirmed` when a push just failed to tell.
+fn publication(commit: &Commit, unconfirmed: bool) -> (&'static str, u32) {
+    match commit.published {
+        true => (tr("Publicado", "Published"), GREEN),
+        false if unconfirmed => (
+            tr("Publicación sin confirmar", "Publication not confirmed"),
+            AMBER,
+        ),
+        false => (tr("Solo local", "Local only"), AMBER),
+    }
+}
+
+fn copy_button(id: &'static str, label: &str, text: String) -> Stateful<Div> {
+    small_button(id, label.into(), true).on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    })
+}
+
+impl ReviewView {
+    /// Whether the Git panel of this repository shows its history.
+    pub(super) fn history_tab(&self) -> bool {
+        self.root.as_deref().is_some_and(settings::history_shown)
+    }
+
+    /// The switch between the changes and the history.
+    pub(super) fn show_history(&mut self, history: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if history == self.history_tab() {
+            return;
+        }
+        self.choose_git_view(&root, history, cx);
+        if history {
+            if self.git_view_shown() {
+                self.refocus = true;
+            }
+            self.drop_git_view(cx);
+            self.load_history(false, cx);
+        } else {
+            self.nav.git.history.cancel_opening();
+            let view = self.nav.git.view.as_ref();
+            if view.is_some_and(|v| v.commit.is_some()) {
+                self.drop_git_view(cx);
+                self.nav.git.selected = self.nav.git.history.before.take();
+            }
+            self.open_git(cx);
+        }
+        cx.notify();
+    }
+
+    fn history_query(&self, cx: &App) -> Query {
+        let path = self.nav.query(Field::HistoryFile, cx).trim();
+        Query {
+            text: self.nav.query(Field::History, cx).trim().to_owned(),
+            path: (!path.is_empty()).then(|| PathBuf::from(path)),
+            limit: PAGE,
+            ..Query::default()
+        }
+    }
+
+    /// A filter changed: the list starts again after a pause in the typing.
+    pub(super) fn search_history(&mut self, cx: &mut Context<Self>) {
+        let history = &mut self.nav.git.history;
+        history.epoch += 1;
+        history.read = None;
+        history.loading = true;
+        let (ws, epoch) = (self.workspace, history.epoch);
+        let timer = cx.background_executor().timer(DEBOUNCE);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |v, cx| {
+                if v.workspace == ws && v.nav.git.history.epoch == epoch {
+                    v.load_history(false, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Reads the list again, or with `older` the page after what it shows.
+    pub(super) fn load_history(&mut self, older: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let mut query = self.history_query(cx);
+        let history = &mut self.nav.git.history;
+        let listed = history.read.as_ref().and_then(|r| r.as_ref().ok());
+        if older {
+            let Some(listed) = listed.filter(|_| !history.loading) else {
+                return;
+            };
+            query.from = listed.tip.clone();
+            query.skip = listed.commits.len();
+        } else if let Some(listed) = listed {
+            // What was on screen stays on screen.
+            query.limit = listed.commits.len().max(PAGE);
+        }
+        history.epoch += 1;
+        history.loading = true;
+        let (ws, epoch) = (self.workspace, history.epoch);
+        let service = self.services.git.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.history(&root, &query) });
+        cx.spawn(async move |this, cx| {
+            let read = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace == ws && v.nav.git.history.epoch == epoch {
+                    v.history_loaded(older, read, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn history_loaded(&mut self, older: bool, read: io::Result<History>, cx: &mut Context<Self>) {
+        // The commit on screen may have been published since it was opened.
+        if let (Ok(page), Some(opened)) = (
+            &read,
+            self.nav.git.view.as_mut().and_then(|v| v.commit.as_mut()),
+        ) && let Some(now) = page.commits.iter().find(|c| c.sha == opened.commit.sha)
+        {
+            opened.commit = now.clone();
+        }
+        let history = &mut self.nav.git.history;
+        history.loading = false;
+        history.missing = read
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
+        history.read = Some(match (read, history.read.take()) {
+            (Ok(mut page), Some(Ok(mut listed))) if older => {
+                listed.commits.append(&mut page.commits);
+                listed.more = page.more;
+                Ok(listed)
+            }
+            (read, _) => read.map_err(|e| git_error(&e)),
+        });
+        cx.notify();
+    }
+
+    /// Shows the files of `commit` compared with its parent number `parent`.
+    pub(super) fn open_commit(&mut self, commit: Commit, parent: usize, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.nav.git.history.cancel_opening();
+        let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
+        let service = self.services.git.clone();
+        let wanted = compared(&commit, parent);
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.commit_files(&root, &wanted) });
+        cx.spawn(async move |this, cx| {
+            let files = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws || v.nav.git.history.opening != ticket || !v.history_tab() {
+                    return;
+                }
+                let files = match files {
+                    Ok(files) => files,
+                    Err(e) => {
+                        let e = git_error(&e);
+                        let text = localize!(
+                            "No se pudo abrir el commit: {e}",
+                            "Could not open the commit: {e}"
+                        );
+                        return v.fail(text, cx);
+                    }
+                };
+                if v.nav.git.view.as_ref().is_none_or(|v| v.commit.is_none()) {
+                    v.nav.git.history.before = v.nav.git.selected.clone();
+                }
+                v.drop_git_view(cx);
+                v.nav.git.views += 1;
+                let split = v.nav.git.one_column != Some(true);
+                let mut view = GitView::new(split, v.nav.git.views);
+                view.sections = files.entries.into_iter().map(Section::unread).collect();
+                view.commit = Some(Opened {
+                    commit,
+                    parent,
+                    outside: files.outside,
+                });
+                let empty = view.sections.is_empty();
+                v.nav.git.view = Some(view);
+                v.refocus = true;
+                if !empty {
+                    v.git_show(0, cx);
+                    v.git_load_near(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// «View commit»: the history, with that commit open.
+    pub(super) fn view_commit(&mut self, sha: String, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.show_history(true, cx);
+        self.leave_terminal(cx);
+        self.nav.git.history.cancel_opening();
+        let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
+        let service = self.services.git.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.show(&root, &sha) });
+        cx.spawn(async move |this, cx| {
+            let commit = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws || v.nav.git.history.opening != ticket {
+                    return;
+                }
+                match commit {
+                    Ok(commit) => v.open_commit(commit, 0, cx),
+                    Err(e) => {
+                        let e = git_error(&e);
+                        let text = localize!(
+                            "No se pudo abrir el commit: {e}",
+                            "Could not open the commit: {e}"
+                        );
+                        v.fail(text, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The history of the file of a section.
+    pub(super) fn file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.nav.clear(Field::History, cx);
+        let input = self.nav.field(Field::HistoryFile).clone();
+        input.update(cx, |input, cx| {
+            input.clear_query(cx);
+            input.type_text(&path.to_string_lossy(), cx);
+        });
+        self.nav.panel = Some(Panel::Git);
+        self.show_history(true, cx);
+        self.search_history(cx);
+    }
+
+    pub(super) fn file_history_button(
+        &self,
+        at: usize,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let path = entry.path.clone();
+        small_button(
+            ("git-file-history", at),
+            tr("Historial", "History").into(),
+            true,
+        )
+        .on_click(cx.listener(move |v, _, _, cx| v.file_history(path.clone(), cx)))
+    }
+
+    pub(super) fn git_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let shown = self.history_tab();
+        let tab = |id: &'static str, label: &str, history: bool, cx: &mut Context<Self>| {
+            small_button(id, label.into(), true)
+                .when(history == shown, |el| el.bg(rgb(SELECTED)))
+                .on_click(cx.listener(move |v, _, _, cx| v.show_history(history, cx)))
+        };
+        row()
+            .flex_none()
+            .px(zpx(10.))
+            .pb(zpx(6.))
+            .gap(zpx(6.))
+            .child(tab("tab-changes", tr("Cambios", "Changes"), false, cx))
+            .child(tab("tab-history", tr("Historial", "History"), true, cx))
+    }
+
+    pub(super) fn history_list(&self, cx: &mut Context<Self>) -> Div {
+        let history = &self.nav.git.history;
+        let listed = history.read.as_ref().and_then(|r| r.as_ref().ok());
+        let filtered = self.history_query(cx)
+            != Query {
+                limit: PAGE,
+                ..Query::default()
+            };
+        let message = match &history.read {
+            _ if history.missing => Some(git_missing_text().to_string()),
+            None => Some(tr("Consultando Git…", "Checking Git…").to_string()),
+            Some(Err(e)) => Some(localize!(
+                "No se pudo leer Git: {e}",
+                "Could not read Git: {e}"
+            )),
+            Some(Ok(page)) if !page.commits.is_empty() => None,
+            Some(Ok(_)) if filtered => {
+                Some(tr("Ningún commit coincide", "No commit matches").to_string())
+            }
+            Some(Ok(_)) => Some(tr("Todavía no hay commits", "No commits yet").to_string()),
+        };
+        let branch = listed.map(|page| {
+            let head = || tr("HEAD separado", "Detached HEAD").into();
+            page.branch.clone().unwrap_or_else(head)
+        });
+        let rows: Vec<AnyElement> = listed
+            .map(|page| {
+                let commits = page.commits.iter().enumerate();
+                commits.map(|(i, c)| self.commit_row(i, c, cx)).collect()
+            })
+            .unwrap_or_default();
+        let more = listed.is_some_and(|page| page.more);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .when_some(branch, |el, branch| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .px(zpx(12.))
+                        .pb(zpx(6.))
+                        .gap(zpx(8.))
+                        .child(icon(Icon::Git, MUTED))
+                        .child(div().truncate().font_family(self.mono).child(branch)),
+                )
+            })
+            .child(
+                row()
+                    .flex_none()
+                    .px(zpx(10.))
+                    .pb(zpx(4.))
+                    .child(self.search_box(
+                        Field::History,
+                        tr("Mensaje, autor o SHA", "Message, author or SHA"),
+                        cx,
+                    )),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .px(zpx(10.))
+                    .pb(zpx(4.))
+                    .child(self.search_box(
+                        Field::HistoryFile,
+                        tr("Archivo o carpeta", "File or folder"),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .id("git-history")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .when_some(message, |el, message| {
+                        el.child(
+                            div()
+                                .px(zpx(12.))
+                                .py(zpx(6.))
+                                .text_color(rgb(MUTED))
+                                .child(message),
+                        )
+                    })
+                    .when(history.missing, |el| {
+                        el.child(self.init_git_button(self.root.clone(), cx))
+                    })
+                    .children(rows)
+                    .when(more, |el| {
+                        let label = match history.loading {
+                            true => tr("Cargando…", "Loading…"),
+                            false => tr("Cargar más", "Load more"),
+                        };
+                        let button = small_button("history-more", label.into(), !history.loading);
+                        el.child(row().flex_none().px(zpx(12.)).py(zpx(6.)).child(
+                            button.on_click(cx.listener(|v, _, _, cx| v.load_history(true, cx))),
+                        ))
+                    }),
+            )
+    }
+
+    fn commit_row(&self, at: usize, commit: &Commit, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.nav.git.view.as_ref();
+        let open = view
+            .and_then(|v| v.commit.as_ref())
+            .is_some_and(|o| o.commit.sha == commit.sha);
+        let unconfirmed = self.nav.git.unconfirmed
+            && self.nav.git.status.revision.head.as_ref() == Some(&commit.sha);
+        let (state, color) = publication(commit, unconfirmed);
+        let detail = format!(
+            "{} · {} · {}",
+            commit.author,
+            commit.date,
+            short(&commit.sha)
+        );
+        let wanted = commit.clone();
+        div()
+            .id(("commit", at))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .overflow_hidden()
+            .px(zpx(12.))
+            .py(zpx(4.))
+            .cursor_pointer()
+            .when(open, |el| el.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(rgb(SELECTED)))
+            .child(div().truncate().child(commit.subject.clone()))
+            .child(
+                row()
+                    .gap(zpx(8.))
+                    .text_size(zpx(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(detail),
+                    )
+                    .child(div().flex_none().text_color(rgb(color)).child(state)),
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.leave_terminal(cx);
+                v.open_commit(wanted.clone(), 0, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Under the toolbar of a commit: what it is, the parent compared and its links.
+    pub(super) fn commit_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let view = self.nav.git.view.as_ref()?;
+        let opened = view.commit.as_ref()?;
+        let commit = &opened.commit;
+        let unconfirmed = self.nav.git.unconfirmed
+            && self.nav.git.status.revision.head.as_ref() == Some(&commit.sha);
+        let (state, color) = publication(commit, unconfirmed);
+        let parents = commit.parents.len();
+        let next = (parents > 1).then(|| {
+            let number = opened.parent + 1;
+            let parent = short(&commit.parents[opened.parent]);
+            let label = localize!(
+                "Padre {number} de {parents}: {parent} · Cambiar",
+                "Parent {number} of {parents}: {parent} · Change"
+            );
+            let (commit, next) = (commit.clone(), number % parents);
+            small_button("git-parent", label, true)
+                .on_click(cx.listener(move |v, _, _, cx| v.open_commit(commit.clone(), next, cx)))
+        });
+        let link = commit.link.clone().map(|link| {
+            let opened = link.clone();
+            row()
+                .gap(zpx(8.))
+                .child(
+                    small_button(
+                        "history-open",
+                        tr("Abrir en el navegador", "Open in browser").into(),
+                        true,
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(&opened)),
+                )
+                .child(copy_button(
+                    "history-link",
+                    tr("Copiar enlace", "Copy link"),
+                    link,
+                ))
+        });
+        let detail = format!("{} · {} · {}", commit.author, commit.date, commit.sha);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(zpx(3.))
+                .px(zpx(14.))
+                .py(zpx(6.))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .text_size(zpx(12.))
+                .child(div().truncate().child(commit.subject.clone()))
+                .child(div().truncate().text_color(rgb(MUTED)).child(detail))
+                .child(
+                    row()
+                        .gap(zpx(8.))
+                        .child(div().text_color(rgb(color)).child(state))
+                        .children(next)
+                        .child(div().flex_1())
+                        .child(copy_button(
+                            "history-sha",
+                            tr("Copiar SHA", "Copy SHA"),
+                            commit.sha.clone(),
+                        ))
+                        .children(link),
+                )
+                .when(view.sections.is_empty(), |el| {
+                    el.child(div().text_color(rgb(MUTED)).child(tr(
+                        "No cambia archivos de esta carpeta respecto de ese padre",
+                        "No file of this folder differs from that parent",
+                    )))
+                }),
+        )
+    }
+}

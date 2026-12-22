@@ -5,6 +5,7 @@ mod files;
 mod git;
 #[cfg(test)]
 mod git_tests;
+mod history;
 mod layout;
 #[cfg(test)]
 mod search_tests;
@@ -41,6 +42,8 @@ pub(super) enum Field {
     Picker,
     Changes,
     Commit,
+    History,
+    HistoryFile,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -60,13 +63,15 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
         Self::Picker,
         Self::Changes,
         Self::Commit,
+        Self::History,
+        Self::HistoryFile,
     ];
 }
 
@@ -84,7 +89,7 @@ struct Preview {
 pub(super) struct Navigator {
     settings: bool,
     panel: Option<Panel>,
-    inputs: [Entity<Editor>; 6],
+    inputs: [Entity<Editor>; 8],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -148,6 +153,7 @@ impl Navigator {
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
                     Field::Changes | Field::Commit => cx.notify(),
+                    Field::History | Field::HistoryFile => view.search_history(cx),
                     Field::Code => view.search_code(query, cx),
                     Field::Theorems => match view.provider_tab() {
                         // The input belongs to the provider tab on show; Lean's filter stays.
@@ -823,7 +829,7 @@ impl ReviewView {
                         }
                     }
                     Field::Commit => self.commit_staged(cx),
-                    Field::Picker | Field::Changes => {}
+                    Field::Picker | Field::Changes | Field::History | Field::HistoryFile => {}
                 },
                 _ => return,
             }

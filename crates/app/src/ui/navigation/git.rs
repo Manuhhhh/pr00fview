@@ -8,6 +8,7 @@
 use super::super::aligned::{Aligned, Side};
 use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wrap_columns};
 use super::super::{scrollbar, settings};
+use super::history;
 use super::*;
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
@@ -61,8 +62,8 @@ pub(super) struct GitState {
     /// The next read opens the comparison even with none open.
     open_next: bool,
     /// Chosen with the mode button; `None` follows the width.
-    one_column: Option<bool>,
-    views: u64,
+    pub(super) one_column: Option<bool>,
+    pub(super) views: u64,
     list: ScrollHandle,
     /// The marked row must be scrolled into the list.
     reveal: Cell<bool>,
@@ -76,10 +77,13 @@ pub(super) struct GitState {
     pub(super) unconfirmed: bool,
     /// Publish the commit just made once the list shows it.
     pub(super) publish_next: bool,
+    pub(super) history: history::HistoryState,
 }
 
 pub(super) struct GitView {
     pub(super) sections: Vec<Section>,
+    /// Set when it shows a commit instead of the changes.
+    pub(super) commit: Option<history::Opened>,
     pub(super) scroll: ScrollHandle,
     /// The change whose working file is the one being edited.
     pub(super) editing: Option<Key>,
@@ -195,6 +199,16 @@ impl Text {
 }
 
 impl Section {
+    /// A section still to be read.
+    pub(super) fn unread(entry: Entry) -> Self {
+        Self {
+            entry,
+            body: Body::Pending,
+            stale: true,
+            ticket: 0,
+        }
+    }
+
     fn rows(&self) -> usize {
         match &self.body {
             // A guess from what Git counted; the scroll is corrected when it is read.
@@ -223,6 +237,25 @@ impl Section {
 }
 
 impl GitView {
+    /// A comparison with nothing in it yet.
+    pub(super) fn new(split: bool, id: u64) -> Self {
+        Self {
+            sections: Vec::new(),
+            commit: None,
+            scroll: ScrollHandle::new(),
+            editing: None,
+            replace: false,
+            opening: None,
+            pressed: None,
+            focus_draft: false,
+            split,
+            wrap: None,
+            id,
+            tickets: 0,
+            compare: 0,
+        }
+    }
+
     fn heights(&self) -> Vec<f32> {
         self.sections.iter().map(Section::height).collect()
     }
@@ -401,7 +434,8 @@ impl ReviewView {
 
     /// Reads the repository and shows the last chosen change, or the first one.
     pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
-        self.nav.git.open_next = true;
+        // The history has no comparison to open by itself.
+        self.nav.git.open_next = !self.history_tab();
         self.load_changes(cx);
     }
 
@@ -419,6 +453,9 @@ impl ReviewView {
         let ws = self.workspace;
         self.nav.git.epoch += 1;
         let epoch = self.nav.git.epoch;
+        if self.history_tab() {
+            self.load_history(false, cx);
+        }
         let service = self.services.git.clone();
         let job = cx
             .background_executor()
@@ -461,7 +498,9 @@ impl ReviewView {
     /// on screen until it is read again, and a modified draft keeps its section.
     fn follow_status(&mut self, cx: &mut Context<Self>) {
         let asked = std::mem::take(&mut self.nav.git.open_next);
-        if !asked && self.nav.git.view.is_none() {
+        let shows_commit = self.nav.git.view.as_ref().map(|v| v.commit.is_some());
+        // A commit does not change with the working tree.
+        if shows_commit == Some(true) || (!asked && shows_commit.is_none()) {
             return;
         }
         let draft = self.editor.as_ref().map(|d| d.path.clone());
@@ -476,20 +515,11 @@ impl ReviewView {
         }
         let id = self.nav.git.views;
         let split = self.nav.git.one_column != Some(true);
-        let view = self.nav.git.view.get_or_insert_with(|| GitView {
-            sections: Vec::new(),
-            scroll: ScrollHandle::new(),
-            editing: None,
-            replace: false,
-            opening: None,
-            pressed: None,
-            focus_draft: false,
-            split,
-            wrap: None,
-            id,
-            tickets: 0,
-            compare: 0,
-        });
+        let view = self
+            .nav
+            .git
+            .view
+            .get_or_insert_with(|| GitView::new(split, id));
         view.anchored(|view| {
             let mut before: Vec<Section> = std::mem::take(&mut view.sections);
             for entry in &entries {
@@ -550,7 +580,7 @@ impl ReviewView {
     }
 
     /// Scrolls to section `at` and marks it.
-    fn git_show(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub(super) fn git_show(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(view) = &self.nav.git.view else {
             return;
         };
@@ -828,7 +858,7 @@ impl ReviewView {
     }
 
     /// Reads the sections in and around the viewport that have not been read.
-    fn git_load_near(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn git_load_near(&mut self, cx: &mut Context<Self>) {
         let Some(view) = &self.nav.git.view else {
             return;
         };
@@ -862,11 +892,18 @@ impl ReviewView {
         let git = self.services.git.clone();
         let files = self.services.navigation.clone();
         let highlight = self.services.highlight.clone();
+        let compared = view.commit.as_ref().map(history::Opened::compared);
         let job = cx.background_executor().spawn(async move {
-            let Some(sides) = git.sides(&root, &entry)? else {
-                return git
-                    .patch(&root, &entry)
-                    .map(|p| Read::Patch(patch_view(&p)));
+            let sides = match &compared {
+                Some(compared) => git.commit_sides(&root, compared, &entry)?,
+                None => git.sides(&root, &entry)?,
+            };
+            let Some(sides) = sides else {
+                let patch = match &compared {
+                    Some(compared) => git.commit_patch(&root, compared, &entry),
+                    None => git.patch(&root, &entry),
+                };
+                return patch.map(|p| Read::Patch(patch_view(&p)));
             };
             let new = match &sides.new {
                 Some(new) => new.clone(),
@@ -1103,9 +1140,11 @@ impl ReviewView {
                 Some(change_line(&text.mode_rows, at))
             }
         };
-        // The new side of a staged change is the index: find that line in the working file.
+        // The new side of a staged change or of a commit is stored text: find that line in
+        // the working file.
+        let stored = matches!(section.entry.group, Group::Staged | Group::Committed);
         let index = match &section.body {
-            Body::Text(text) if section.entry.group == Group::Staged => Some(text.new.clone()),
+            Body::Text(text) if stored => Some(text.new.clone()),
             _ => None,
         };
         let (Some(index), Some(root), Some(line)) = (index, self.root.clone(), line) else {
@@ -1167,6 +1206,8 @@ impl ReviewView {
 
     /// Takes the comparison off, leaving the editor as a normal one again.
     pub(super) fn drop_git_view(&mut self, cx: &mut Context<Self>) {
+        // A commit still on its way must not cover what is asked for now.
+        self.nav.git.history.cancel_opening();
         if self.nav.git.view.take().is_some()
             && let Some(draft) = &self.editor
         {
@@ -1272,11 +1313,22 @@ impl ReviewView {
                     .into_any_element(),
             );
         }
+        let tabs = git.read.is_some().then(|| self.git_tabs(cx));
+        if self.history_tab() {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .children(tabs)
+                .child(self.history_list(cx));
+        }
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .children(tabs)
             .when_some(branch, |el, branch| {
                 el.child(
                     row()
@@ -1378,6 +1430,10 @@ impl ReviewView {
         let split = view.split;
         let editing = self.git_edits_draft();
         let count = view.sections.len();
+        let what = match &view.commit {
+            Some(opened) => opened.title(count),
+            None => localize!("Cambios · {count} archivos", "Changes · {count} files"),
+        };
         let toggle = if split {
             tr("Dividido", "Split")
         } else {
@@ -1390,10 +1446,7 @@ impl ReviewView {
             .gap(zpx(8.))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(div().flex_1().truncate().child(localize!(
-                "Cambios · {count} archivos",
-                "Changes · {count} files"
-            )))
+            .child(div().flex_1().truncate().child(what))
             .child(
                 small_button("git-previous", "↑".into(), true)
                     .on_click(cx.listener(|v, _, _, cx| v.git_step(false, cx))),
@@ -1418,6 +1471,7 @@ impl ReviewView {
         let scroll = self.git_sections(cx);
         panel
             .child(toolbar)
+            .children(self.commit_bar(cx))
             .when(find, |el| el.child(self.find_bar(cx)))
             .child(scroll)
     }
@@ -1609,8 +1663,10 @@ impl ReviewView {
         };
         let section = &view.sections[at];
         let entry = &section.entry;
+        let parent = view.commit.as_ref().map(|c| c.compared().parent.is_some());
         let sides = match entry.group {
-            Group::Committed => "Commit",
+            Group::Committed if parent == Some(false) => tr("Vacío → Commit", "Empty → Commit"),
+            Group::Committed => tr("Padre → Commit", "Parent → Commit"),
             Group::Staged => tr("Último commit → Índice", "Last commit → Index"),
             Group::Unstaged => tr("Índice → Trabajo", "Index → Working tree"),
             Group::Untracked => tr("Vacío → Trabajo", "Empty → Working tree"),
@@ -1701,6 +1757,7 @@ impl ReviewView {
                     .text_color(rgb(MUTED))
                     .children(location),
             )
+            .child(self.file_history_button(at, entry, cx))
             .when(!deleted || matches!(section.body, Body::Text(_)), |el| {
                 el.child(if deleted {
                     small_button(

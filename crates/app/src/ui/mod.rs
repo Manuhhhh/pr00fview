@@ -2786,6 +2786,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         settings::set_zoom(settings::zoom_from(&code));
     }
     settings::set_wrapped(settings::wrap_from(stored(settings::WRAP).ok().as_deref()));
+    if let Ok(roots) = stored(settings::HISTORY) {
+        settings::load_history_roots(&roots);
+    }
 }
 
 /// The stored terminal list and the service that keeps its processes.
