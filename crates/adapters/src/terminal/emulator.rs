@@ -9,7 +9,7 @@ use alacritty_terminal::{
     term::{Config, Term, TermMode, cell::Flags, viewport_to_point},
     vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor},
 };
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         agent::Report,
         keys::encode_wheel,

@@ -1,8 +1,8 @@
 %YAML 1.2
 ---
-name: Proofview Lean
+name: Pr00fview Lean
 file_extensions: [lean]
-scope: source.proofview-lean
+scope: source.pr00fview-lean
 contexts:
   main:
     - match: '--.*$'

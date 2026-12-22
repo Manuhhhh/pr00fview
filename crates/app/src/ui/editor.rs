@@ -29,7 +29,7 @@ use gpui::{
     ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
     fill, point, prelude::*, px, relative, rgba, size,
 };
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     buffer::Buffer,
     compare::Shown,
     highlight::LineSpans,
@@ -39,7 +39,7 @@ use proofview_core::domain::{
 use super::style::{GREEN, Highlights, MUTED, RED, SELECTED, WHITE, line_highlights};
 
 actions!(
-    proofview_editor,
+    pr00fview_editor,
     [
         Left,
         Right,
@@ -74,7 +74,7 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "ProofviewEditor";
+const CONTEXT: &str = "Pr00fviewEditor";
 const TAB: &str = "    ";
 
 pub fn bind_keys(cx: &mut App) {
@@ -2397,7 +2397,7 @@ mod tests {
     use gpui::Application;
 
     use super::*;
-    use proofview_core::domain::highlight::Span;
+    use pr00fview_core::domain::highlight::Span;
 
     #[test]
     fn only_a_change_the_parent_shows_is_emitted() {

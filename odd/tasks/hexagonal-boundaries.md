@@ -1,4 +1,4 @@
-# Proofview — límites hexagonales antes de T3
+# Pr00fview — límites hexagonales antes de T3
 Base: 535febe. Refactor de ADR-0001 sobre el comportamiento de T1 y T2.
 
 ## Specs

@@ -1,7 +1,7 @@
 //! Find and replace in the open file: a bar over the editor, opened with Ctrl+F.
 use super::*;
 use gpui::{KeystrokeEvent, Modifiers};
-use proofview_core::domain::buffer::occurrences;
+use pr00fview_core::domain::buffer::occurrences;
 use std::ops::Range;
 
 pub(super) struct Find {

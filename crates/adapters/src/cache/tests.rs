@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     freshness::Snapshot,
     verdict::{Diagnostics, Status, Verdict, grade},
 };
@@ -281,7 +281,7 @@ fn store_then_load_roundtrips_and_leaves_no_temp_files() {
     assert!(load(dir.path(), KEY).unwrap().is_none());
     store(dir.path(), KEY, &good_file()).unwrap();
     assert!(load(dir.path(), KEY).unwrap().is_some());
-    let names: Vec<_> = fs::read_dir(dir.path().join(".proofview/cache"))
+    let names: Vec<_> = fs::read_dir(dir.path().join(".pr00fview/cache"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -292,15 +292,15 @@ fn store_then_load_roundtrips_and_leaves_no_temp_files() {
 fn load_reports_corruption_and_refuses_non_regular_or_symlinked_locations() {
     let dir = TempDir::new().unwrap();
     store(dir.path(), KEY, &good_file()).unwrap();
-    let file = dir.path().join(format!(".proofview/cache/{KEY}.v1"));
+    let file = dir.path().join(format!(".pr00fview/cache/{KEY}.v1"));
     fs::write(&file, "garbage").unwrap();
     assert!(load(dir.path(), KEY).is_err());
 
     let other = TempDir::new().unwrap();
     std::os::unix::fs::symlink(other.path(), dir.path().join("link")).unwrap();
     let linked = TempDir::new().unwrap();
-    fs::create_dir(linked.path().join(".proofview")).unwrap();
-    std::os::unix::fs::symlink(other.path(), linked.path().join(".proofview/cache")).unwrap();
+    fs::create_dir(linked.path().join(".pr00fview")).unwrap();
+    std::os::unix::fs::symlink(other.path(), linked.path().join(".pr00fview/cache")).unwrap();
     assert!(store(linked.path(), KEY, &good_file()).is_err());
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
 }

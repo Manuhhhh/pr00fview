@@ -1,9 +1,9 @@
 //! Rules of the two-sided comparison: which lines face each other, what is folded away and
 //! how rows survive an edit.
-use proofview_core::domain::compare::{
+use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts, fold, follow, line_in, nearest_new, section_at, unified,
 };
-use proofview_core::domain::diff::{PatchKind, patch_view};
+use pr00fview_core::domain::diff::{PatchKind, patch_view};
 use std::collections::BTreeSet;
 
 /// One row as `old|new`, `-` for a missing side and `*` for a changed one.

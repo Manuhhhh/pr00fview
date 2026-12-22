@@ -1,13 +1,13 @@
 //! Reference benchmark for the models the UI recomputes: `review_states` and `Buffer`.
 //!
-//!     cargo bench --locked -p proofview-core --bench ui_model
+//!     cargo bench --locked -p pr00fview-core --bench ui_model
 //!
 //! Inputs are deterministic and checked before any timer starts. Timings only: no thresholds,
 //! not a CI gate. It does not measure GPUI rendering. See `benches/README.md`.
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use proofview_core::{
+use pr00fview_core::{
     application::{review::Review, standing::review_states},
     domain::{
         buffer::Buffer,

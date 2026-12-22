@@ -1,6 +1,6 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
         terminal::{CloseAnswer, Sessions, TabState},

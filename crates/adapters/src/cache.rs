@@ -1,14 +1,14 @@
-//! On-disk cache of whole-run results, under `<project>/.proofview/cache/<key>.v1`.
+//! On-disk cache of whole-run results, under `<project>/.pr00fview/cache/<key>.v1`.
 //!
 //! Everything here fails closed: a missing, unreadable, corrupt or contradictory entry is
 //! never an error for the run, only a miss, and nothing read back can become `Proved`
-//! unless the grading rule in proofview-core agrees. The checksum guards against damage,
-//! not against forgery: whoever can write `.proofview/cache` is trusted like the checkout.
+//! unless the grading rule in pr00fview-core agrees. The checksum guards against damage,
+//! not against forgery: whoever can write `.pr00fview/cache` is trusted like the checkout.
 //!
 //! File format `v1` (all integers big-endian, all text UTF-8):
 //!
 //! ```text
-//! proofview-cache v1\n
+//! pr00fview-cache v1\n
 //! key <64 hex>\n
 //! body <decimal length>\n
 //! <body bytes>
@@ -27,7 +27,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         freshness::Snapshot,
         verdict::{Diagnostics, Status, Verdict, grade},
@@ -43,9 +43,9 @@ use crate::{
 /// Bump when the grading or trust rules change, so older entries are never reused.
 pub(crate) const TRUST_POLICY_VERSION: u32 = 1;
 
-const KEY_TAG: &[u8] = b"proofview-cache-key-v1";
-const TOOLCHAIN_TAG: &[u8] = b"proofview-toolchain-v1";
-const MAGIC: &str = "proofview-cache v1\n";
+const KEY_TAG: &[u8] = b"pr00fview-cache-key-v1";
+const TOOLCHAIN_TAG: &[u8] = b"pr00fview-toolchain-v1";
+const MAGIC: &str = "pr00fview-cache v1\n";
 /// Largest entry read back; anything bigger is a miss.
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Files under `.aeneas` whose content enters the toolchain fingerprint.
@@ -349,7 +349,7 @@ fn validate(v: &Verdict) -> Result<(), String> {
 // ---- Disk ----
 
 fn dir(project: &Path) -> PathBuf {
-    project.join(".proofview/cache")
+    project.join(".pr00fview/cache")
 }
 
 /// `Ok(None)`: no entry. `Err`: an entry exists but cannot be used (a miss to be healed).
@@ -370,10 +370,10 @@ pub(crate) fn load(project: &Path, key: &str) -> Result<Option<Stored>, String> 
         .map_err(|e| format!("cache entry rejected: {e}"))
 }
 
-/// Neither reads nor writes follow a symlinked `.proofview` or `cache`: another checkout's
+/// Neither reads nor writes follow a symlinked `.pr00fview` or `cache`: another checkout's
 /// entries must never be served as this project's.
 fn refuse_symlinked_dirs(project: &Path) -> Result<(), String> {
-    for part in [project.join(".proofview"), dir(project)] {
+    for part in [project.join(".pr00fview"), dir(project)] {
         if fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!("{} is a symlink", part.display()));
         }
@@ -382,7 +382,7 @@ fn refuse_symlinked_dirs(project: &Path) -> Result<(), String> {
 }
 
 /// Writes `bytes` atomically (temp file in the same directory, then rename). Refuses to
-/// follow a symlinked `.proofview` or `cache`.
+/// follow a symlinked `.pr00fview` or `cache`.
 pub(crate) fn store(project: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("cache not written: {e}");
     let dir = dir(project);

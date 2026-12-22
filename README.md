@@ -1,4 +1,4 @@
-# proofview
+# pr00fview
 
 A desktop workspace for reviewing code that agents write: read and edit it, compare
 every Git change, run terminals beside it and, for Rust, check each function against
@@ -17,11 +17,11 @@ Aeneas and Lean are optional: without them it is a code editor with Git, search 
 
 ## Layout of the code
 
-- `crates/core` (`proofview-core`): dependency-free domain rules, ports and use cases, tested with fakes.
+- `crates/core` (`pr00fview-core`): dependency-free domain rules, ports and use cases, tested with fakes.
 - `crates/adapters` (package `verify-core`): Rust and Lean scanners, the Aeneas/Lean check runner and the filesystem.
-- `crates/app` (`proofview`): composition root, CLI, and the GPUI review window in `src/ui/`.
+- `crates/app` (`pr00fview`): composition root, CLI, and the GPUI review window in `src/ui/`.
 
-Dependencies point inward: `app` → `core`, `adapters`; `adapters` → `core`; `core` → nothing. Check with `cargo tree -p proofview-core`.
+Dependencies point inward: `app` → `core`, `adapters`; `adapters` → `core`; `core` → nothing. Check with `cargo tree -p pr00fview-core`.
 
 ## Local development
 
@@ -40,7 +40,7 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 
 Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. The launcher never replaces `cargo`: use standard Cargo for release builds, reference benchmarks and the final `bash ci/quality.sh` check, just like CI.
 
-Open a workspace and let Proofview find the files:
+Open a workspace and let Pr00fview find the files:
 
     make                         # reopens the last workspace, or asks for a folder
     make run ARGS="../bevy"      # opens that folder directly
@@ -58,8 +58,8 @@ from the project. It lists up to 10 recently opened workspaces, newest first, wi
 path, marks the current one and offers **Open folder…**. **↑/↓** choose, **Enter** or **Space**
 open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
 
-Without an argument Proofview reopens the last workspace whose folder still exists; an argument
-always wins. The list is `proofview/workspaces.json` under `$XDG_CONFIG_HOME` (or
+Without an argument Pr00fview reopens the last workspace whose folder still exists; an argument
+always wins. The list is `pr00fview/workspaces.json` under `$XDG_CONFIG_HOME` (or
 `~/.config`); a missing or unreadable file is an empty list.
 
 Aeneas is optional. A folder with no Rust files in `src/` (for example a Cargo workspace of
@@ -71,11 +71,11 @@ Or review one pair of files against an explicit module:
 
     make run ARGS="../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index"
 
-`ARGS` splits on whitespace. For paths containing spaces, use `./flint run --locked -p proofview -- "../my workspace"`.
+`ARGS` splits on whitespace. For paths containing spaces, use `./flint run --locked -p pr00fview -- "../my workspace"`.
 
 ## Menu bar
 
-The top bar holds the logo, the menus, the [workspace selector](#recent-workspaces) with the open file and, on the right, the **Code / Both / Checks** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Proofview already does, with its shortcut; an entry that does not apply now is dimmed.
+The top bar holds the logo, the menus, the [workspace selector](#recent-workspaces) with the open file and, on the right, the **Code / Both / Checks** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Pr00fview already does, with its shortcut; an entry that does not apply now is dimmed.
 
 | Menu | Entries |
 | --- | --- |
@@ -134,7 +134,7 @@ compares all of it in one scroll. A partially staged file appears once per group
 it, and each group has **Stage all** / **Unstage all**. Below the list, write a message and
 press **Commit staged (N)** (or Enter). The commit takes the whole index, so staged files
 outside the open folder are named first. Your hooks and signing apply. Before writing,
-Proofview checks that the branch, HEAD, index and files still are what the list showed; a
+Pr00fview checks that the branch, HEAD, index and files still are what the list showed; a
 file with an unsaved draft is not staged. Staging parts of a file, pushing and pull requests
 are not done yet.
 
@@ -153,7 +153,7 @@ view is unavailable when Git has clean or process filters configured, to avoid r
 - Open **Settings** with the gear at the bottom of the activity bar. The
   **Language** switch changes the interface and summaries between Spanish (default)
   and English immediately. The preference is saved in
-  `$XDG_CONFIG_HOME/proofview/language` or `~/.config/proofview/language`.
+  `$XDG_CONFIG_HOME/pr00fview/language` or `~/.config/pr00fview/language`.
 - Lean statements are always visible. Click a theorem name or its statement
   to show **Resumen** underneath and jump to the linked Rust definition.
   The project list follows a unique link across files. Unlinked or ambiguous
@@ -191,11 +191,11 @@ Folders that hold no file are listed unless they are hidden, `target`, `node_mod
 
 ## Terminals
 
-The lower part of the sidebar lists terminals. They run your shell and keep running after you close Proofview.
+The lower part of the sidebar lists terminals. They run your shell and keep running after you close Pr00fview.
 
 ### The terminal service
 
-Nothing to install. The first time a terminal is needed, Proofview starts itself again in a hidden mode (`proofview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/proofview-<uid>` without it); it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running, with its terminals; the new window cannot use them. To upgrade, finish and close your terminals in the previous version before updating, then close it: the service leaves a few seconds later. If you already updated, run the previous build to do the same, or end the `proofview --terminal-service` process yourself, which ends every program in those terminals. Agent recognition needs protocol 2. Linux only has been tested; macOS has not been built or checked.
+Nothing to install. The first time a terminal is needed, Pr00fview starts itself again in a hidden mode (`pr00fview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/pr00fview-<uid>` without it); it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running, with its terminals; the new window cannot use them. To upgrade, finish and close your terminals in the previous version before updating, then close it: the service leaves a few seconds later. If you already updated, run the previous build to do the same, or end the `pr00fview --terminal-service` process yourself, which ends every program in those terminals. Agent recognition needs protocol 2. Linux only has been tested; macOS has not been built or checked.
 
 ### Using terminals
 
@@ -203,9 +203,9 @@ Nothing to install. The first time a terminal is needed, Proofview starts itself
 
 **Ctrl+T** opens a terminal from anywhere; on the terminal view **Ctrl+W** closes the tab on screen (the last one closes the terminal, asking first), and **Ctrl+1** to **Ctrl+9** show the tab at that place; none of these chords reaches the program. Double click a tab or a terminal in the list to rename it (Enter saves, Escape cancels, a blank tab name brings its number back). With the terminal focused every other key goes to the program, including Ctrl+C, Escape, Tab and Ctrl+S; review shortcuts are inactive. Drag to select (double click: word, triple: line), then **Ctrl+Shift+C** copies and **Ctrl+Shift+V** pastes. The wheel scrolls back through history, or moves with the arrows in full-screen programs; a program that captures the mouse gets the wheel itself (**Shift+wheel** still scrolls history). Clicks are not reported to programs. In a folder without a Git repository, both Git views say so and offer **Initialize Git** (`git init` in that folder). In the diff beside the terminal, drag or double click to select code, then **Ctrl+C** or **Ctrl+Shift+C** copies it; that Ctrl+C is not sent to the program.
 
-Each terminal can hold several tabs, each with its own process: `+` above the screen opens one and `×` closes it. Closing one of several tabs is immediate and ends its process; clicking a tab with the wheel button closes it too. `×` on the only tab, `×` on a sidebar row and **Close terminal** close the whole terminal after a question: **Accept** ends its processes and removes it, **Cancel** or Escape changes nothing, and **Don't show again** closes it and stops asking (remembered in `proofview/close-terminals` under your configuration folder; delete that file to be asked again).
+Each terminal can hold several tabs, each with its own process: `+` above the screen opens one and `×` closes it. Closing one of several tabs is immediate and ends its process; clicking a tab with the wheel button closes it too. `×` on the only tab, `×` on a sidebar row and **Close terminal** close the whole terminal after a question: **Accept** ends its processes and removes it, **Cancel** or Escape changes nothing, and **Don't show again** closes it and stops asking (remembered in `pr00fview/close-terminals` under your configuration folder; delete that file to be asked again).
 
-The list (names, folders, tabs, identifiers and last known states) is stored in `proofview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Proofview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A terminal whose process is gone, after a reboot or a service restart, is closed; no command is run again. A shell that fails to start shows **Interrupted** with the reason. One Proofview window manages the list at a time.
+The list (names, folders, tabs, identifiers and last known states) is stored in `pr00fview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Pr00fview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A terminal whose process is gone, after a reboot or a service restart, is closed; no command is run again. A shell that fails to start shows **Interrupted** with the reason. One Pr00fview window manages the list at a time.
 
 ### Coding agents
 
@@ -219,7 +219,7 @@ When the program in a tab's foreground is a coding agent, the row and the tab na
 | Antigravity CLI | `agy` | Not installed: from its documented command only, unverified |
 | Pi | `pi` | Recognized; reported `idle` |
 
-The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Awaiting reply**, **Done** or **Error**; otherwise **No status**. No agent has been observed reporting those four with a real session; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Proofview never answers or approves anything. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
+The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Awaiting reply**, **Done** or **Error**; otherwise **No status**. No agent has been observed reporting those four with a real session; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Pr00fview never answers or approves anything. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
 
 Beside the terminal, a panel shows the Git changes of **that terminal's folder**: fixed totals, a list of changed files that scrolls on its own, and below it the colored diffs with a second scroll. Choosing a file scrolls the diffs to it; its header folds it. App data, lockfiles and build output are counted but hidden until **generated (show)**. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width. The panel names the folder it reads, with an amber warning when it is not inside the open project. Right click a file for **Open diff** or **Open file**; both act in the diff's folder, and a file outside the open project opens read only.
 
@@ -231,7 +231,7 @@ The code and the terminal take about 70% of the width; the contracts and the dif
 
 ## Zoom
 
-**Ctrl +** (also **Ctrl =** and the keypad) enlarges the whole interface, **Ctrl -** shrinks it and **Ctrl 0** returns to 100%, between 50% and 200% in steps of 10. These keys never reach the editor or a terminal program; a terminal is resized to the rows and columns that still fit. The zoom is saved in `$XDG_CONFIG_HOME/proofview/zoom` or `~/.config/proofview/zoom`.
+**Ctrl +** (also **Ctrl =** and the keypad) enlarges the whole interface, **Ctrl -** shrinks it and **Ctrl 0** returns to 100%, between 50% and 200% in steps of 10. These keys never reach the editor or a terminal program; a terminal is resized to the rows and columns that still fit. The zoom is saved in `$XDG_CONFIG_HOME/pr00fview/zoom` or `~/.config/pr00fview/zoom`.
 
 ## Review window
 
@@ -280,7 +280,7 @@ overlap: requests made while the other operation is in progress are ignored, not
 
 ### Long lines
 
-Long lines wrap by default: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. **Settings → Long lines** can scroll them sideways instead: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put, and the cursor and any jump that selects text (Find, a search result) are brought into view. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/proofview/wrap` or `~/.config/proofview/wrap`.
+Long lines wrap by default: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. **Settings → Long lines** can scroll them sideways instead: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put, and the cursor and any jump that selects text (Find, a search result) are brought into view. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/pr00fview/wrap` or `~/.config/pr00fview/wrap`.
 
 ## TypeScript tests and models
 
@@ -288,7 +288,7 @@ Open a TypeScript file and use **Settings → Extensions** to enable or disable
 Vitest and TLA-ts for this project. Browsing declarations does not run project
 code. Save your edits before running a test file or checking a model.
 
-**Confirm a run only if you trust the project and its dependencies.** Proofview
+**Confirm a run only if you trust the project and its dependencies.** Pr00fview
 uses the package's `node_modules/.bin/vitest` or `node_modules/.bin/tla`.
 It does not install missing tools. The process has your system permissions;
 a temporary directory is not a sandbox. Cancellation cannot undo side effects.
@@ -298,7 +298,7 @@ out `.git`, secret files (`.env*`, `.npmrc`, `.netrc`, `.ssh`, `.gnupg`, `*.pem`
 `package.json`, so they are not in the copy. `node_modules` is not copied but
 linked to your project: imports work, anything written there changes your
 project, and a path that climbs back out through the link reaches the original
-files, including the ones left out. Proofview keeps
+files, including the ones left out. Pr00fview keeps
 the diagnostics if the tool reports inconsistent state counts and leaves the
 model and its properties unchecked.
 
@@ -310,20 +310,20 @@ long tool output alongside the counterexample steps.
 
 Modified drafts, changed inputs and
 unknown dependencies prevent treating previous results as current.
-For both tools, Proofview can track Node only when the launcher names a
+For both tools, Pr00fview can track Node only when the launcher names a
 native Node executable inside the workspace by absolute path. Shell wrappers
 and `#!/usr/bin/env node` still run after confirmation, but their results
 are marked stale.
 
 ## Installed providers
 
-A provider adds a test or property library without rebuilding Proofview. It is a
-folder with `proofview-extension.json` and an executable:
+A provider adds a test or property library without rebuilding Pr00fview. It is a
+folder with `pr00fview-extension.json` and an executable:
 
-    proofview --install extensions/node-test
+    pr00fview --install extensions/node-test
 
-Installing copies the folder into `$CONFIG/proofview/providers/<id>/` and runs
-nothing. Restart Proofview, then use **Settings → Extensions** to **Allow…** it
+Installing copies the folder into `$CONFIG/pr00fview/providers/<id>/` and runs
+nothing. Restart Pr00fview, then use **Settings → Extensions** to **Allow…** it
 and confirm, once per project. **From then on it runs, with your permissions,
 when you open files. It is not a sandbox.** Changing its installed files takes the
 permission away; code it loads from elsewhere is not covered. To remove it, delete
@@ -342,14 +342,14 @@ and one response on stdout:
 `{"protocol":1,"error":"…"}` reports a failure. `text` is the saved file, `path`
 must be one that was sent and `links` is optional. A read has 10 seconds and 4 MiB
 of sources; any malformed entry rejects the whole answer. Installed providers only
-list declarations: Proofview does not run their tests yet.
+list declarations: Pr00fview does not run their tests yet.
 
 ## Native Lean theorems
 
 **Settings → Extensions** also lists **Lean**, the theorem list read from `.lean`
 files, with or without Rust. **Automatic** lists them when the project has any,
 **On** also reads files you pick by hand and **Off** removes the list. Contracts
-linked to Rust are a separate flow and stay. Proofview only navigates these
+linked to Rust are a separate flow and stay. Pr00fview only navigates these
 declarations: it does not check them, so none of them is shown as proved.
 
 ## Extensions
@@ -359,7 +359,7 @@ folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its t
 level, loaded with [`syntect`](https://crates.io/crates/syntect) (Oniguruma regex
 backend: it is about 4x faster than the pure-Rust one and needs a C compiler to build). JSON `.tmLanguage.json` grammars are not supported.
 
-    proofview --install extensions/lean4
+    pr00fview --install extensions/lean4
 
 copies the folder into the extensions directory, prints where it went and exits with 0.
 It exits with 1 and an error on stderr when the folder has no `.sublime-syntax` or
@@ -367,8 +367,8 @@ It exits with 1 and an error on stderr when the folder has no `.sublime-syntax` 
 when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
 copied. To remove or update an extension, delete its folder.
 
-The extensions directory is `$PROOFVIEW_EXTENSIONS` if set, else
-`$XDG_CONFIG_HOME/proofview/extensions`, else `~/.config/proofview/extensions`. Every
+The extensions directory is `$PR00FVIEW_EXTENSIONS` if set, else
+`$XDG_CONFIG_HOME/pr00fview/extensions`, else `~/.config/pr00fview/extensions`. Every
 immediate subfolder is one extension, and the installed set is read the first time a
 file is reviewed after the app starts.
 
@@ -407,11 +407,11 @@ A function shows the worst state of its theorems: Failed > HasSorry > Stale > Un
 
 Glyphs are tinted as a reinforcement only (the glyph and label always say the state): `✓` green, `!` amber, `✕` red, `~` blue, `?` slate, `○` grey, in the footer counters, the code heading, the function and theorem rows and the source margin.
 
-The mapping lives in `proofview-core` (`domain::standing`, `application::standing`); the window only renders it.
+The mapping lives in `pr00fview-core` (`domain::standing`, `application::standing`); the window only renders it.
 
 ## Statement changes
 
-A proof says nothing about whether the contract still says what you reviewed. Proofview keeps a baseline of the statements you accepted and flags every theorem whose statement text no longer matches it. This is **separate from the verification states above**: it never changes `Probada`, `Fallida` or the counters, and it never says a theorem got weaker. Whether a changed statement is weaker, stronger or just different is a judgement for you (or for a Lean check, which this does not run).
+A proof says nothing about whether the contract still says what you reviewed. Pr00fview keeps a baseline of the statements you accepted and flags every theorem whose statement text no longer matches it. This is **separate from the verification states above**: it never changes `Probada`, `Fallida` or the counters, and it never says a theorem got weaker. Whether a changed statement is weaker, stronger or just different is a judgement for you (or for a Lean check, which this does not run).
 
 Press `a` or choose **Ejecutar › Aceptar enunciados** to accept the statements of the open file. It writes the baseline at once, with no dialog, and replaces any earlier one; the footer says how many were accepted. It accepts exactly the statements the window was showing. It needs a workspace: single-file mode shows `Enunciados no disponibles: sin workspace`.
 
@@ -437,9 +437,9 @@ Names that were accepted but are gone are listed as `Desaparecidos`. A rename sh
 
 Statements are compared after removing Lean comments (`--` and nested `/- -/`) and collapsing whitespace, so reformatting or commenting never counts as a change. Any other edit does. A block comment that never closes is kept as written. The scanner cuts a statement at the first `:=`, even inside a comment; that limit is not handled here. Only column-0 `theorem` and `lemma` are scanned.
 
-The baseline covers every theorem in the target's Lean files, linked to a function or not, and lives in `<workspace>/.proofview/baseline/<sha256 of the Rust path>.txt` (versioned, checksummed, written atomically, never followed through a symlink). A missing file is `Sin base`; an unreadable, corrupt or other-version one is shown as `Enunciados: <reason>`, never as unchanged. Like the result cache, `.proofview/` is trusted like the checkout: anyone who can write there can hide a change. Add `.proofview/` to the project's ignore file, or commit the baseline if you want to share it.
+The baseline covers every theorem in the target's Lean files, linked to a function or not, and lives in `<workspace>/.pr00fview/baseline/<sha256 of the Rust path>.txt` (versioned, checksummed, written atomically, never followed through a symlink). A missing file is `Sin base`; an unreadable, corrupt or other-version one is shown as `Enunciados: <reason>`, never as unchanged. Like the result cache, `.pr00fview/` is trusted like the checkout: anyone who can write there can hide a change. Add `.pr00fview/` to the project's ignore file, or commit the baseline if you want to share it.
 
-The comparison lives in `proofview-core` (`domain::statement`, `application::statements`) and the file store in `verify-core` (`baseline`); the window only renders it.
+The comparison lives in `pr00fview-core` (`domain::statement`, `application::statements`) and the file store in `verify-core` (`baseline`); the window only renders it.
 
 ## Contract verification (`verify`)
 
@@ -447,8 +447,8 @@ The comparison lives in `proofview-core` (`domain::statement`, `application::sta
 
 ### Quick path
 
-1. `./flint test --locked -p proofview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
-2. `PROOFVIEW_FIXTURE_ROOT=$PWD/../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`. Use an absolute path: `cargo test` runs from `crates/adapters`, so a relative `../bevy` points to the wrong folder.
+1. `./flint test --locked -p pr00fview-core -p verify-core`: offline suites with fakes and a fake checkout (no Lean needed).
+2. `PR00FVIEW_FIXTURE_ROOT=$PWD/../bevy cargo test -p verify-core --test verify -- --ignored`: real fixture, needs the pinned toolchain in `../bevy/.aeneas`. Use an absolute path: `cargo test` runs from `crates/adapters`, so a relative `../bevy` points to the wrong folder.
 
 ### Status per theorem
 
@@ -462,7 +462,7 @@ The comparison lives in `proofview-core` (`domain::statement`, `application::sta
 ### How a run is isolated
 
 - Inputs are read once into memory: `src/sim/grid_index.rs`, `verification/{check,extract}.sh`, `verification/GridBounds.lean`.
-- They are staged in a fresh `proofview-verify-*` temp directory with `.aeneas` symlinked to the trusted toolchain. The directory is removed after the run.
+- They are staged in a fresh `pr00fview-verify-*` temp directory with `.aeneas` symlinked to the trusted toolchain. The directory is removed after the run.
 - Only the staged `GridBounds.lean` gets appended `#print axioms` lines. The checkout is not modified.
 - Staging and process start are serialized inside the process, which avoids `ETXTBSY` between concurrent runs.
 
@@ -470,14 +470,14 @@ The comparison lives in `proofview-core` (`domain::statement`, `application::sta
 
 `verify::check_blocking_cached(project, timeout)` and async `verify::check_cached(project, timeout)` behave like `check_blocking_with` / `check_with`, but reuse a stored whole-run result when nothing it depends on changed. The existing functions never read or write the cache. `Run::cache_outcome()` reports `Hit`, `Miss` or `Disabled(reason)` (an uncached run reports `Disabled("cache not requested")`).
 
-- **Location:** `<project>/.proofview/cache/<key>.v1`, one file per key, written to a temp file in the same directory and renamed into place. The directories are created on demand with mode 0700 and are never followed through a symlink, neither to read nor to write (a symlinked `.proofview` disables the cache for that run). Add `.proofview/` to the project's ignore file.
+- **Location:** `<project>/.pr00fview/cache/<key>.v1`, one file per key, written to a temp file in the same directory and renamed into place. The directories are created on demand with mode 0700 and are never followed through a symlink, neither to read nor to write (a symlinked `.pr00fview` disables the cache for that run). Add `.pr00fview/` to the project's ignore file.
 - **Key:** SHA-256 over a versioned, length-prefixed encoding of a trust-policy version, the toolchain fingerprint, and the path and bytes of the four inputs in order. The key is computed from exactly the bytes the check runs on.
 - **Toolchain fingerprint:** the content of `.aeneas/bin/{aeneas,charon,charon-driver,rust-toolchain}` plus the sorted names of the top-level entries of `.aeneas`. If any of those files cannot be read the cache is `Disabled` for that run: nothing is read or written and the check runs.
 - **What is stored:** only complete runs (no `diagnostics.error`, exit code 0): verdicts and diagnostics. Timeouts, process failures, signals, snapshot failures and `Stale` verdicts are never stored.
 - **A hit** returns the stored verdicts and diagnostics without running `check.sh`; freshness is judged against the current inputs, so `verdicts_at` still turns `Stale` when an input changes later.
 - **Damaged entries** (truncated, bad checksum, other version or key, unknown status, axioms outside the grammar, a verdict that contradicts the grading rule, e.g. `Proved` with `sorryAx`, or stored theorem names that differ from the spec's theorems in order) are a miss and are overwritten. A cache that cannot be read or written never fails the run.
-- **Not covered (trust assumption):** the Lean libraries and mathlib under `.aeneas` are not hashed, so changing them without changing the files above or the top-level names is not detected. The fingerprint is taken before the check starts; the toolchain is shared and not snapshotted. The checksum detects damage, not forgery: whoever can write `.proofview/cache` is trusted like the checkout.
-- **Clear the cache** by deleting `.proofview/cache`.
+- **Not covered (trust assumption):** the Lean libraries and mathlib under `.aeneas` are not hashed, so changing them without changing the files above or the top-level names is not detected. The fingerprint is taken before the check starts; the toolchain is shared and not snapshotted. The checksum detects damage, not forgery: whoever can write `.pr00fview/cache` is trusted like the checkout.
+- **Clear the cache** by deleting `.pr00fview/cache`.
 
 ### Limits
 
@@ -491,4 +491,4 @@ The comparison lives in `proofview-core` (`domain::statement`, `application::sta
 
 - [ ] `Proved` appears only with the admitted axioms.
 - [ ] Editing any of the four inputs turns the verdict into `Stale`.
-- [ ] The fixture test passes with `PROOFVIEW_FIXTURE_ROOT` set.
+- [ ] The fixture test passes with `PR00FVIEW_FIXTURE_ROOT` set.

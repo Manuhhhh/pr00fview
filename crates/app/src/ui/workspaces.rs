@@ -4,7 +4,7 @@ use gpui::{
     Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, ScrollHandle, Window, div,
     prelude::*, rgb,
 };
-use proofview_core::ports::recent::Recent;
+use pr00fview_core::ports::recent::Recent;
 
 use super::{
     ReviewView,

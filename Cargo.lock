@@ -4027,6 +4027,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pr00fview"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "pr00fview-core",
+ "smol",
+ "verify-core",
+]
+
+[[package]]
+name = "pr00fview-core"
+version = "0.1.0"
+
+[[package]]
 name = "prettyplease"
 version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4094,20 +4108,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "proofview"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "proofview-core",
- "smol",
- "verify-core",
-]
-
-[[package]]
-name = "proofview-core"
-version = "0.1.0"
 
 [[package]]
 name = "psm"
@@ -6180,7 +6180,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "libc",
- "proofview-core",
+ "pr00fview-core",
  "serde_json",
  "smol",
  "syntect",

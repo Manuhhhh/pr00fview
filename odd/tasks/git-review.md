@@ -1,4 +1,4 @@
-# Proofview · Visor de cambios, commits y pull requests
+# Pr00fview · Visor de cambios, commits y pull requests
 Propuesta para ampliar **Cambios de Git**. El primer recorrido permite revisar
 lo que cambió, elegir qué incluir, crear un commit y compartir el enlace del PR
 sin perder el contexto del editor.
@@ -117,7 +117,7 @@ commit queda `20` en el historial y `30` en el archivo. Esta prueba amplía el
 3. Al actuar, volver a comprobar repositorio, rama, HEAD, índice y, para
    preparar, el contenido guardado relevante. Si cambiaron desde la revisión,
    actualizar la comparación y pedir revisar la selección. Serializar las
-   escrituras de Proofview por repositorio y comprobar el resultado real.
+   escrituras de Pr00fview por repositorio y comprobar el resultado real.
 4. Crear el commit local con el índice revisado. Mostrar un resultado navegable
    con **Ver commit**, **Copiar SHA** y **Publicar rama**. Permitir **Commit y
    publicar** como acción explícita. Si falta el remoto o falla la publicación,

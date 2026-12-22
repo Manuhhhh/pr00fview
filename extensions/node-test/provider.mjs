@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Example Proofview provider, protocol 1: lists literal `test('name')` and `it('name')` calls.
+// Example Pr00fview provider, protocol 1: lists literal `test('name')` and `it('name')` calls.
 // One request arrives on stdin and one response leaves on stdout, both as JSON.
 import { readFileSync } from 'node:fs'
 

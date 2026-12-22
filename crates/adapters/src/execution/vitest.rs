@@ -3,7 +3,7 @@ use std::{
     sync::atomic::AtomicBool, time::Duration,
 };
 
-use proofview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
+use pr00fview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
 use serde_json::Value;
 
 use super::{Target, cancelled, fingerprint, report, resolve};
@@ -31,7 +31,7 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
     let filter = file_filter(&target.workspace, &target.file)?;
     let before = fingerprint(&target);
     let scratch = tempfile::Builder::new()
-        .prefix("proofview-vitest-")
+        .prefix("pr00fview-vitest-")
         .tempdir()
         .map_err(|error| format!("Vitest report directory: {error}"))?;
     let output = resolve(scratch.path())?.join("result.json");

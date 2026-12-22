@@ -8,7 +8,7 @@ use super::{
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
 };
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     standing::{ContractState, FunctionState},
     symbols::Theorem,
 };

@@ -1,9 +1,9 @@
 [package]
-name = "proofview-core"
+name = "pr00fview-core"
 version.workspace = true
 edition.workspace = true
 
-# Dependency-free by design: domain, ports and use cases only. Checked with `cargo tree -p proofview-core`.
+# Dependency-free by design: domain, ports and use cases only. Checked with `cargo tree -p pr00fview-core`.
 [dependencies]
 
 # Std-only harness: see benches/README.md.

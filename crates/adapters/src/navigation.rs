@@ -1,5 +1,5 @@
 //! Workspace browsing never changes a file or the Git index.
-use proofview_core::ports::navigation::{Change, Hit, Match, Navigation};
+use pr00fview_core::ports::navigation::{Change, Hit, Match, Navigation};
 use std::{
     fs, io,
     ops::Range,

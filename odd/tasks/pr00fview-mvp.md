@@ -1,6 +1,6 @@
-# proofview MVP: contratos Lean junto al código
+# pr00fview MVP: contratos Lean junto al código
 Editor GPUI para verificación humana de código hecho por IA (Rust vía Aeneas → Lean).
-Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
+Repo: ~/Projects/pr00fview. Fixture: ~/Projects/bevy (liquid-sim).
 
 ## Specs
 - S1: "visualizar y editar el codigo" (MVP: solo lectura primero; edición en T6).
@@ -29,13 +29,13 @@ Repo: ~/Projects/proofview. Fixture: ~/Projects/bevy (liquid-sim).
 - L1: "Quiero inventar una aplicacion con GPUI que sea una especie de editor de codigo, pensado para verificacion humana, que me permita visualizar y editar el codigo y revisar las propiedades declaradas con lean y compararlas con el codigo. La idea es integrar al humano de la mejor manera en el desarrollo hecho por IA. Y optimizar el proceso de revision de codigo"
 - L2: "Ayudame a planificarlo"
 - L3: Respuestas: edición = "Reusar crates de Zed (editor/text)"; lenguajes = "Solo Rust (vía Aeneas)"; MVP = "Contratos junto al código"; proyecto = "Repo nuevo separado".
-- L4: "Dale" (crear repo ~/Projects/proofview con esqueleto + spike).
+- L4: "Dale" (crear repo ~/Projects/pr00fview con esqueleto + spike).
 - L5: "El resto esta redactado en odd?" (se creó este documento retroactivamente).
 - L6: "Dale" → "Definir el modelo e implementar T2". Solo T2. Estimación: ~350 líneas, ask-on-risk. Risk: item 4 (ejecución asíncrona y cambios de entradas).
 - L7: Corte T2 535febe (683 líneas). 24 pruebas + 1 real aislada y verificación independiente OK. Sin timeout. RDD high/high_risk pendiente: review-dd0ad4d84dddc493.
 - L8: review-dd0ad4d84dddc493 (535febe, 4 lentes) terminó sin hallazgos bloqueantes. El acknowledge-approved devolvió not-current porque HEAD avanzó; la autoridad no se quemó. Avisos para trabajo aparte: Run.verdicts público salta Stale (R2); prueba real de check.sh solo bajo #[ignore] (R3-001); sin cancelación ni timeout de check (R3-002, R4-001); .aeneas compartido en ejecuciones concurrentes (R3-003); snapshot fallido se confunde con spec vacío (R3-004).
 - L9: Avisos R3-002/R4-001 y R3-004 de T2: `check_with`/`check_blocking_with` con timeout opcional que mata el grupo de procesos (sin timeout por defecto; soltar el future no detiene el check), y pruebas que fijan que un snapshot fallido devuelve cero veredictos con `diagnostics.error`. Quedan abiertos R2 (Run.verdicts público), R3-001 y R3-003.
-- L10: Selector de workspace: `proofview [<carpeta>]` descubre `src/**/*.rs` y `verification/*.lean`, lista los archivos en un panel lateral y permite cambiar con "Abrir…". El modo de tres argumentos se conserva. Sin documento propio (tarea chica).
+- L10: Selector de workspace: `pr00fview [<carpeta>]` descubre `src/**/*.rs` y `verification/*.lean`, lista los archivos en un panel lateral y permite cambiar con "Abrir…". El modo de tres argumentos se conserva. Sin documento propio (tarea chica).
 - L11: Extensiones de coloreado (Rust/Lean) en `odd/tasks/syntax-highlight.md`. Siguiente: T4 (estados reales de verificación en la UI).
 - L12: T5 spike: `editor`, `text`, `rope`, `language` de Zed son GPL-3.0-or-later; `editor` depende de ~100 crates internos. Propuesta (ADR 0004, draft): editor mínimo sobre gpui para T6. Pendiente del dueño confirmar postura sin GPL; compilación en frío de Zed no medida.
 - L13: Primitivos de gpui 0.2.2 medidos (ADR 0004): IME, portapapeles y acciones existen; el ejemplo input.rs es de una línea; no hay undo ni edición multilínea. T6 se divide antes de empezar: buffer+undo detrás de un puerto, luego la vista.

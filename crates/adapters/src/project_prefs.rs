@@ -1,11 +1,11 @@
 //! Per-project extension preferences.
 //!
 //! Stored under the user configuration directory, never inside the project: the
-//! checkout (including `.proofview/`) is untrusted data. One file per project,
+//! checkout (including `.pr00fview/`) is untrusted data. One file per project,
 //! named by the SHA-256 of its canonical root:
 //!
 //! ```text
-//! proofview-project-prefs 1
+//! pr00fview-project-prefs 1
 //! root /canonical/project/root
 //! vitest on
 //! vitest file tests/odd.ts
@@ -14,14 +14,14 @@
 //!
 //! `Off` winning over everything else is applied by the core; this only stores.
 use crate::{preferences, sha256::sha256_hex};
-use proofview_core::domain::panel::Mode;
+use pr00fview_core::domain::panel::Mode;
 use std::{
     collections::HashMap,
     fs, io,
     path::{Component, Path, PathBuf},
 };
 
-const HEADER: &str = "proofview-project-prefs 1";
+const HEADER: &str = "pr00fview-project-prefs 1";
 
 /// Stored choice of one integration in one project.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -139,7 +139,7 @@ fn canonical(root: &Path) -> PathBuf {
 fn file_path(config_dir: &Path, root: &Path) -> PathBuf {
     let key = sha256_hex(root.as_os_str().as_encoded_bytes());
     config_dir
-        .join("proofview/projects")
+        .join("pr00fview/projects")
         .join(format!("{key}.txt"))
 }
 

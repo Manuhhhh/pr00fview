@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         execution::{RunReport, RunRequest, Status},
         panel::Identity,
@@ -450,7 +450,7 @@ fn cancelling_a_running_copy_keeps_capture_but_not_evidence() {
 #[ignore = "executes the trusted T0 workspace and its installed local TLA-ts"]
 fn trusted_t0_tla() {
     let root =
-        PathBuf::from(std::env::var_os("PROOFVIEW_T0_ROOT").expect("trusted T0 workspace path"));
+        PathBuf::from(std::env::var_os("PR00FVIEW_T0_ROOT").expect("trusted T0 workspace path"));
     let trace_paths = || {
         [root.clone(), root.join("src")]
             .into_iter()

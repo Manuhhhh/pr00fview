@@ -8,7 +8,7 @@ mod view;
 
 use super::*;
 use gpui::ScrollHandle;
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         agent::{Activity, Presence, most_urgent},
         keys::KeyPress,
@@ -141,7 +141,7 @@ pub(super) struct Terminals {
     host: Option<Box<dyn TerminalHost>>,
     pub(super) link: Link,
     /// The last thing the service refused.
-    problem: Option<proofview_core::ports::terminal::Fault>,
+    problem: Option<pr00fview_core::ports::terminal::Fault>,
     /// The screen of the visible tab.
     screen: Option<(u64, Arc<Screen>)>,
     /// The agent in each tab's foreground. Never stored: only the service knows it.
@@ -222,7 +222,7 @@ impl Terminals {
     }
 
     /// The tab of the selected session.
-    fn current_tab(&self) -> Option<proofview_core::domain::terminal::Tab> {
+    fn current_tab(&self) -> Option<pr00fview_core::domain::terminal::Tab> {
         self.selected
             .and_then(|id| self.sessions.get(id))
             .map(|s| s.active_tab())

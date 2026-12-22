@@ -74,7 +74,7 @@ pub enum Command {
 pub enum Unavailable {
     /// The running service speaks another version of the protocol; holds that version.
     Incompatible(u64),
-    /// Another Proofview window manages the list.
+    /// Another Pr00fview window manages the list.
     Locked,
     Failed(String),
 }

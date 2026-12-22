@@ -2,7 +2,7 @@
 use super::Renaming;
 use super::*;
 use gpui::MouseButton;
-use proofview_core::domain::terminal::Session;
+use pr00fview_core::domain::terminal::Session;
 
 /// What a row says about its processes, when there is something to say.
 fn row_state(session: &Session) -> Option<&'static str> {

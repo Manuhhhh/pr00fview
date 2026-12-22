@@ -10,13 +10,13 @@ use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wr
 use super::super::{scrollbar, settings};
 use super::*;
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
-use proofview_core::domain::compare::{
+use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, section_at,
     unified,
 };
-use proofview_core::domain::diff::{PatchKind, PatchLine, patch_view};
-use proofview_core::domain::wrap::{Rows, comparison_rows};
-use proofview_core::ports::git::{Entry, Group, Sides, Status};
+use pr00fview_core::domain::diff::{PatchKind, PatchLine, patch_view};
+use pr00fview_core::domain::wrap::{Rows, comparison_rows};
+use pr00fview_core::ports::git::{Entry, Group, Sides, Status};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 /// Height of a row of code, the same the editor paints.

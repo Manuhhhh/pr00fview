@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use proofview_core::ports::recent::RecentWorkspaces;
+use pr00fview_core::ports::recent::RecentWorkspaces;
 use verify_core::recent::UserRecent;
 
 fn folder(base: &Path, name: &str) -> std::path::PathBuf {
@@ -53,9 +53,9 @@ fn a_missing_or_malformed_file_is_an_empty_list_and_is_replaced() {
     let config = tmp.path().join("config");
     let store = UserRecent::in_config(&config);
     assert_eq!(roots(&store), Vec::<std::path::PathBuf>::new());
-    folder(&config, "proofview");
+    folder(&config, "pr00fview");
     for bad in ["", "{", "{\"a\":1}", "[1,2]"] {
-        fs::write(config.join("proofview/workspaces.json"), bad).unwrap();
+        fs::write(config.join("pr00fview/workspaces.json"), bad).unwrap();
         assert_eq!(roots(&store), Vec::<std::path::PathBuf>::new(), "{bad}");
     }
     store.remember(&a).unwrap();

@@ -16,9 +16,9 @@ use files::{Row, Tree, ranked};
 pub(super) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
-use proofview_core::domain::diff::{FileOpen, open_file};
-use proofview_core::domain::terminal::CloseAnswer;
-use proofview_core::ports::navigation::{Change, Hit};
+use pr00fview_core::domain::diff::{FileOpen, open_file};
+use pr00fview_core::domain::terminal::CloseAnswer;
+use pr00fview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
 /// Files read between two updates of the search results.

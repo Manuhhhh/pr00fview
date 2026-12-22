@@ -1,7 +1,7 @@
 //! Explicit, non-proof runs for the provider panel and their session-local evidence.
 use super::*;
 use gpui::Stateful;
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     execution::{Outcome, RunReport, RunRequest, Status},
     panel::{Category, Identity, Mode},
 };

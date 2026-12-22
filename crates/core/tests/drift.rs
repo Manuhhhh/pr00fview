@@ -1,5 +1,5 @@
 //! Drift between two lists of (function name, hash). Plain data, no I/O.
-use proofview_core::domain::drift::{ContentHash, Drift, DriftKind, drift};
+use pr00fview_core::domain::drift::{ContentHash, Drift, DriftKind, drift};
 
 fn h(s: &str) -> ContentHash {
     ContentHash(s.to_string())

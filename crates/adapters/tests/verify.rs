@@ -362,12 +362,12 @@ fn async_check_matches_blocking_run() {
 }
 
 /// Opt-in: runs the real liquid-sim checkout (Aeneas + Lean). Never runs by default.
-/// `PROOFVIEW_FIXTURE_ROOT=../bevy cargo test -p verify-core --test verify -- --ignored`
+/// `PR00FVIEW_FIXTURE_ROOT=../bevy cargo test -p verify-core --test verify -- --ignored`
 #[test]
-#[ignore = "needs PROOFVIEW_FIXTURE_ROOT pointing at the liquid-sim checkout"]
+#[ignore = "needs PR00FVIEW_FIXTURE_ROOT pointing at the liquid-sim checkout"]
 fn liquid_sim_fixture_proves_cell_index_bounds() {
-    let root = std::env::var_os("PROOFVIEW_FIXTURE_ROOT")
-        .expect("set PROOFVIEW_FIXTURE_ROOT to the liquid-sim checkout");
+    let root = std::env::var_os("PR00FVIEW_FIXTURE_ROOT")
+        .expect("set PR00FVIEW_FIXTURE_ROOT to the liquid-sim checkout");
     let run = verify::check_blocking(Path::new(&root));
     assert_eq!(run.diagnostics.error, None, "{:?}", run.diagnostics);
     assert_eq!(run.diagnostics.exit_code, Some(0), "{:?}", run.diagnostics);

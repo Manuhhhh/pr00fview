@@ -1,6 +1,6 @@
 //! Aeneas/Lean check runner. Stages a snapshot in a fresh directory next to a symlink to
 //! the trusted toolchain, then runs the check script there. Process and filesystem only;
-//! grading happens in proofview-core.
+//! grading happens in pr00fview-core.
 
 use std::{
     fs,
@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::{freshness::Snapshot, symbols::is_simple_name, verdict::Diagnostics},
     ports::check::CheckBackend,
 };
@@ -164,7 +164,7 @@ fn start_check(
 /// appended `#print axioms` lines, and only in this copy.
 fn stage(inputs: &Snapshot, names: &[String], aeneas: &Path) -> io::Result<TempDir> {
     let dir = tempfile::Builder::new()
-        .prefix("proofview-verify-")
+        .prefix("pr00fview-verify-")
         .tempdir()?;
     let root = dir.path();
     let evidence: String = names

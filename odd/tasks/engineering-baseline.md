@@ -1,4 +1,4 @@
-# Proofview — consolidación antes de T3
+# Pr00fview — consolidación antes de T3
 Rama feat/engineering-baseline, base d744267. Sin publicar ni mezclar ramas.
 
 ## Specs

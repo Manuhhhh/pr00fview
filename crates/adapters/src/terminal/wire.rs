@@ -1,7 +1,7 @@
 //! What the window and the terminal service say to each other: frames of
 //! `[length u32 LE][JSON]`. The greeting must stay readable across versions.
 
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
         keys::KeyPress,

@@ -1,7 +1,7 @@
 //! Use case: contract verification, exercised with fakes only.
 mod support;
 
-use proofview_core::{
+use pr00fview_core::{
     application::verify::{CheckPorts, ContractSpec, Run, check_contracts},
     domain::verdict::{Diagnostics, Status, Verdict},
 };

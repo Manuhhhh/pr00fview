@@ -2,7 +2,7 @@
 //! document are only painted: nothing here ever reaches the text.
 use super::style::Highlights;
 use gpui::SharedString;
-use proofview_core::domain::compare::{Row, Shown};
+use pr00fview_core::domain::compare::{Row, Shown};
 use std::{collections::HashMap, rc::Rc};
 
 /// The old side of a comparison, ready to paint: one entry per line.
@@ -129,7 +129,7 @@ impl Aligned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofview_core::domain::compare::{align, unified};
+    use pr00fview_core::domain::compare::{align, unified};
 
     fn aligned(split: bool) -> Aligned {
         let rows = align("a\nb\nc", "a\nB\nB2\nc");

@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::execution::{RunReport, RunRequest},
     ports::execution::Execution,
 };

@@ -4,7 +4,7 @@ use gpui::{
     Action, App, Context, FocusHandle, Focusable, KeystrokeEvent, MouseButton, MouseDownEvent,
     ScrollHandle, Window, div, prelude::*, rgb,
 };
-use proofview_core::application::standing::SUFFICIENCY_NOTE;
+use pr00fview_core::application::standing::SUFFICIENCY_NOTE;
 
 use super::{
     Activity, Pending, ReviewView, View, clear_label, editor, may_accept, may_clear, may_start,
@@ -565,7 +565,7 @@ impl ReviewView {
             Item::NewTerminal => text("Nuevo terminal", "New terminal"),
             Item::BackToCode => text("Volver al código", "Back to code"),
             Item::CloseTerminal => text("Cerrar terminal…", "Close terminal…"),
-            Item::Version => format!("Proofview {}", env!("CARGO_PKG_VERSION")),
+            Item::Version => format!("Pr00fview {}", env!("CARGO_PKG_VERSION")),
             Item::Sufficiency => tr(
                 SUFFICIENCY_NOTE,
                 "A proved contract may still be insufficient",

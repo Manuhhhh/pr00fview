@@ -1,5 +1,5 @@
 ---
-name: Proofview
+name: Pr00fview
 description: A monochrome desktop workspace for comparing Rust functions with Lean contracts.
 colors:
   page: "#090909"
@@ -64,7 +64,7 @@ components:
     backgroundColor: "{colors.selected}"
 ---
 
-# Proofview design system
+# Pr00fview design system
 
 ## Overview
 

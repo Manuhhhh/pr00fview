@@ -1,4 +1,4 @@
-use proofview_core::domain::panel::Mode;
+use pr00fview_core::domain::panel::Mode;
 use std::{fs, path::PathBuf};
 use verify_core::project_prefs::{ProviderPrefs, load_in, save_in, set_mode_in};
 
@@ -7,7 +7,7 @@ fn setup() -> (tempfile::TempDir, tempfile::TempDir) {
 }
 
 fn prefs_file(config: &std::path::Path) -> PathBuf {
-    let dir = config.join("proofview/projects");
+    let dir = config.join("pr00fview/projects");
     fs::read_dir(dir).unwrap().next().unwrap().unwrap().path()
 }
 
@@ -31,7 +31,7 @@ fn roundtrips_mode_and_manual_files() {
     let loaded = load_in(config.path(), root.path());
     assert!(loaded.problems.is_empty());
     assert_eq!(loaded.get("tla"), p);
-    assert!(!root.path().join(".proofview").exists());
+    assert!(!root.path().join(".pr00fview").exists());
 }
 
 #[test]
@@ -159,8 +159,8 @@ fn unsafe_manual_paths_are_rejected() {
         );
     }
     assert!(
-        !config.path().join("proofview/projects").exists()
-            || fs::read_dir(config.path().join("proofview/projects"))
+        !config.path().join("pr00fview/projects").exists()
+            || fs::read_dir(config.path().join("pr00fview/projects"))
                 .unwrap()
                 .next()
                 .is_none()
@@ -224,7 +224,7 @@ fn two_roots_do_not_share_a_file() {
         Mode::Off
     );
     assert_eq!(
-        fs::read_dir(config.path().join("proofview/projects"))
+        fs::read_dir(config.path().join("pr00fview/projects"))
             .unwrap()
             .count(),
         2

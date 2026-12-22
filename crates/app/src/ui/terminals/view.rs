@@ -4,7 +4,7 @@ use super::{
     list::{activity_color, activity_text},
     *,
 };
-use proofview_core::{
+use pr00fview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
 };
@@ -13,13 +13,13 @@ use proofview_core::{
 pub(super) fn unavailable(why: &Unavailable) -> String {
     match why {
         Unavailable::Incompatible(version) => localize!(
-            "El servicio de terminales en marcha es de otra versión de Proofview (protocolo {}). Sus terminales siguen vivas; ciérralas desde esa versión y vuelve a abrir esta.",
-            "The running terminal service belongs to another Proofview version (protocol {}). Its terminals keep running; close them from that version and reopen this one.",
+            "El servicio de terminales en marcha es de otra versión de Pr00fview (protocolo {}). Sus terminales siguen vivas; ciérralas desde esa versión y vuelve a abrir esta.",
+            "The running terminal service belongs to another Pr00fview version (protocol {}). Its terminals keep running; close them from that version and reopen this one.",
             version
         ),
         Unavailable::Locked => tr(
-            "Otra ventana de Proofview gestiona las terminales. Ciérrala y vuelve a abrir esta.",
-            "Another Proofview window manages the terminals. Close it and reopen this one.",
+            "Otra ventana de Pr00fview gestiona las terminales. Ciérrala y vuelve a abrir esta.",
+            "Another Pr00fview window manages the terminals. Close it and reopen this one.",
         )
         .into(),
         Unavailable::Failed(why) => localize!(

@@ -34,7 +34,7 @@ flowchart LR
   ports --> domain
 ```
 
-Start with modules. Extract crates only for independent consumers or dependency isolation: `proofview-core` has no dependencies, and `cargo tree -p proofview-core` checks it. The fixture-specific runner sits behind the `CheckBackend` port (`crates/adapters/src/runner.rs`); fixture paths stay in `crates/adapters/src/verify.rs`. Keep Zed optional pending the licensing and build-time spike.
+Start with modules. Extract crates only for independent consumers or dependency isolation: `pr00fview-core` has no dependencies, and `cargo tree -p pr00fview-core` checks it. The fixture-specific runner sits behind the `CheckBackend` port (`crates/adapters/src/runner.rs`); fixture paths stay in `crates/adapters/src/verify.rs`. Keep Zed optional pending the licensing and build-time spike.
 
 ## Alternatives considered
 
@@ -42,4 +42,4 @@ Microservices add deployment and network coordination without reducing local pro
 
 ## Consequences
 
-A headless test can drive the same use case as the desktop with fake adapters. Maintaining ports costs translation code. Verify dependency direction with `cargo tree -p proofview-core`, which must list no dependencies. Only run explicitly trusted projects: staging is not a security sandbox.
+A headless test can drive the same use case as the desktop with fake adapters. Maintaining ports costs translation code. Verify dependency direction with `cargo tree -p pr00fview-core`, which must list no dependencies. Only run explicitly trusted projects: staging is not a security sandbox.

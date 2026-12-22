@@ -2,7 +2,7 @@
 //! One window at a time owns it.
 
 use crate::preferences::write_atomic;
-use proofview_core::{
+use pr00fview_core::{
     domain::terminal::{Session, Sessions, Tab, TabState},
     ports::terminal::SavedList,
 };

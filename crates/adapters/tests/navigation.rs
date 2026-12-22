@@ -1,4 +1,4 @@
-use proofview_core::ports::navigation::Navigation;
+use pr00fview_core::ports::navigation::Navigation;
 use std::{
     fs,
     path::{Path, PathBuf},

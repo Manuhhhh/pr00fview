@@ -22,16 +22,16 @@ expect() {
     test ! -s err
 }
 
-expect 'flint <run> <--locked> <-p> <proofview> <-->'
-expect 'flint <run> <--locked> <-p> <proofview> <--> <../bevy>' run ARGS=../bevy
-expect 'cargo <run> <--locked> <-p> <proofview> <--> <a.rs> <b.lean> <grid>' run COMPILER=cargo 'ARGS=a.rs b.lean grid'
-expect 'flint <build> <--locked> <-p> <proofview>' build
+expect 'flint <run> <--locked> <-p> <pr00fview> <-->'
+expect 'flint <run> <--locked> <-p> <pr00fview> <--> <../bevy>' run ARGS=../bevy
+expect 'cargo <run> <--locked> <-p> <pr00fview> <--> <a.rs> <b.lean> <grid>' run COMPILER=cargo 'ARGS=a.rs b.lean grid'
+expect 'flint <build> <--locked> <-p> <pr00fview>' build
 expect 'cargo <check> <--locked> <--workspace>' check COMPILER=cargo
 expect 'flint <test> <--locked> <--workspace>' test
 expect 'cargo <fmt> <--all>' fmt
 expect 'cargo <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' lint
-expect 'cargo <build> <--locked> <--release> <-p> <proofview>' release
+expect 'cargo <build> <--locked> <--release> <-p> <pr00fview>' release
 expect 'quality.sh <>' ci
-expect 'flint <clean> <-p> <proofview> <-p> <proofview-core> <-p> <verify-core>' clean
+expect 'flint <clean> <-p> <pr00fview> <-p> <pr00fview-core> <-p> <verify-core>' clean
 make -s help >out
 for name in run build check test fmt lint release ci clean help; do grep -qw "$name" out; done

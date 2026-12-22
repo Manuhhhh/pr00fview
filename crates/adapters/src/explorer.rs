@@ -12,7 +12,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::explorer::{Done, Inverse, check_name, copy_name, is_inside},
     ports::explorer::{Explorer, Failure},
 };
@@ -280,7 +280,7 @@ fn restore(full: &Path, content: &str, ticket: &str) -> Result<(), Failure> {
             let folder = full.parent().ok_or(Failure::Outside)?;
             let name = full.file_name().ok_or(Failure::Outside)?;
             let staging = tempfile::Builder::new()
-                .prefix(".proofview-copy-")
+                .prefix(".pr00fview-copy-")
                 .tempdir_in(folder)
                 .map_err(io_failure)?;
             let staged = staging.path().join(name);
@@ -434,7 +434,7 @@ impl Explorer for LocalExplorer {
         let name = from.file_name().ok_or(Failure::Outside)?;
         // Built aside, then renamed into place: a failure leaves no half copy behind.
         let staging = tempfile::Builder::new()
-            .prefix(".proofview-copy-")
+            .prefix(".pr00fview-copy-")
             .tempdir_in(&folder)
             .map_err(io_failure)?;
         let staged = staging.path().join(name);

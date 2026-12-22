@@ -14,7 +14,7 @@ xattr = { path = "vendor/xattr" }
 [profile.dev.package.verify-core]
 opt-level = 2
 
-[profile.dev.package.proofview-core]
+[profile.dev.package.pr00fview-core]
 opt-level = 2
 
 [profile.dev.package."*"]

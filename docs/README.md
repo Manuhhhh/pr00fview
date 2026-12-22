@@ -1,5 +1,5 @@
 ---
-title: Proofview architecture
+title: Pr00fview architecture
 owner: TBD
 sources:
   - Cargo.toml
@@ -10,9 +10,9 @@ verified: d744267
 status: draft
 ---
 
-# Proofview architecture
+# Pr00fview architecture
 
-Proofview pairs Rust functions with Lean contracts for human review. See the [project README](../README.md) for local execution. The crate layout in 0001 is implemented in commit `d744267`. Every ADR below stays **proposed** until reviewed.
+Pr00fview pairs Rust functions with Lean contracts for human review. See the [project README](../README.md) for local execution. The crate layout in 0001 is implemented in commit `d744267`. Every ADR below stays **proposed** until reviewed.
 
 ## Architecture decision records
 

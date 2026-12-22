@@ -5,8 +5,8 @@
 (downloaded 2026-12-20). bat is dual-licensed under MIT or Apache-2.0: see `LICENSE-MIT`
 and `LICENSE-APACHE` in this folder. Copyright (c) 2018-2023 bat-developers.
 
-The grammar is data (YAML and regular expressions). Proofview never runs it as code.
+The grammar is data (YAML and regular expressions). Pr00fview never runs it as code.
 It has no theme: the built-in `base16-eighties.dark` colors apply unless another
 extension brings a `.tmTheme`.
 
-Install it with `proofview --install extensions/lean4`.
+Install it with `pr00fview --install extensions/lean4`.

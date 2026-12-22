@@ -78,7 +78,7 @@ impl Fixture {
     }
 
     fn cache_dir(&self) -> PathBuf {
-        self.root().join(".proofview/cache")
+        self.root().join(".pr00fview/cache")
     }
 
     fn cache_files(&self) -> Vec<PathBuf> {
@@ -188,7 +188,7 @@ fn a_missing_toolchain_file_disables_the_cache_without_failing_the_run() {
             assert_eq!(run.verdicts[0].status, Status::Proved, "{bin}");
             assert_eq!(fx.runs(), n, "{bin}: check.sh runs every time");
         }
-        assert!(!fx.root().join(".proofview").exists(), "{bin}: no write");
+        assert!(!fx.root().join(".pr00fview").exists(), "{bin}: no write");
     }
 }
 
@@ -303,7 +303,7 @@ fn a_valid_file_stored_under_another_key_is_a_miss() {
 #[test]
 fn an_unwritable_cache_never_fails_the_run() {
     let fx = Fixture::passing();
-    fs::write(fx.root().join(".proofview"), "a file, not a directory").unwrap();
+    fs::write(fx.root().join(".pr00fview"), "a file, not a directory").unwrap();
     for n in 1..=2 {
         let run = fx.cached();
         assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(r) if !r.is_empty()));
@@ -332,8 +332,8 @@ fn an_unwritable_cache_never_fails_the_run() {
 fn a_symlinked_cache_directory_is_not_followed() {
     let fx = Fixture::passing();
     let elsewhere = TempDir::new().unwrap();
-    fs::create_dir(fx.root().join(".proofview")).unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), fx.root().join(".proofview/cache")).unwrap();
+    fs::create_dir(fx.root().join(".pr00fview")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), fx.root().join(".pr00fview/cache")).unwrap();
     let run = fx.cached();
     assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(_)));
     assert_eq!(run.verdicts[0].status, Status::Proved);
@@ -344,7 +344,7 @@ fn a_symlinked_cache_directory_is_not_followed() {
 fn the_cache_directory_is_private() {
     let fx = Fixture::passing();
     fx.cached();
-    for dir in [fx.root().join(".proofview"), fx.cache_dir()] {
+    for dir in [fx.root().join(".pr00fview"), fx.cache_dir()] {
         let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700, "{}", dir.display());
     }
@@ -404,7 +404,7 @@ fn uncached_check_is_unaffected_and_never_touches_the_cache() {
     let fresh = Fixture::passing();
     verify::check_blocking(fresh.root());
     verify::check_blocking_with(fresh.root(), None);
-    assert!(!fresh.root().join(".proofview").exists());
+    assert!(!fresh.root().join(".pr00fview").exists());
 }
 
 #[test]

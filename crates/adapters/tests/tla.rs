@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::panel::Category,
     ports::{
         extension::{Detection, Inventory, Provider},

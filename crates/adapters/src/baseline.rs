@@ -1,16 +1,16 @@
-//! The accepted theorem statements of a target, kept in `<root>/.proofview/baseline/`.
+//! The accepted theorem statements of a target, kept in `<root>/.pr00fview/baseline/`.
 //!
 //! One text file per key, named by the SHA-256 of the key so a key can never traverse paths:
 //!
 //! ```text
-//! proofview-baseline v1
+//! pr00fview-baseline v1
 //! <key>
 //! <name><TAB><statement>        (one line per entry)
 //! sha256 <hex of every byte above>
 //! ```
 //!
 //! Saving keeps what was there in `<hash>.prev.txt` so the last acceptance can be undone, one
-//! level: either the exact previous baseline bytes or the marker `proofview-baseline none\n`
+//! level: either the exact previous baseline bytes or the marker `pr00fview-baseline none\n`
 //! ("there was nothing"). Undo restores it and deletes the `.prev`.
 //!
 //! Clearing keeps the removed baseline in the same `.prev` before deleting the current file, so
@@ -18,7 +18,7 @@
 //!
 //! A file that is missing means nothing was accepted. A file that is unreadable, truncated,
 //! altered, for another key or of another version is an error with its reason, never a
-//! baseline. `.proofview/` is trusted like the checkout: whoever can write there can hide a
+//! baseline. `.pr00fview/` is trusted like the checkout: whoever can write there can hide a
 //! change.
 use std::{
     fs, io,
@@ -27,15 +27,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::ports::statements::StatementBaseline;
+use pr00fview_core::ports::statements::StatementBaseline;
 
 use crate::sha256::sha256_hex;
 
-const HEADER: &str = "proofview-baseline v1";
-const PREFIX: &str = "proofview-baseline v";
+const HEADER: &str = "pr00fview-baseline v1";
+const PREFIX: &str = "pr00fview-baseline v";
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Content of a `.prev` that records "no baseline existed before the save".
-const NONE_MARKER: &[u8] = b"proofview-baseline none\n";
+const NONE_MARKER: &[u8] = b"pr00fview-baseline none\n";
 
 pub struct FsBaseline {
     root: PathBuf,
@@ -47,7 +47,7 @@ impl FsBaseline {
     }
 
     fn dir(&self) -> PathBuf {
-        self.root.join(".proofview/baseline")
+        self.root.join(".pr00fview/baseline")
     }
 
     fn path(&self, key: &str) -> PathBuf {
@@ -60,9 +60,9 @@ impl FsBaseline {
             .join(format!("{}.prev.txt", sha256_hex(key.as_bytes())))
     }
 
-    /// Neither reads nor writes follow a symlinked `.proofview` or `baseline`.
+    /// Neither reads nor writes follow a symlinked `.pr00fview` or `baseline`.
     fn refuse_symlinked_dirs(&self) -> Result<(), String> {
-        for part in [self.root.join(".proofview"), self.dir()] {
+        for part in [self.root.join(".pr00fview"), self.dir()] {
             if fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
                 return Err(format!("{} is a symlink", part.display()));
             }

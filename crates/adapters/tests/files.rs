@@ -1,7 +1,7 @@
 //! Directory listing through the public `FileLister` port.
 use std::{fs, io, os::unix::fs::symlink, path::PathBuf};
 
-use proofview_core::ports::files::FileLister;
+use pr00fview_core::ports::files::FileLister;
 use verify_core::files::FsFiles;
 
 struct Scratch(PathBuf);
@@ -9,7 +9,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(tag: &str) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("proofview-files-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("pr00fview-files-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -62,7 +62,7 @@ fn symlinked_files_and_directories_are_not_followed() {
 fn a_missing_directory_is_not_found() {
     let err = FsFiles
         .list(
-            &std::env::temp_dir().join("proofview-no-such-dir"),
+            &std::env::temp_dir().join("pr00fview-no-such-dir"),
             "rs",
             true,
         )

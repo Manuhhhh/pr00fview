@@ -1,7 +1,7 @@
 //! The real terminal service, in an isolated runtime folder. The test binary plays the
 //! service too: [`the_service_of_these_tests`] is what the hosts start.
 
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
         keys::KeyPress,
@@ -22,7 +22,7 @@ use std::{
 };
 use verify_core::terminal::{Config, Env, Host, SERVICE_ARGUMENT, serve, start};
 
-const SERVICE_FLAG: &str = "PROOFVIEW_TEST_SERVICE";
+const SERVICE_FLAG: &str = "PR00FVIEW_TEST_SERVICE";
 
 /// Not a test by itself: the process the other tests start.
 #[test]
@@ -62,7 +62,7 @@ impl Sandbox {
     }
 
     fn socket(&self) -> PathBuf {
-        self.root.path().join("r/proofview/terminals.sock")
+        self.root.path().join("r/pr00fview/terminals.sock")
     }
 
     /// A window whose list is stored in `folder`.
@@ -99,7 +99,7 @@ impl Sandbox {
             .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
             .filter(|pid| {
                 let process = PathBuf::from(format!("/proc/{pid}"));
-                // The test binary as service, or a built `proofview` being measured.
+                // The test binary as service, or a built `pr00fview` being measured.
                 (has(process.join("cmdline"), test)
                     || has(process.join("cmdline"), SERVICE_ARGUMENT.as_bytes()))
                     && has(process.join("environ"), &marker)
@@ -355,7 +355,7 @@ fn measure_keystroke_to_echo() {
 }
 
 /// Run with `-- --ignored --nocapture`: from asking for a terminal to its first prompt.
-/// `PROOFVIEW_TEST_BINARY` names a built `proofview` to time its own start too.
+/// `PR00FVIEW_TEST_BINARY` names a built `pr00fview` to time its own start too.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn measure_opening_a_terminal() {
@@ -386,7 +386,7 @@ fn measure_opening_a_terminal() {
         let sandbox = Sandbox::new();
         let work = sandbox.work();
         let mut config = sandbox.config("c");
-        if let Some(binary) = std::env::var_os("PROOFVIEW_TEST_BINARY") {
+        if let Some(binary) = std::env::var_os("PR00FVIEW_TEST_BINARY") {
             config.service = vec![binary, "--terminal-service".into()];
         }
         let (_, host) = start(config);

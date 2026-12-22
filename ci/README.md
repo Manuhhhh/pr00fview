@@ -26,9 +26,9 @@ dependency-boundary architecture suite. GitLab runs it as the `quality` job in `
 
 `crates/core/tests/architecture.rs` runs inside the tests gate. It enforces:
 
-- `proofview-core` has no dependencies.
-- `verify-core` (adapters) depends on core and never on `proofview` (app) or `gpui`.
-- `proofview` (app) depends on core and adapters.
+- `pr00fview-core` has no dependencies.
+- `verify-core` (adapters) depends on core and never on `pr00fview` (app) or `gpui`.
+- `pr00fview` (app) depends on core and adapters.
 - Core does not use `std::fs` or `std::process`. Domain does not reach application or ports.
 - The UI does not touch the filesystem, processes, adapters or verification.
 - Adapter sources do not use `gpui`.
@@ -83,7 +83,7 @@ Both branches introduce `.gitlab-ci.yml`. When integrating `feat/release-semver`
 - **Lints follow the image.** A newer clippy can add lints, which then fail the gate until fixed. Pin the image tag to control this.
 - **Dependency scope.** Lockfile and architecture checks do not audit known vulnerabilities or licenses.
 - **Dependency warnings are not failures.** The `proc-macro-error2` future-incompatibility notice comes from a dependency and is not denied.
-- **Ignored tests do not run.** The fixture test in `crates/adapters/tests/verify.rs` is marked `#[ignore]` and needs `PROOFVIEW_FIXTURE_ROOT` (the liquid-sim checkout). Run it by hand when the checkout is available.
+- **Ignored tests do not run.** The fixture test in `crates/adapters/tests/verify.rs` is marked `#[ignore]` and needs `PR00FVIEW_FIXTURE_ROOT` (the liquid-sim checkout). Run it by hand when the checkout is available.
 - **No other pipeline sources.** Manual, scheduled and tag pipelines do not run the job.
 
 ## Checklist

@@ -1,4 +1,4 @@
-use proofview_core::domain::diff::{elide, is_elsewhere, is_generated};
+use pr00fview_core::domain::diff::{elide, is_elsewhere, is_generated};
 use std::path::Path;
 
 #[test]
@@ -16,8 +16,8 @@ fn a_diff_is_from_elsewhere_only_outside_the_open_project() {
 #[test]
 fn app_data_lockfiles_and_build_output_are_generated_and_sources_are_not() {
     for path in [
-        ".proofview/cache/beea.json",
-        "crates/x/.proofview/baseline/a.txt",
+        ".pr00fview/cache/beea.json",
+        "crates/x/.pr00fview/baseline/a.txt",
         "Cargo.lock",
         "web/package-lock.json",
         "pnpm-lock.yaml",
@@ -64,7 +64,7 @@ fn a_long_path_loses_the_start_of_its_folder_and_never_its_name() {
 
 #[test]
 fn a_file_opens_from_the_diffs_folder_and_never_from_its_namesake() {
-    use proofview_core::domain::diff::{FileOpen, open_file};
+    use pr00fview_core::domain::diff::{FileOpen, open_file};
     let project = Some(Path::new("/w/app"));
     let lib = Path::new("src/lib.rs");
     let inside = FileOpen::Editor("src/lib.rs".into());

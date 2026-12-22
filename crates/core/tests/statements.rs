@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     application::{
         statements::{
             StatementCheck, accept_statement, accept_statements, check_statements,

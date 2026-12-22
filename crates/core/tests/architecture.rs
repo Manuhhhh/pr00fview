@@ -1,18 +1,18 @@
 //! Architecture guards for ADR-0001 and `odd/tasks/hexagonal-boundaries.md`.
 //!
 //! Runs in the suite: `cargo test --locked --offline --workspace`, or alone with
-//! `cargo test --locked --offline -p proofview-core --test architecture`.
+//! `cargo test --locked --offline -p pr00fview-core --test architecture`.
 //!
 //! Tradeoffs and limits:
 //! - Crate edges are Cargo's resolved graph (`cargo tree --offline --locked`, normal, build and
 //!   dev edges). Nothing is fetched or re-resolved.
 //! - Paths come from a token scan, not a parser: comments and strings are skipped, spacing and
 //!   line breaks do not matter, `use` groups and globs are expanded. Macro-generated paths and
-//!   aliases (`use proofview_core as pc;`) are not seen.
+//!   aliases (`use pr00fview_core as pc;`) are not seen.
 //! - Checked roots only: `std::fs` and `std::process` (`std::io` and `std::path` stay allowed;
 //!   `env`, `net` and `os` are not checked); `crate::` and `super::super::` into application or
-//!   ports; in UI, `verify_core`, `proofview_core::application::verify` and
-//!   `proofview_core::ports::check`; `gpui` in adapters. Local names such as `check` are never
+//!   ports; in UI, `verify_core`, `pr00fview_core::application::verify` and
+//!   `pr00fview_core::ports::check`; `gpui` in adapters. Local names such as `check` are never
 //!   flagged. A bare root with nothing after it (`extern crate gpui;`) is not flagged either,
 //!   since it looks like a local binding.
 //! - Files come from a directory walk. Symlinks are skipped, not followed. `mod` declarations
@@ -28,9 +28,9 @@ use std::{
 };
 
 /// Package names as Cargo knows them. `crates/adapters` is `verify-core`.
-const CORE: &str = "proofview-core";
+const CORE: &str = "pr00fview-core";
 const ADAPTERS: &str = "verify-core";
-const APP: &str = "proofview";
+const APP: &str = "pr00fview";
 
 /// Takes the full paths of one file and returns one description per violation.
 type Rule = fn(&[Vec<String>]) -> Vec<String>;
@@ -78,7 +78,7 @@ fn has(names: &[String], want: &str) -> bool {
 }
 
 #[test]
-fn proofview_core_has_no_dependencies() -> io::Result<()> {
+fn pr00fview_core_has_no_dependencies() -> io::Result<()> {
     let names = deps(CORE, &[])?;
     assert!(names.is_empty(), "{CORE} has dependencies: {names:?}");
     Ok(())
@@ -213,8 +213,8 @@ fn domain_outward(paths: &[Vec<String>]) -> Vec<String> {
 /// Paths the UI must not name: the adapter crate and the verification modules.
 const UI_BANNED: &[&[&str]] = &[
     &["verify_core"],
-    &["proofview_core", "application", "verify"],
-    &["proofview_core", "ports", "check"],
+    &["pr00fview_core", "application", "verify"],
+    &["pr00fview_core", "ports", "check"],
 ];
 
 /// The UI renders a `Review`: no filesystem, no processes, no adapters, no verification.
@@ -409,13 +409,13 @@ fn ui_rule_flags_adapter_verification_and_filesystem_paths_including_groups() {
         ui_rule,
         &[
             "use verify_core::files::FsFiles;",
-            "use proofview_core::application::verify::check_contracts;",
-            "use proofview_core::application::{review, verify};",
-            "use proofview_core::{application::verify};",
-            "use proofview_core::ports::{check, files};",
+            "use pr00fview_core::application::verify::check_contracts;",
+            "use pr00fview_core::application::{review, verify};",
+            "use pr00fview_core::{application::verify};",
+            "use pr00fview_core::ports::{check, files};",
             "use std::fs::read_to_string;",
         ],
-        &["use gpui::{App, div};\nuse proofview_core::application::review::{LineMark, Review};"],
+        &["use gpui::{App, div};\nuse pr00fview_core::application::review::{LineMark, Review};"],
     );
 }
 
@@ -455,7 +455,7 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path = env::temp_dir().join(format!("proofview-arch-{tag}-{}-{nanos}", process::id()));
+        let path = env::temp_dir().join(format!("pr00fview-arch-{tag}-{}-{nanos}", process::id()));
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -480,7 +480,7 @@ fn rust_files_do_not_follow_symlinks() -> io::Result<()> {
 
 #[test]
 fn cargo_tree_output_names_only_packages_below_the_root() {
-    let tree = "proofview-core v0.1.0 (/x)\nsmol v2.0.2\nsmol v2.0.2 (*)\ntempfile v3.27.0";
+    let tree = "pr00fview-core v0.1.0 (/x)\nsmol v2.0.2\nsmol v2.0.2 (*)\ntempfile v3.27.0";
     assert_eq!(names_below_root(tree), ["smol", "tempfile"]);
-    assert!(names_below_root("proofview-core v0.1.0 (/x)").is_empty());
+    assert!(names_below_root("pr00fview-core v0.1.0 (/x)").is_empty());
 }

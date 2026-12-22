@@ -1,4 +1,4 @@
-use proofview_core::ports::git::{Entry, GitRead, Group, Sides, Status};
+use pr00fview_core::ports::git::{Entry, GitRead, Group, Sides, Status};
 use std::{
     fs,
     path::{Path, PathBuf},

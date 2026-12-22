@@ -1,7 +1,7 @@
 //! Settings → Extensions: one row per integration and the preference behind it.
 use super::*;
 use gpui::{SharedString, Stateful};
-use proofview_core::{
+use pr00fview_core::{
     application::panel::Settings,
     domain::panel::Mode,
     ports::extension::{Detection, Provider},

@@ -3,8 +3,8 @@
 //! for later.
 
 use super::{Config, Message, Outbox, endpoint, store::Store, wire};
-use proofview_core::domain::terminal::TabState;
-use proofview_core::ports::terminal::{Command, Fault, Link, Unavailable, Update};
+use pr00fview_core::domain::terminal::TabState;
+use pr00fview_core::ports::terminal::{Command, Fault, Link, Unavailable, Update};
 use serde_json::Value;
 use std::{
     collections::HashSet,

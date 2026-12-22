@@ -1,5 +1,5 @@
 //! Domain policies: qualified-name linking and theorem-name validity.
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     link::link,
     symbols::{RustFn, Theorem, is_simple_name},
 };
@@ -75,7 +75,7 @@ fn only_dotted_lean_identifiers_are_simple_names() {
 /// The definition: a theorem is a contract of a function when its statement mentions the
 /// qualified name as a whole word, in theorem order.
 fn reference(module: &str, fns: &[RustFn], theorems: &[Theorem]) -> Vec<(String, Vec<String>)> {
-    use proofview_core::domain::symbols::contains_word;
+    use pr00fview_core::domain::symbols::contains_word;
     fns.iter()
         .map(|f| {
             let qualified = format!("{module}.{}", f.name);

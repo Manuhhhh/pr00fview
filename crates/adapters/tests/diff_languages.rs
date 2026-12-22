@@ -1,6 +1,6 @@
 //! The languages a diff usually holds must come out colored without any installed extension.
 
-use proofview_core::ports::highlight::Highlighter;
+use pr00fview_core::ports::highlight::Highlighter;
 use std::collections::HashSet;
 use verify_core::highlight::SyntectHighlighter;
 

@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::explorer::Done,
     ports::explorer::{Explorer, Failure},
 };
@@ -109,7 +109,7 @@ fn a_copy_gets_a_free_name_and_keeps_links_as_links() {
         !e.unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".proofview-copy-")
+            .starts_with(".pr00fview-copy-")
     }));
 }
 
@@ -142,7 +142,7 @@ fn a_link_is_the_target_of_an_operation_and_never_a_way_out() {
 
 /// Runs the named test again with an isolated HOME and XDG_DATA_HOME.
 fn isolated(name: &str, body: fn(&Path)) {
-    const SCRATCH: &str = "PROOFVIEW_TRASH_SCRATCH";
+    const SCRATCH: &str = "PR00FVIEW_TRASH_SCRATCH";
     if let Some(scratch) = std::env::var_os(SCRATCH).map(PathBuf::from) {
         let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
         assert!(data.starts_with(&scratch), "the trash is not isolated");

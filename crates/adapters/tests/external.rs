@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::panel::Category,
     ports::{
         extension::{Inventory, Provider},
@@ -35,7 +35,7 @@ impl Setup {
         fs::create_dir(&source).unwrap();
         fs::create_dir(&workspace).unwrap();
         fs::write(workspace.join("a.demo"), "first\nsecond\n").unwrap();
-        fs::write(source.join("proofview-extension.json"), MANIFEST).unwrap();
+        fs::write(source.join("pr00fview-extension.json"), MANIFEST).unwrap();
         let program = source.join("provider.sh");
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
@@ -209,7 +209,7 @@ fn incompatible_or_unsafe_packages_are_not_installed() {
     ] {
         let setup = Setup::answering(ANSWER);
         fs::write(
-            setup.source.join("proofview-extension.json"),
+            setup.source.join("pr00fview-extension.json"),
             MANIFEST.replace(from, to),
         )
         .unwrap();

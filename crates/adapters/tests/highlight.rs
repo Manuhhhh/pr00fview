@@ -1,7 +1,7 @@
 //! Highlighting and extension installation through the public adapter API, on disposable folders.
 use std::{fs, os::unix::fs::symlink, path::Path};
 
-use proofview_core::{domain::highlight::Span, ports::highlight::Highlighter};
+use pr00fview_core::{domain::highlight::Span, ports::highlight::Highlighter};
 use tempfile::TempDir;
 use verify_core::highlight::{MAX_FILE_BYTES, SyntectHighlighter, extensions_dir_from, install};
 
@@ -55,7 +55,7 @@ fn without_extensions_rust_and_lean_are_colored_and_unknown_languages_stay_plain
             .all(|s| s.start < s.end && s.end <= 12)
     );
     assert_eq!(
-        colors.highlight("unknown-proofview-language", "theorem a\n\nb"),
+        colors.highlight("unknown-pr00fview-language", "theorem a\n\nb"),
         vec![vec![], vec![], vec![]]
     );
     let statement = "(x : I32) : grid.index x ⦃ i => 0 ≤ i.val ∧ i.val < I32.max ⦄";
@@ -171,11 +171,11 @@ fn the_extensions_directory_follows_the_environment_order() {
     assert_eq!(extensions_dir_from(p("/x"), p("/c"), p("/h")), p("/x"));
     assert_eq!(
         extensions_dir_from(None, p("/c"), p("/h")),
-        p("/c/proofview/extensions")
+        p("/c/pr00fview/extensions")
     );
     assert_eq!(
         extensions_dir_from(None, None, p("/h")),
-        p("/h/.config/proofview/extensions")
+        p("/h/.config/pr00fview/extensions")
     );
     assert_eq!(extensions_dir_from(None, None, None), None);
 }

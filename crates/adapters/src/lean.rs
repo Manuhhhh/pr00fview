@@ -1,10 +1,10 @@
 //! Minimal Lean theorem scanner, and the reader for `#print axioms` output.
-use proofview_core::{
+use pr00fview_core::{
     domain::symbols::contains_word,
     ports::{analysis::TheoremScanner, check::EvidenceReader},
 };
 
-pub use proofview_core::domain::symbols::Theorem;
+pub use pr00fview_core::domain::symbols::Theorem;
 
 /// Lean analysis for the theorem-scanner port.
 #[derive(Debug, Clone, Copy, Default)]

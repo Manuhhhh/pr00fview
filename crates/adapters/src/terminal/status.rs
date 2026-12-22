@@ -1,7 +1,7 @@
 //! OSC 7501, the Program Status Protocol, read from a terminal's raw output, which the
 //! emulator drops. Only the record id and state are taken: messages and titles are not kept.
 
-use proofview_core::domain::agent::{Report, ReportState};
+use pr00fview_core::domain::agent::{Report, ReportState};
 
 const START: &[u8] = b"\x1b]7501;";
 /// The longest sequence the protocol allows, without its frame.

@@ -1,5 +1,5 @@
-use proofview_core::domain::keys::{KeyPress, encode_key, encode_paste};
-use proofview_core::domain::terminal::{
+use pr00fview_core::domain::keys::{KeyPress, encode_key, encode_paste};
+use pr00fview_core::domain::terminal::{
     CloseAnswer, Closing, Session, Sessions, Tab, TabState, closing_tab, closing_terminal,
     needs_confirmation,
 };

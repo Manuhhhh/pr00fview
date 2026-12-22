@@ -3,16 +3,16 @@
 use super::navigation::git_missing_text;
 use super::*;
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
-use proofview_core::domain::diff::{FileOpen, open_file};
-use proofview_core::ports::navigation::Change;
+use pr00fview_core::domain::diff::{FileOpen, open_file};
+use pr00fview_core::ports::navigation::Change;
 
 struct FileMenu {
     at: Point<Pixels>,
     folder: PathBuf,
     change: Change,
 }
-use proofview_core::domain::diff::{Kind, elide, is_elsewhere, is_generated, parse};
-use proofview_core::ports::navigation::Navigation;
+use pr00fview_core::domain::diff::{Kind, elide, is_elsewhere, is_generated, parse};
+use pr00fview_core::ports::navigation::Navigation;
 use std::collections::HashSet;
 
 /// Enough to review a work in progress; a larger diff says it was cut.
@@ -107,7 +107,7 @@ impl Default for DiffPanel {
 fn side_spans(
     highlight: &Highlight,
     extension: &str,
-    lines: &[proofview_core::domain::diff::Line],
+    lines: &[pr00fview_core::domain::diff::Line],
     skipped: Kind,
 ) -> std::vec::IntoIter<LineSpans> {
     let text: String = lines
@@ -807,7 +807,7 @@ impl DiffPanel {
         if clicks > 1
             && let Some(code) = self.files.get(file).and_then(|f| f.lines.get(line))
         {
-            let mut word = proofview_core::domain::buffer::Buffer::new(code.text.to_string());
+            let mut word = pr00fview_core::domain::buffer::Buffer::new(code.text.to_string());
             word.select_word(offset);
             let word = word.selection();
             self.selection = Some(((file, line, word.start), (file, line, word.end)));
@@ -893,7 +893,7 @@ impl DiffPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofview_core::ports::navigation::{Change, Hit};
+    use pr00fview_core::ports::navigation::{Change, Hit};
 
     struct Fake;
     impl Navigation for Fake {
@@ -937,7 +937,7 @@ mod tests {
             Ok(String::new())
         }
         fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
-            Ok([".proofview/cache.json", "Cargo.lock", "src/a.rs"]
+            Ok([".pr00fview/cache.json", "Cargo.lock", "src/a.rs"]
                 .map(|path| Change {
                     path: path.into(),
                     status: '?',
@@ -962,7 +962,7 @@ mod tests {
             seen,
             [
                 ("src/a.rs", false, MAX_LINES, MAX_LINES),
-                (".proofview/cache.json", true, MAX_LINES, 0),
+                (".pr00fview/cache.json", true, MAX_LINES, 0),
                 ("Cargo.lock", true, MAX_LINES, 0),
             ]
         );

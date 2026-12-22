@@ -1,6 +1,6 @@
 //! What passes between the list on screen and the terminal service.
 use super::*;
-use proofview_core::ports::terminal::Update;
+use pr00fview_core::ports::terminal::Update;
 
 impl ReviewView {
     /// Takes the stored list and its service, and keeps reading it.

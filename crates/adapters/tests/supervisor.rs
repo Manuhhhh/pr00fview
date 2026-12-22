@@ -197,7 +197,7 @@ fn timed_out_blocked_launch_never_executes() {
 fn isolated(name: &str, test: impl FnOnce()) {
     // A deliberately stalled fork inherits other tests' close-on-exec spawn
     // descriptors. Give each fault injection its own process and FD table.
-    const CASE: &str = "PROOFVIEW_SUPERVISOR_FAULT_TEST";
+    const CASE: &str = "PR00FVIEW_SUPERVISOR_FAULT_TEST";
     if std::env::var_os(CASE).is_some_and(|value| value == name) {
         test();
     } else {

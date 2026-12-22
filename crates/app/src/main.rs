@@ -12,7 +12,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use proofview_core::application::{
+use pr00fview_core::application::{
     review::load_review,
     standing::{CacheNote, RunSummary, missing_input},
     statements::{
@@ -21,7 +21,7 @@ use proofview_core::application::{
     },
     workspace::{Target, discover},
 };
-use proofview_core::{
+use pr00fview_core::{
     domain::highlight::{LineSpans, fit},
     ports::{files::FileReader, highlight::Highlighter},
 };
@@ -308,7 +308,7 @@ fn external_services() -> ui::External {
     };
     let (installed, problems) = external::installed(&directory);
     for problem in problems {
-        eprintln!("proofview: ignored extension: {problem}");
+        eprintln!("pr00fview: ignored extension: {problem}");
     }
     let installed = Arc::new(installed);
     let names = installed
@@ -347,7 +347,7 @@ fn external_services() -> ui::External {
     }
 }
 
-/// `proofview --install <folder>`: the exit code, with errors on stderr.
+/// `pr00fview --install <folder>`: the exit code, with errors on stderr.
 fn install_extension(folder: &std::path::Path) -> i32 {
     if folder.join(external::MANIFEST).exists() {
         return match external::directory().and_then(|dir| external::install(folder, &dir)) {
@@ -356,13 +356,13 @@ fn install_extension(folder: &std::path::Path) -> i32 {
                 0
             }
             Err(e) => {
-                eprintln!("proofview: cannot install {}: {e}", folder.display());
+                eprintln!("pr00fview: cannot install {}: {e}", folder.display());
                 1
             }
         };
     }
     let Some(dir) = extensions_dir() else {
-        eprintln!("proofview: cannot find the extensions directory; set PROOFVIEW_EXTENSIONS");
+        eprintln!("pr00fview: cannot find the extensions directory; set PR00FVIEW_EXTENSIONS");
         return 1;
     };
     match install(folder, &dir) {
@@ -371,7 +371,7 @@ fn install_extension(folder: &std::path::Path) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("proofview: cannot install {}: {e}", folder.display());
+            eprintln!("pr00fview: cannot install {}: {e}", folder.display());
             1
         }
     }
@@ -405,9 +405,9 @@ mod tests {
 
     #[test]
     fn statements_are_checked_accepted_and_rechecked_through_the_baseline() {
-        use proofview_core::domain::statement::StatementState;
+        use pr00fview_core::domain::statement::StatementState;
 
-        let root = std::env::temp_dir().join(format!("proofview-stmts-{}", process::id()));
+        let root = std::env::temp_dir().join(format!("pr00fview-stmts-{}", process::id()));
         std::fs::create_dir_all(root.join("verification")).unwrap();
         let lean = root.join("verification/Spec.lean");
         std::fs::write(&lean, "theorem t : 1 = 1 := by rfl\n").unwrap();
@@ -443,9 +443,9 @@ mod tests {
 
     #[test]
     fn one_theorem_is_accepted_through_the_baseline_and_a_stale_check_is_refused() {
-        use proofview_core::domain::statement::StatementState;
+        use pr00fview_core::domain::statement::StatementState;
 
-        let root = std::env::temp_dir().join(format!("proofview-one-{}", process::id()));
+        let root = std::env::temp_dir().join(format!("pr00fview-one-{}", process::id()));
         std::fs::create_dir_all(root.join("verification")).unwrap();
         let lean = root.join("verification/Spec.lean");
         std::fs::write(
@@ -474,9 +474,9 @@ mod tests {
 
     #[test]
     fn acceptances_are_revoked_and_cleared_through_the_baseline_and_undone() {
-        use proofview_core::domain::statement::StatementState::{New, NoBaseline, Unchanged};
+        use pr00fview_core::domain::statement::StatementState::{New, NoBaseline, Unchanged};
 
-        let root = std::env::temp_dir().join(format!("proofview-revoke-{}", process::id()));
+        let root = std::env::temp_dir().join(format!("pr00fview-revoke-{}", process::id()));
         std::fs::create_dir_all(root.join("verification")).unwrap();
         std::fs::write(
             root.join("verification/Spec.lean"),
@@ -504,7 +504,7 @@ mod tests {
             // Back to no baseline: clearing is an error.
             let first = FsBaseline::new(&root);
             let key = baseline_key(&root, &target).unwrap();
-            proofview_core::ports::statements::StatementBaseline::clear(&first, &key).unwrap();
+            pr00fview_core::ports::statements::StatementBaseline::clear(&first, &key).unwrap();
             clear_target_statements(&root, &target, &check(&root))
         };
         let outside = revoke_target_statement(&root.join("elsewhere"), &target, &stale, "a");
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn availability_names_the_first_missing_item_in_a_disposable_root() {
-        let root = std::env::temp_dir().join(format!("proofview-avail-{}", process::id()));
+        let root = std::env::temp_dir().join(format!("pr00fview-avail-{}", process::id()));
         std::fs::create_dir_all(root.join("src/sim")).unwrap();
         std::fs::write(root.join(RUST_SOURCE), "").unwrap();
         let missing = missing_input(&REQUIRED, |rel| root.join(rel).exists());
@@ -543,7 +543,7 @@ mod tests {
 #[cfg(test)]
 mod t2_support {
     use super::*;
-    use proofview_core::domain::panel::Mode;
+    use pr00fview_core::domain::panel::Mode;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::sync::atomic::{AtomicU32, Ordering};
     use verify_core::project_prefs::ProviderPrefs;
@@ -560,7 +560,7 @@ mod t2_support {
         pub(crate) fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::SeqCst);
             let base = std::env::temp_dir().join(format!(
-                "proofview-t2-acceptance-{}-{n}",
+                "pr00fview-t2-acceptance-{}-{n}",
                 std::process::id()
             ));
             let sample = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -1,4 +1,4 @@
-# Proofview · Terminales persistentes y agentes
+# Pr00fview · Terminales persistentes y agentes
 Plan de producto y ejecución. La lista de terminales pertenece al usuario en esta
 máquina y está disponible desde cualquier proyecto. Abrir otra carpeta cambia
 el código que se revisa y el directorio inicial de la próxima terminal. Cada
@@ -10,18 +10,18 @@ Rama `feat/persistent-terminals` (sobre `feat/workflow-extensions`). Entrega:
 Texto citado literalmente de esta propuesta, que el usuario confirma como expresión de lo que quiere implementar (ver L1).
 - S1: "La lista de terminales pertenece al usuario en esta máquina y está disponible desde cualquier proyecto."
 - S2: "Cada terminal existente conserva su directorio y sus procesos."
-- S3: "**Una terminal visible por vez.** Cada fila representa una ventana de trabajo independiente dentro de Proofview."
+- S3: "**Una terminal visible por vez.** Cada fila representa una ventana de trabajo independiente dentro de Pr00fview."
 - S4: "**Volver al código** restaura el documento, borrador, deshacer, cursor, desplazamiento y disposición anterior" y "Alternar vistas nunca guarda, descarta ni ejecuta una verificación."
 - S5: "La salida de una terminal jamás actualiza por sí sola un veredicto de revisión."
-- S6: Tabla «Qué sobrevive», al cerrar Proofview: "Desconectar la interfaz. El servicio local conserva las sesiones." Al reiniciar la máquina: "Nunca repetir el comando del usuario".
-- S7: "Evitar guardar entradas, argumentos completos, variables de entorno o transcripciones en las preferencias o registros de Proofview."
+- S6: Tabla «Qué sobrevive», al cerrar Pr00fview: "Desconectar la interfaz. El servicio local conserva las sesiones." Al reiniciar la máquina: "Nunca repetir el comando del usuario".
+- S7: "Evitar guardar entradas, argumentos completos, variables de entorno o transcripciones en las preferencias o registros de Pr00fview."
 - S8: "Objetivo inicial con cinco perfiles" de agentes: Codex, Claude Code, OpenCode, Antigravity CLI y Pi; "Nunca responder ni aprobar acciones automáticamente."
 - S9: "Si falta el servicio, mantener usable el editor y explicar el error."
 - S10: "Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé." Reemplaza el ancho completo de S3. La imagen muestra resumen con archivos y líneas sumadas y quitadas, y debajo cada archivo con líneas numeradas, marcadas y coloreadas. Supuesto: el diff es el de la carpeta de la terminal. Sus botones `ask`, `source` y `/diff` no se copian.
 - S11: "Quiero que la pantalla este repartida mas o menos con esta proporcion, [Image #2]. que lo mas grande sea la terminal, tambien quiero que se puedan tener varias ventanas en una terminal. Que se puedan abrir y cerrar en la parte de arriba del recuadro de la terminal, similar a como se manejan en un navegador". La imagen reparte el área junto a la barra en 70% terminal y 30% diff. Supuestos: cada pestaña es un proceso propio en la carpeta de la sesión, y la última no se cierra desde la pestaña (finalizar la terminal es otra acción, con confirmación).
-- S12 (reemplazada por S14): "Exigí hc instalado y seguí con la terminal real". Proofview no incluye ni instala `hc`; sin él explica el error y el editor sigue usable.
+- S12 (reemplazada por S14): "Exigí hc instalado y seguí con la terminal real". Pr00fview no incluye ni instala `hc`; sin él explica el error y el editor sigue usable.
 - S13: "QUiero que una terminal se pueda cerrar, y que la ultima pestaña tambien tenga x, que te pregunte si queres cerrar la terminal cuando es la ultima, aceptar cancelar o no mostrar de nuevo (se cerrarian siempre al cerrar todas las ventanas)". Reemplaza el supuesto de S11 sobre la última pestaña. Supuesto: «no mostrar de nuevo» cierra ya y desde entonces cierra sin preguntar.
-- S14: a "No se puede hacer algo dentro del programa para las terminales?" se ofreció "a service of our own: the same Proofview binary running in the background, nothing to install, terminals survive closing Proofview" y el usuario respondió "Sí, pasemos al servicio propio".
+- S14: a "No se puede hacer algo dentro del programa para las terminales?" se ofreció "a service of our own: the same Pr00fview binary running in the background, nothing to install, terminals survive closing Pr00fview" y el usuario respondió "Sí, pasemos al servicio propio".
 - S15: "Esto viene bien pero le hace falta mucha legibilidad y coloreado de texto" , "En este ejemplo se permite scrollear la lista de archivos alterados y los diffs son otro scroll aparte" y "como esta el \"x more below\" tambien quiero un indicador para arriba".
 - S16: "EL logo de claude se ve bug, es como si hubiera una separacion de un pixel entre los caracteres, y creo que la terminal tiene algun problema de rendimiento, la noto medio lenta".
 - S17: "Perdon me exprese mal, quise decir que el + para abrir una terminal y el de la ventana, tiene que ser mas grande porque no es legible".
@@ -72,7 +72,7 @@ altura. El encabezado y el filtro quedan fijos al desplazar la lista.
   Cada pulsación intencional abre otra sesión. Seleccionar una existente
   vuelve a conectarla sin lanzar otra shell.
 - **Una terminal visible por vez.** Cada fila representa una ventana de trabajo
-  independiente dentro de Proofview. Al elegirla, ocultar editor y panel de
+  independiente dentro de Pr00fview. Al elegirla, ocultar editor y panel de
   revisión. A la derecha de la barra lateral van la terminal y, junto a ella, los
   cambios Git de su carpeta, con el ancho ajustable y la opción de ocultarlos.
   Mostrar su nombre y carpeta real para evitar confundirla con el proyecto abierto.
@@ -105,7 +105,7 @@ altura. El encabezado y el filtro quedan fijos al desplazar la lista.
 | --- | --- |
 | Cambiar de terminal o volver al código | Sigue corriendo en segundo plano. Al volver se ve la pantalla actual y el historial disponible |
 | Abrir otro proyecto | Mantener toda la lista, los nombres y la conexión de la terminal seleccionada. No enviar `cd` |
-| Cerrar Proofview o perder la ventana | Desconectar la interfaz. El servicio local conserva las sesiones |
+| Cerrar Pr00fview o perder la ventana | Desconectar la interfaz. El servicio local conserva las sesiones |
 | Reabrir con otro proyecto o sin carpeta | Mostrar de inmediato la lista global y reconciliarla con el servicio. Si se cerró viendo una terminal viva, volver a ella |
 | Perder la conexión con el servicio | Mostrar «Reconectando», suspender escritura, descartar entradas pendientes y recuperar la lista. Evitar sesiones duplicadas |
 | Terminar el agente y volver a la shell | Quitar la marca del agente y conservar la terminal utilizable |
@@ -116,7 +116,7 @@ El servicio mantiene las sesiones vivas mientras el sistema lo permita. Guardar
 metadatos de la lista localmente fuera de los repositorios. Distinguir el
 identificador propio de la sesión del identificador temporal del proceso.
 Validar la identidad al reconectar. Evitar guardar entradas, argumentos completos,
-variables de entorno o transcripciones en las preferencias o registros de Proofview.
+variables de entorno o transcripciones en las preferencias o registros de Pr00fview.
 
 ## Reconocer agentes dentro de una sesión
 
@@ -152,11 +152,11 @@ servicio local detrás de un adaptador. Su [API de cliente](https://github.com/h
 permite suscribirse a eventos, observar el proceso en primer plano y conectar
 una vista a la pantalla y al flujo de una terminal. El servicio recibe estados
 de programas que usan OSC 7501. La [detección propia de Herdr TUI](https://herdr.dev/tui/docs/agents/)
-es independiente. Validar los cinco perfiles en Proofview antes de prometer
+es independiente. Validar los cinco perfiles en Pr00fview antes de prometer
 paridad. La elección del motor queda abierta hasta la prueba técnica.
 
 - **Servicio por usuario.** Mantiene pseudoterminales y procesos fuera de GPUI.
-  Limitar la lista a sesiones locales creadas por Proofview mediante identificadores
+  Limitar la lista a sesiones locales creadas por Pr00fview mediante identificadores
   y etiquetas propias. Suscribirse a metadatos de todas ellas y conectar el flujo
   interactivo solo a la visible. Al cambiar, desconectar la vista anterior.
   No importar otras sesiones de Herdr ni cerrar el servicio compartido al salir.
@@ -210,11 +210,11 @@ sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el eq
 - L2: 2026-12-21, el usuario pidió convertir esta propuesta en documento ODD completo, igual que `workflow-extensions.md`. Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
 - L3: 2026-12-21, «vamos con @odd/tasks/persistent-terminals.md». T0 en entorno aislado (entorno vacío, HOME/XDG propios, `HC_SESSION` propia; el Herdr del usuario no se tocó). `hc` 0.1.23 oficial (SHA-256 verificado, sin instalar), Apache-2.0, binario estático de 8,6 MB para Linux y macOS; compilarlo pide Zig 0.16. API JSON-RPC por socket Unix, en estado «preview». `master` ya tiene métodos (`network.*`) que la release no. Probado: mismo PID y contador tras cerrar el cliente, `server restart` y SIGKILL del core; historial, color, Unicode, redimensionado, Ctrl+C, vim en pantalla alternativa; eventos `created`, `foreground`, `size`; filtro por etiqueta aísla lista y eventos. Con `server stop` una terminal sin `keep` queda `finished`/`server_stop`. Una sesión de `hc` no es frontera de seguridad. No probado: reinicio real, cierre de sesión con systemd, macOS.
 - L4: señales por agente (arranque sin iniciar sesión, sin enviar prompts). OpenCode y Pi: proceso y OSC 7501 `idle`. Claude Code: proceso `claude`, sin estado en la pantalla de arranque. Codex: `hc` no informa proceso porque `/proc/<pid>/cwd` está denegado (`comm` y `cmdline` sí se leen): T3 necesita lectura propia del proceso en primer plano. `node script codex` se informa como `node`. Antigravity CLI no está instalado. No observados: `working`, `blocked` y `done` reales.
-- L5: propuesta para T2. Servicio `hc` detrás del puerto, con `HC_SESSION=proofview`, etiquetas propias y `keep` desactivado (`keep` abre una shell solo y puede reanudar programas; S6 pide ofrecerlo y no repetir comandos). Emulador `alacritty_terminal` 0.26.0 (Apache-2.0, Rust puro): reconstruyó pantalla e historial de una pintura real de `hc`. Abierto para T2: distribuir `hc` o exigirlo instalado; un evento `size` transitorio 200×120 al reconectar.
-- L6: 2026-12-21, T1. Reglas de la lista en `proofview-core` (RED observado en `tests/terminals.rs`), controlador global `ui/terminals.rs` independiente del `Navigator`, barra dividida, vista de terminal y destino único de teclas. 4 pruebas de núcleo, 2 de rutas de teclado y 1 GPUI (borrador intacto y lista conservada al cambiar de proyecto); `make ci` verde. El riel se muestra también sin carpeta abierta. No probado a la vista: arrastre del separador, ventana estrecha, foco real y 50 filas en pantalla. La comprobación de cambios externos queda para T2, cuando algo pueda modificar archivos.
-- L7: 2026-12-21, «Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé.» Reglas del patch en `proofview-core` (RED observado en `tests/diff.rs`), panel `ui/terminal_diff.rs` sobre el puerto `Navigation` existente (solo lectura, sin hooks ni filtros). Se lee al elegir la terminal, al volver a la ventana y con «Actualizar»; no se refresca solo mientras corre un proceso. Corte en 4000 líneas. Sin comprobar a la vista.
+- L5: propuesta para T2. Servicio `hc` detrás del puerto, con `HC_SESSION=pr00fview`, etiquetas propias y `keep` desactivado (`keep` abre una shell solo y puede reanudar programas; S6 pide ofrecerlo y no repetir comandos). Emulador `alacritty_terminal` 0.26.0 (Apache-2.0, Rust puro): reconstruyó pantalla e historial de una pintura real de `hc`. Abierto para T2: distribuir `hc` o exigirlo instalado; un evento `size` transitorio 200×120 al reconectar.
+- L6: 2026-12-21, T1. Reglas de la lista en `pr00fview-core` (RED observado en `tests/terminals.rs`), controlador global `ui/terminals.rs` independiente del `Navigator`, barra dividida, vista de terminal y destino único de teclas. 4 pruebas de núcleo, 2 de rutas de teclado y 1 GPUI (borrador intacto y lista conservada al cambiar de proyecto); `make ci` verde. El riel se muestra también sin carpeta abierta. No probado a la vista: arrastre del separador, ventana estrecha, foco real y 50 filas en pantalla. La comprobación de cambios externos queda para T2, cuando algo pueda modificar archivos.
+- L7: 2026-12-21, «Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé.» Reglas del patch en `pr00fview-core` (RED observado en `tests/diff.rs`), panel `ui/terminal_diff.rs` sobre el puerto `Navigation` existente (solo lectura, sin hooks ni filtros). Se lee al elegir la terminal, al volver a la ventana y con «Actualizar»; no se refresca solo mientras corre un proceso. Corte en 4000 líneas. Sin comprobar a la vista.
 - L8: 2026-12-21, revisión `review-06c51cce925ef1b9` de L6-L7 aprobada y reconocida, sin bloqueantes. Corregido después: el foco tras renombrar o salir del filtro con la terminal visible y el clic dentro del renombrado (sin prueba automática: requiere ventana). Pendientes: cargas de diff superpuestas sin cancelar y trabajo sin tope con miles de cambios (R4-001/002, para T2); foco guardado inexistente (R4-003); diff combinado (R3); nombres y constantes (R2).
-- L9: 2026-12-21, «Quiero que la pantalla este repartida mas o menos con esta proporcion…». Diff por defecto al 30%; pestañas con reglas en `proofview-core` (RED observado) y barra sobre el recuadro de la terminal. Clic para abrir, elegir y cerrar; sin atajos, porque la terminal con foco recibe todas las teclas. T2 debe crear un proceso de `hc` por pestaña.
+- L9: 2026-12-21, «Quiero que la pantalla este repartida mas o menos con esta proporcion…». Diff por defecto al 30%; pestañas con reglas en `pr00fview-core` (RED observado) y barra sobre el recuadro de la terminal. Clic para abrir, elegir y cerrar; sin atajos, porque la terminal con foco recibe todas las teclas. T2 debe crear un proceso de `hc` por pestaña.
 - L10: 2026-12-21, «Exigí hc instalado y seguí con la terminal real».
 - L11: 2026-12-21, «QUiero que una terminal se pueda cerrar, y que la ultima pestaña tambien tenga x, que te pregunte si queres cerrar la terminal cuando es la ultima, aceptar cancelar o no mostrar de nuevo (se cerrarian siempre al cerrar todas las ventanas)».
 - L12: 2026-12-21, «No se puede hacer algo dentro del programa para las terminales?» y, ante la oferta de un servicio propio, «Sí, pasemos al servicio propio».

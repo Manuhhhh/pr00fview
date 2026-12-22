@@ -13,10 +13,10 @@ endif
 # Pass words as data, not shell code. Disable filename expansion for run arguments.
 override export ARGS := $(value ARGS)
 run:
-	@set -f; exec $(runner) run --locked -p proofview -- $$ARGS
+	@set -f; exec $(runner) run --locked -p pr00fview -- $$ARGS
 
 build:
-	$(runner) build --locked -p proofview
+	$(runner) build --locked -p pr00fview
 
 check:
 	$(runner) check --locked --workspace
@@ -31,19 +31,19 @@ lint:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 release:
-	cargo build --locked --release -p proofview
+	cargo build --locked --release -p pr00fview
 
 ci:
 	bash ci/quality.sh
 
 # Other experiments and benchmark reports may live under target/.
 clean:
-	$(runner) clean -p proofview -p proofview-core -p verify-core
+	$(runner) clean -p pr00fview -p pr00fview-core -p verify-core
 
 help:
 	@printf '%s\n' \
-	  'make [run]  Build and open Proofview (default); e.g. make run ARGS="../bevy"' \
-	  'make build  Compile Proofview without launching it' \
+	  'make [run]  Build and open Pr00fview (default); e.g. make run ARGS="../bevy"' \
+	  'make build  Compile Pr00fview without launching it' \
 	  'make check  Check the workspace' \
 	  'make test   Run workspace tests' \
 	  'make clean  Remove only workspace package artifacts' \

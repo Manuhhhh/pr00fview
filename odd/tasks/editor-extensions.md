@@ -1,4 +1,4 @@
-# Proofview · Extensiones de editor
+# Pr00fview · Extensiones de editor
 Objetivo: soportar por extensiones iconos de archivo, paletas de colores, coloreado, LSP de lenguajes y linters.
 Estado: solo documentado; sin rama ni implementación. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
 
@@ -13,7 +13,7 @@ Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el
 - S3: "colorear [...] de lenguajes". El coloreado deja de limitarse a Rust y Lean: el lenguaje lo declara la gramática instalada. Supuesto: se mantiene el formato actual (`*.sublime-syntax` y `*.tmTheme`).
 - S4: "o tener LSP de lenguajes". Una extensión declara un servidor LSP para un lenguaje. Supuesto: la primera entrega cubre diagnósticos, hover e ir a la definición; completado y refactorizaciones quedan fuera.
 - S5: "integracion con linters". Una extensión declara un linter para un lenguaje y sus hallazgos se ven junto al código. Supuesto: se ejecuta con una acción explícita, como los tests, no al abrir ni al guardar; muestra archivo, línea, severidad y mensaje; no aplica correcciones automáticas.
-- S6: "el soporte que ya existe a determinadas cosas, se migre al formato de extension como si fuera una extension estandar o nativa". Lo que hoy viene integrado pasa a declararse como extensión nativa: mismo formato, incluida con Proofview y visible en Configuración → Extensiones, sin cambiar lo que hace hoy. Supuesto: se comparte el formato, no la forma de ejecutar; las nativas siguen compiladas dentro de Proofview.
+- S6: "el soporte que ya existe a determinadas cosas, se migre al formato de extension como si fuera una extension estandar o nativa". Lo que hoy viene integrado pasa a declararse como extensión nativa: mismo formato, incluida con Pr00fview y visible en Configuración → Extensiones, sin cambiar lo que hace hoy. Supuesto: se comparte el formato, no la forma de ejecutar; las nativas siguen compiladas dentro de Pr00fview.
 
 ## Tasks
 - [ ] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: —
@@ -51,13 +51,13 @@ Para S4 y S5 se propone reutilizar el permiso por proyecto, ligado a la huella d
 ### Reglas comunes
 - Una extensión rota se informa y no impide abrir ni revisar.
 - Instalar nunca ejecuta ni sigue enlaces simbólicos, y aplica límites de tamaño y cantidad.
-- `proofview-core` sigue sin dependencias: tipos en `domain/`, puertos en `ports/`, lectura y procesos en `crates/adapters`, pintado en `crates/app/src/ui/`.
+- `pr00fview-core` sigue sin dependencias: tipos en `domain/`, puertos en `ports/`, lectura y procesos en `crates/adapters`, pintado en `crates/app/src/ui/`.
 - Nada de lectura, linters ni LSP en el hilo GPUI; descartar respuestas tardías.
 - Linters y LSP comparten un mismo tipo de diagnóstico y su presentación; cada uno indica su origen.
 - Un diagnóstico del LSP o de un linter no es evidencia: nunca cambia un veredicto ni otorga `Proved`.
 
 ### Por resolver antes de implementar
-- Hoy hay dos directorios: `proofview/extensions` (coloreado) y `proofview/providers` (proveedores). Decidir si se unifican bajo un solo manifiesto o conviven.
+- Hoy hay dos directorios: `pr00fview/extensions` (coloreado) y `pr00fview/providers` (proveedores). Decidir si se unifican bajo un solo manifiesto o conviven.
 - T2: comprobar qué formatos de imagen o fuente de iconos admite la versión de GPUI usada.
 - T3: los colores de la interfaz son constantes en `crates/app/src/ui/style.rs` y hay literales sueltos; hay que centralizarlos antes de poder cambiarlos.
 - T4: un comando del manifiesto que apunte a un servidor instalado en el sistema difiere de la regla actual de los proveedores (el programa debe estar en la carpeta).

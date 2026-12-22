@@ -1,7 +1,7 @@
 //! A pseudoterminal running the user's shell as the leader of its own session.
 
 use super::endpoint::{Env, shell_env};
-use proofview_core::domain::agent::ProcessFacts;
+use pr00fview_core::domain::agent::ProcessFacts;
 use std::{
     fs::File,
     io::{self, Read},

@@ -1,6 +1,6 @@
 //! A small, deliberately partial grammar for presenting Lean propositions.
 //! Never used by linking, baselines, or verification. No elaboration or evaluation.
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     statement::normalize_statement,
     symbols::{contains_word, is_simple_name},
 };

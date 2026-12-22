@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::panel::{Category, Declaration, Identity, Relation},
     ports::{
         extension::{Detection, Discovery, Inventory, Provider, ProviderError},
@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// File that marks a folder as an installable provider.
-pub const MANIFEST: &str = "proofview-extension.json";
+pub const MANIFEST: &str = "pr00fview-extension.json";
 const VERSION: u64 = 1;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 64;
@@ -52,7 +52,7 @@ pub struct Installed {
 
 /// Where providers are installed, under the user configuration.
 pub fn directory() -> io::Result<PathBuf> {
-    Ok(preferences::config_dir()?.join("proofview/providers"))
+    Ok(preferences::config_dir()?.join("pr00fview/providers"))
 }
 
 fn refuse(message: impl Into<String>) -> io::Error {
@@ -92,7 +92,7 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
     for field in ["manifest", "protocol"] {
         if value[field].as_u64() != Some(VERSION) {
             return Err(refuse(format!(
-                "unsupported {field} version; this Proofview supports {VERSION}"
+                "unsupported {field} version; this Pr00fview supports {VERSION}"
             )));
         }
     }
@@ -205,7 +205,7 @@ pub fn digest(installed: &Installed) -> io::Result<String> {
 fn grant_path(config: &Path, root: &Path) -> PathBuf {
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let key = sha256_hex(root.as_os_str().as_encoded_bytes());
-    config.join("proofview/grants").join(format!("{key}.txt"))
+    config.join("pr00fview/grants").join(format!("{key}.txt"))
 }
 
 /// Provider ids allowed to run in `root`, with the digest each permission was given to.

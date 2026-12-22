@@ -115,7 +115,7 @@ fn observe(
         bytes: MAX_BYTES,
     };
     for field in [
-        "proofview-local-execution-v1".as_bytes(),
+        "pr00fview-local-execution-v1".as_bytes(),
         provider.as_bytes(),
         target.workspace.as_os_str().as_encoded_bytes(),
         target.package.as_os_str().as_encoded_bytes(),

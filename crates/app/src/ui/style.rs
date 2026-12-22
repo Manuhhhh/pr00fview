@@ -8,7 +8,7 @@ use gpui::{
     SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, relative,
     rgb, rgba,
 };
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     highlight::LineSpans,
     standing::{FunctionState, Standing},
     statement::StatementState,
@@ -599,7 +599,7 @@ pub fn text_highlights(text: &str, lines: &[LineSpans]) -> Highlights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofview_core::domain::highlight::Span;
+    use pr00fview_core::domain::highlight::Span;
 
     fn span(start: usize, end: usize, color: Option<u32>, bold: bool, italic: bool) -> Span {
         Span {

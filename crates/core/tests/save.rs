@@ -1,7 +1,7 @@
 //! Use case: save an edited file only when the disk still holds what the editor opened.
 use std::{cell::RefCell, collections::HashMap, io, path::Path, path::PathBuf};
 
-use proofview_core::{
+use pr00fview_core::{
     application::save::{SaveError, save_file},
     ports::files::{FileReader, FileWriter},
 };

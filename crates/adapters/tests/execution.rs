@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         execution::{RunReport, RunRequest, Status},
         panel::Identity,
@@ -573,7 +573,7 @@ fn in_flight_cancellation_keeps_diagnostics_without_reading_the_report() {
 #[ignore = "executes the trusted T0 workspace and its installed local Vitest"]
 fn trusted_t0_vitest() {
     let root =
-        PathBuf::from(std::env::var_os("PROOFVIEW_T0_ROOT").expect("trusted T0 workspace path"));
+        PathBuf::from(std::env::var_os("PR00FVIEW_T0_ROOT").expect("trusted T0 workspace path"));
     let counter = request(&root, "", COUNTER);
     let report = LocalExecution
         .run(&counter, &AtomicBool::new(false))

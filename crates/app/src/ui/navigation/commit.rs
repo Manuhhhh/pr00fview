@@ -2,7 +2,7 @@
 //! port against what the list shows, and runs off the UI thread.
 use super::*;
 use gpui::{ClipboardItem, Stateful};
-use proofview_core::ports::git::{Entry, Group, WriteError};
+use pr00fview_core::ports::git::{Entry, Group, WriteError};
 
 enum Write {
     Stage(Vec<Entry>),

@@ -1,5 +1,5 @@
 //! Verdict → contract state, worst-of rule, counters and run wording. Plain data, no I/O.
-use proofview_core::{
+use pr00fview_core::{
     application::{
         review::Review,
         standing::{

@@ -16,7 +16,7 @@ mod recheck;
 mod scrollbar;
 mod settings;
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
-use proofview_core::ports::navigation::Navigation;
+use pr00fview_core::ports::navigation::Navigation;
 use settings::{zf, zpx};
 mod style;
 mod summary;
@@ -43,7 +43,7 @@ use gpui::{
     KeyDownEvent, ListAlignment, ListOffset, ListState, Modifiers, PathPromptOptions, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
 };
-use proofview_core::{
+use pr00fview_core::{
     application::{
         review::Review,
         save::SaveError,
@@ -66,20 +66,20 @@ use style::*;
 pub struct Services {
     /// Installed providers; empty when none are installed.
     pub external: extensions::External,
-    pub functions: fn(&str) -> Vec<proofview_core::domain::symbols::RustFn>,
-    pub declarations: fn(&str) -> Vec<proofview_core::domain::symbols::Theorem>,
+    pub functions: fn(&str) -> Vec<pr00fview_core::domain::symbols::RustFn>,
+    pub declarations: fn(&str) -> Vec<pr00fview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
     pub save_language: fn(&str) -> io::Result<()>,
     /// Stores one interface preference by name. Blocking.
     pub save_preference: fn(&str, &str) -> io::Result<()>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
-    pub recent: Arc<dyn proofview_core::ports::recent::RecentWorkspaces>,
+    pub recent: Arc<dyn pr00fview_core::ports::recent::RecentWorkspaces>,
     pub navigation: Arc<dyn Navigation>,
     /// Blocking; never called on the GPUI thread.
-    pub git: Arc<dyn proofview_core::ports::git::GitRead>,
-    pub git_write: Arc<dyn proofview_core::ports::git::GitWrite>,
+    pub git: Arc<dyn pr00fview_core::ports::git::GitRead>,
+    pub git_write: Arc<dyn pr00fview_core::ports::git::GitWrite>,
     /// The file operations of the explorer. Blocking; never called on the GPUI thread.
-    pub explorer: Arc<dyn proofview_core::ports::explorer::Explorer>,
+    pub explorer: Arc<dyn pr00fview_core::ports::explorer::Explorer>,
     pub discover: Discover,
     pub load: Load,
     /// Like `load`, but may color only the first screenful of the Rust source so a file
@@ -100,9 +100,9 @@ pub struct Services {
     /// Compares and accepts theorem statements. Blocking; never called on the GPUI thread.
     pub statements: StatementServices,
     /// Optional explicit runner for non-proof extensions, called only off-thread.
-    pub execution: Option<Arc<dyn proofview_core::ports::execution::Execution>>,
+    pub execution: Option<Arc<dyn pr00fview_core::ports::execution::Execution>>,
     /// Review extensions that feed the panel. Shared with the background gather.
-    pub providers: Arc<Vec<Box<dyn proofview_core::ports::extension::Provider>>>,
+    pub providers: Arc<Vec<Box<dyn pr00fview_core::ports::extension::Provider>>>,
     /// Stored extension preferences of a project, and the reasons part of them was ignored.
     pub load_prefs: LoadPrefs,
     /// Stores one integration's mode and manual files. Blocking.
@@ -116,7 +116,7 @@ pub struct Services {
 
 pub type LoadPrefs = Arc<dyn Fn(&Path) -> (extensions::Prefs, Vec<String>) + Send + Sync>;
 pub type SavePrefs = Arc<
-    dyn Fn(&Path, &str, proofview_core::domain::panel::Mode, &[PathBuf]) -> io::Result<()>
+    dyn Fn(&Path, &str, pr00fview_core::domain::panel::Mode, &[PathBuf]) -> io::Result<()>
         + Send
         + Sync,
 >;
@@ -601,9 +601,9 @@ fn accept_failed_notice(reason: &str) -> String {
 type Readings = Vec<Vec<Option<Summary>>>;
 
 struct ReviewView {
-    panel: proofview_core::application::panel::PanelState,
+    panel: pr00fview_core::application::panel::PanelState,
     /// What the providers found for the open file, and the epoch that guards its arrival.
-    gathered: proofview_core::application::panel::Gathered,
+    gathered: pr00fview_core::application::panel::Gathered,
     gather_epoch: u64,
     ext: extensions::Extensions,
     execution: execution::State,
@@ -694,7 +694,7 @@ struct Draft {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Jump {
     Line(usize),
-    Definition(proofview_core::domain::symbols::Theorem),
+    Definition(pr00fview_core::domain::symbols::Theorem),
 }
 
 /// What the confirmation modal is asking about.
@@ -839,7 +839,7 @@ fn is_save_key(key: &str, modifiers: &Modifiers) -> bool {
 }
 
 fn english_run_line(summary: Option<&RunSummary>, tally: &Tally) -> String {
-    use proofview_core::{application::standing::CacheNote, domain::standing::first_line};
+    use pr00fview_core::{application::standing::CacheNote, domain::standing::first_line};
     let Some(run) = summary else {
         return "Unverified · no runs yet".into();
     };
@@ -1507,7 +1507,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn matches_theorem(&self, contract: &proofview_core::domain::symbols::Theorem) -> bool {
+    fn matches_theorem(&self, contract: &pr00fview_core::domain::symbols::Theorem) -> bool {
         theorem_shown(self.filtered, self.statements.state_of(&contract.name))
             && catalog::matches(contract, &self.nav.theorem_query)
     }
@@ -2219,7 +2219,7 @@ impl ReviewView {
                     .text_color(rgb(WHITE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(Icon::Logo, WHITE))
-                    .child("Proofview"),
+                    .child("Pr00fview"),
             )
             .child(self.menu_titles(cx))
             .child(self.workspace_selector(cx))
@@ -2747,8 +2747,8 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
 
 /// The stored terminal list and the service that keeps its processes.
 pub type TerminalService = (
-    proofview_core::ports::terminal::SavedList,
-    Box<dyn proofview_core::ports::terminal::TerminalHost>,
+    pr00fview_core::ports::terminal::SavedList,
+    Box<dyn pr00fview_core::ports::terminal::TerminalHost>,
 );
 
 /// Opens the review window and blocks until it closes.
@@ -2773,9 +2773,9 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(380.), px(360.))),
-                    app_id: Some("proofview".into()),
+                    app_id: Some("pr00fview".into()),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Proofview".into()),
+                        title: Some("Pr00fview".into()),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2922,7 +2922,7 @@ mod tests {
 
     #[test]
     fn dirty_drafts_and_completed_saves_mask_run_evidence_without_losing_diagnostics() {
-        use proofview_core::application::standing::CacheNote;
+        use pr00fview_core::application::standing::CacheNote;
 
         let summary = RunSummary {
             finished_at: 60,
@@ -3242,7 +3242,7 @@ mod tests {
     fn check_of(names: &[&str], theorems: &[StatementState], removed: &[&str]) -> StatementCheck {
         StatementCheck {
             names: names.iter().map(|n| n.to_string()).collect(),
-            report: proofview_core::domain::statement::StatementReport {
+            report: pr00fview_core::domain::statement::StatementReport {
                 theorems: theorems.to_vec(),
                 removed: removed.iter().map(|n| n.to_string()).collect(),
             },
@@ -3559,8 +3559,8 @@ mod tests {
             "No se pudieron quitar las aceptaciones: nothing to clear"
         );
     }
-    fn linked_of(contracts: &[&[&str]]) -> Vec<proofview_core::domain::link::Linked> {
-        use proofview_core::domain::{
+    fn linked_of(contracts: &[&[&str]]) -> Vec<pr00fview_core::domain::link::Linked> {
+        use pr00fview_core::domain::{
             link::Linked,
             symbols::{RustFn, Theorem},
         };

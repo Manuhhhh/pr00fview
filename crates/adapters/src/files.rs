@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     application::save::{SaveError, save_file},
     ports::files::{FileLister, FileReader, FileWriter, is_skipped_dir},
 };
@@ -90,7 +90,7 @@ impl FileWriter for FsFiles {
         let meta = fs::symlink_metadata(path)?;
         require_regular_file(path, &meta)?;
         let mut temp = tempfile::Builder::new()
-            .prefix(".proofview-save-")
+            .prefix(".pr00fview-save-")
             .tempfile_in(containing_dir(path))?;
         temp.write_all(bytes)?;
         temp.as_file().set_permissions(meta.permissions())?;

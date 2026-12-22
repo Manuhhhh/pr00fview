@@ -1,7 +1,7 @@
 //! Coding agents in terminals: who is in the foreground, what it reported and which tab
 //! matters most. The process facts are samples of our own.
 
-use proofview_core::domain::agent::{
+use pr00fview_core::domain::agent::{
     Activity, Agent, Presence, ProcessFacts, Records, Report, ReportState, most_urgent, recognize,
 };
 use std::path::PathBuf;

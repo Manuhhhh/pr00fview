@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use proofview_core::{
+use pr00fview_core::{
     application::{save::SaveError, workspace::discover},
     ports::files::{FileReader, FileWriter},
 };

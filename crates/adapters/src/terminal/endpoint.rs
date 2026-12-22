@@ -24,14 +24,14 @@ fn user() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// `$XDG_RUNTIME_DIR/proofview`, or a folder of this user under `/tmp` without one.
+/// `$XDG_RUNTIME_DIR/pr00fview`, or a folder of this user under `/tmp` without one.
 fn folder(env: &Env) -> PathBuf {
     env.get(&OsString::from("XDG_RUNTIME_DIR"))
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .map_or_else(
-            || PathBuf::from(format!("/tmp/proofview-{}", user())),
-            |runtime| runtime.join("proofview"),
+            || PathBuf::from(format!("/tmp/pr00fview-{}", user())),
+            |runtime| runtime.join("pr00fview"),
         )
 }
 
@@ -90,7 +90,7 @@ mod tests {
     fn without_a_runtime_folder_the_path_stays_short_and_per_user() {
         assert_eq!(
             folder(&Env::new()),
-            PathBuf::from(format!("/tmp/proofview-{}", user()))
+            PathBuf::from(format!("/tmp/pr00fview-{}", user()))
         );
     }
 

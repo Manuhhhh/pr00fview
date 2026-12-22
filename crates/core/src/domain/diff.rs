@@ -21,7 +21,7 @@ pub struct Line {
 /// shows these last and folded, still counted.
 pub fn is_generated(path: &str) -> bool {
     const FOLDERS: [&str; 6] = [
-        ".proofview",
+        ".pr00fview",
         ".aeneas",
         ".lake",
         "target",

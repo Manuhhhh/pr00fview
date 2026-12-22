@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::ports::statements::StatementBaseline;
+use pr00fview_core::ports::statements::StatementBaseline;
 use tempfile::TempDir;
 use verify_core::{baseline::FsBaseline, sha256::sha256_hex};
 
@@ -19,14 +19,14 @@ fn entries() -> Vec<(String, String)> {
 
 fn file(root: &Path, key: &str) -> PathBuf {
     root.join(format!(
-        ".proofview/baseline/{}.txt",
+        ".pr00fview/baseline/{}.txt",
         sha256_hex(key.as_bytes())
     ))
 }
 
 fn prev(root: &Path, key: &str) -> PathBuf {
     root.join(format!(
-        ".proofview/baseline/{}.prev.txt",
+        ".pr00fview/baseline/{}.prev.txt",
         sha256_hex(key.as_bytes())
     ))
 }
@@ -88,7 +88,7 @@ fn a_target_never_saved_loads_as_none() {
 fn the_file_has_the_documented_format() {
     let (_dir, _, bytes) = saved();
     let text = String::from_utf8(bytes).unwrap();
-    let body = "proofview-baseline v1\nsrc/grid.rs\ngrid.one\t(x : Nat) : x = x\ngrid.two\t∀ y, y ≤ y + 1\n";
+    let body = "pr00fview-baseline v1\nsrc/grid.rs\ngrid.one\t(x : Nat) : x = x\ngrid.two\t∀ y, y ≤ y + 1\n";
     assert_eq!(
         text,
         format!("{body}sha256 {}\n", sha256_hex(body.as_bytes()))
@@ -141,7 +141,7 @@ fn sealed(body: &str) -> String {
 #[test]
 fn another_version_with_a_valid_checksum_is_rejected_with_a_reason() {
     let (dir, store, _) = saved();
-    let body = "proofview-baseline v2\nsrc/grid.rs\na\tb\n";
+    let body = "pr00fview-baseline v2\nsrc/grid.rs\na\tb\n";
     fs::write(file(dir.path(), KEY), sealed(body)).unwrap();
     let err = store.load(Path::new(KEY)).unwrap_err();
     assert!(err.contains("version"), "{err}");
@@ -150,7 +150,7 @@ fn another_version_with_a_valid_checksum_is_rejected_with_a_reason() {
 #[test]
 fn a_baseline_stored_for_another_key_is_rejected() {
     let (dir, store, _) = saved();
-    let body = "proofview-baseline v1\nsrc/other.rs\na\tb\n";
+    let body = "pr00fview-baseline v1\nsrc/other.rs\na\tb\n";
     fs::write(file(dir.path(), KEY), sealed(body)).unwrap();
     let err = store.load(Path::new(KEY)).unwrap_err();
     assert!(err.contains("src/other.rs") || err.contains("key"), "{err}");
@@ -159,7 +159,7 @@ fn a_baseline_stored_for_another_key_is_rejected() {
 #[test]
 fn a_line_without_a_tab_is_rejected() {
     let (dir, store, _) = saved();
-    let body = "proofview-baseline v1\nsrc/grid.rs\nno tab here\n";
+    let body = "pr00fview-baseline v1\nsrc/grid.rs\nno tab here\n";
     fs::write(file(dir.path(), KEY), sealed(body)).unwrap();
     assert!(store.load(Path::new(KEY)).is_err());
 }
@@ -205,7 +205,7 @@ fn a_key_with_a_line_break_is_refused() {
 }
 
 #[test]
-fn only_files_below_proofview_baseline_are_written_even_for_hostile_keys() {
+fn only_files_below_pr00fview_baseline_are_written_even_for_hostile_keys() {
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("ws");
     fs::create_dir(&root).unwrap();
@@ -223,7 +223,7 @@ fn only_files_below_proofview_baseline_are_written_even_for_hostile_keys() {
     files_below(dir.path(), &mut found);
     // Each key leaves its baseline and the `.prev` marker of "nothing before".
     assert_eq!(found.len(), 8);
-    let allowed = root.join(".proofview/baseline");
+    let allowed = root.join(".pr00fview/baseline");
     assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
     assert!(
         found
@@ -272,7 +272,7 @@ fn a_symlink_in_place_of_the_baseline_file_is_an_error_and_save_replaces_it() {
     assert_eq!(store.load(Path::new(KEY)).unwrap(), Some(fresh));
 }
 
-const NONE_MARKER: &[u8] = b"proofview-baseline none\n";
+const NONE_MARKER: &[u8] = b"pr00fview-baseline none\n";
 
 #[test]
 fn nothing_is_undoable_before_any_save() {
@@ -340,8 +340,8 @@ fn a_corrupt_previous_is_an_error_and_undo_leaves_the_current_untouched() {
     for bad in [
         b"garbage".to_vec(),
         Vec::new(),
-        b"proofview-baseline none".to_vec(),
-        b"proofview-baseline none\nextra".to_vec(),
+        b"pr00fview-baseline none".to_vec(),
+        b"pr00fview-baseline none\nextra".to_vec(),
         vec![0xff, 0xfe],
     ] {
         fs::write(prev(dir.path(), KEY), &bad).unwrap();
@@ -355,7 +355,7 @@ fn a_corrupt_previous_is_an_error_and_undo_leaves_the_current_untouched() {
 #[test]
 fn a_previous_stored_for_another_key_is_rejected() {
     let (dir, store, _) = saved();
-    let body = "proofview-baseline v1\nsrc/other.rs\na\tb\n";
+    let body = "pr00fview-baseline v1\nsrc/other.rs\na\tb\n";
     fs::write(prev(dir.path(), KEY), sealed(body)).unwrap();
     assert!(store.has_previous(Path::new(KEY)).is_err());
     assert!(store.undo(Path::new(KEY)).is_err());
@@ -408,7 +408,7 @@ fn hostile_keys_keep_their_previous_below_the_baseline_folder_and_undo_there() {
     }
     let mut found = Vec::new();
     files_below(dir.path(), &mut found);
-    let allowed = root.join(".proofview/baseline");
+    let allowed = root.join(".pr00fview/baseline");
     assert_eq!(found.len(), 3);
     assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
 }
@@ -434,9 +434,9 @@ fn a_symlink_in_place_of_the_previous_is_an_error_and_nothing_is_followed() {
 #[test]
 fn a_symlinked_baseline_folder_refuses_has_previous_and_undo() {
     let (dir, store, _) = saved();
-    let real = dir.path().join(".proofview/baseline-real");
-    fs::rename(dir.path().join(".proofview/baseline"), &real).unwrap();
-    std::os::unix::fs::symlink(&real, dir.path().join(".proofview/baseline")).unwrap();
+    let real = dir.path().join(".pr00fview/baseline-real");
+    fs::rename(dir.path().join(".pr00fview/baseline"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join(".pr00fview/baseline")).unwrap();
     assert!(store.has_previous(Path::new(KEY)).is_err());
     assert!(store.undo(Path::new(KEY)).is_err());
 }
@@ -472,7 +472,7 @@ fn clearing_with_no_baseline_is_an_error_and_writes_nothing() {
     let store = FsBaseline::new(dir.path());
     let err = store.clear(Path::new(KEY)).unwrap_err();
     assert!(err.contains("nothing to clear"), "{err}");
-    assert!(!dir.path().join(".proofview").exists());
+    assert!(!dir.path().join(".pr00fview").exists());
     // Also when the folder exists but this key has no file.
     store.save(Path::new("other.rs"), &entries()).unwrap();
     let mut before = Vec::new();
@@ -523,7 +523,7 @@ fn hostile_keys_clear_and_undo_below_the_baseline_folder() {
     }
     let mut found = Vec::new();
     files_below(dir.path(), &mut found);
-    let allowed = root.join(".proofview/baseline");
+    let allowed = root.join(".pr00fview/baseline");
     assert_eq!(found.len(), 3);
     assert!(found.iter().all(|p| p.starts_with(&allowed)), "{found:?}");
 }
@@ -555,9 +555,9 @@ fn a_symlink_in_place_of_the_previous_is_replaced_not_followed_by_clear() {
 #[test]
 fn a_symlinked_baseline_folder_refuses_clear() {
     let (dir, store, _) = saved();
-    let real = dir.path().join(".proofview/baseline-real");
-    fs::rename(dir.path().join(".proofview/baseline"), &real).unwrap();
-    std::os::unix::fs::symlink(&real, dir.path().join(".proofview/baseline")).unwrap();
+    let real = dir.path().join(".pr00fview/baseline-real");
+    fs::rename(dir.path().join(".pr00fview/baseline"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join(".pr00fview/baseline")).unwrap();
     let count = fs::read_dir(&real).unwrap().count();
     assert!(store.clear(Path::new(KEY)).is_err());
     assert_eq!(fs::read_dir(&real).unwrap().count(), count);

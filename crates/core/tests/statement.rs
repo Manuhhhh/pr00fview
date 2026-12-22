@@ -1,5 +1,5 @@
 //! Statement normalization and comparison against an accepted baseline. Plain data, no I/O.
-use proofview_core::domain::{
+use pr00fview_core::domain::{
     statement::{
         StatementState, accept_theorem, compare_statements, normalize_statement, revoke_theorem,
         snapshot,

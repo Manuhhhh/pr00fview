@@ -7,7 +7,7 @@ use super::{
     endpoint::{self, Env},
     pty, wire,
 };
-use proofview_core::{
+use pr00fview_core::{
     domain::{
         agent::{Presence, Records, recognize, script_of},
         keys::{KeyPress, encode_key, encode_paste},

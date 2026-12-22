@@ -15,7 +15,7 @@ pub use endpoint::Env;
 pub use service::serve;
 
 use crate::preferences::config_dir;
-use proofview_core::{
+use pr00fview_core::{
     domain::screen::Screen,
     ports::terminal::{Command, Link, SavedList, TerminalHost, Unavailable, Update, Wake},
 };
@@ -146,7 +146,7 @@ pub fn start_for_user() -> (SavedList, Box<dyn TerminalHost>) {
         service: program
             .map(|p| vec![p, SERVICE_ARGUMENT.into()])
             .unwrap_or_default(),
-        folder: config_dir().ok().map(|d| d.join("proofview")),
+        folder: config_dir().ok().map(|d| d.join("pr00fview")),
     });
     (list, Box::new(host))
 }

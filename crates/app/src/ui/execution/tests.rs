@@ -1,5 +1,5 @@
 use super::*;
-use proofview_core::{
+use pr00fview_core::{
     application::panel::gather,
     domain::{
         execution::{Outcome, RunReport, RunRequest, Status, attribute_rows},
@@ -414,7 +414,7 @@ fn late_run(cancel: fn(Entity<ReviewView>, Arc<Fake>, &mut App)) {
 /// adapter and attribution are real. Only the two local executables are doubles.
 fn t3_acceptance(category: Category, query: &'static str, path: &'static str) {
     use crate::t2_support::Example;
-    use proofview_core::domain::panel::Scope;
+    use pr00fview_core::domain::panel::Scope;
 
     let example = Example::new();
     let mut services = example.services(services_with(

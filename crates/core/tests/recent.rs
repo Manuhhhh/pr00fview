@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use proofview_core::domain::recent::{LIMIT, remember};
+use pr00fview_core::domain::recent::{LIMIT, remember};
 
 fn paths(names: &[&str]) -> Vec<PathBuf> {
     names.iter().map(PathBuf::from).collect()

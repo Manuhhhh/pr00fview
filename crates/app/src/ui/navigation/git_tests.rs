@@ -2,8 +2,8 @@
 //! the working side shares the draft of the editor. Repository and disk are faked.
 use super::*;
 use crate::ui::editor_regressions::plain_view;
-use proofview_core::ports::git::{Entry, GitRead, GitWrite, Group, Sides, Status, WriteError};
-use proofview_core::ports::navigation::{Change, Hit, Navigation};
+use pr00fview_core::ports::git::{Entry, GitRead, GitWrite, Group, Sides, Status, WriteError};
+use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},

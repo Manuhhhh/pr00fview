@@ -21,7 +21,7 @@ pub(crate) fn config_dir() -> io::Result<PathBuf> {
 }
 
 fn path() -> io::Result<PathBuf> {
-    Ok(config_dir()?.join("proofview/language"))
+    Ok(config_dir()?.join("pr00fview/language"))
 }
 
 pub fn language() -> io::Result<String> {
@@ -42,7 +42,7 @@ pub fn save_preference(name: &str, value: &str) -> io::Result<()> {
 }
 
 fn file_in(config: &Path, name: &str) -> PathBuf {
-    config.join("proofview").join(name)
+    config.join("pr00fview").join(name)
 }
 
 fn read_in(config: &Path, name: &str) -> io::Result<String> {
@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn changing_language_only_replaces_the_preference() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("proofview/language");
+        let path = home.path().join("pr00fview/language");
         save(&path, "en").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap().trim(), "en");
         save(&path, "es").unwrap();

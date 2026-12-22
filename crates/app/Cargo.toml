@@ -1,10 +1,10 @@
 [package]
-name = "proofview"
+name = "pr00fview"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
 gpui = "0.2.2"
-proofview-core = { path = "../core" }
+pr00fview-core = { path = "../core" }
 smol = "2.0.2"
 verify-core = { path = "../adapters" }

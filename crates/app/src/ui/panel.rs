@@ -2,8 +2,8 @@
 //! with none, only the editor remains.
 use super::*;
 use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rgb};
-use proofview_core::ports::extension::Provider;
-use proofview_core::{
+use pr00fview_core::ports::extension::Provider;
+use pr00fview_core::{
     application::panel::{Gathered, Layout as PanelLayout, gather},
     domain::panel::{Category, Declaration, Relation, Scope},
     ports::{extension::Inventory, files::FileReader},

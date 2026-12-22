@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::recent,
     ports::recent::{Recent, RecentWorkspaces},
 };
@@ -39,7 +39,7 @@ impl UserRecent {
 
 impl UserRecent {
     fn file(&self) -> Option<PathBuf> {
-        Some(self.config.as_ref()?.join("proofview/workspaces.json"))
+        Some(self.config.as_ref()?.join("pr00fview/workspaces.json"))
     }
 
     fn stored(&self) -> Vec<PathBuf> {

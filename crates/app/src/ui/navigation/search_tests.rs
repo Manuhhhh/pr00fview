@@ -1,7 +1,7 @@
 //! The project search gathers one row per file, a batch at a time. The reading is faked.
 use super::*;
 use crate::ui::editor_regressions::plain_view;
-use proofview_core::ports::navigation::{Change, Match, Navigation};
+use pr00fview_core::ports::navigation::{Change, Match, Navigation};
 use std::{
     cell::RefCell,
     rc::Rc,

@@ -1,4 +1,4 @@
-use proofview_core::domain::terminal::Sessions;
+use pr00fview_core::domain::terminal::Sessions;
 use std::path::Path;
 
 fn names(sessions: &Sessions, query: &str) -> Vec<String> {

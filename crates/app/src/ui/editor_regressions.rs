@@ -3,9 +3,9 @@ use super::*;
 mod execution;
 #[path = "terminals/session_tests.rs"]
 mod terminal_sessions;
-use proofview_core::domain::explorer::Done;
-use proofview_core::ports::explorer::{Explorer, Failure};
-use proofview_core::{
+use pr00fview_core::domain::explorer::Done;
+use pr00fview_core::ports::explorer::{Explorer, Failure};
+use pr00fview_core::{
     application::standing::CacheNote,
     domain::{
         link::Linked,
@@ -149,47 +149,47 @@ pub(super) fn plain_view(root: &Path, content: &str, cx: &mut Context<ReviewView
 
 /// A folder without a repository.
 struct NoGit;
-impl proofview_core::ports::git::GitWrite for NoGit {
+impl pr00fview_core::ports::git::GitWrite for NoGit {
     fn stage(
         &self,
         _: &Path,
-        _: &proofview_core::ports::git::Status,
-        _: &[proofview_core::ports::git::Entry],
-    ) -> Result<(), proofview_core::ports::git::WriteError> {
+        _: &pr00fview_core::ports::git::Status,
+        _: &[pr00fview_core::ports::git::Entry],
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
         Ok(())
     }
 
     fn unstage(
         &self,
         _: &Path,
-        _: &proofview_core::ports::git::Status,
-        _: &[proofview_core::ports::git::Entry],
-    ) -> Result<(), proofview_core::ports::git::WriteError> {
+        _: &pr00fview_core::ports::git::Status,
+        _: &[pr00fview_core::ports::git::Entry],
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
         Ok(())
     }
 
     fn commit(
         &self,
         _: &Path,
-        _: &proofview_core::ports::git::Status,
+        _: &pr00fview_core::ports::git::Status,
         _: &str,
-    ) -> Result<String, proofview_core::ports::git::WriteError> {
+    ) -> Result<String, pr00fview_core::ports::git::WriteError> {
         Ok(String::new())
     }
 }
 
-impl proofview_core::ports::git::GitRead for NoGit {
-    fn status(&self, _: &Path) -> io::Result<proofview_core::ports::git::Status> {
+impl pr00fview_core::ports::git::GitRead for NoGit {
+    fn status(&self, _: &Path) -> io::Result<pr00fview_core::ports::git::Status> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    fn patch(&self, _: &Path, _: &proofview_core::ports::git::Entry) -> io::Result<String> {
+    fn patch(&self, _: &Path, _: &pr00fview_core::ports::git::Entry) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn sides(
         &self,
         _: &Path,
-        _: &proofview_core::ports::git::Entry,
-    ) -> io::Result<Option<proofview_core::ports::git::Sides>> {
+        _: &pr00fview_core::ports::git::Entry,
+    ) -> io::Result<Option<pr00fview_core::ports::git::Sides>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -1362,16 +1362,16 @@ impl Navigation for MemoryProject {
         _: &Path,
         _: &[PathBuf],
         _: &str,
-    ) -> Vec<proofview_core::ports::navigation::Hit> {
+    ) -> Vec<pr00fview_core::ports::navigation::Hit> {
         unreachable!()
     }
     fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
         Ok(self.0.lock().unwrap().clone())
     }
-    fn changes(&self, _: &Path) -> io::Result<Vec<proofview_core::ports::navigation::Change>> {
+    fn changes(&self, _: &Path) -> io::Result<Vec<pr00fview_core::ports::navigation::Change>> {
         Ok(vec![])
     }
-    fn diff(&self, _: &Path, _: &proofview_core::ports::navigation::Change) -> io::Result<String> {
+    fn diff(&self, _: &Path, _: &pr00fview_core::ports::navigation::Change) -> io::Result<String> {
         unreachable!()
     }
 }
@@ -1433,7 +1433,7 @@ fn workspace_text_is_editable_and_saved_without_rust_analysis() {
 
 #[test]
 fn the_panel_is_only_the_editor_when_no_theorem_pane_is_available() {
-    use proofview_core::{application::panel::Layout as PanelLayout, domain::panel::Category};
+    use pr00fview_core::{application::panel::Layout as PanelLayout, domain::panel::Category};
     let seen = Rc::new(RefCell::new(Vec::new()));
     let report = seen.clone();
     Application::headless().run(move |cx| {
@@ -1484,7 +1484,7 @@ fn the_panel_is_only_the_editor_when_no_theorem_pane_is_available() {
 
 mod gathered_panel {
     use super::*;
-    use proofview_core::{
+    use pr00fview_core::{
         application::panel::Layout as PanelLayout,
         domain::panel::{Category, Declaration, Identity, Relation, Scope},
         ports::{
@@ -1770,7 +1770,7 @@ mod gathered_panel {
     #[test]
     fn the_notice_lists_failures_and_partial_reads_on_one_line() {
         use super::super::panel::notice_line;
-        use proofview_core::application::panel::{Failure, Gathered};
+        use pr00fview_core::application::panel::{Failure, Gathered};
         assert_eq!(notice_line(&Gathered::default(), true), None);
         let mut g = Gathered::default();
         g.failures.push(Failure {
@@ -2312,7 +2312,7 @@ mod gathered_panel {
 
     // ── Settings → Extensions ──────────────────────────────────────────────────────────
     use super::super::extensions::integration_rows;
-    use proofview_core::domain::panel::Mode;
+    use pr00fview_core::domain::panel::Mode;
 
     type SaveLog = Arc<std::sync::Mutex<Vec<(String, Mode, Vec<PathBuf>)>>>;
 
@@ -2597,7 +2597,7 @@ mod t2_acceptance {
     use super::gathered_panel::{labels, later, steps, tab, typing};
     use super::*;
     use crate::t2_support::Example;
-    use proofview_core::{
+    use pr00fview_core::{
         application::panel::Layout as PanelLayout,
         domain::panel::{Category, Mode, Relation, Scope},
     };
@@ -3001,7 +3001,7 @@ mod t2_acceptance {
 mod native_lean {
     use super::gathered_panel::{later, many};
     use super::*;
-    use proofview_core::{
+    use pr00fview_core::{
         application::panel::Layout as PanelLayout,
         domain::{
             panel::{Category, Mode},
@@ -3284,7 +3284,7 @@ mod installed_providers {
     use super::super::extensions::External;
     use super::gathered_panel::{later, many};
     use super::*;
-    use proofview_core::{
+    use pr00fview_core::{
         application::panel::Layout as PanelLayout,
         domain::panel::{Category, Mode},
     };
@@ -3391,7 +3391,7 @@ mod installed_providers {
 mod workspace_selector {
     use std::sync::Mutex;
 
-    use proofview_core::ports::recent::{Recent, RecentWorkspaces};
+    use pr00fview_core::ports::recent::{Recent, RecentWorkspaces};
 
     use super::super::menubar::MenuKey;
     use super::gathered_panel::later;

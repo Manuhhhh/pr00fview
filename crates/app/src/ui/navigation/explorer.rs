@@ -3,7 +3,7 @@
 //! always off the UI thread.
 use super::*;
 use gpui::{ClipboardItem, MouseMoveEvent, Pixels, Point};
-use proofview_core::{
+use pr00fview_core::{
     domain::explorer::{
         Done, History, MoveError, NameError, Operation, check_move, check_name, edge_speed, rebase,
         target_folder,

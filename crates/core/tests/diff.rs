@@ -1,4 +1,4 @@
-use proofview_core::domain::diff::{Kind, Line, parse};
+use pr00fview_core::domain::diff::{Kind, Line, parse};
 
 fn line(kind: Kind, number: usize, text: &str) -> Line {
     Line {

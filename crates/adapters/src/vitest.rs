@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::panel::{Category, Declaration, Identity, relation},
     ports::{
         extension::{Detection, Discovery, Inventory, Provider, ProviderError},

@@ -1,10 +1,10 @@
-//! Command line: `proofview [<workspace>]`, `proofview <file.rs> <file.lean> <aeneas-module>`
-//! or `proofview --install <extension-folder>`.
+//! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`
+//! or `pr00fview --install <extension-folder>`.
 use std::path::PathBuf;
 
-use proofview_core::application::workspace::Target;
+use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: proofview [<workspace>]\n       proofview <file.rs> <file.lean> <aeneas-module>\n       proofview --install <extension-folder>";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder>";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {

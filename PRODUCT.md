@@ -1,6 +1,6 @@
-# Proofview
+# Pr00fview
 
-Proofview is a native desktop Rust application built with GPUI. Reviewers compare
+Pr00fview is a native desktop Rust application built with GPUI. Reviewers compare
 Rust functions with the statements of Lean contracts found by name in a second
 file. The CLI supplies the two paths and the Aeneas module.
 

@@ -19,7 +19,7 @@ use std::{
     thread,
 };
 
-use proofview_core::{
+use pr00fview_core::{
     domain::highlight::{LineSpans, Span},
     ports::highlight::Highlighter,
 };
@@ -36,8 +36,8 @@ const SYNTAX: &str = "sublime-syntax";
 const THEME: &str = "tmTheme";
 const DEFAULT_THEME: &str = "base16-eighties.dark";
 
-/// Where extensions are installed: `$PROOFVIEW_EXTENSIONS`, else
-/// `$XDG_CONFIG_HOME/proofview/extensions`, else `~/.config/proofview/extensions`.
+/// Where extensions are installed: `$PR00FVIEW_EXTENSIONS`, else
+/// `$XDG_CONFIG_HOME/pr00fview/extensions`, else `~/.config/pr00fview/extensions`.
 /// Empty variables count as unset.
 pub fn extensions_dir() -> Option<PathBuf> {
     let var = |name| {
@@ -46,7 +46,7 @@ pub fn extensions_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
     };
     extensions_dir_from(
-        var("PROOFVIEW_EXTENSIONS"),
+        var("PR00FVIEW_EXTENSIONS"),
         var("XDG_CONFIG_HOME"),
         var("HOME"),
     )
@@ -59,7 +59,7 @@ pub fn extensions_dir_from(
 ) -> Option<PathBuf> {
     explicit.or_else(|| {
         let config = xdg_config.or_else(|| home.map(|h| h.join(".config")))?;
-        Some(config.join("proofview").join("extensions"))
+        Some(config.join("pr00fview").join("extensions"))
     })
 }
 
@@ -149,7 +149,7 @@ impl SyntectHighlighter {
         self.state.get_or_init(|| {
             let state = State::load(self.dir.as_deref());
             for problem in &state.problems {
-                eprintln!("proofview: extension ignored: {problem}");
+                eprintln!("pr00fview: extension ignored: {problem}");
             }
             state
         })
@@ -216,7 +216,7 @@ impl SyntectHighlighter {
                 let (tx, rx) = mpsc::channel();
                 let (state, parsed) = (self.state.clone(), self.parsed.clone());
                 thread::Builder::new()
-                    .name("proofview-highlight".into())
+                    .name("pr00fview-highlight".into())
                     .spawn(move || run_worker(&rx, &state, &parsed))
                     .ok()?;
                 *worker = Some(tx);

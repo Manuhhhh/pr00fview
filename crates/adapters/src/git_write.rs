@@ -1,6 +1,6 @@
 //! Staging and committing. Only these run on the user's explicit action.
 use super::*;
-use proofview_core::ports::git::{GitWrite, Revision, WriteError};
+use pr00fview_core::ports::git::{GitWrite, Revision, WriteError};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},

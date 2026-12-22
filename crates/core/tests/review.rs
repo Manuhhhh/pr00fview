@@ -3,7 +3,7 @@ mod support;
 
 use std::{io, path::PathBuf};
 
-use proofview_core::application::{
+use pr00fview_core::application::{
     review::{LineMark, load_review},
     workspace::Target,
 };
@@ -26,7 +26,7 @@ fn target(lean: &[&str], module: &str) -> Target {
     }
 }
 
-fn load(files: &MemFiles, module: &str) -> io::Result<proofview_core::application::review::Review> {
+fn load(files: &MemFiles, module: &str) -> io::Result<pr00fview_core::application::review::Review> {
     load_review(
         files,
         &LineFns,
@@ -184,8 +184,8 @@ fn a_highlighter_that_finds_nothing_never_fails_the_review() {
 #[test]
 fn a_misbehaving_highlighter_is_padded_to_the_text_shape() {
     struct Short;
-    impl proofview_core::ports::highlight::Highlighter for Short {
-        fn highlight(&self, _: &str, _: &str) -> Vec<proofview_core::domain::highlight::LineSpans> {
+    impl pr00fview_core::ports::highlight::Highlighter for Short {
+        fn highlight(&self, _: &str, _: &str) -> Vec<pr00fview_core::domain::highlight::LineSpans> {
             Vec::new()
         }
     }
@@ -203,9 +203,9 @@ fn a_misbehaving_highlighter_is_padded_to_the_text_shape() {
 
 #[test]
 fn spans_outside_their_line_are_dropped() {
-    use proofview_core::domain::highlight::{LineSpans, Span};
+    use pr00fview_core::domain::highlight::{LineSpans, Span};
     struct Wild;
-    impl proofview_core::ports::highlight::Highlighter for Wild {
+    impl pr00fview_core::ports::highlight::Highlighter for Wild {
         fn highlight(&self, _: &str, text: &str) -> Vec<LineSpans> {
             let span = |start, end| Span {
                 start,

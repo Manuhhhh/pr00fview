@@ -1,5 +1,5 @@
 //! The editing buffer is pure: text, selection and history, checked through its public API.
-use proofview_core::domain::buffer::Buffer;
+use pr00fview_core::domain::buffer::Buffer;
 
 fn at(text: &str, cursor: usize) -> Buffer {
     let mut b = Buffer::new(text);
@@ -427,7 +427,7 @@ fn select_word_takes_the_word_under_the_offset_from_either_edge() {
 
 #[test]
 fn occurrences_ignore_case_do_not_overlap_and_keep_byte_offsets() {
-    use proofview_core::domain::buffer::occurrences;
+    use pr00fview_core::domain::buffer::occurrences;
     assert_eq!(occurrences("Foo foo fOO", "foo"), [0..3, 4..7, 8..11]);
     assert_eq!(occurrences("aaaa", "aa"), [0..2, 2..4]);
     assert_eq!(occurrences("añ ÑAÑ", "ñ"), [1..3, 4..6, 7..9]);

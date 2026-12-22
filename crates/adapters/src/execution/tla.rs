@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use proofview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
+use pr00fview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
 
 use super::{Target, cancelled, fingerprint, report, resolve};
 use crate::supervisor::{self, Termination};
@@ -51,7 +51,7 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
         return Err("TLA-ts requires a temporary directory outside the workspace".into());
     }
     let scratch = tempfile::Builder::new()
-        .prefix("proofview-tla-")
+        .prefix("pr00fview-tla-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(temp)
         .map_err(|error| format!("TLA-ts workspace directory: {error}"))?;

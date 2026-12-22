@@ -4,7 +4,7 @@ use gpui::{
     BorderStyle, Bounds, Corners, Edges, Font, FontStyle, MouseButton, Pixels, Point,
     ScrollWheelEvent, TextRun, canvas, fill, font, point, quad,
 };
-use proofview_core::{
+use pr00fview_core::{
     domain::screen::{Color, Run, Style},
     ports::terminal::{SelectPoint, Selecting},
 };

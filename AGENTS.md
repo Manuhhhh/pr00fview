@@ -1,6 +1,6 @@
-# Working on Proofview
+# Working on Pr00fview
 
-Proofview helps people compare Rust code with Lean contracts. Preserve the distinction between **finding a contract**, **checking its proof** and **reviewing whether it is sufficient**.
+Pr00fview helps people compare Rust code with Lean contracts. Preserve the distinction between **finding a contract**, **checking its proof** and **reviewing whether it is sufficient**.
 
 ## Default local compiler: Flint
 
@@ -14,7 +14,7 @@ Proofview helps people compare Rust code with Lean contracts. Preserve the disti
 | Change | Location | Boundary |
 | --- | --- | --- |
 | Symbols, linking, grading, freshness | `crates/core/src/domain/` | Pure rules. No ports, application code or I/O. |
-| Use cases and abstract interfaces | `crates/core/src/application/`, `crates/core/src/ports/` | Inject capabilities through ports. Keep `proofview-core` dependency-free, including tests. |
+| Use cases and abstract interfaces | `crates/core/src/application/`, `crates/core/src/ports/` | Inject capabilities through ports. Keep `pr00fview-core` dependency-free, including tests. |
 | Parsing, filesystem, Aeneas and Lean execution | `crates/adapters/` | The package is `verify-core`. Preserve its public Rust paths unless a migration is explicit. No GPUI. |
 | Startup, CLI and presentation | `crates/app/` | Wire concrete adapters in `main.rs`. Render review data in `src/ui/`; do not parse files or run verification there. |
 
@@ -30,7 +30,7 @@ Use the existing Cargo workspace and inherited version. Prefer a module over a n
 ## Validate a change
 
 1. Read the affected public API and tests. Reproduce behavior changes with a focused failing test; use preservation checks for refactors.
-2. Run `make test` or a focused suite, e.g. `./flint test --locked -p proofview-core` or `./flint test --locked -p verify-core`. Test domain rules with fakes and adapter behavior through public entry points.
+2. Run `make test` or a focused suite, e.g. `./flint test --locked -p pr00fview-core` or `./flint test --locked -p verify-core`. Test domain rules with fakes and adapter behavior through public entry points.
 3. Before handoff, run `make ci` (calls `bash ci/quality.sh`) from the workspace root. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
 4. For performance claims, run `cargo bench --locked -p verify-core --bench contracts` before and after on the same machine. Record the toolchain, workload and results; do not compare a debug run with a release run.
 

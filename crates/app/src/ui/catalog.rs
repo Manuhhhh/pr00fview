@@ -1,7 +1,7 @@
 //! Source-order list of actual declarations, independent of Rust links and verification.
 use super::*;
 use gpui::list;
-use proofview_core::domain::symbols::Theorem;
+use pr00fview_core::domain::symbols::Theorem;
 
 pub(super) struct Catalog {
     pub all: bool,

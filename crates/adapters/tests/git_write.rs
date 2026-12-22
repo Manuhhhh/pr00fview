@@ -1,5 +1,5 @@
 //! Staging and committing, against disposable repositories.
-use proofview_core::ports::git::{Entry, GitRead, GitWrite, Group, Status, WriteError};
+use pr00fview_core::ports::git::{Entry, GitRead, GitWrite, Group, Status, WriteError};
 use std::{fs, path::Path, process::Command};
 use verify_core::navigation::Project;
 

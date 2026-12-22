@@ -5,7 +5,7 @@ mod write;
 use crate::navigation::{
     MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
 };
-use proofview_core::ports::{
+use pr00fview_core::ports::{
     git::{Entry, GitRead, Group, Sides, Status},
     navigation::Navigation,
 };

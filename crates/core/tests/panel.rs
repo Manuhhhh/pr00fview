@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proofview_core::{
+use pr00fview_core::{
     application::panel::{Gathered, Layout, PanelState, Settings, gather},
     domain::panel::{Category, Declaration, Identity, Mode, Relation, Scope, relation},
     ports::{

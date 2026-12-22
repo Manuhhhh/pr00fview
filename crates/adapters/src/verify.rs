@@ -1,7 +1,7 @@
 //! Verifies the liquid-sim contracts with the pinned Aeneas/Lean toolchain.
 //!
 //! This adapter supplies the fixture layout, the filesystem and the Aeneas/Lean runner.
-//! Grading, freshness and the use case live in proofview-core.
+//! Grading, freshness and the use case live in pr00fview-core.
 //!
 //! A run copies the trusted inputs into memory, stages them in a fresh temporary
 //! directory next to a symlink to the trusted `.aeneas` toolchain, and runs
@@ -13,8 +13,8 @@ use std::{
     time::Duration,
 };
 
-pub use proofview_core::domain::verdict::{Diagnostics, Status, Verdict};
-use proofview_core::{
+pub use pr00fview_core::domain::verdict::{Diagnostics, Status, Verdict};
+use pr00fview_core::{
     application::verify::{CheckPorts, ContractSpec, check_contracts},
     domain::freshness::{Freshness, Snapshot},
     ports::{analysis::TheoremScanner, files::FileReader},
@@ -143,7 +143,7 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 
 /// Like [`check_blocking_with`], with an opt-in on-disk cache of whole runs.
 ///
-/// An entry lives in `<project>/.proofview/cache/<key>.v1` (one file per key, written
+/// An entry lives in `<project>/.pr00fview/cache/<key>.v1` (one file per key, written
 /// atomically, directory mode 0700) and is reused only when the key matches. The key is
 /// SHA-256 over a versioned, length-prefixed encoding of: a trust-policy version, the
 /// toolchain fingerprint, and the path and bytes of the four inputs. The fingerprint
@@ -160,7 +160,7 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 /// stored under another key, whose verdicts contradict the grading rule, or whose theorem names differ from the spec is a miss and
 /// is overwritten. A cache that cannot be read or written never fails the run.
 ///
-/// Clear the cache by deleting `<project>/.proofview/cache`. Anyone who can write there can
+/// Clear the cache by deleting `<project>/.pr00fview/cache`. Anyone who can write there can
 /// forge a result: the directory is trusted like the checkout itself.
 pub fn check_blocking_cached(project: &Path, timeout: Option<Duration>) -> Run {
     let files = ProjectFiles::new(project);
@@ -300,7 +300,7 @@ mod tests {
         assert!(staged_spec.starts_with(LEAN), "{staged_spec:?}");
         assert!(!staged_spec.contains("altered"), "{staged_spec:?}");
         let key = cache::cache_key(&cache::toolchain_fingerprint(root).unwrap(), &first);
-        assert!(root.join(format!(".proofview/cache/{key}.v1")).is_file());
+        assert!(root.join(format!(".pr00fview/cache/{key}.v1")).is_file());
         let current = run.freshness.verdicts_against(&run.verdicts, |rel| {
             first.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
         });
@@ -367,7 +367,7 @@ mod tests {
             ..Diagnostics::default()
         };
         let bytes = cache::encode(&key, verdicts, &diagnostics).unwrap();
-        fs::write(root.join(format!(".proofview/cache/{key}.v1")), bytes).unwrap();
+        fs::write(root.join(format!(".pr00fview/cache/{key}.v1")), bytes).unwrap();
     }
 
     #[test]
@@ -411,8 +411,8 @@ mod tests {
         );
         let dir = project_counting_to(LEAN, &counter);
         std::os::unix::fs::symlink(
-            donor.path().join(".proofview"),
-            dir.path().join(".proofview"),
+            donor.path().join(".pr00fview"),
+            dir.path().join(".pr00fview"),
         )
         .unwrap();
         let run = check_blocking_cached(dir.path(), None);

@@ -1,8 +1,8 @@
 //! Minimal Rust function scanner (spike; replace with tree-sitter later).
 use crate::sha256::sha256_hex;
-use proofview_core::ports::analysis::FunctionScanner;
+use pr00fview_core::ports::analysis::FunctionScanner;
 
-pub use proofview_core::domain::symbols::RustFn;
+pub use pr00fview_core::domain::symbols::RustFn;
 
 /// Rust analysis for the function-scanner port.
 #[derive(Debug, Clone, Copy, Default)]

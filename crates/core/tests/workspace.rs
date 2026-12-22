@@ -3,7 +3,7 @@ mod support;
 
 use std::{io, path::PathBuf};
 
-use proofview_core::application::workspace::{Target, discover};
+use pr00fview_core::application::workspace::{Target, discover};
 use support::MemFiles;
 
 fn path(p: &str) -> PathBuf {
