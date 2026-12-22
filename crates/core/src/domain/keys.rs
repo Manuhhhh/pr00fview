@@ -77,6 +77,8 @@ pub fn encode_key(press: &KeyPress, app_cursor: bool) -> Option<Vec<u8>> {
         "f10" => tilde(21),
         "f11" => tilde(23),
         "f12" => tilde(24),
+        // Shift+Enter as ESC CR, which agent prompts read as "new line".
+        "enter" if press.shift => b"\x1b\r".to_vec(),
         "enter" => escaped(b"\r"),
         "escape" => escaped(b"\x1b"),
         "tab" if press.shift => b"\x1b[Z".to_vec(),

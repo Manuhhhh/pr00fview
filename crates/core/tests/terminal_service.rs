@@ -191,3 +191,14 @@ fn after_removing_a_session_its_neighbor_takes_over_until_none_remain() {
     assert_eq!(sessions.successor(a), None);
     assert_eq!(sessions.successor(c), None);
 }
+
+#[test]
+fn shift_enter_is_told_apart_from_enter_so_agents_can_break_the_line() {
+    let press = |shift| KeyPress {
+        key: "enter".into(),
+        shift,
+        ..Default::default()
+    };
+    assert_eq!(encode_key(&press(false), false), Some(b"\r".to_vec()));
+    assert_eq!(encode_key(&press(true), false), Some(b"\x1b\r".to_vec()));
+}
