@@ -4117,6 +4117,43 @@ mod backdrops {
         (warning, error, reads.iter().map(|t| *t == ui).collect())
     }
 
+    /// Opening a workspace starts its navigation anew; the images belong to the window.
+    #[test]
+    fn opening_a_workspace_keeps_the_background_images() {
+        let seen = Rc::new(RefCell::new(None));
+        let out = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| unreachable!()),
+                Arc::new(|_, _| Err("not under test".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.pictures = Arc::new(FakePictures::default());
+            let root = PathBuf::from("backdrop-workspace");
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, cx| {
+                v.choose_image(Face::Terminal, Path::new("/pictures/a.png"), cx);
+                // Before the image has been read, as at startup.
+                v.setup_navigation(cx);
+            });
+            let timer = cx.background_executor().timer(Duration::from_millis(300));
+            cx.spawn(async move |cx| {
+                timer.await;
+                cx.update(|cx| {
+                    let read = view.read(cx).terminal_backdrop().is_some();
+                    view.update(cx, |v, cx| v.setup_navigation(cx));
+                    let kept = view.read(cx).terminal_backdrop().is_some();
+                    *out.borrow_mut() = Some((read, kept));
+                    cx.quit()
+                });
+            })
+            .detach();
+        });
+        theme::set(theme::Appearance::DEFAULT);
+        assert_eq!(seen.borrow_mut().take(), Some((true, true)));
+    }
+
     #[test]
     fn an_image_is_read_off_the_ui_thread() {
         assert_eq!(chosen("/pictures/a.png"), (None, None, vec![false]));

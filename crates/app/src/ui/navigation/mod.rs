@@ -321,7 +321,10 @@ impl Navigator {
 
 impl ReviewView {
     pub(super) fn setup_navigation(&mut self, cx: &mut Context<Self>) {
+        // The background images belong to the window, not to what it shows.
+        let backdrops = std::mem::take(&mut self.nav.look.backdrops);
         self.nav = Navigator::new(cx);
+        self.nav.look.backdrops = backdrops;
         if self.root.is_none() {
             return;
         }
