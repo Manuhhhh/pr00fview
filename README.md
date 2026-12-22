@@ -135,8 +135,14 @@ it, and each group has **Stage all** / **Unstage all**. Below the list, write a 
 press **Commit staged (N)** (or Enter). The commit takes the whole index, so staged files
 outside the open folder are named first. Your hooks and signing apply. Before writing,
 Pr00fview checks that the branch, HEAD, index and files still are what the list showed; a
-file with an unsaved draft is not staged. Staging parts of a file, pushing and pull requests
-are not done yet.
+file with an unsaved draft is not staged. **Publishing.** Below the commit button, **Publish to origin/branch** sends the last commit to
+the remote Git would push to, always under the branch's own name, and **Commit and publish**
+does both. It never forces: if the remote moved ahead the push is refused and the commit is
+kept. Without a connection it says **Publication not confirmed** and you can retry the push
+alone. Once published, GitHub and GitLab repositories offer **Open in browser** and **Copy
+link**. Git cannot prompt for a password here: use an SSH agent or a credential helper.
+
+Staging parts of a file and pull requests are not done yet.
 
 Git must be installed. External diff commands and text conversion are disabled, and the
 view is unavailable when Git has clean or process filters configured, to avoid running them.

@@ -2,7 +2,7 @@
 //! port against what the list shows, and runs off the UI thread.
 use super::*;
 use gpui::{ClipboardItem, Stateful};
-use pr00fview_core::ports::git::{Entry, Group, WriteError};
+use pr00fview_core::ports::git::{Entry, Group, Upstream, WriteError};
 
 enum Write {
     Stage(Vec<Entry>),
@@ -27,6 +27,16 @@ fn why(error: WriteError) -> String {
             tr("falta el mensaje del commit", "the commit needs a message").into()
         }
         WriteError::Git(said) => said,
+        WriteError::NoRemote => tr("no hay un remoto", "there is no remote").into(),
+        WriteError::Detached => tr("no hay una rama activa", "no branch is checked out").into(),
+        WriteError::Rejected(said) => localize!(
+            "el remoto lo rechazó: {said}",
+            "the remote refused it: {said}"
+        ),
+        WriteError::Unconfirmed(said) => localize!(
+            "no se pudo confirmar la publicación: {said}",
+            "the publication could not be confirmed: {said}"
+        ),
     }
 }
 
@@ -58,6 +68,66 @@ impl ReviewView {
         let status = &self.nav.git.status;
         let listed = status.entries.iter().filter(|e| e.group == Group::Staged);
         listed.count() + status.outside.len()
+    }
+
+    pub(super) fn commit_and_publish(&mut self, cx: &mut Context<Self>) {
+        self.commit_staged(cx);
+        // Only when the commit is really on its way.
+        self.nav.git.publish_next = self.nav.git.writing;
+    }
+
+    /// The second half of «commit and publish», once the list shows the new commit.
+    pub(super) fn publish_pending(&mut self, cx: &mut Context<Self>) {
+        let git = &mut self.nav.git;
+        if std::mem::take(&mut git.publish_next) && git.committed == git.status.revision.head {
+            self.publish(cx);
+        }
+    }
+
+    /// Sends the shown commit; the working files are not involved, so nothing else waits.
+    pub(super) fn publish(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let git = &mut self.nav.git;
+        if git.publishing || git.writing || git.status.upstream.is_none() {
+            return;
+        }
+        git.publishing = true;
+        git.unconfirmed = false;
+        let seen = git.status.clone();
+        let service = self.services.git_write.clone();
+        let ws = self.workspace;
+        let job = cx
+            .background_executor()
+            .spawn(async move { (service.publish(&root, &seen), seen.upstream) });
+        cx.spawn(async move |this, cx| {
+            let (done, upstream) = job.await;
+            this.update(cx, |v, cx| {
+                v.nav.git.publishing = false;
+                if v.workspace != ws {
+                    return;
+                }
+                match done {
+                    Ok(()) => {
+                        let to = upstream.map(|u| destination(&u)).unwrap_or_default();
+                        let text = localize!("Publicado en {to}", "Published to {to}");
+                        v.announce(text, false, cx);
+                    }
+                    Err(error) => {
+                        v.nav.git.unconfirmed = matches!(error, WriteError::Unconfirmed(_));
+                        let why = why(error);
+                        let text = localize!("No se publicó: {why}", "Not published: {why}");
+                        v.fail(text, cx);
+                    }
+                }
+                v.load_changes(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn commit_staged(&mut self, cx: &mut Context<Self>) {
@@ -136,6 +206,7 @@ impl ReviewView {
                     }
                     Ok(None) => {}
                     Err(error) => {
+                        v.nav.git.publish_next = false;
                         let why = why(error);
                         let text = localize!("Git no lo hizo: {why}", "Git did not do it: {why}");
                         v.fail(text, cx);
@@ -267,6 +338,15 @@ impl ReviewView {
                     )
                     .on_click(cx.listener(|v, _, _, cx| v.commit_staged(cx))),
                 )
+                .when(git.status.upstream.is_some(), |el| {
+                    let button = small_button(
+                        "commit-publish",
+                        tr("Commit y publicar", "Commit and publish").into(),
+                        ready && !git.publishing,
+                    );
+                    el.child(button.on_click(cx.listener(|v, _, _, cx| v.commit_and_publish(cx))))
+                })
+                .children(self.publication(cx))
                 .when_some(git.committed.clone(), |el, sha| {
                     let short: String = sha.chars().take(8).collect();
                     el.child(
@@ -287,4 +367,84 @@ impl ReviewView {
                 }),
         )
     }
+
+    /// Where the branch goes and whether its last commit is there.
+    fn publication(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let git = &self.nav.git;
+        let head = git.status.revision.head.clone()?;
+        let short: String = head.chars().take(8).collect();
+        let column = div().flex().flex_col().gap(zpx(6.)).text_size(zpx(12.));
+        let Some(upstream) = &git.status.upstream else {
+            let text = tr(
+                "Sin remoto: el commit queda solo local",
+                "No remote: the commit stays local",
+            );
+            return git
+                .committed
+                .is_some()
+                .then(|| column.text_color(rgb(MUTED)).child(text));
+        };
+        let to = destination(upstream);
+        if upstream.ahead == Some(0) {
+            let link = upstream
+                .web
+                .as_ref()
+                .map(|web| format!("{web}/commit/{head}"));
+            return Some(
+                column
+                    .child(div().text_color(rgb(GREEN)).child(localize!(
+                        "{short} está publicado en {to}",
+                        "{short} is published on {to}"
+                    )))
+                    .when_some(link, |el, link| {
+                        let opened = link.clone();
+                        el.child(
+                            row()
+                                .gap(zpx(8.))
+                                .child(
+                                    small_button(
+                                        "open-commit",
+                                        tr("Abrir en el navegador", "Open in browser").into(),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&opened))),
+                                )
+                                .child(
+                                    small_button(
+                                        "copy-link",
+                                        tr("Copiar enlace", "Copy link").into(),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            let item = ClipboardItem::new_string(link.clone());
+                                            cx.write_to_clipboard(item);
+                                        },
+                                    )),
+                                ),
+                        )
+                    }),
+            );
+        }
+        let state = if git.unconfirmed {
+            tr("Publicación sin confirmar", "Publication not confirmed")
+        } else {
+            tr("Solo local", "Local only")
+        };
+        let label = match (git.publishing, upstream.ahead) {
+            (true, _) => tr("Publicando…", "Publishing…").to_string(),
+            (false, Some(n)) => localize!("Publicar en {to} ({n})", "Publish to {to} ({n})"),
+            (false, None) => localize!("Publicar rama en {to}", "Publish branch to {to}"),
+        };
+        let button = small_button("publish", label, !git.publishing && !git.writing);
+        Some(
+            column
+                .child(div().text_color(rgb(AMBER)).child(state))
+                .child(button.on_click(cx.listener(|v, _, _, cx| v.publish(cx)))),
+        )
+    }
+}
+
+fn destination(upstream: &Upstream) -> String {
+    format!("{}/{}", upstream.remote, upstream.branch)
 }

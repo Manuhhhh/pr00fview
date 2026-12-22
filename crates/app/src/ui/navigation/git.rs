@@ -70,6 +70,12 @@ pub(super) struct GitState {
     pub(super) writing: bool,
     /// The commit just made, offered to be copied.
     pub(super) committed: Option<String>,
+    /// A push is on its way; staging and committing go on meanwhile.
+    pub(super) publishing: bool,
+    /// The last push ended without knowing whether the remote has the commit.
+    pub(super) unconfirmed: bool,
+    /// Publish the commit just made once the list shows it.
+    pub(super) publish_next: bool,
 }
 
 pub(super) struct GitView {
@@ -441,6 +447,7 @@ impl ReviewView {
                         git.read = Some(Err(git_error(&e)));
                     }
                 }
+                v.publish_pending(cx);
                 v.follow_status(cx);
                 cx.notify();
             })

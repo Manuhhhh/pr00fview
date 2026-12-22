@@ -176,6 +176,14 @@ impl pr00fview_core::ports::git::GitWrite for NoGit {
     ) -> Result<String, pr00fview_core::ports::git::WriteError> {
         Ok(String::new())
     }
+
+    fn publish(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::git::Status,
+    ) -> Result<(), pr00fview_core::ports::git::WriteError> {
+        Ok(())
+    }
 }
 
 impl pr00fview_core::ports::git::GitRead for NoGit {

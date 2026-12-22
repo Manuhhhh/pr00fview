@@ -39,6 +39,19 @@ pub struct Status {
     /// Staged paths outside the workspace, from the repository root: a commit takes them too.
     pub outside: Vec<PathBuf>,
     pub revision: Revision,
+    /// Where the branch would be published; `None` without a remote or a branch.
+    pub upstream: Option<Upstream>,
+}
+
+/// The place a branch is published to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    pub remote: String,
+    pub branch: String,
+    /// Commits not there yet, as of the last exchange; `None` when never published.
+    pub ahead: Option<u32>,
+    /// The repository's web page, for the hosts whose links are known.
+    pub web: Option<String>,
 }
 
 /// What the repository held when it was shown, so a write never acts on something else.
@@ -61,6 +74,13 @@ pub enum WriteError {
     EmptyMessage,
     /// What Git or a hook answered.
     Git(String),
+    NoRemote,
+    /// No branch is checked out to publish.
+    Detached,
+    /// The remote answered and does not have the commit.
+    Rejected(String),
+    /// Whether the remote has the commit could not be asked.
+    Unconfirmed(String),
 }
 
 /// The two texts a change compares.
@@ -93,4 +113,6 @@ pub trait GitWrite: Send + Sync {
     fn unstage(&self, root: &Path, seen: &Status, entries: &[Entry]) -> Result<(), WriteError>;
     /// Commits the index, running the user's hooks and signing, and returns the new commit.
     fn commit(&self, root: &Path, seen: &Status, message: &str) -> Result<String, WriteError>;
+    /// Sends the shown commit to the branch's remote, never forcing it.
+    fn publish(&self, root: &Path, seen: &Status) -> Result<(), WriteError>;
 }

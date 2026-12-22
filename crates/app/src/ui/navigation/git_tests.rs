@@ -2,7 +2,9 @@
 //! the working side shares the draft of the editor. Repository and disk are faked.
 use super::*;
 use crate::ui::editor_regressions::plain_view;
-use pr00fview_core::ports::git::{Entry, GitRead, GitWrite, Group, Sides, Status, WriteError};
+use pr00fview_core::ports::git::{
+    Entry, GitRead, GitWrite, Group, Revision, Sides, Status, Upstream, WriteError,
+};
 use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
 use std::{
     cell::RefCell,
@@ -26,6 +28,9 @@ struct Fake {
     /// The writes asked for, and whether the next commit is refused.
     writes: Mutex<Vec<String>>,
     refuse: Mutex<bool>,
+    /// Commits of the branch the remote lacks, and the answer of the next push.
+    ahead: Mutex<u32>,
+    offline: Mutex<bool>,
 }
 
 impl GitWrite for Fake {
@@ -47,6 +52,16 @@ impl GitWrite for Fake {
         Ok(())
     }
 
+    fn publish(&self, _: &Path, seen: &Status) -> Result<(), WriteError> {
+        if *self.offline.lock().unwrap() {
+            return Err(WriteError::Unconfirmed("offline".into()));
+        }
+        let head = seen.revision.head.clone().unwrap_or_default();
+        self.writes.lock().unwrap().push(format!("publish {head}"));
+        *self.ahead.lock().unwrap() = 0;
+        Ok(())
+    }
+
     fn commit(&self, _: &Path, _: &Status, message: &str) -> Result<String, WriteError> {
         if *self.refuse.lock().unwrap() {
             return Err(WriteError::Changed);
@@ -56,6 +71,7 @@ impl GitWrite for Fake {
             .unwrap()
             .push(format!("commit {message}"));
         self.changes.lock().unwrap().clear();
+        *self.ahead.lock().unwrap() = 1;
         Ok("0123456789abcdef".into())
     }
 }
@@ -90,6 +106,16 @@ impl GitRead for Fake {
                     lines: Some((1, 1)),
                 })
                 .collect(),
+            revision: Revision {
+                head: Some("0123456789abcdef".into()),
+                ..Revision::default()
+            },
+            upstream: Some(Upstream {
+                remote: "origin".into(),
+                branch: "main".into(),
+                ahead: Some(*self.ahead.lock().unwrap()),
+                web: None,
+            }),
             ..Status::default()
         })
     }
@@ -763,4 +789,41 @@ fn a_file_with_an_unsaved_draft_is_not_staged() {
     );
     assert!(seen[3].contains("a.rs"), "{seen:?}");
     assert!(fake.writes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn commit_and_publish_sends_the_new_commit_and_a_lost_push_is_retried_alone() {
+    let fake = two_working_files();
+    let read = |v: &ReviewView, _: &App| {
+        let git = &v.nav.git;
+        let ahead = git.status.upstream.as_ref().and_then(|u| u.ahead);
+        format!("{ahead:?} {}", git.unconfirmed)
+    };
+    let offline = fake.clone();
+    let online = fake.clone();
+    let seen = run(
+        fake.clone(),
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| v.toggle_staged(0, cx)),
+            step(move |v, cx| {
+                *offline.offline.lock().unwrap() = true;
+                v.nav
+                    .field(Field::Commit)
+                    .clone()
+                    .update(cx, |input, cx| input.type_text("fix", cx));
+                v.commit_and_publish(cx);
+            }),
+            step(move |v, cx| {
+                *online.offline.lock().unwrap() = false;
+                v.publish(cx);
+            }),
+        ],
+    );
+    assert_eq!(seen[2..], ["Some(1) true", "Some(0) false"]);
+    assert_eq!(
+        *fake.writes.lock().unwrap(),
+        ["stage a.rs", "commit fix", "publish 0123456789abcdef"]
+    );
 }

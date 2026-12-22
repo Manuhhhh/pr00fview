@@ -1,5 +1,7 @@
 //! Git status with the index and the working tree kept apart. Reading writes to neither;
 //! the writes are in `write`.
+#[path = "git_publish.rs"]
+mod publish;
 #[path = "git_write.rs"]
 mod write;
 use crate::navigation::{
@@ -228,11 +230,13 @@ impl GitRead for Project {
         entries.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
         let outside = write::outside(root, prefix)?;
         let revision = write::revision(root, &entries)?;
+        let upstream = branch.as_deref().and_then(|b| publish::upstream(root, b));
         Ok(Status {
             branch,
             entries,
             outside,
             revision,
+            upstream,
         })
     }
 

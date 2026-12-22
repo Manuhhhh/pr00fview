@@ -15,7 +15,7 @@ static WRITING: Mutex<()> = Mutex::new(());
 const BATCH: usize = 200;
 
 /// A command that may write. Unlike reads it keeps the user's hooks, for `commit`.
-fn writer(root: &Path) -> Command {
+pub(super) fn writer(root: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .stdin(Stdio::null())
@@ -152,8 +152,8 @@ fn failed(error: io::Error) -> WriteError {
     WriteError::Git(error.to_string())
 }
 
-/// Branch, HEAD and index are still the ones shown.
-fn unchanged(root: &Path, seen: &Status) -> Result<(), WriteError> {
+/// Branch and HEAD are still the ones shown.
+pub(super) fn same_commit(root: &Path, seen: &Status) -> Result<(), WriteError> {
     let branch = git(root)
         // The full name: a tag named like the branch makes the short one ambiguous.
         .args(["symbolic-ref", "-q", "HEAD"])
@@ -164,9 +164,14 @@ fn unchanged(root: &Path, seen: &Status) -> Result<(), WriteError> {
         let full = full.trim();
         full.strip_prefix("refs/heads/").unwrap_or(full).to_owned()
     });
-    let same = branch == seen.branch
-        && head(root).map_err(failed)? == seen.revision.head
-        && index(root).map_err(failed)? == seen.revision.index;
+    let same = branch == seen.branch && head(root).map_err(failed)? == seen.revision.head;
+    same.then_some(()).ok_or(WriteError::Changed)
+}
+
+/// Also the index is still the one shown.
+fn unchanged(root: &Path, seen: &Status) -> Result<(), WriteError> {
+    same_commit(root, seen)?;
+    let same = index(root).map_err(failed)? == seen.revision.index;
     same.then_some(()).ok_or(WriteError::Changed)
 }
 
@@ -304,5 +309,9 @@ impl GitWrite for Project {
         head(root)
             .map_err(failed)?
             .ok_or_else(|| WriteError::Git("the commit was not created".into()))
+    }
+
+    fn publish(&self, root: &Path, seen: &Status) -> Result<(), WriteError> {
+        publish::publish(root, seen)
     }
 }
