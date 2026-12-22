@@ -2844,13 +2844,13 @@ impl Render for ReviewView {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .children(self.terminal_bar(cx))
                             .children({
                                 let aside = (!self.terminals.shown && !self.git_view_shown())
                                     .then(|| self.file_actions(cx))
                                     .flatten();
                                 self.file_bar(aside, cx)
                             })
+                            .children(self.terminal_bar(cx))
                             .child(match &self.editor {
                                 _ if self.terminals.shown => self.terminal_view(
                                     f32::from(width) - layout_left(widths.side),

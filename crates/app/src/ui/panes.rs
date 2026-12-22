@@ -158,6 +158,10 @@ impl ReviewView {
         let draft = self.editor.as_ref()?;
         let modified = draft.editor.read(cx).modified();
         let lintable = !modified && self.lintable(&draft.path);
+        // With nothing to say, its padding would still draw an empty box beside the bar.
+        if !modified && !lintable && !self.contracts_shown() {
+            return None;
+        }
         let coverage = self.contracts_shown().then(|| {
             row()
                 .gap(zpx(6.))

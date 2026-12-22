@@ -327,12 +327,15 @@ impl ReviewView {
         let focus = self.terminals.focus.clone();
         let geometry = self.terminals.surface.geometry.clone();
         let view = cx.entity().downgrade();
+        let sliding = self.terminals.diff.sliding;
         let screen = self.terminals.screen.as_ref().map(|s| s.1.clone());
         let mono = font(family.clone());
         let grid = canvas(
             move |bounds, _, cx| {
-                // A pane not laid out yet must not shrink the program to nothing.
-                if f32::from(bounds.size.height) < zf(line_height())
+                // Mid-slide widths are passing ones; a pane not laid out yet must not shrink
+                // the program to nothing.
+                if sliding
+                    || f32::from(bounds.size.height) < zf(line_height())
                     || f32::from(bounds.size.width) < cell_width * 2.
                 {
                     return;

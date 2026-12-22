@@ -711,3 +711,24 @@ fn close_others_asks_once_about_every_agent_in_progress() {
         assert!(asked.contains(&Command::Close { tab: waiting }));
     });
 }
+
+#[test]
+fn the_diff_slides_and_then_settles() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            assert!(!v.terminals.diff.sliding);
+            v.toggle_diff(cx);
+            assert!(!v.terminals.diff.open && v.terminals.diff.sliding);
+        });
+        stop_after(cx, 600, move |cx| {
+            assert!(!view.read(cx).terminals.diff.sliding);
+        });
+    });
+}
