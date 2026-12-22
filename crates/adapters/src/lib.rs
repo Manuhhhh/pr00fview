@@ -13,6 +13,7 @@ pub mod highlight;
 pub mod lean;
 pub mod link;
 pub mod navigation;
+pub mod picture;
 pub mod preferences;
 pub mod project_prefs;
 pub mod reading;

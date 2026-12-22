@@ -5444,6 +5444,7 @@ name = "verify-core"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "image",
  "libc",
  "pr00fview-core",
  "serde_json",
