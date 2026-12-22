@@ -9,9 +9,6 @@ linuxdeploy_sha256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270
 if [ "${1:-}" != --inside ]; then
     cd "$(dirname "$0")/.."
     command -v docker >/dev/null || { echo 'appimage: docker is required' >&2; exit 1; }
-    rust=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
-    version=$(sed -n '/^\[workspace\.package\]/,/^\[w/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
-    [ -n "$rust" ] && [ -n "$version" ] || { echo 'appimage: cannot read the Rust or package version' >&2; exit 1; }
     if [ -n "$(git status --porcelain)" ]; then
         echo 'appimage: uncommitted changes are NOT packaged; building HEAD' >&2
     fi
@@ -20,9 +17,12 @@ if [ "${1:-}" != --inside ]; then
     mkdir -p "$out/src"
     # -m: fresh timestamps, so the cached target never hides a source change.
     git archive HEAD | tar -xm -C "$out/src"
-    cp ci/appimage.sh "$out/appimage.sh"
+    # Read everything from the extracted tree, never from the working copy.
+    rust=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$out/src/rust-toolchain.toml")
+    version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$out/src/Cargo.toml")
+    [ -n "$rust" ] && [ -n "$version" ] || { echo 'appimage: cannot read the Rust or package version' >&2; exit 1; }
     docker run --rm -e OWNER="$(id -u):$(id -g)" -e VERSION="$version" -v "$out:/work" \
-        "rust:$rust-bookworm" bash /work/appimage.sh --inside
+        "rust:$rust-bookworm" bash /work/src/ci/appimage.sh --inside
     echo "appimage: $out/Pr00fview-$version-x86_64.AppImage"
     exit
 fi
