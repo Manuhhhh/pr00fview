@@ -717,3 +717,31 @@ fn the_wheel_reaches_a_program_that_captures_the_mouse_and_scrolls_history_other
     press(&host, "enter", false);
     seen.shows(&host, "^[[<64;5;3M^[[<65;5;3M");
 }
+
+#[test]
+fn a_shell_asked_for_before_connecting_is_in_the_snapshot_that_follows() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    // As the window does on «new terminal»: launching is what connects.
+    host.send(Command::Launch {
+        tab: 1,
+        cwd: sandbox.work(),
+    });
+    seen.until(&host, "a live shell", |s| {
+        s.state(1) == Some(TabState::Live)
+    });
+    let snapshots: Vec<_> = seen
+        .updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::Snapshot(records) => Some(records.clone()),
+            _ => None,
+        })
+        .collect();
+    // A snapshot without the tab reads as «the process is gone», and the window closes it.
+    assert!(!snapshots.is_empty());
+    for records in snapshots {
+        assert!(records.iter().any(|r| r.0 == 1), "{records:?}");
+    }
+}

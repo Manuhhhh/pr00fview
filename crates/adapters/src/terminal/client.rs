@@ -3,9 +3,11 @@
 //! for later.
 
 use super::{Config, Message, Outbox, endpoint, store::Store, wire};
+use proofview_core::domain::terminal::TabState;
 use proofview_core::ports::terminal::{Command, Fault, Link, Unavailable, Update};
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     io,
     net::Shutdown,
     os::unix::{net::UnixStream, process::CommandExt},
@@ -40,6 +42,9 @@ pub(super) struct Client {
     shown: Option<u64>,
     size: Option<(u16, u16)>,
     generation: u64,
+    /// Shells asked for on this connection and not answered yet: a snapshot taken before
+    /// the service read the request does not list them, and they are not gone.
+    launching: HashSet<u64>,
 }
 
 /// Starts the service in its own session, so closing the window or its terminal spares it.
@@ -107,6 +112,7 @@ impl Client {
             shown: None,
             size: None,
             generation: 0,
+            launching: HashSet::new(),
         }
     }
 
@@ -157,6 +163,8 @@ impl Client {
             let _ = stream.shutdown(Shutdown::Both);
         }
         self.connection = Connection::Idle;
+        // What was asked of the lost connection will not be answered.
+        self.launching.clear();
     }
 
     fn lost(&mut self) {
@@ -278,9 +286,10 @@ impl Client {
                 if matches!(self.connection, Connection::Idle | Connection::Unavailable) {
                     self.connect();
                 }
-                if !matches!(self.connection, Connection::Up { .. }) {
-                    let interrupted = proofview_core::domain::terminal::TabState::Interrupted;
-                    self.push(Update::State(tab, interrupted));
+                if matches!(self.connection, Connection::Up { .. }) {
+                    self.launching.insert(tab);
+                } else {
+                    self.push(Update::State(tab, TabState::Interrupted));
                 }
             }
             _ => {}
@@ -290,8 +299,23 @@ impl Client {
 
     fn received(&mut self, generation: u64, value: &Value) {
         if self.current() == Some(generation)
-            && let Some(update) = wire::decode_update(value)
+            && let Some(mut update) = wire::decode_update(value)
         {
+            match &mut update {
+                Update::State(tab, _) => {
+                    self.launching.remove(tab);
+                }
+                Update::Snapshot(records) => {
+                    let unanswered: Vec<_> = self
+                        .launching
+                        .iter()
+                        .filter(|tab| records.iter().all(|r| r.0 != **tab))
+                        .map(|&tab| (tab, TabState::Starting))
+                        .collect();
+                    records.extend(unanswered);
+                }
+                _ => {}
+            }
             self.push(update);
         }
     }
