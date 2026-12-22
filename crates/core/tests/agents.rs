@@ -2,7 +2,8 @@
 //! matters most. The process facts are samples of our own.
 
 use pr00fview_core::domain::agent::{
-    Activity, Agent, Presence, ProcessFacts, Records, Report, ReportState, most_urgent, recognize,
+    Activity, Agent, Chime, Presence, ProcessFacts, Records, Report, ReportState, chime,
+    most_urgent, recognize,
 };
 use std::path::PathBuf;
 
@@ -200,4 +201,36 @@ fn option_values_and_standard_input_are_not_the_entry_point() {
     }
     let shell = facts("bash", &["bash", "-o", "errexit", "./codex"], None);
     assert_eq!(recognize(&shell), Some(Agent::Codex));
+}
+
+#[test]
+fn an_agent_chimes_once_when_it_finishes_and_when_it_asks() {
+    use Activity::{AwaitingReply, Done, Error, Working};
+    let was = |activity| {
+        Some(Presence {
+            agent: Agent::ClaudeCode,
+            activity,
+        })
+    };
+    for (before, after, heard) in [
+        (Some(Working), Some(Done), Some(Chime::Finished)),
+        (Some(Working), None, Some(Chime::Finished)),
+        (Some(AwaitingReply), Some(Done), Some(Chime::Finished)),
+        (Some(Working), Some(AwaitingReply), Some(Chime::Question)),
+        (None, Some(AwaitingReply), Some(Chime::Question)),
+        (Some(Done), Some(Done), None),
+        (Some(AwaitingReply), Some(AwaitingReply), None),
+        (Some(Done), None, None),
+        (Some(Working), Some(Error), None),
+        (None, Some(Working), None),
+    ] {
+        assert_eq!(
+            chime(was(before), was(after)),
+            heard,
+            "{before:?} {after:?}"
+        );
+    }
+    // What a window learns when it connects is old news, and a closed agent says nothing.
+    assert_eq!(chime(None, was(Some(Done))), None);
+    assert_eq!(chime(was(Some(Working)), None), None);
 }

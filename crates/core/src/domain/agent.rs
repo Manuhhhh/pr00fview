@@ -317,3 +317,28 @@ pub fn most_urgent(all: impl IntoIterator<Item = Presence>) -> Option<Presence> 
         }
     })
 }
+
+/// What is worth hearing about an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chime {
+    Finished,
+    Question,
+}
+
+/// What a tab's change from `before` to `after` asks to sound. An agent first heard of as
+/// done is old news, as when a window connects; one that was closed says nothing.
+pub fn chime(before: Option<Presence>, after: Option<Presence>) -> Option<Chime> {
+    let after = after?;
+    let was = before.and_then(|p| p.activity);
+    match after.activity {
+        Some(Activity::AwaitingReply) if was != Some(Activity::AwaitingReply) => {
+            Some(Chime::Question)
+        }
+        Some(Activity::Done) if before.is_some() && was != Some(Activity::Done) => {
+            Some(Chime::Finished)
+        }
+        // Some agents go back to rest without saying they are done.
+        None if was == Some(Activity::Working) => Some(Chime::Finished),
+        _ => None,
+    }
+}

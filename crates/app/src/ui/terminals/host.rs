@@ -1,5 +1,6 @@
 //! What passes between the list on screen and the terminal service.
 use super::*;
+use pr00fview_core::domain::agent::chime;
 use pr00fview_core::ports::terminal::Update;
 
 impl ReviewView {
@@ -94,14 +95,15 @@ impl ReviewView {
                 }
             }
             // A row changes where it is: nothing takes the focus or answers for the user.
-            Update::Agent(tab, presence) => match presence {
-                Some(presence) => {
-                    self.terminals.agents.insert(tab, presence);
+            Update::Agent(tab, presence) => {
+                let before = match presence {
+                    Some(presence) => self.terminals.agents.insert(tab, presence),
+                    None => self.terminals.agents.remove(&tab),
+                };
+                if let Some(chime) = chime(before, presence) {
+                    self.chime(chime, cx);
                 }
-                None => {
-                    self.terminals.agents.remove(&tab);
-                }
-            },
+            }
             Update::Screen(tab, screen) => {
                 if self.terminals.streaming == Some(tab) {
                     self.terminals.screen = Some((tab, screen));

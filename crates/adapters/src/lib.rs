@@ -21,6 +21,7 @@ pub mod recent;
 mod runner;
 pub mod rust;
 pub mod sha256;
+pub mod sound;
 pub mod supervisor;
 pub mod terminal;
 pub mod tla;

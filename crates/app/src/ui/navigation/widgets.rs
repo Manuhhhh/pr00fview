@@ -308,6 +308,7 @@ impl ReviewView {
             )
             .child(self.font_settings(cx))
             .child(self.color_settings(cx))
+            .child(self.sound_settings(cx))
             .children(self.extensions_section(cx))
     }
 

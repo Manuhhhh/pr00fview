@@ -20,6 +20,14 @@ use std::{
     time::Duration,
 };
 
+struct NoSounds;
+
+impl pr00fview_core::ports::sound::Sounds for NoSounds {
+    fn play(&self, _: &Path) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Statement services for tests that do not look at statements.
 struct NoPictures;
 
@@ -404,6 +412,7 @@ fn services_with(
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
         pictures: Arc::new(NoPictures),
+        sounds: Arc::new(NoSounds),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
@@ -674,6 +683,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
             pictures: Arc::new(NoPictures),
+            sounds: Arc::new(NoSounds),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),

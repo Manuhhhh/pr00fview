@@ -11,5 +11,6 @@ pub mod navigation;
 pub mod picture;
 pub mod pull_request;
 pub mod recent;
+pub mod sound;
 pub mod statements;
 pub mod terminal;

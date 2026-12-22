@@ -138,6 +138,7 @@ fn main() {
         save_language: verify_core::preferences::save_language,
         save_preference: verify_core::preferences::save_preference,
         pictures: Arc::new(verify_core::picture::LocalPictures),
+        sounds: Arc::new(verify_core::sound::LocalSounds),
         recent: Arc::new(verify_core::recent::UserRecent::for_user()),
         navigation: Arc::new(verify_core::navigation::Project),
         git: Arc::new(verify_core::navigation::Project),

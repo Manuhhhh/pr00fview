@@ -302,3 +302,61 @@ fn terminals_the_service_no_longer_holds_are_closed() {
         assert!(!v.terminals.shown);
     });
 }
+
+/// Records what it was asked to play.
+#[derive(Default)]
+struct FakeSounds(Mutex<Vec<std::path::PathBuf>>);
+
+impl pr00fview_core::ports::sound::Sounds for FakeSounds {
+    fn play(&self, path: &Path) -> io::Result<()> {
+        self.0.lock().unwrap().push(path.to_owned());
+        Ok(())
+    }
+}
+
+#[test]
+fn an_agent_that_asks_or_finishes_plays_the_chosen_sound() {
+    let sounds = Arc::new(FakeSounds::default());
+    let player = sounds.clone();
+    gpui_platform::headless().run(move |cx| {
+        crate::ui::sounds::set_stored("finished=/s/done.oga\nquestion=/s/ask.oga");
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.sounds = player;
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let host = FakeHost::default();
+            let (list, [(_, first), (_, second)]) = stored();
+            v.adopt_terminals(list, Box::new(host.clone()), cx);
+            let presence = |activity| {
+                Some(Presence {
+                    agent: Agent::ClaudeCode,
+                    activity: Some(activity),
+                })
+            };
+            host.answer([
+                Update::Link(Link::Connected),
+                Update::Snapshot(vec![(first, TabState::Live), (second, TabState::Live)]),
+                // Already done when the window connected: silent.
+                Update::Agent(second, presence(Activity::Done)),
+                Update::Agent(first, presence(Activity::Working)),
+                Update::Agent(first, presence(Activity::AwaitingReply)),
+                Update::Agent(first, presence(Activity::Working)),
+                Update::Agent(first, presence(Activity::Done)),
+            ]);
+            v.poll_terminals(cx);
+        });
+        stop_after(cx, 50, |_| {});
+    });
+    crate::ui::sounds::set_stored("");
+    let mut played = sounds.0.lock().unwrap().clone();
+    played.sort();
+    assert_eq!(
+        played,
+        ["/s/ask.oga", "/s/done.oga"].map(std::path::PathBuf::from)
+    );
+}

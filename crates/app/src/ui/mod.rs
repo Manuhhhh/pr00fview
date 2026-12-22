@@ -17,6 +17,7 @@ mod panes;
 mod recheck;
 mod scrollbar;
 mod settings;
+mod sounds;
 use crate::ui::theme::{ACTIVE, DISABLED, SEGMENTS};
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use pr00fview_core::ports::navigation::Navigation;
@@ -82,6 +83,8 @@ pub struct Services {
     pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
     pub recent: Arc<dyn pr00fview_core::ports::recent::RecentWorkspaces>,
+    /// Plays the agents' sounds. Blocking; never called on the GPUI thread.
+    pub sounds: Arc<dyn pr00fview_core::ports::sound::Sounds>,
     pub navigation: Arc<dyn Navigation>,
     /// Blocking; never called on the GPUI thread.
     pub git: Arc<dyn pr00fview_core::ports::git::GitRead>,
@@ -2799,6 +2802,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     settings::set_wrapped(settings::wrap_from(stored(settings::WRAP).ok().as_deref()));
     if let Ok(appearance) = stored(theme::APPEARANCE) {
         theme::set(theme::Appearance::from_stored(&appearance));
+    }
+    if let Ok(chosen) = stored(sounds::SOUNDS) {
+        sounds::set_stored(&chosen);
     }
     if let Ok(roots) = stored(settings::HISTORY) {
         settings::load_git_views(&roots);
