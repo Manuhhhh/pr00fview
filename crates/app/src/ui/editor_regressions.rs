@@ -3753,3 +3753,101 @@ fn an_outside_change_is_noticed_without_leaving_the_window() {
         ],
     );
 }
+
+#[test]
+fn taking_their_version_clears_the_kept_draft_notice() {
+    with_open_file(
+        PathBuf::from("demo"),
+        "text",
+        false,
+        vec![
+            Box::new(|v, files, cx| {
+                let editor = v.editor.as_ref().unwrap().editor.clone();
+                editor.update(cx, |e, cx| e.type_text("mine ", cx));
+                *files.0.lock().unwrap() = "theirs".into();
+                true
+            }),
+            // A later turn, so the edit's own change event has been delivered.
+            Box::new(|v, _, cx| {
+                v.recheck_disk(cx);
+                true
+            }),
+            Box::new(|v, _, cx| {
+                if v.notice.is_none() {
+                    return false;
+                }
+                v.ask(Pending::Discard, cx);
+                v.confirm_discard(cx);
+                true
+            }),
+            Box::new(|v, _, cx| {
+                v.recheck_disk(cx);
+                true
+            }),
+            Box::new(|v, _, cx| {
+                if draft_text(v, cx) != "theirs" {
+                    return false;
+                }
+                assert_eq!(v.notice, None);
+                true
+            }),
+        ],
+    );
+}
+
+#[test]
+fn an_outside_change_reloads_the_theorem_list_of_an_open_lean_file() {
+    let files = Arc::new(MemoryProject::default());
+    *files.0.lock().unwrap() = "a".into();
+    let counts = Rc::new(RefCell::new((0, 0)));
+    let report = counts.clone();
+    Application::headless().run(move |cx| {
+        let root = PathBuf::from("demo");
+        let mut services = services_with(
+            Arc::new(|_| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.navigation = files.clone();
+        // One theorem per line of the file.
+        services.declarations = |text| {
+            text.lines()
+                .enumerate()
+                .map(|(i, name)| pr00fview_core::domain::symbols::Theorem {
+                    name: name.into(),
+                    line: i + 1,
+                    statement: String::new(),
+                    has_sorry: false,
+                })
+                .collect()
+        };
+        let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+        view.update(cx, |v, cx| {
+            v.nav.has_lean = true;
+            v.open_document(None, root.join("Proof.lean"), None, cx)
+        });
+        let driven = view.clone();
+        cx.spawn(async move |cx| {
+            let wait = std::time::Duration::from_millis(300);
+            cx.background_executor().timer(wait).await;
+            driven
+                .update(cx, |v, cx| {
+                    report.borrow_mut().0 = v.nav.catalog.visible.len();
+                    *files.0.lock().unwrap() = "a\nb".into();
+                    v.recheck_disk(cx);
+                })
+                .unwrap();
+            cx.background_executor().timer(wait).await;
+            driven
+                .update(cx, |v, _| {
+                    report.borrow_mut().1 = v.nav.catalog.visible.len()
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit()).unwrap();
+        })
+        .detach();
+        stop_after(cx, 4000, move |_| drop(view));
+    });
+    assert_eq!(*counts.borrow(), (1, 2));
+}

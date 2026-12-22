@@ -19,8 +19,8 @@ impl ReviewView {
     /// Notices what other programs write to the open file while the window stays open.
     pub(super) fn watch_disk(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            // What was last reacted to, so one change is handled once.
-            let mut handled: Option<(PathBuf, String, bool)> = None;
+            // The change a kept draft was already told about.
+            let mut handled: Option<(PathBuf, String)> = None;
             loop {
                 cx.background_executor().timer(DISK_POLL).await;
                 let Ok((open, text)) = this.update(cx, |v, cx| {
@@ -47,9 +47,14 @@ impl ReviewView {
                 };
                 let looked = this.update(cx, |v, cx| {
                     let same = v.editor.as_ref().is_some_and(|d| d.path == path);
-                    let now = (path, disk, v.draft_modified(cx));
-                    if same && v.activity == Activity::Idle && handled.as_ref() != Some(&now) {
-                        handled = Some(now);
+                    let dirty = v.draft_modified(cx);
+                    // Reloading now would cancel the file just clicked.
+                    let free = same && v.activity == Activity::Idle && !v.open_pending();
+                    let now = (path, disk);
+                    // A kept draft is told once. A clean file is read again until it shows
+                    // the disk, since a reload can be overtaken by an edit.
+                    if free && (!dirty || handled.as_ref() != Some(&now)) {
+                        handled = dirty.then_some(now);
                         v.recheck_disk(cx);
                     }
                 });
@@ -131,6 +136,10 @@ impl ReviewView {
                         this.load_panel(cx);
                         this.refresh_visible();
                         this.review_outdated = false;
+                        this.notice = None;
+                        if this.nav.has_lean && !this.nav.catalog.all && this.using_catalog() {
+                            this.load_catalog(cx);
+                        }
                     }
                     Err(e) => {
                         this.review_outdated = true;
