@@ -193,6 +193,7 @@ fn run(run: &Run) -> Value {
         s.dim,
         s.inverse,
         s.selected,
+        s.cursor,
     ]
     .iter()
     .rev()
@@ -224,6 +225,7 @@ fn read_run(value: &Value) -> Option<Run> {
             dim: on(4),
             inverse: on(5),
             selected: on(6),
+            cursor: on(7),
         },
     })
 }
@@ -387,6 +389,21 @@ mod tests {
             spent[2] / frames,
             bytes.len() / 1024
         );
+    }
+
+    #[test]
+    fn a_run_keeps_every_style_flag_including_the_cursor() {
+        let cell = Run {
+            column: 1,
+            cells: 1,
+            text: "x".into(),
+            style: Style {
+                inverse: true,
+                cursor: true,
+                ..Style::default()
+            },
+        };
+        assert_eq!(read_run(&run(&cell)), Some(cell));
     }
 
     #[test]

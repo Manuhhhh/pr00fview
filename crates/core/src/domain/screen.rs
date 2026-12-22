@@ -22,6 +22,8 @@ pub struct Style {
     /// Foreground and background swap, as the cursor does.
     pub inverse: bool,
     pub selected: bool,
+    /// The cursor is on this cell; `inverse` already draws it.
+    pub cursor: bool,
 }
 
 /// Neighboring cells with one style. A wide character is a run of its own.

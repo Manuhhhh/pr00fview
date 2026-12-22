@@ -229,6 +229,7 @@ impl Emulator {
                         dim: cell.flags.contains(Flags::DIM),
                         inverse: cell.flags.contains(Flags::INVERSE) != (cursor == Some(point)),
                         selected: content.selection.is_some_and(|s| s.contains(point)),
+                        cursor: cursor == Some(point),
                     };
                     let blank = cell.c == ' ' || cell.flags.contains(Flags::HIDDEN);
                     if blank && style == Style::default() {
@@ -325,6 +326,7 @@ mod tests {
         // The cursor is the inverted blank after `!`.
         let cursor = &screen.lines[1][1];
         assert_eq!((cursor.column, cursor.style.inverse), (1, true));
+        assert!(cursor.style.cursor && !screen.lines[1][0].style.cursor);
     }
 
     #[test]
