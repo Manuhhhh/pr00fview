@@ -188,6 +188,7 @@ impl Navigation for Project {
                     lines.push(Match {
                         number: row + 1,
                         snippet: line.trim().chars().take(240).collect(),
+                        count: found,
                     });
                 }
                 count += found;

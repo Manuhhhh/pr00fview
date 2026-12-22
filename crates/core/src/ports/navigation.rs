@@ -9,6 +9,8 @@ use std::{
 pub struct Match {
     pub number: usize,
     pub snippet: String,
+    /// Occurrences on this line.
+    pub count: usize,
 }
 
 /// A file that holds the searched text.

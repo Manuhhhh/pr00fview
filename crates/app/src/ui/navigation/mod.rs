@@ -93,6 +93,8 @@ pub(super) struct Navigator {
     result_rows: Vec<(usize, Option<usize>)>,
     /// Files whose lines are listed.
     open_hits: HashSet<PathBuf>,
+    /// The line of the results last clicked, as `(file, line)` of `results`.
+    chosen_match: Option<(usize, usize)>,
     searching: bool,
     git: git::GitState,
     files_note: String,
@@ -159,6 +161,7 @@ impl Navigator {
             results_list: list_state(),
             result_rows: vec![],
             open_hits: HashSet::new(),
+            chosen_match: None,
             searching: false,
             git: Default::default(),
             files_note: String::new(),
@@ -366,6 +369,7 @@ impl ReviewView {
         self.nav.results.clear();
         self.nav.result_rows.clear();
         self.nav.open_hits.clear();
+        self.nav.chosen_match = None;
         self.nav.results_list.reset(0);
         self.nav.searching = false;
         let Some(root) = self.root.clone() else {

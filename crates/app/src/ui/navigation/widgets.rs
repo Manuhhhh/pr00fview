@@ -648,7 +648,7 @@ impl ReviewView {
                         };
                         match (v.nav.results.get(file), line) {
                             (Some(hit), None) => v.hit_row(file, hit, cx),
-                            (Some(hit), Some(line)) => v.match_row(i, hit, line, cx),
+                            (Some(hit), Some(line)) => v.match_row(file, hit, line, cx),
                             (None, _) => div().into_any_element(),
                         }
                     }),
@@ -681,42 +681,67 @@ impl ReviewView {
             .child(file_icon(&hit.path))
             .child(path_line(&hit.path))
             .child(
-                div()
+                row()
                     .flex_none()
                     .ml_auto()
+                    .gap(px(4.))
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
-                    .font_family(self.mono)
-                    .child(hit.count.to_string()),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(AMBER))
+                            .child(hit.count.to_string()),
+                    )
+                    .child(if hit.count == 1 {
+                        tr("coincidencia", "match")
+                    } else {
+                        tr("coincidencias", "matches")
+                    }),
             )
             .on_click(cx.listener(move |v, _, _, cx| v.toggle_hit(file, cx)))
             .into_any_element()
     }
 
-    /// One matching line under its file.
-    fn match_row(&self, i: usize, hit: &Hit, line: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// One matching line under its file: where it is, then its text.
+    fn match_row(&self, file: usize, hit: &Hit, line: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(found) = hit.lines.get(line) else {
             return div().into_any_element();
         };
         let (path, number) = (hit.path.clone(), found.number);
-        row()
-            .id(("hit-line", i))
+        let chosen = self.nav.chosen_match == Some((file, line));
+        let place = localize!("Línea {number}", "Line {number}");
+        div()
+            .id(gpui::SharedString::from(format!("hit-{file}-{line}")))
             .pl(px(34.))
             .pr(px(12.))
             .py(px(5.))
-            .gap(px(8.))
             .cursor_pointer()
+            .when(chosen, |el| el.bg(rgb(SELECTED)))
             .hover(|s| s.bg(rgb(SELECTED)))
-            .text_size(px(13.))
-            .font_family(self.mono)
+            .child(
+                row()
+                    .gap(px(8.))
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child(place)
+                    .when(found.count > 1, |el| {
+                        el.child(
+                            div()
+                                .text_color(rgb(AMBER))
+                                .child(format!("×{}", found.count)),
+                        )
+                    }),
+            )
             .child(
                 div()
-                    .flex_none()
-                    .text_color(rgb(MUTED))
-                    .child(number.to_string()),
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_family(self.mono)
+                    .child(found.snippet.clone()),
             )
-            .child(div().min_w_0().truncate().child(found.snippet.clone()))
             .on_click(cx.listener(move |v, _, w, cx| {
+                v.nav.chosen_match = Some((file, line));
                 if w.viewport_size().width < px(620.) {
                     v.nav.panel = None;
                 }

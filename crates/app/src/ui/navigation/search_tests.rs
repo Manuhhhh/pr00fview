@@ -26,6 +26,7 @@ impl Navigation for Twice {
                     .map(|number| Match {
                         number,
                         snippet: "a".into(),
+                        count: 1,
                     })
                     .into(),
                 count: 2,
