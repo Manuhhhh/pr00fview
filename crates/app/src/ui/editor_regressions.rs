@@ -1768,21 +1768,19 @@ mod gathered_panel {
     }
 
     #[test]
-    fn the_notice_lists_failures_and_partial_reads_on_one_line() {
+    fn the_notice_lists_failed_tools_and_not_partial_readings() {
         use super::super::panel::notice_line;
         use pr00fview_core::application::panel::{Failure, Gathered};
-        assert_eq!(notice_line(&Gathered::default(), true), None);
         let mut g = Gathered::default();
+        assert_eq!(notice_line(&g), None);
+        // A partial reading is not shown; a tool that failed is.
+        g.warnings.push(("tla".into(), "dynamic case".into()));
+        assert_eq!(notice_line(&g), None);
         g.failures.push(Failure {
             provider: "vitest".into(),
-            message: "cannot read".into(),
+            message: "not installed".into(),
         });
-        g.warnings.push(("tla".into(), "dynamic case".into()));
-        assert_eq!(
-            notice_line(&g, true).as_deref(),
-            Some("vitest: cannot read · tla: dynamic case")
-        );
-        assert_eq!(notice_line(&g, false).as_deref(), Some("tla: dynamic case"));
+        assert_eq!(notice_line(&g).as_deref(), Some("vitest: not installed"));
     }
 
     #[test]
@@ -2673,7 +2671,12 @@ mod t2_acceptance {
     }
 
     fn notice(v: &ReviewView) -> String {
-        notice_line(&v.gathered, true).unwrap_or_default()
+        let partial = v.gathered.warnings.iter();
+        partial
+            .map(|(provider, warning)| format!("{provider}: {warning}"))
+            .chain(notice_line(&v.gathered))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     const TESTS_AND_PROPERTIES: fn() -> PanelLayout =
@@ -2727,7 +2730,7 @@ mod t2_acceptance {
         );
     }
 
-    /// Dynamic names and unsupported syntax are partial readings: named in the notice line,
+    /// Dynamic names and unsupported syntax are partial readings: the providers report them,
     /// with no invented rows for them.
     #[test]
     fn dynamic_cases_and_unreadable_syntax_are_partial_readings_without_invented_rows() {

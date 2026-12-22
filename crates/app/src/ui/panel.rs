@@ -58,18 +58,14 @@ fn matches_query(declaration: &Declaration, query: &str) -> bool {
             .contains(&query)
 }
 
-/// One line with the providers' partial reads and, when asked, their failures.
-pub(super) fn notice_line(gathered: &Gathered, failures: bool) -> Option<String> {
-    let failed = gathered
+/// One line with the providers that failed. Partial readings are not listed: the panel would
+/// drown in them.
+pub(super) fn notice_line(gathered: &Gathered) -> Option<String> {
+    let parts: Vec<String> = gathered
         .failures
         .iter()
-        .filter(|_| failures)
-        .map(|f| format!("{}: {}", f.provider, f.message));
-    let partial = gathered
-        .warnings
-        .iter()
-        .map(|(provider, warning)| format!("{provider}: {warning}"));
-    let parts: Vec<String> = failed.chain(partial).collect();
+        .map(|f| format!("{}: {}", f.provider, f.message))
+        .collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -355,8 +351,8 @@ impl ReviewView {
         let chosen = self.selected_row(category);
         let offer = empty && self.offers_project(category);
         let searching = !self.panel.query(category).trim().is_empty();
-        let failure = notice_line(&self.gathered, true).filter(|_| empty);
-        let notice = notice_line(&self.gathered, !empty);
+        let failure = notice_line(&self.gathered).filter(|_| empty);
+        let notice = notice_line(&self.gathered).filter(|_| !empty);
         let mut files = HashSet::new();
         let items: Vec<_> = rows
             .iter()
