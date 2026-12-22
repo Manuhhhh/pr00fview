@@ -17,11 +17,12 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 - S7: "**Crear PR** abre una vista previa con repositorio remoto, rama de origen, rama de destino, título, descripción y opción «Borrador»."
 - S8: "**Commits**. Empezar por la rama actual." "**PR**. Consultar abiertos, borradores, fusionados y cerrados."
 - S9: "Quedan fuera del primer alcance resolver conflictos, hacer merge, rebase o push forzado."
+- S10 (L7, amplía S2, tarea T1): "Tambien poder scrollear para abajo y ver los otros archivos y que se refleje el archivo en el que estoy como seleccionado o marcado en la barra lateral, que tengas separadores con el nombre del archivo, los datos de las lineas y un open file que te lleva a esa parte del codigo". Supuesto: en el scroll continuo, el lado derecho es editable en el archivo activo; "los datos de las lineas" son las líneas agregadas y quitadas y su ubicación.
 
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: 9096401, 6c4de73.
-- [ ] T1 (S2): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Status: en curso. Commit: pending.
+- [ ] T1 (S2, S10): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Status: en curso. Commit: pending.
 - [ ] T2 (S3-S6): preparación y commit local. Route: pending. Commit: pending. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
 - [ ] T3 (S6, S7): publicación y enlaces. Route: pending. Commit: pending. Alto riesgo (ítem 1, efectos externos): commit propio.
 - [ ] T4 (S7, S8): PR e historial de GitHub. Route: pending. Commit: pending.
@@ -226,3 +227,4 @@ primer alcance resolver conflictos, hacer merge, rebase o push forzado.
 - L4: 2026-12-22, "vamos con @odd/tasks/git-review.md": autoriza implementar. Se empieza por T0. Supuesto: hasta que T1 traiga el visor editable, T0 muestra el parche de Git en el centro en modo lectura, porque S1 pide abrir un diff al pulsar el icono y el overlay actual taparía la lista.
 - L5: 2026-12-22, T0 cerrada. RED: `./flint test -p verify-core --test git` no compilaba sin el puerto. GREEN: 4 pruebas del adaptador, la de la UI (`git_tests.rs`) y la del menú; `make ci` pasa. La prueba de UI se escribió antes del código pero no se ejecutó en rojo. Cubre S1 y la parte de comparación de S3; el commit de S3 queda para T2. Riesgo: ninguno (solo lectura). Sin revisar a ojo en la ventana. Sin revisión nativa: pendiente de evaluar. Siguiente: T1.
 - L6: 2026-12-22, evaluación nativa desde `master`: riesgo medio, `review_due: false` (`under_budget`). Queda pendiente junto con T1.
+- L7: 2026-12-22, el usuario, durante T1: "lo que necesito es que la linea en si tenga color"; "y que se vea la numeracion por linea, asi se en que parte del archivo queda eso" (ambas ya en S2); y el pedido citado en S10.
