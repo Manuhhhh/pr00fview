@@ -1985,7 +1985,7 @@ impl Element for GutterElement {
                     .and_then(Option::as_ref);
                 let active = mark.is_some_and(|m| m.active);
                 let color = if active {
-                    WHITE
+                    on_row(WHITE, None, true)
                 } else {
                     theme::editor().line_number
                 };
@@ -2069,7 +2069,7 @@ impl Element for GutterElement {
                 ));
                 window.paint_quad(fill(
                     Bounds::new(point(bounds.left(), top), size(zpx(2.), height)),
-                    gpui::rgb(WHITE),
+                    gpui::rgb(on_row(WHITE, None, true)),
                 ));
             }
             if let Some(number) = &line.number {
@@ -2144,7 +2144,7 @@ fn old_line(
 
 fn fold_label(len: usize, window: &mut Window) -> ShapedLine {
     let text = crate::language::localize!("⋯ {len} líneas sin cambios", "⋯ {len} unchanged lines");
-    label(text.into(), 12., MUTED, window)
+    label(text.into(), 12., on_row(MUTED, None, false), window)
 }
 
 /// What the document's column shows on a row without one of its lines.

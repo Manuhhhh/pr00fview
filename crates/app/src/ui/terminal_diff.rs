@@ -644,6 +644,8 @@ impl ReviewView {
                     .border_b_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(PANEL))
+                    // Not the text color of the code around it.
+                    .text_color(rgb(TEXT))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(SELECTED)))
@@ -675,7 +677,8 @@ impl ReviewView {
             DiffRow::Code(f, l) => {
                 let code = &diff.files[f].lines[l];
                 if code.kind == Kind::Gap {
-                    return line.text_color(rgb(MUTED)).child("⋯").into_any_element();
+                    let color = theme::legible(MUTED, theme::surface(RAISED));
+                    return line.text_color(rgb(color)).child("⋯").into_any_element();
                 }
                 let (mark, color, background) = match code.kind {
                     Kind::Added => ("+", GREEN, theme::editor().added),
@@ -757,12 +760,12 @@ impl ReviewView {
                     .into_any_element()
             }
             DiffRow::Error(f) => line
-                .text_color(rgb(AMBER))
+                .text_color(rgb(theme::legible(AMBER, theme::surface(RAISED))))
                 .child(diff.files[f].error.clone().unwrap_or_default())
                 .into_any_element(),
             DiffRow::Cut => line
                 .py(zpx(8.))
-                .text_color(rgb(AMBER))
+                .text_color(rgb(theme::legible(AMBER, theme::surface(RAISED))))
                 .child(tr(
                     "El diff es muy largo: se muestra una parte.",
                     "The diff is too long: only part of it is shown.",

@@ -1444,8 +1444,15 @@ impl ReviewView {
 
     /// Every comparison in one scroll, in place of the code.
     pub(in crate::ui) fn git_diff(&self, cx: &mut Context<Self>) -> Div {
-        let panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
-        let panel = self.text_surface(PAGE, panel);
+        // Only the code takes the chosen background: the bars above it keep the panel's.
+        let panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgb(PAGE))
+            .text_color(rgb(TEXT));
         let Some(view) = &self.nav.git.view else {
             return panel;
         };
@@ -1557,10 +1564,7 @@ impl ReviewView {
         }
         // Room below the last file, so any of them can be scrolled to the top.
         let last = view.sections.last().map_or(0., Section::height);
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
+        self.text_surface(PAGE, div().flex_1().min_h_0())
             .child(
                 div()
                     .id("git-sections")
@@ -1621,7 +1625,7 @@ impl ReviewView {
                     .flex_none()
                     .h(px(view.sections[at].rows() as f32 * zf(row_height())))
                     .px(zpx(14.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme::legible(MUTED, theme::surface(PAGE))))
                     .child(tr("Cargando…", "Loading…")),
             ),
             Body::Patch(lines) => {
@@ -1748,7 +1752,7 @@ impl ReviewView {
     }
 
     /// The separator of a file: its path, what changed and where, and how to open it.
-    fn git_header(&self, at: usize, cx: &mut Context<Self>) -> Div {
+    pub(super) fn git_header(&self, at: usize, cx: &mut Context<Self>) -> Div {
         let drafted = self.git_drafted(at);
         let modified = drafted && self.draft_modified(cx);
         let Some(view) = &self.nav.git.view else {
@@ -1892,6 +1896,8 @@ impl ReviewView {
             .overflow_hidden()
             .px(zpx(14.))
             .bg(rgb(if active { SELECTED } else { PANEL }))
+            // Not the text color of the code around it, which is chosen for its background.
+            .text_color(rgb(TEXT))
             .border_t_1()
             .border_color(rgb(LINE))
             .child(first_line)
@@ -1900,7 +1906,7 @@ impl ReviewView {
 }
 
 /// One line of a patch with its numbers; a changed one is colored from edge to edge.
-fn patch_row(line: &PatchLine) -> Div {
+pub(super) fn patch_row(line: &PatchLine) -> Div {
     let number = |n: Option<usize>| {
         div()
             .flex_none()
@@ -1912,6 +1918,12 @@ fn patch_row(line: &PatchLine) -> Div {
             .justify_end()
             .children(n.map(|n| n.to_string()))
     };
+    // Added and removed lines keep the chosen text color over their tint.
+    let state = match line.kind {
+        PatchKind::Header => Some(MUTED),
+        PatchKind::Hunk => Some(BLUE),
+        _ => None,
+    };
     row()
         .flex_none()
         .w_full()
@@ -1919,10 +1931,9 @@ fn patch_row(line: &PatchLine) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .when_some(patch_tint(line.kind), |el, tint| el.bg(rgba(tint)))
-        .when(line.kind == PatchKind::Header, |el| {
-            el.text_color(rgb(MUTED))
+        .when_some(state, |el, color| {
+            el.text_color(rgb(theme::legible(color, theme::surface(PAGE))))
         })
-        .when(line.kind == PatchKind::Hunk, |el| el.text_color(rgb(BLUE)))
         .child(number(line.old))
         .child(number(line.new))
         .child(div().min_w_0().pl(zpx(8.)).child(line.text.clone()))

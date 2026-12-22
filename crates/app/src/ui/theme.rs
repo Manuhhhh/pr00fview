@@ -465,15 +465,20 @@ pub fn surface(designed: u32) -> u32 {
 
 /// `color` as a syntax highlight draws it: the chosen one for a color of the built-in theme.
 pub fn syntax_color(color: Hsla) -> Hsla {
+    chosen_syntax(color).map_or(color, |chosen| rgb(chosen).into())
+}
+
+/// The chosen color that replaces `color`, when it is one of the built-in theme's.
+fn chosen_syntax(color: Hsla) -> Option<u32> {
     let chosen = editor();
     if chosen.text != TEXT && color == rgb(SYNTAX_PLAIN).into() {
-        return rgb(chosen.text).into();
+        return Some(chosen.text);
     }
     SYNTAX
         .iter()
         .zip(chosen.syntax)
         .find(|((_, designed), _)| color == rgb(*designed).into())
-        .map_or(color, |(_, chosen)| rgb(chosen).into())
+        .map(|(_, chosen)| chosen)
 }
 
 /// Highlights with the colors the syntax theme's are replaced by.
@@ -484,6 +489,25 @@ pub fn recolored(
         .into_iter()
         .map(|(range, mut style)| {
             style.color = style.color.map(syntax_color);
+            (range, style)
+        })
+        .collect()
+}
+
+/// Highlights of code drawn on a panel, which keeps its own background: a chosen color that
+/// would not be seen there (3:1) is left out.
+pub fn recolored_on(
+    highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+    panel: u32,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlights
+        .into_iter()
+        .map(|(range, mut style)| {
+            style.color = style.color.map(|color| {
+                chosen_syntax(color)
+                    .filter(|chosen| contrast(*chosen, panel) >= 3.)
+                    .map_or(color, |chosen| rgb(chosen).into())
+            });
             (range, style)
         })
         .collect()
@@ -670,6 +694,26 @@ mod tests {
         assert_eq!(syntax_color(keyword), rgb(0xff0000).into());
         assert_eq!(syntax_color(plain), rgb(0x00ff00).into());
         assert_eq!(syntax_color(other), other);
+        set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn statements_on_a_panel_keep_a_color_that_is_seen_there() {
+        let shown = |color: u32| {
+            let style = HighlightStyle {
+                color: Some(rgb(color).into()),
+                ..Default::default()
+            };
+            recolored_on([(0..1, style)], SELECTED)[0].1.color
+        };
+        let mut chosen = Appearance::DEFAULT;
+        chosen.editor.background = 0xffffff;
+        assert!(chosen.set_color("editor.text", "000000"));
+        assert!(chosen.set_color("editor.syntax.keyword", "ff0000"));
+        set(chosen);
+        assert_eq!(shown(SYNTAX_PLAIN), Some(rgb(SYNTAX_PLAIN).into()));
+        // A chosen color that is seen on the panel still applies.
+        assert_eq!(shown(0xcc99cc), Some(rgb(0xff0000).into()));
         set(Appearance::DEFAULT);
     }
 

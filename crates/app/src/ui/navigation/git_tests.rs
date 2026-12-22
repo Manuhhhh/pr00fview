@@ -1311,3 +1311,58 @@ fn a_block_is_staged_or_taken_out_from_its_section_once_saved() {
         ["unstage a.rs 2..3 2..3", "stage a.rs 15..16 15..16"]
     );
 }
+
+fn white_with_black_text() {
+    let mut chosen = crate::ui::theme::Appearance::DEFAULT;
+    chosen.editor.background = 0xffffff;
+    chosen.editor.text = 0x000000;
+    crate::ui::theme::set(chosen);
+}
+
+#[test]
+fn the_git_comparison_chrome_keeps_its_colors_on_a_chosen_background() {
+    run(
+        two_working_files(),
+        marked,
+        vec![
+            open_panel(),
+            step(|v, cx| {
+                white_with_black_text();
+                let designed: gpui::Fill = gpui::rgb(PAGE).into();
+                let mut panel = v.git_diff(cx);
+                let mut header = v.git_header(0, cx);
+                crate::ui::theme::set(crate::ui::theme::Appearance::DEFAULT);
+                // The toolbar and the commit bar are the panel's own children.
+                assert_eq!(panel.style().background, Some(designed));
+                assert_eq!(panel.style().text.color, Some(gpui::rgb(TEXT).into()));
+                assert_eq!(header.style().text.color, Some(gpui::rgb(TEXT).into()));
+            }),
+        ],
+    );
+}
+
+#[test]
+fn patch_colors_are_seen_on_a_chosen_background() {
+    use pr00fview_core::domain::diff::{PatchKind, PatchLine};
+    let seen = |mut line: Div, color: u32| {
+        assert_eq!(
+            line.style().text.color,
+            Some(gpui::rgb(crate::ui::theme::legible(color, 0xffffff)).into()),
+            "{color:06x}"
+        );
+    };
+    white_with_black_text();
+    for (text, color) in [("+a", GREEN), ("-a", RED), ("@@", BLUE)] {
+        seen(super::widgets::patch_line(&text.into(), true), color);
+    }
+    for (kind, color) in [(PatchKind::Header, MUTED), (PatchKind::Hunk, BLUE)] {
+        let line = PatchLine {
+            kind,
+            old: None,
+            new: None,
+            text: "@@".into(),
+        };
+        seen(git::patch_row(&line), color);
+    }
+    crate::ui::theme::set(crate::ui::theme::Appearance::DEFAULT);
+}

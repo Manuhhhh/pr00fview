@@ -44,7 +44,8 @@ impl ReviewView {
     /// `text` with its precomputed highlights, or plain when color is off.
     pub(super) fn colored(&self, text: SharedString, styles: Option<&Highlights>) -> StyledText {
         let styles = styles.filter(|_| self.colors).cloned().unwrap_or_default();
-        StyledText::new(text).with_highlights(theme::recolored(styles))
+        // Judged against the lightest background of a theorem row.
+        StyledText::new(text).with_highlights(theme::recolored_on(styles, SELECTED))
     }
 
     /// A pane heading with optional actions after the detail, at its right edge.

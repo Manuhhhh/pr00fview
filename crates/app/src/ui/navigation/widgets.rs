@@ -8,12 +8,16 @@ use gpui::{AnyElement, relative};
 
 /// One line of a patch, colored by its sign; plain when `patch` is off.
 pub(super) fn patch_line(line: &SharedString, patch: bool) -> Div {
-    let color = match line.chars().next().filter(|_| patch) {
-        Some('+') => GREEN,
-        Some('-') => RED,
-        Some('@') => BLUE,
-        _ => theme::editor().text,
+    let state = match line.chars().next().filter(|_| patch) {
+        Some('+') => Some(GREEN),
+        Some('-') => Some(RED),
+        Some('@') => Some(BLUE),
+        _ => None,
     };
+    // The signs stay visible on whatever background was chosen.
+    let color = state.map_or(theme::editor().text, |color| {
+        theme::legible(color, theme::surface(PANEL))
+    });
     row()
         .min_h(zpx(theme::text_line(21.)))
         .px(zpx(12.))
