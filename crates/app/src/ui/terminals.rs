@@ -210,6 +210,15 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// The visible terminal takes the keyboard back; otherwise the review does.
+    fn focus_after_list_input(&self, window: &mut Window) {
+        window.focus(if self.terminals.shown {
+            &self.terminals.focus
+        } else {
+            &self.focus
+        });
+    }
+
     /// Returns true when the key was the terminals' and nothing else may act on it.
     pub(super) fn terminal_key(
         &mut self,
@@ -260,7 +269,7 @@ impl ReviewView {
                 if let Some(id) = self.terminals.renaming.take() {
                     self.terminals.sessions.rename(id, &name);
                 }
-                window.focus(&self.focus);
+                self.focus_after_list_input(window);
             }
             TerminalKey::Cancel => {
                 if target == KeyTarget::Filter {
@@ -269,7 +278,7 @@ impl ReviewView {
                         .update(cx, |input, cx| input.clear_query(cx));
                 }
                 self.terminals.renaming = None;
-                window.focus(&self.focus);
+                self.focus_after_list_input(window);
             }
         }
         cx.notify();
@@ -407,9 +416,14 @@ impl ReviewView {
             .hover(|s| s.bg(rgb(0x303030)))
             .on_click(cx.listener(move |v, _, window, cx| v.open_terminal(id, window, cx)))
             .child(if self.terminals.renaming == Some(id) {
-                div().child(self.terminals.rename.clone())
+                // A click places the cursor; it must not reach the row and move the focus.
+                div()
+                    .id("rename-input")
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(self.terminals.rename.clone())
             } else {
                 row()
+                    .id("terminal-name")
                     .gap(px(6.))
                     .child(
                         div()
