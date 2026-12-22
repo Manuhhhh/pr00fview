@@ -15,8 +15,8 @@ Texto citado literalmente del pedido (L1). Lo marcado como «Supuesto» falta co
 Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limitada o capa de atenuación), un archivo ausente o inválido deja el fondo liso con un aviso, y la imagen no se decodifica en el hilo de GPUI.
 
 ## Tasks
-- [ ] T1 (S1, S3, S4): centralizar colores y medidas en un solo lugar y persistir las preferencias. Sin cambio visible. Route: pending. Commit: —
-- [ ] T2 (S2): fuente, tamaño e interlineado. Route: pending. Commit: —
+- [x] T1 (S1, S3, S4): centralizar colores y medidas en un solo lugar y persistir las preferencias. Sin cambio visible. Route: delegated. Commit: a8c0a91.
+- [x] T2 (S2): fuente, tamaño e interlineado. Route: delegated. Commit: f3c51ad.
 - [ ] T3 (S3, S4, S7): colores del editor y de la terminal en Configuración. Route: pending. Commit: —
 - [ ] T4 (S5, S6): fondos de la terminal y de las vistas de texto. Route: pending. Commit: —
 
@@ -30,3 +30,4 @@ Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limit
 - L1: 2026-12-22, "documenta en odd opciones de personalizacion completa, desde fuente hasta los colores del editor o de la terminal y un fondo para la terminal. Tambien fondo para el texto (que se veria al editar archivos, ver el diff, etc..."
 - L2: 2026-12-22, "podria ser una imagen o un color." Respuesta sobre qué es «fondo» en S5 y S6.
 - L3: 2026-12-22, "necesito que sigas con todo lo de git review e implementes customization.md": autoriza implementar; los Supuestos se toman como válidos. Rama `feat/customization`, apilada sobre `feat/git-history`.
+- L4: 2026-12-22, T1 y T2 entregadas; `make ci` pasa. Solo se aceptan familias monoespaciadas. Las pruebas de tipografía se vieron fallar; las del tema no. Los colores de íconos por tipo de archivo quedan en `style.rs`. Sin probar en la ventana. En el mismo tramo, 1b72ef9 corrige el bloqueante CRLF de git-review (preparar un bloque), con RED observado.
