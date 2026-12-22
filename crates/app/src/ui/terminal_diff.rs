@@ -308,16 +308,19 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Keeps the diff on screen up to date while other programs edit the folder.
-    pub(super) fn watch_diff(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the Git views on screen up to date while other programs edit the files.
+    pub(super) fn watch_git(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(DIFF_POLL).await;
                 let looked = this.update(cx, |v, cx| {
-                    let seen = &v.terminals;
-                    if seen.shown && seen.window_active && !seen.diff.loading {
+                    if !v.terminals.window_active {
+                        return;
+                    }
+                    if v.terminals.shown && !v.terminals.diff.loading {
                         v.read_terminal_diff(true, cx);
                     }
+                    v.poll_git_changes(cx);
                 });
                 if looked.is_err() {
                     return;

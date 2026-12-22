@@ -5,6 +5,7 @@ mod aligned;
 mod appearance;
 mod backdrop;
 mod catalog;
+mod drafts;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
@@ -93,6 +94,8 @@ pub struct Services {
     pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
     pub recent: Arc<dyn pr00fview_core::ports::recent::RecentWorkspaces>,
+    /// Unsaved edits between runs. Blocking; off the GPUI thread except as the window closes.
+    pub drafts: Arc<dyn pr00fview_core::ports::drafts::Drafts>,
     /// Plays the agents' sounds. Blocking; never called on the GPUI thread.
     pub sounds: Arc<dyn pr00fview_core::ports::sound::Sounds>,
     pub navigation: Arc<dyn Navigation>,
@@ -707,6 +710,7 @@ struct ReviewView {
     modal_choice: usize,
     /// The open files and where their bar is scrolled.
     windows: windows::Windows,
+    kept: drafts::Kept,
     /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
     statement_filter: StatementFilter,
     /// Function index shown at each position of the Lean list. Recomputed only when the filter,
@@ -1295,12 +1299,13 @@ impl ReviewView {
         let discover = self.services.discover.clone();
         let searched = root.clone();
         let availability = self.services.availability.clone();
+        let kept = self.services.drafts.clone();
         let found = cx.background_executor().spawn(async move {
             let found = discover(&searched);
-            (found, availability(&searched))
+            (found, availability(&searched), kept.load(&searched))
         });
         cx.spawn(async move |this, cx| {
-            let (found, missing) = found.await;
+            let (found, missing, drafts) = found.await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
                     return;
@@ -1309,6 +1314,7 @@ impl ReviewView {
                     Ok(targets) => {
                         let changed_root = this.root.as_ref() != Some(&root);
                         this.execution_opened(changed_root);
+                        let previous = this.root.clone();
                         // Restore after parking the old evidence so even reopening this
                         // same root cannot clear its pending manual recheck.
                         let evidence = std::mem::take(&mut this.evidence);
@@ -1338,6 +1344,20 @@ impl ReviewView {
                         // Never leave a previous root's draft editable in the new workspace.
                         this.drop_draft(cx);
                         this.windows.leave_project();
+                        // Leaving with edits was confirmed: they do not come back.
+                        let reopened = previous.as_ref() == this.root.as_ref();
+                        if let Some(previous) = previous {
+                            this.forget_drafts(previous, cx);
+                        }
+                        match drafts {
+                            Ok(drafts) if !reopened => this.restore_drafts(drafts, cx),
+                            Ok(_) => {}
+                            Err(e) => {
+                                if let Some(root) = this.root.clone() {
+                                    this.drafts_unread(&root, &e);
+                                }
+                            }
+                        }
                         this.open_target(0, cx);
                         this.remember_workspace(cx);
                         cx.notify();
@@ -1379,6 +1399,7 @@ impl ReviewView {
     ) {
         // It belongs to this open alone: one that fails or is superseded takes it along.
         let replacing = std::mem::take(&mut self.windows.replacing);
+        let beside = self.windows.beside;
         if self.activity == Activity::Saving {
             return;
         }
@@ -1425,7 +1446,8 @@ impl ReviewView {
                         this.current = index;
                         this.request_statements(cx);
                         this.selected = 0;
-                        this.notice = None;
+                        this.notice = this.kept.warning.take();
+                        this.windows.beside = beside;
                         this.switch_draft(path.clone(), replacing, cx);
                         this.git_draft_opened(cx);
                         // The previous file's declarations must not show under the new one.
@@ -1452,6 +1474,22 @@ impl ReviewView {
                         } else if let Some(Jump::Line(line)) = jump {
                             this.reveal_line(Some(line), cx);
                         }
+                    }
+                    // An edit kept from before is all that is left: it goes on screen
+                    // over the text it started from, so it can be read, copied or saved.
+                    Err(e) if let Some(baseline) = this.kept_baseline(&path, cx) => {
+                        let review = Review {
+                            source: baseline,
+                            ..empty_review()
+                        };
+                        this.show_review(None, review);
+                        this.current = None;
+                        this.switch_draft(path.clone(), replacing, cx);
+                        this.notice = Some(localize!(
+                            "No se pudo leer el archivo ({e}): se muestra lo que no guardaste",
+                            "Could not read the file ({e}): showing what you had not saved"
+                        ));
+                        cx.notify();
                     }
                     Err(e) => {
                         this.git_open_failed(&path);
@@ -2082,9 +2120,28 @@ impl ReviewView {
     fn new_draft(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let text = self.review.source.clone();
         let colors = editor::Colors::new(text.clone(), &self.review.source_spans);
+        let draft = self.make_draft(path, text, None, cx);
+        draft
+            .editor
+            .update(cx, |editor, cx| editor.set_colors(colors, cx));
+        self.editor = Some(draft);
+        self.lsp_open(cx);
+    }
+
+    /// `kept` is an edit from before, put over `text` before anything listens: restoring
+    /// it is not typing, and must not cancel a file that is being opened.
+    fn make_draft(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        kept: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Draft {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
-            editor.set_colors(colors, cx);
+            if let Some(kept) = kept {
+                editor.restore(kept, cx);
+            }
             editor
         });
         let subscriptions = vec![
@@ -2112,12 +2169,11 @@ impl ReviewView {
                 }
             }),
         ];
-        self.editor = Some(Draft {
+        Draft {
             path,
             editor,
             _subscriptions: subscriptions,
-        });
-        self.lsp_open(cx);
+        }
     }
 
     /// Colors the editor from the review on screen (same text right after a load or a save).
@@ -2799,6 +2855,10 @@ impl Render for ReviewView {
             .text_size(zpx(13.))
             .line_height(zpx(20.))
             .track_focus(&self.focus)
+            // Every click, before whatever it opens: Shift asks for a new window.
+            .capture_any_mouse_down(cx.listener(|v, e: &gpui::MouseDownEvent, _, _| {
+                v.windows.beside = e.modifiers.shift;
+            }))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(|v, e: &gpui::KeyUpEvent, _, cx| {
                 if e.keystroke.key == "space" {
@@ -2973,7 +3033,13 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     cx.defer_in(window, |v, window, cx| {
                         v.terminals.window_active = window.is_window_active();
                         v.watch_disk(cx);
-                        v.watch_diff(cx);
+                        v.watch_drafts(cx);
+                        let view = cx.entity().downgrade();
+                        window.on_window_should_close(cx, move |_, cx| {
+                            view.update(cx, |v, cx| v.flush_drafts(cx)).ok();
+                            true
+                        });
+                        v.watch_git(cx);
                     });
                     cx.observe_window_activation(window, |v, window, cx| {
                         v.release_space(cx);
@@ -3044,6 +3110,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         confirm_clear: false,
                         modal_choice: 0,
                         windows: Default::default(),
+                        kept: Default::default(),
                         statement_filter: StatementFilter::default(),
                         visible: Vec::new(),
                         filtered: false,

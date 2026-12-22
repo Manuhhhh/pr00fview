@@ -29,6 +29,10 @@ pub(super) struct Windows {
     pub(super) parked: Vec<Draft>,
     /// The draft being left was discarded on purpose: it does not wait in its window.
     pub(super) replacing: bool,
+    /// The last input asked for a window of its own: Shift was held.
+    pub(super) beside: bool,
+    /// The window last on screen: the next one opened takes its place.
+    last: Option<WindowRef>,
     files_scroll: ScrollHandle,
     pub(super) tabs_scroll: ScrollHandle,
     /// Windows that cannot be closed. Kept while the app runs.
@@ -240,16 +244,53 @@ impl ReviewView {
         self.windows.files.contains(&window).then_some(window)
     }
 
-    /// Adds `window` to the files bar unless it is there, and brings it into sight.
-    pub(super) fn list_window(&mut self, window: WindowRef) {
-        let at = match self.windows.files.iter().position(|w| *w == window) {
-            Some(at) => at,
-            None => {
-                self.windows.files.push(window);
-                self.windows.files.len() - 1
-            }
-        };
+    /// Puts `window` in the files bar and brings it into sight. A new one takes the place
+    /// of the window last on screen, unless it was asked beside it or that one must stay.
+    pub(super) fn list_window(&mut self, window: WindowRef, cx: &gpui::App) {
+        let found = self.windows.files.iter().position(|w| *w == window);
+        let at = found
+            .or_else(|| self.take_place(&window, cx))
+            .unwrap_or_else(|| self.add_window(window.clone()));
+        self.windows.last = Some(window);
         self.windows.files_scroll.scroll_to_item(at);
+    }
+
+    fn add_window(&mut self, window: WindowRef) -> usize {
+        self.windows.files.push(window);
+        self.windows.files.len() - 1
+    }
+
+    /// Hands the window last on screen over to `window`, when nothing would be lost.
+    fn take_place(&mut self, window: &WindowRef, cx: &gpui::App) -> Option<usize> {
+        if self.windows.beside {
+            return None;
+        }
+        let last = self.windows.last.clone()?;
+        let at = self.windows.files.iter().position(|w| *w == last)?;
+        // Nor may it be the only way left to an edit, as a staged comparison can be.
+        if self.pinned(&last) || self.edited(&last, cx) || self.holds_edit(&last, cx) {
+            return None;
+        }
+        self.windows.files[at] = window.clone();
+        if let Some(path) = self.window_path(&last).filter(|p| !self.listed(p, None)) {
+            self.windows.parked.retain(|d| d.path != path);
+        }
+        Some(at)
+    }
+
+    /// Whether the file of `window` has changes that were not saved.
+    fn edited(&self, window: &WindowRef, cx: &gpui::App) -> bool {
+        // What is staged is not the file being edited.
+        !matches!(window, WindowRef::Diff((Group::Staged, _)))
+            && self
+                .window_path(window)
+                .and_then(|path| self.draft_of(&path))
+                .is_some_and(|d| d.editor.read(cx).modified())
+    }
+
+    /// A window for a draft kept from before; it takes nobody's place.
+    pub(super) fn restored_window(&mut self, path: PathBuf) {
+        self.add_window(WindowRef::File(path));
     }
 
     /// Puts `path` on screen after its review was read. The draft being left waits in its
@@ -266,7 +307,8 @@ impl ReviewView {
             // A draft of the comparison has no window: an edited one gets its own, and an
             // untouched one is read again when asked for.
             if !listed && draft.editor.read(cx).modified() {
-                self.list_window(WindowRef::File(draft.path.clone()));
+                // It is being kept, not opened: it takes nobody's place.
+                self.add_window(WindowRef::File(draft.path.clone()));
             }
             if listed || draft.editor.read(cx).modified() {
                 self.windows.parked.push(draft);
@@ -288,7 +330,7 @@ impl ReviewView {
         }
         // Under the comparison the file belongs to its diff window.
         if !self.git_view_shown() {
-            self.list_window(WindowRef::File(path));
+            self.list_window(WindowRef::File(path), cx);
         }
     }
 
@@ -317,11 +359,13 @@ impl ReviewView {
             WindowRef::File(path) => {
                 // The draft of the comparison is already this file.
                 if self.editor.as_ref().is_some_and(|d| d.path == path) {
-                    self.list_window(WindowRef::File(path.clone()));
+                    self.list_window(WindowRef::File(path.clone()), cx);
                 }
+                self.windows.last = Some(WindowRef::File(path.clone()));
                 self.show_file(path, cx);
             }
             WindowRef::Diff(key) => {
+                self.windows.last = Some(WindowRef::Diff(key.clone()));
                 self.leave_terminal(cx);
                 self.refocus = true;
                 self.show_change(key, cx);
@@ -562,7 +606,12 @@ impl ReviewView {
         if bar.files.contains(&to) {
             bar.files.retain(|w| *w != from);
         }
-        for window in bar.files.iter_mut().chain(&mut bar.pinned) {
+        for window in bar
+            .files
+            .iter_mut()
+            .chain(&mut bar.pinned)
+            .chain(&mut bar.last)
+        {
             if *window == from {
                 *window = to.clone();
             }

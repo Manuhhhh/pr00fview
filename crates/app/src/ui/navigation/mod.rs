@@ -637,7 +637,7 @@ impl ReviewView {
             if self.editor.as_ref().is_some_and(|d| d.path == full)
                 && (line.is_some() || self.draft_modified(cx))
             {
-                self.list_window(WindowRef::File(full));
+                self.list_window(WindowRef::File(full), cx);
                 self.reveal_line(line, cx);
                 self.nav.reveal(&path, cx);
             } else {
@@ -647,7 +647,7 @@ impl ReviewView {
         };
         if self.current == Some(index) && (line.is_some() || self.draft_modified(cx)) {
             if let Some(path) = self.editor.as_ref().map(|d| d.path.clone()) {
-                self.list_window(WindowRef::File(path));
+                self.list_window(WindowRef::File(path), cx);
             }
             self.reveal_line(line, cx);
             self.nav.reveal(&path, cx);
@@ -727,6 +727,10 @@ impl ReviewView {
             window.prevent_default();
             cx.stop_propagation();
             return;
+        }
+        // Opening from the keyboard: Shift+Enter asks for a new window.
+        if typed.key == "enter" {
+            self.windows.beside = typed.modifiers.shift;
         }
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();

@@ -76,6 +76,8 @@ pub(super) struct GitState {
     reveal: Cell<bool>,
     /// A write and the read after it are running: the list does not take another.
     pub(super) writing: bool,
+    /// The list is being read to see whether the disk changed it.
+    polling: bool,
     /// The commit just made, offered to be copied.
     pub(super) committed: Option<String>,
     /// A push is on its way; staging and committing go on meanwhile.
@@ -468,6 +470,42 @@ impl ReviewView {
         }
     }
 
+    /// Reads the changes again only when Git answers something else than what is listed.
+    pub(in crate::ui) fn poll_git_changes(&mut self, cx: &mut Context<Self>) {
+        let git = &self.nav.git;
+        // Nothing to compare with yet, or a write of ours is moving the repository.
+        // A slow read is waited for rather than joined by another.
+        if !self.nav.shows(Panel::Git) || git.writing || git.polling || git.read.is_none() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (ws, epoch) = (self.workspace, git.epoch);
+        let service = self.services.git.clone();
+        self.nav.git.polling = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.status(&root) });
+        cx.spawn(async move |this, cx| {
+            let status = job.await;
+            this.update(cx, |v, cx| {
+                v.nav.git.polling = false;
+                let git = &v.nav.git;
+                // A newer read or a write owns the panel.
+                if v.workspace != ws || git.epoch != epoch || git.writing {
+                    return;
+                }
+                let listed = matches!(git.read, Some(Ok(())));
+                if status.is_ok_and(|status| !listed || status != git.status) {
+                    v.load_changes(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(in crate::ui) fn load_changes(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -621,7 +659,7 @@ impl ReviewView {
         let Some(wanted) = self.nav.git.status.entries.get(index).map(key) else {
             return;
         };
-        self.list_window(WindowRef::Diff(wanted.clone()));
+        self.list_window(WindowRef::Diff(wanted.clone()), cx);
         if self.nav.git.view.is_none() {
             self.nav.git.selected = Some(wanted);
             self.open_git(cx);
@@ -1297,7 +1335,7 @@ impl ReviewView {
         self.drop_git_view(cx);
         // The draft left on screen has its window like any file.
         if let Some(path) = self.editor.as_ref().map(|d| d.path.clone()) {
-            self.list_window(WindowRef::File(path));
+            self.list_window(WindowRef::File(path), cx);
         }
         self.refocus = true;
         cx.notify();

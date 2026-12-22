@@ -143,6 +143,7 @@ fn main() {
         pictures: Arc::new(verify_core::picture::LocalPictures),
         sounds: Arc::new(verify_core::sound::LocalSounds),
         recent: Arc::new(verify_core::recent::UserRecent::for_user()),
+        drafts: Arc::new(verify_core::drafts::UserDrafts::for_user()),
         navigation: Arc::new(verify_core::navigation::Project),
         git: Arc::new(verify_core::navigation::Project),
         git_write: Arc::new(verify_core::navigation::Project),

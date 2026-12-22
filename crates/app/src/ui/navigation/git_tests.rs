@@ -42,6 +42,8 @@ struct Fake {
     slow: Mutex<u64>,
     /// The commits of the branch, newest first.
     log: Mutex<Vec<Commit>>,
+    /// How many times the status was asked for.
+    reads: Mutex<u32>,
     /// The branch checked out; empty for `main`.
     branch: Mutex<String>,
 }
@@ -157,6 +159,7 @@ impl Fake {
 
 impl GitRead for Fake {
     fn status(&self, _: &Path) -> io::Result<Status> {
+        *self.reads.lock().unwrap() += 1;
         let changes = self.changes.lock().unwrap();
         Ok(Status {
             branch: Some(self.branch()),
@@ -1383,7 +1386,7 @@ fn patch_colors_are_seen_on_a_chosen_background() {
 }
 
 #[test]
-fn each_change_pressed_gets_its_own_diff_window_and_no_file_window() {
+fn a_change_shift_pressed_gets_its_own_diff_window_and_no_file_window() {
     fn read(v: &ReviewView, cx: &App) -> (Vec<String>, String) {
         let windows = v
             .windows
@@ -1403,7 +1406,10 @@ fn each_change_pressed_gets_its_own_diff_window_and_no_file_window() {
         vec![
             open_panel(),
             step(|v, cx| v.open_change(0, cx)),
-            step(|v, cx| v.open_change(1, cx)),
+            step(|v, cx| {
+                v.windows.beside = true;
+                v.open_change(1, cx)
+            }),
             step(move |v, cx| v.close_file(second(), cx)),
         ],
     );
@@ -1412,4 +1418,65 @@ fn each_change_pressed_gets_its_own_diff_window_and_no_file_window() {
     assert_eq!(seen[2].1, "Unstaged b.rs");
     // The neighbor takes its place.
     assert_eq!(seen[3], (vec!["diff a.rs".into()], "Unstaged a.rs".into()));
+}
+
+#[test]
+fn the_list_of_changes_follows_the_disk_without_being_touched() {
+    fn read(v: &ReviewView, _: &App) -> (usize, u64) {
+        (v.nav.git.status.entries.len(), v.nav.git.epoch)
+    }
+    let fake = two_working_files();
+    let edited = fake.clone();
+    let wait = || step(|_, _| {});
+    let seen = run(
+        fake,
+        read,
+        vec![
+            step(|v, cx| {
+                v.nav.panel = Some(Panel::Git);
+                v.load_changes(cx);
+                v.terminals.window_active = true;
+                v.watch_git(cx);
+            }),
+            step(move |_, _| edited.change(Group::Unstaged, "c.rs", "1\n", None)),
+            wait(),
+            wait(),
+            wait(),
+            wait(),
+            wait(),
+        ],
+    );
+    assert_eq!(seen[0].0, 2);
+    assert_eq!(seen[4].0, 3);
+    // Nothing else changed: the list is not read again into the panel.
+    assert_eq!(seen[6].1, seen[4].1);
+}
+
+#[test]
+fn a_status_still_being_read_is_not_asked_for_again() {
+    fn read(v: &ReviewView, _: &App) -> usize {
+        v.nav.git.status.entries.len()
+    }
+    let fake = two_working_files();
+    let asked = fake.clone();
+    let counted = fake.clone();
+    let before = Rc::new(std::cell::Cell::new(0));
+    let first = before.clone();
+    run(
+        fake,
+        read,
+        vec![
+            step(|v, cx| {
+                v.nav.panel = Some(Panel::Git);
+                v.load_changes(cx);
+            }),
+            step(move |v, cx| {
+                first.set(*asked.reads.lock().unwrap());
+                v.poll_git_changes(cx);
+                v.poll_git_changes(cx);
+            }),
+            step(|_, _| {}),
+        ],
+    );
+    assert_eq!(*counted.reads.lock().unwrap(), before.get() + 1);
 }

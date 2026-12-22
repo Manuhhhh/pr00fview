@@ -783,7 +783,7 @@ fn the_diff_follows_edits_by_itself_only_while_the_window_is_active() {
             v.adopt_terminals(list, Box::new(FakeHost::default()), cx);
             v.show_terminal(session, cx);
             v.terminals.window_active = true;
-            v.watch_diff(cx);
+            v.watch_git(cx);
         });
         cx.spawn(async move |cx| {
             let executor = cx.background_executor().clone();
