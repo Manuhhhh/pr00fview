@@ -1503,7 +1503,9 @@ fn each_open_file_keeps_its_draft_and_closing_an_edited_one_asks() {
         Box::new(move |view, cx| {
             second(view, cx);
             let path = view.read(cx).editor.as_ref().unwrap().path.clone();
-            view.update(cx, |v, cx| v.close_file(path, cx));
+            view.update(cx, |v, cx| {
+                v.close_file(crate::ui::windows::WindowRef::File(path), cx)
+            });
         }),
         Box::new(move |view, cx| {
             third(view, cx);
@@ -3338,6 +3340,32 @@ mod native_lean {
             observe(services(Mode::Auto, &[]), false, state),
             (PanelLayout::List(Category::Theorems), true, 1)
         );
+    }
+
+    #[test]
+    fn a_pinned_file_window_cannot_be_closed() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let report = seen.clone();
+        let mut fake = services(Mode::Auto, &[]);
+        fake.load_first = Arc::new(|_| Ok(review_with("t")));
+        open(fake, true, move |view, cx| {
+            view.update(cx, |v, cx| v.open_target(0, cx));
+            let view = view.clone();
+            later(cx, 200, move |cx| {
+                view.update(cx, |v, cx| {
+                    let path = v.editor.as_ref().expect("open file").path.clone();
+                    let window = crate::ui::windows::WindowRef::File(path.clone());
+                    v.toggle_pin(window.clone(), cx);
+                    v.close_file(window.clone(), cx);
+                    report.borrow_mut().push(v.windows.files.len());
+                    v.toggle_pin(window.clone(), cx);
+                    v.close_file(window, cx);
+                    report.borrow_mut().push(v.windows.files.len());
+                });
+                cx.quit();
+            });
+        });
+        assert_eq!(*seen.borrow(), [1, 0]);
     }
 
     #[test]

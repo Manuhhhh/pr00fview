@@ -3,7 +3,7 @@
 
 use pr00fview_core::domain::agent::{
     Activity, Agent, Chime, Presence, ProcessFacts, Records, Report, ReportState, chime,
-    most_urgent, recognize,
+    most_urgent, recognize, working,
 };
 use std::path::PathBuf;
 
@@ -233,4 +233,24 @@ fn an_agent_chimes_once_when_it_finishes_and_when_it_asks() {
     // What a window learns when it connects is old news, and a closed agent says nothing.
     assert_eq!(chime(None, was(Some(Done))), None);
     assert_eq!(chime(was(Some(Working)), None), None);
+}
+
+#[test]
+fn a_workspace_counts_the_agents_still_working_while_another_state_speaks() {
+    let tab = |activity| Presence {
+        agent: Agent::ClaudeCode,
+        activity,
+    };
+    let tabs = [
+        tab(Some(Activity::Working)),
+        tab(Some(Activity::Done)),
+        tab(Some(Activity::Working)),
+        tab(Some(Activity::AwaitingReply)),
+        tab(None),
+    ];
+    assert_eq!(working(tabs), 2);
+    assert_eq!(
+        most_urgent(tabs).and_then(|p| p.activity),
+        Some(Activity::AwaitingReply)
+    );
 }

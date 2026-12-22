@@ -5,7 +5,8 @@ use super::{
     *,
 };
 use crate::ui::theme::ink;
-use crate::ui::windows;
+use crate::ui::windows::{self, WindowRef};
+use gpui::relative;
 use pr00fview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
@@ -154,10 +155,10 @@ impl ReviewView {
         };
         Some(modal_box(
             "close-terminal-modal",
-            tr("¿Cerrar esta terminal?", "Close this terminal?"),
+            tr("¿Cerrar este workspace?", "Close this workspace?"),
             tr(
-                "Se terminarán sus procesos y saldrá de la lista.",
-                "Its processes will be ended and it leaves the list.",
+                "Se terminarán los procesos de sus terminales y saldrá de la lista.",
+                "Its terminals' processes will be ended and it leaves the list.",
             )
             .into(),
             [
@@ -196,83 +197,91 @@ impl ReviewView {
         let mut strip = windows::strip("terminal-tabs", &self.windows.tabs_scroll);
         for (place, tab) in session.tabs.iter().enumerate() {
             let id = tab.id;
-            strip =
-                strip.child(
-                    windows::window_tab(
-                        ("terminal-tab", id as usize),
-                        place,
-                        self.terminals.shown && id == active,
-                    )
-                    // The wheel button closes it, as its × does.
-                    .on_mouse_down(
-                        gpui::MouseButton::Middle,
-                        cx.listener(move |v, _, w, cx| {
+            let pinned = self.pinned(&WindowRef::Tab(id));
+            strip = strip.child(
+                windows::window_tab(
+                    ("terminal-tab", id as usize),
+                    place,
+                    self.terminals.shown && id == active,
+                )
+                .flex_initial()
+                .w(zpx(windows::TAB_WINDOW))
+                .min_w(zpx(windows::MIN_WINDOW))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                        v.open_window_menu(WindowRef::Tab(id), e.position, cx)
+                    }),
+                )
+                // The wheel button closes it, as its × does.
+                .on_mouse_down(
+                    gpui::MouseButton::Middle,
+                    cx.listener(move |v, _, w, cx| {
+                        v.close_tab(id, cx);
+                        if v.terminals.shown {
+                            w.focus(&v.terminals.focus, cx);
+                        }
+                    }),
+                )
+                .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                    if let Some(session) = v.terminals.selected
+                        && !v.terminals.shown
+                    {
+                        v.open_terminal(session, w, cx);
+                    }
+                    v.select_tab(id, w, cx);
+                    if e.click_count() == 2 {
+                        v.rename_tab(id, w, cx);
+                    }
+                }))
+                .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
+                    // A click places the cursor; it must not reach the tab.
+                    div()
+                        .flex_1()
+                        .id("rename-tab-input")
+                        .w(zpx(120.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(self.terminals.rename.clone())
+                        .into_any_element()
+                } else {
+                    let name = session.tab_name(id).map(str::to_string);
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(name.unwrap_or_else(|| "Terminal".into()))
+                        .into_any_element()
+                })
+                .children(self.terminals.agents.get(&id).map(|a| {
+                    row()
+                        .gap(zpx(4.))
+                        .text_size(zpx(11.))
+                        .child(div().text_color(rgb(ink::muted())).child(a.agent.name()))
+                        .child(
+                            div()
+                                .text_color(rgb(activity_color(a.activity)))
+                                .child(activity_text(a.activity)),
+                        )
+                }))
+                .child(self.pin_button(WindowRef::Tab(id), cx))
+                .children((!pinned).then(|| {
+                    row()
+                        .id(("close-tab", id as usize))
+                        .h(zpx(22.))
+                        .min_w(zpx(22.))
+                        .justify_center()
+                        .rounded(zpx(4.))
+                        .hover(|s| s.bg(rgb(ink::hover_strong())))
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            cx.stop_propagation();
                             v.close_tab(id, cx);
                             if v.terminals.shown {
                                 w.focus(&v.terminals.focus, cx);
                             }
-                        }),
-                    )
-                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
-                        if let Some(session) = v.terminals.selected
-                            && !v.terminals.shown
-                        {
-                            v.open_terminal(session, w, cx);
-                        }
-                        v.select_tab(id, w, cx);
-                        if e.click_count() == 2 {
-                            v.rename_tab(id, w, cx);
-                        }
-                    }))
-                    .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
-                        // A click places the cursor; it must not reach the tab.
-                        div()
-                            .flex_1()
-                            .id("rename-tab-input")
-                            .w(zpx(120.))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(self.terminals.rename.clone())
-                            .into_any_element()
-                    } else {
-                        let name = session.tab_name(id).map(str::to_string);
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(name.unwrap_or_else(|| {
-                                localize!("Terminal {}", "Terminal {}", tab.number)
-                            }))
-                            .into_any_element()
-                    })
-                    .children(self.terminals.agents.get(&id).map(|a| {
-                        row()
-                            .gap(zpx(4.))
-                            .text_size(zpx(11.))
-                            .child(div().text_color(rgb(ink::muted())).child(a.agent.name()))
-                            .child(
-                                div()
-                                    .text_color(rgb(activity_color(a.activity)))
-                                    .child(activity_text(a.activity)),
-                            )
-                    }))
-                    .child(
-                        row()
-                            .id(("close-tab", id as usize))
-                            .h(zpx(22.))
-                            .min_w(zpx(22.))
-                            .justify_center()
-                            .rounded(zpx(4.))
-                            .hover(|s| s.bg(rgb(ink::hover_strong())))
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                cx.stop_propagation();
-                                v.close_tab(id, cx);
-                                if v.terminals.shown {
-                                    w.focus(&v.terminals.focus, cx);
-                                }
-                            }))
-                            .child(icon(Icon::Close, ink::muted())),
-                    ),
-                );
+                        }))
+                        .child(icon(Icon::Close, ink::muted()))
+                })),
+            );
         }
         Some(
             row()
@@ -281,18 +290,63 @@ impl ReviewView {
                 .bg(rgb(ink::panel()))
                 .border_b_1()
                 .border_color(rgb(ink::line()))
-                .child(strip)
+                // Only as wide as its tabs, so the button follows the last one.
+                .child(strip.flex_initial())
                 .child(row().flex_none().h_full().px(zpx(4.)).child(
-                    plus_button("new-tab", tr("Nueva pestaña", "New tab")).on_click(cx.listener(
-                        |v, _, w, cx| {
+                    plus_button("new-tab", tr("Nueva terminal", "New terminal")).on_click(
+                        cx.listener(|v, _, w, cx| {
                             if let Some(session) = v.terminals.selected {
                                 v.open_terminal(session, w, cx);
                                 v.open_tab(w, cx);
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 )),
         )
+    }
+
+    /// The arrow that shows and hides the diff: it sticks out of the diff's near edge, or
+    /// of the window's where the diff would be.
+    fn diff_handle(&self, open: bool, stacked: bool, cx: &mut Context<Self>) -> Div {
+        let mark = match (stacked, open) {
+            (false, true) => Icon::Next,
+            (false, false) => Icon::Previous,
+            (true, true) => Icon::Down,
+            (true, false) => Icon::Up,
+        };
+        let handle = row()
+            .id("toggle-diff")
+            .absolute()
+            .justify_center()
+            .bg(rgb(ink::panel()))
+            .border_1()
+            .border_color(rgb(ink::line()))
+            .cursor_pointer()
+            .occlude()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)))
+            .child(icon(mark, ink::text()));
+        // A line of no size where the diff begins; only the handle takes room, over it.
+        let edge = div().relative().flex_none();
+        if stacked {
+            edge.w_full().h_0().child(
+                handle
+                    .bottom_0()
+                    .left(relative(0.5))
+                    .w(zpx(48.))
+                    .h(zpx(16.))
+                    .rounded_t(zpx(6.)),
+            )
+        } else {
+            edge.h_full().w_0().child(
+                handle
+                    .right_0()
+                    .top(relative(0.5))
+                    .w(zpx(16.))
+                    .h(zpx(48.))
+                    .rounded_l(zpx(6.)),
+            )
+        }
     }
 
     pub(in crate::ui) fn terminal_view(
@@ -330,6 +384,7 @@ impl ReviewView {
                         )
                         .child(self.terminal_screen(window, cx)),
                 )
+                .child(self.diff_handle(open, stacked, cx))
                 .when(open && !stacked, |el| {
                     el.child(self.divider(Divider::Diff, cx)).child(
                         self.terminal_diff_panel(width, height, cx)

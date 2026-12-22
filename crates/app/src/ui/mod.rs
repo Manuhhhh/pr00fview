@@ -763,7 +763,7 @@ enum Pending {
     /// «Descartar», from the editor header or the File menu.
     Discard,
     /// Closing this file's window would drop its draft.
-    CloseFile(PathBuf),
+    CloseFile(windows::WindowRef),
     /// Opening this workspace would drop the draft.
     OpenWorkspace(PathBuf),
     /// Trust is granted to a single run, never persisted.
@@ -830,7 +830,7 @@ impl Pending {
                 "Another process changed {file} while you were editing it. Saving anyway loses \
                  those changes."
             ),
-            Self::CloseFile(path) => windows::close_body(path),
+            Self::CloseFile(window) => windows::close_body(window),
             Self::Discard => localize!(
                 "Se perderán los cambios sin guardar de {file}.",
                 "Unsaved changes to {file} will be lost."
@@ -963,20 +963,6 @@ fn confirmed_reload(reloaded: io::Result<Review>, written: &str) -> io::Result<R
         ));
     }
     Ok(review)
-}
-
-/// Text next to the source heading: line count, plus `modificado` for an edited draft.
-fn source_detail(lines: usize, modified: bool) -> String {
-    let count = if lines == 1 {
-        tr("1 línea", "1 line").to_string()
-    } else {
-        localize!("{lines} líneas", "{lines} lines")
-    };
-    if modified {
-        localize!("{count} · modificado", "{count} · modified")
-    } else {
-        count
-    }
 }
 
 /// Shown when loading another file or workspace throws an edited draft away.
@@ -1289,7 +1275,7 @@ impl ReviewView {
                 }
                 self.apply_review_colors(cx);
             }
-            Pending::CloseFile(path) => self.drop_file(&path, cx),
+            Pending::CloseFile(window) => self.drop_file(&window, cx),
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
             Pending::Run(trust) => self.confirm_execution(trust, cx),
             Pending::Delete { path, .. } => self.trash_entry(path, cx),
@@ -1352,7 +1338,7 @@ impl ReviewView {
                         this.review_outdated = false;
                         // Never leave a previous root's draft editable in the new workspace.
                         this.drop_draft(cx);
-                        this.windows = Default::default();
+                        this.windows.leave_project();
                         this.open_target(0, cx);
                         this.remember_workspace(cx);
                         cx.notify();
@@ -2671,25 +2657,6 @@ impl ReviewView {
                     )))
                 },
             )
-            .when(self.terminals.shown, |el| {
-                let open = self.terminals.diff.open;
-                el.child(
-                    row()
-                        .id("toggle-diff")
-                        .flex_none()
-                        .justify_center()
-                        .size(zpx(28.))
-                        .rounded(zpx(4.))
-                        .cursor_pointer()
-                        .when(open, |el| el.bg(rgb(ink::selected())))
-                        .hover(|s| s.bg(rgb(ink::selected())))
-                        .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)))
-                        .child(icon(
-                            Icon::Git,
-                            if open { ink::white() } else { ink::muted() },
-                        )),
-                )
-            })
     }
 }
 
@@ -2896,6 +2863,7 @@ impl Render for ReviewView {
             .child(self.footer(width >= zpx(720.), &verdicts, cx))
             .children(self.file_menu(cx))
             .children(self.explorer_menu(cx))
+            .children(self.window_menu(cx))
             .children(self.toasts(cx))
             .children(self.font_warning(cx))
             .children(self.drag_label())
@@ -3384,14 +3352,6 @@ mod tests {
             "Se descartarán los cambios sin guardar de src/a.rs si abrís otro archivo."
         );
         assert_eq!(pending.confirm_label(), "Descartar y abrir");
-    }
-
-    #[test]
-    fn the_source_detail_counts_lines_and_flags_a_modified_draft() {
-        assert_eq!(source_detail(1, false), "1 línea");
-        assert_eq!(source_detail(12, false), "12 líneas");
-        assert_eq!(source_detail(12, true), "12 líneas · modificado");
-        assert_eq!(source_detail(1, true), "1 línea · modificado");
     }
 
     #[test]

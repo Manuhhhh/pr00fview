@@ -3,7 +3,7 @@ use super::settings::zpx;
 use super::{
     EMPTY_FILTERED, Field, ReviewView, StatementFilter, StatementsView, View, editor::Mark,
     filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
-    source_detail, style::*, tr,
+    style::*, tr,
 };
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
@@ -156,10 +156,7 @@ impl ReviewView {
     /// What concerns the file on screen: coverage, length and its actions.
     pub(super) fn file_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
         let draft = self.editor.as_ref()?;
-        let (count, modified) = {
-            let editor = draft.editor.read(cx);
-            (editor.line_count(), editor.modified())
-        };
+        let modified = draft.editor.read(cx).modified();
         let lintable = !modified && self.lintable(&draft.path);
         let coverage = self.contracts_shown().then(|| {
             row()
@@ -175,12 +172,12 @@ impl ReviewView {
             row()
                 .gap(zpx(8.))
                 .children(coverage)
-                .child(
+                .children(modified.then(|| {
                     div()
                         .text_color(rgb(ink::muted()))
                         .text_size(zpx(12.))
-                        .child(source_detail(count, modified)),
-                )
+                        .child(tr("modificado", "modified"))
+                }))
                 .when(modified, |el| {
                     el.child(self.save_button(cx))
                         .child(self.discard_button(cx))

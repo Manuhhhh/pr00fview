@@ -2,8 +2,9 @@
 use super::Renaming;
 use super::*;
 use crate::ui::theme::ink;
-use gpui::MouseButton;
-use pr00fview_core::domain::terminal::Session;
+use gpui::{Animation, AnimationExt as _, MouseButton};
+use pr00fview_core::domain::{agent::Presence, terminal::Session};
+use std::time::Duration;
 
 /// What a row says about its processes, when there is something to say.
 fn row_state(session: &Session) -> Option<&'static str> {
@@ -21,11 +22,21 @@ fn row_state(session: &Session) -> Option<&'static str> {
 pub(super) fn activity_text(activity: Option<Activity>) -> &'static str {
     match activity {
         Some(Activity::Working) => tr("Trabajando", "Working"),
-        Some(Activity::AwaitingReply) => tr("Espera respuesta", "Awaiting reply"),
+        Some(Activity::AwaitingReply) => tr("Esperando respuesta", "Waiting for response"),
         Some(Activity::Done) => tr("Listo", "Done"),
         Some(Activity::Error) => tr("Error", "Error"),
         None => tr("Sin estado", "No status"),
     }
+}
+
+/// A mark that turns for as long as it is on screen.
+fn spinner(id: (&'static str, usize)) -> impl IntoElement {
+    const FRAMES: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+    div().w(zpx(10.)).with_animation(
+        id,
+        Animation::new(Duration::from_millis(800)).repeat(),
+        |el, turn| el.child(FRAMES[((turn * 8.) as usize).min(7)]),
+    )
 }
 
 pub(super) fn activity_color(activity: Option<Activity>) -> u32 {
@@ -61,13 +72,13 @@ impl ReviewView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if collapsed { "›" } else { "⌄" })
                     .child(localize!(
-                        "Terminales  {}",
-                        "Terminals  {}",
+                        "Workspaces  {}",
+                        "Workspaces  {}",
                         terminals.sessions.len()
                     )),
             )
             .child(
-                plus_button("new-terminal", tr("Nueva terminal", "New terminal")).on_click(
+                plus_button("new-terminal", tr("Nuevo workspace", "New workspace")).on_click(
                     cx.listener(|v, _, window, cx| {
                         v.new_terminal(window, cx);
                     }),
@@ -157,7 +168,13 @@ impl ReviewView {
             .to_string_lossy()
             .into_owned();
         let agent = self.terminals.session_agent(session);
+        let busy = self.terminals.session_working(session);
+        // Working is told by the counter; the text is for what waits on the user.
         let (state, color) = match agent {
+            Some(Presence {
+                activity: Some(Activity::Working),
+                ..
+            }) => (None, ink::muted()),
             Some(agent) => (
                 Some(activity_text(agent.activity)),
                 activity_color(agent.activity),
@@ -249,6 +266,16 @@ impl ReviewView {
                             .flex_none()
                             .text_color(rgb(color))
                             .child(format!("· {state}"))
+                    }))
+                    // In the line that is already there, so the row does not grow.
+                    .children((busy > 0).then(|| {
+                        row()
+                            .ml_auto()
+                            .flex_none()
+                            .gap(zpx(3.))
+                            .text_color(rgb(ink::white()))
+                            .child(busy.to_string())
+                            .child(spinner(("working", id as usize)))
                     })),
             )
     }

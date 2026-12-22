@@ -318,6 +318,13 @@ pub fn most_urgent(all: impl IntoIterator<Item = Presence>) -> Option<Presence> 
     })
 }
 
+/// How many of several tabs have an agent still working.
+pub fn working(all: impl IntoIterator<Item = Presence>) -> usize {
+    all.into_iter()
+        .filter(|p| p.activity == Some(Activity::Working))
+        .count()
+}
+
 /// What is worth hearing about an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chime {

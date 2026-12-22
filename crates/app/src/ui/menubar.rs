@@ -384,6 +384,7 @@ impl ReviewView {
         self.nav.forget_space();
         self.close_file_menu();
         self.close_explorer_menu();
+        self.close_window_menu();
         self.confirm_clear = false;
         let held = if std::mem::take(&mut self.selector.open) {
             self.selector.back.take()
@@ -563,9 +564,9 @@ impl ReviewView {
             Item::Accept => text("Aceptar enunciados", "Accept statements"),
             Item::UndoAccept => text("Deshacer aceptación", "Undo acceptance"),
             Item::ClearAccepted => clear_label(self.confirm_clear).into(),
-            Item::NewTerminal => text("Nuevo terminal", "New terminal"),
+            Item::NewTerminal => text("Nuevo workspace", "New workspace"),
             Item::BackToCode => text("Volver al código", "Back to code"),
-            Item::CloseTerminal => text("Cerrar terminal…", "Close terminal…"),
+            Item::CloseTerminal => text("Cerrar workspace…", "Close workspace…"),
             Item::Version => format!("Pr00fview {}", env!("CARGO_PKG_VERSION")),
             Item::Sufficiency => tr(
                 SUFFICIENCY_NOTE,

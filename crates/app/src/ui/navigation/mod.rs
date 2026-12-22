@@ -13,9 +13,10 @@ mod search_tests;
 mod widgets;
 
 use super::*;
+use crate::ui::windows::WindowRef;
 pub(super) use explorer::ExplorerState;
 use files::{Row, Tree, ranked};
-pub(super) use git::Key;
+pub(in crate::ui) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
@@ -636,6 +637,7 @@ impl ReviewView {
             if self.editor.as_ref().is_some_and(|d| d.path == full)
                 && (line.is_some() || self.draft_modified(cx))
             {
+                self.list_window(WindowRef::File(full));
                 self.reveal_line(line, cx);
                 self.nav.reveal(&path, cx);
             } else {
@@ -644,6 +646,9 @@ impl ReviewView {
             return;
         };
         if self.current == Some(index) && (line.is_some() || self.draft_modified(cx)) {
+            if let Some(path) = self.editor.as_ref().map(|d| d.path.clone()) {
+                self.list_window(WindowRef::File(path));
+            }
             self.reveal_line(line, cx);
             self.nav.reveal(&path, cx);
         } else if let Some(line) = line {
