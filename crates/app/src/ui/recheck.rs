@@ -12,7 +12,55 @@ fn statements(review: &Review) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// How often the open file is compared with the disk.
+const DISK_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl ReviewView {
+    /// Notices what other programs write to the open file while the window stays open.
+    pub(super) fn watch_disk(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // What was last reacted to, so one change is handled once.
+            let mut handled: Option<(PathBuf, String, bool)> = None;
+            loop {
+                cx.background_executor().timer(DISK_POLL).await;
+                let Ok((open, text)) = this.update(cx, |v, cx| {
+                    let open = v.editor.as_ref().map(|draft| {
+                        let persisted = draft.editor.read(cx).persisted().to_owned();
+                        (draft.path.clone(), persisted)
+                    });
+                    (open, v.services.read_disk.clone())
+                }) else {
+                    return;
+                };
+                let Some((path, persisted)) = open else {
+                    continue;
+                };
+                let file = path.clone();
+                // A file that cannot be read is left alone: the save reports it.
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { text(&file) })
+                    .await;
+                let Some(disk) = read.ok().filter(|disk| *disk != persisted) else {
+                    handled = None;
+                    continue;
+                };
+                let looked = this.update(cx, |v, cx| {
+                    let same = v.editor.as_ref().is_some_and(|d| d.path == path);
+                    let now = (path, disk, v.draft_modified(cx));
+                    if same && v.activity == Activity::Idle && handled.as_ref() != Some(&now) {
+                        handled = Some(now);
+                        v.recheck_disk(cx);
+                    }
+                });
+                if looked.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn recheck_disk(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = &self.editor else {
             return;
@@ -64,7 +112,26 @@ impl ReviewView {
                             path.display()
                         ));
                     }
-                    Ok(_) => this.open_document(index, path, None, cx),
+                    // Read again in place: the cursor and the scroll stay where they are.
+                    Ok((review, readings)) => {
+                        this.readings = readings;
+                        this.show_review(index, review);
+                        if let Some(draft) = &this.editor {
+                            let text = this.review.source.clone();
+                            draft
+                                .editor
+                                .update(cx, |editor, cx| editor.reload(text, cx));
+                        }
+                        if index.is_some() {
+                            this.apply_review_colors(cx);
+                        } else {
+                            this.schedule_highlight(cx);
+                        }
+                        this.request_statements(cx);
+                        this.load_panel(cx);
+                        this.refresh_visible();
+                        this.review_outdated = false;
+                    }
                     Err(e) => {
                         this.review_outdated = true;
                         this.notice = Some(reload_failed_notice(&path, &e));

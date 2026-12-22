@@ -186,6 +186,7 @@ fn main() {
                 _ => None,
             }
         }),
+        read_disk: Arc::new(|path| std::fs::read_to_string(path)),
         save: Arc::new(|root, path, opened, edited| match root {
             Some(root) => save_workspace_file(root, path, opened, edited),
             None => save_rust_file(None, path, opened, edited),

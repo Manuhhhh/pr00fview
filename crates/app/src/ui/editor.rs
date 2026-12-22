@@ -837,6 +837,24 @@ impl Editor {
         self.changed(cx);
     }
 
+    /// Takes what is on disk in place of an unedited draft, keeping the cursor's line and
+    /// column and the scroll.
+    pub fn reload(&mut self, text: String, cx: &mut Context<Self>) {
+        let (line, column) = self.buffer.line_col();
+        self.buffer = Buffer::new(text);
+        let line = self
+            .buffer
+            .line_range(line.min(self.buffer.line_count() - 1));
+        let in_line = &self.buffer.text()[line.clone()];
+        let offset = in_line
+            .char_indices()
+            .nth(column)
+            .map_or(line.end, |(at, _)| line.start + at);
+        self.buffer.set_cursor(offset);
+        self.marked = None;
+        self.changed(cx);
+    }
+
     pub fn search_input(cx: &mut Context<Self>) -> Self {
         Self {
             single_line: true,
