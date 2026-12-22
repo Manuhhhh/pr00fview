@@ -21,7 +21,7 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: 9096401, 6c4de73.
-- [ ] T1 (S2): visor editable. Route: pending. Commit: pending.
+- [ ] T1 (S2): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Status: en curso. Commit: pending.
 - [ ] T2 (S3-S6): preparación y commit local. Route: pending. Commit: pending. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
 - [ ] T3 (S6, S7): publicación y enlaces. Route: pending. Commit: pending. Alto riesgo (ítem 1, efectos externos): commit propio.
 - [ ] T4 (S7, S8): PR e historial de GitHub. Route: pending. Commit: pending.
