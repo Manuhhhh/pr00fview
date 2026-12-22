@@ -2866,6 +2866,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     cx.observe_window_activation(window, |v, window, cx| {
                         v.release_space(cx);
                         v.layout.drag = None;
+                        v.terminals.window_active = window.is_window_active();
                         if window.is_window_active() {
                             v.invalidate_execution();
                             v.refresh_execution(cx);
@@ -2878,7 +2879,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         }
                     })
                     .detach();
-                    ReviewView {
+                    let mut view = ReviewView {
                         panel: Default::default(),
                         gathered: Default::default(),
                         gather_epoch: 0,
@@ -2930,7 +2931,9 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         statement_filter: StatementFilter::default(),
                         visible: Vec::new(),
                         filtered: false,
-                    }
+                    };
+                    view.terminals.window_active = window.is_window_active();
+                    view
                 })
             },
         );

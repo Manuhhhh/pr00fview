@@ -100,7 +100,9 @@ impl ReviewView {
                     Some(presence) => self.terminals.agents.insert(tab, presence),
                     None => self.terminals.agents.remove(&tab),
                 };
-                if let Some(chime) = chime(before, presence) {
+                if let Some(chime) = chime(before, presence)
+                    && !self.terminals.on_screen(tab)
+                {
                     self.chime(chime, cx);
                 }
             }

@@ -12,7 +12,7 @@ Texto citado literalmente del pedido (L1). Lo marcado como «Supuesto» falta co
 - S6: "Tambien fondo para el texto (que se veria al editar archivos, ver el diff, etc...". Color o imagen, igual que S5 (L2). Supuesto: configurable aparte, visible en el editor, el diff y las demás vistas de archivo. El color de las líneas agregadas y eliminadas sigue visible encima.
 - S7 (supuesto): la personalización no oculta evidencia. Los estados de verificación conservan su símbolo y etiqueta, y siguen distinguiéndose con cualquier fondo o paleta.
 - S8: "un regulador de brillo y opacidad del background", "o sea 2 reguladores", "nono, el color del fondo". Brillo y opacidad del color de fondo, por separado para texto y terminal; la ventana sigue opaca.
-- S9: "quiero poder configurar un sonido cuando el agente termina la tareay cuando tiene una duda". Supuestos: apagado por defecto; sonido del sistema o archivo propio por evento; suena aunque la terminal esté a la vista.
+- S9: "quiero poder configurar un sonido cuando el agente termina la tareay cuando tiene una duda". Supuestos: apagado por defecto; sonido del sistema o archivo propio por evento; no suena la terminal en pantalla con la ventana enfocada (L11).
 
 Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limitada o capa de atenuación), un archivo ausente o inválido deja el fondo liso con un aviso, y la imagen no se decodifica en el hilo de GPUI.
 
@@ -41,3 +41,4 @@ Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limit
 - L8: 2026-12-22, "las imagenes no se colocan a pesar de estar cargadas hasta que altero alguna configuracion": abrir un workspace reiniciaba la navegación y descartaba las imágenes. Corregido con prueba (RED, luego GREEN).
 - L9: 2026-12-22, pedido de S9. Claude Code 2.1.354 incluye OSC 7501 en su binario; no se observó una sesión real reportando estados. Sin probar en la ventana.
 - L10: 2026-12-22, "Commitea mergea y pushea". Corrección de fondos de L8 en 4363954. Revisión nativa no requerida (riesgo medio, `under_budget`).
+- L11: 2026-12-22, "Hace que no se dispare si tengo la ventana activa", "la ventana de terminal": S9 cambia; no suena la terminal que está en pantalla con la ventana enfocada. Las demás siguen sonando.

@@ -124,6 +124,8 @@ pub(super) struct Terminals {
     pub(super) selected: Option<u64>,
     /// The terminal replaces the editor and the review panel.
     pub(super) shown: bool,
+    /// The window has the desktop's focus.
+    pub(super) window_active: bool,
     /// What had the keyboard before the terminal view opened.
     return_focus: Option<FocusHandle>,
     pub(super) focus: FocusHandle,
@@ -169,6 +171,7 @@ impl Terminals {
             diff: Default::default(),
             selected: None,
             shown: false,
+            window_active: false,
             return_focus: None,
             focus: cx.focus_handle(),
             filter,
@@ -226,6 +229,11 @@ impl Terminals {
         self.selected
             .and_then(|id| self.sessions.get(id))
             .map(|s| s.active_tab())
+    }
+
+    /// The user is looking at `tab`, so there is nothing to call them for.
+    pub(super) fn on_screen(&self, tab: u64) -> bool {
+        self.window_active && self.shown && self.current_tab().is_some_and(|t| t.id == tab)
     }
 
     /// The agent that speaks for a session: its most urgent tab, the shown one among equals.
