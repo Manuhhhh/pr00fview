@@ -435,6 +435,16 @@ impl Editor {
         self.changed(cx);
     }
 
+    /// The selected bytes; empty when there is only a cursor.
+    pub fn selection(&self) -> std::ops::Range<usize> {
+        self.buffer.selection()
+    }
+
+    /// Selects `range` and brings it on screen.
+    pub fn select_range(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.apply(cx, |b| b.select(range));
+    }
+
     pub fn has_selection(&self) -> bool {
         !self.buffer.selection().is_empty() || self.marked.is_some()
     }

@@ -467,6 +467,35 @@ enum WordKind {
     Symbol,
 }
 
+/// Where `query` appears in `text`, ignoring case, without overlaps.
+pub fn occurrences(text: &str, query: &str) -> Vec<Range<usize>> {
+    let wanted: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let mut found = Vec::new();
+    let mut skip = 0;
+    for (start, _) in text.char_indices().filter(|_| !wanted.is_empty()) {
+        if start < skip {
+            continue;
+        }
+        let mut matched = 0;
+        let mut end = start;
+        for c in text[start..].chars() {
+            let lower = c.to_lowercase();
+            let length = lower.len();
+            if !wanted[matched..].iter().copied().take(length).eq(lower) {
+                break;
+            }
+            matched += length;
+            end += c.len_utf8();
+            if matched == wanted.len() {
+                found.push(start..end);
+                skip = end;
+                break;
+            }
+        }
+    }
+    found
+}
+
 fn word_kind(c: char) -> WordKind {
     if c.is_alphanumeric() || c == '_' {
         WordKind::Word

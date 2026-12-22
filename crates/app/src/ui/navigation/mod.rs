@@ -633,6 +633,15 @@ impl ReviewView {
         }
         // The picker and settings lie over everything, the terminals included.
         if self.nav.quick.is_none() && !self.nav.settings {
+            match self.find_key(event, window, cx) {
+                Some(true) => {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => return,
+                None => {}
+            }
             match self.explorer_key(event, window, cx) {
                 Some(true) => {
                     window.prevent_default();

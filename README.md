@@ -181,6 +181,8 @@ arrow keys move through functions in source order.
 Press `c` to toggle syntax colors. The margin and footer describe the review
 states independently of syntax highlighting.
 
+**Ctrl+F** in the open file finds a keyword, ignoring case: Enter and Shift+Enter step through the matches, and `›` unfolds a second row with the replacement and a **Replace** button, which changes the selected match and moves to the next. Escape closes the bar.
+
 The open Rust file is always an editor, with line numbers, syntax colors (recolored a moment
 after you stop typing) and the function markers in the margin; pressing a marked line selects
 its contract. Click into the text to type: while the editor has focus every key types or moves

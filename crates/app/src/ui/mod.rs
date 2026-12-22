@@ -5,6 +5,7 @@ mod editor;
 mod editor_regressions;
 mod execution;
 mod extensions;
+mod find;
 mod menubar;
 pub use extensions::{External, Prefs};
 mod navigation;
@@ -599,6 +600,7 @@ struct ReviewView {
     readings: Readings,
     nav: Navigator,
     terminals: terminals::Terminals,
+    find: find::Find,
     menus: menubar::Bar,
     layout: Layout,
     services: Arc<Services>,
@@ -2083,7 +2085,9 @@ impl ReviewView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.discard.is_none()
-            && (self.nav.captures(window, cx) || self.terminals.captures(window, cx))
+            && (self.nav.captures(window, cx)
+                || self.terminals.captures(window, cx)
+                || (self.find.captures(window, cx) && !event.keystroke.modifiers.control))
         {
             return;
         }
@@ -2752,6 +2756,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                             execution: Default::default(),
                             nav: Navigator::new(cx),
                             terminals: terminals::Terminals::new(cx),
+                            find: find::Find::new(cx),
                             menus: Default::default(),
                             saving_language: false,
                             readings: Vec::new(),

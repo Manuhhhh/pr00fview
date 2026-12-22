@@ -88,6 +88,7 @@ fn test_view(
         execution: Default::default(),
         nav: Navigator::new(cx),
         terminals: terminals::Terminals::new(cx),
+        find: find::Find::new(cx),
         menus: Default::default(),
         saving_language: false,
         readings: Vec::new(),
@@ -503,6 +504,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 execution: Default::default(),
                 nav: Navigator::new(cx),
                 terminals: terminals::Terminals::new(cx),
+                find: find::Find::new(cx),
                 menus: Default::default(),
                 saving_language: false,
                 readings: Vec::new(),
@@ -3074,6 +3076,53 @@ mod native_lean {
             });
         });
         assert_eq!(*seen.borrow(), [(true, true), (false, true), (true, true)]);
+    }
+
+    #[test]
+    fn find_steps_through_the_matches_and_replace_changes_only_the_selected_one() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let report = seen.clone();
+        let mut fake = services(Mode::Auto, &[]);
+        fake.load_first = Arc::new(|_| Ok(review_with("t")));
+        open(fake, true, move |view, cx| {
+            view.update(cx, |v, cx| v.open_target(0, cx));
+            let view = view.clone();
+            later(cx, 200, move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().expect("open file").editor.clone();
+                    editor.update(cx, |e, cx| e.type_text("zzfoo zzbar ZZFOO\n", cx));
+                    v.find.open = true;
+                    v.find
+                        .query
+                        .update(cx, |input, cx| input.type_text("zzfoo", cx));
+                    v.find
+                        .with
+                        .update(cx, |input, cx| input.type_text("new", cx));
+                    let at = |cx: &App| editor.read(cx).selection();
+                    let head =
+                        |cx: &App| editor.read(cx).text().lines().next().unwrap().to_string();
+
+                    v.find_step(false, cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                    v.find_step(false, cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                    v.find_step(true, cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                    v.find_replace(cx);
+                    report.borrow_mut().push((at(cx), head(cx)));
+                });
+            });
+        });
+        let original = "zzfoo zzbar ZZFOO".to_string();
+        assert_eq!(
+            *seen.borrow(),
+            [
+                (0..5, original.clone()),
+                (12..17, original.clone()),
+                (0..5, original),
+                (10..15, "new zzbar ZZFOO".to_string()),
+            ]
+        );
     }
 
     #[test]

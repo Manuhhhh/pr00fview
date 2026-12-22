@@ -177,6 +177,7 @@ impl ReviewView {
                         .child(self.discard_button(cx))
                 }),
             ))
+            .when(self.find.open, |el| el.child(self.find_bar(cx)))
             .child(
                 div()
                     .flex_1()
