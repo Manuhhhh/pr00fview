@@ -130,6 +130,8 @@ pub enum Submitted {
 pub enum SubmitError {
     SameBranch,
     NoTitle,
+    /// The remote does not have the target branch.
+    NoBase,
     /// The branch was not published, so nothing was asked of the provider.
     Publish(WriteError),
     /// The branch is published and no request was found; submitting again only creates it.
@@ -137,7 +139,8 @@ pub enum SubmitError {
 }
 
 /// Publishes the previewed commit if the remote lacks it, and then creates the request,
-/// unless one is already open.
+/// unless one is already open. Nothing is published unless the remote is still the previewed
+/// repository and has the target branch.
 pub fn submit(
     write: &dyn GitWrite,
     pulls: &dyn PullRequests,
@@ -152,6 +155,14 @@ pub fn submit(
     let title = request.title.trim();
     if preview.existing.is_none() && title.is_empty() {
         return Err(SubmitError::NoTitle);
+    }
+    // The remote's address may have changed since the preview.
+    if pulls.repository(root).ok().as_ref() != Some(repository) {
+        return Err(SubmitError::Publish(WriteError::Changed));
+    }
+    let target = write.remote_head(root, &repository.remote, base);
+    if target.map_err(SubmitError::Publish)?.is_none() {
+        return Err(SubmitError::NoBase);
     }
     let there = write
         .remote_head(root, &repository.remote, head)

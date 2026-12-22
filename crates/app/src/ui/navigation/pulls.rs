@@ -104,6 +104,11 @@ fn submit_why(error: SubmitError) -> String {
         )
         .into(),
         SubmitError::NoTitle => tr("falta el título", "the title is missing").into(),
+        SubmitError::NoBase => tr(
+            "la rama de destino no está en el remoto; no se publicó nada",
+            "the target branch is not on the remote; nothing was published",
+        )
+        .into(),
         SubmitError::Publish(error) => {
             let why = why(error);
             localize!(

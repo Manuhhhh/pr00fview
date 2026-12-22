@@ -217,3 +217,28 @@ fn submitting_publishes_the_branch_and_never_overwrites_it() {
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(git(&f.remote, &["rev-parse", "feat"]), theirs);
 }
+
+#[test]
+fn nothing_is_published_for_a_target_the_remote_does_not_have() {
+    let f = fixture();
+    // Deleted in the remote, still noted here.
+    git(&f.root, &["push", "-q", "origin", "main:gone"]);
+    git(&f.remote, &["branch", "-qD", "gone"]);
+    git(
+        &f.root,
+        &["update-ref", "refs/remotes/origin/gone", &f.base],
+    );
+    commit(&f.root, "local");
+    let provider = Provider::default();
+    let request = Request {
+        title: "one".into(),
+        ..Request::default()
+    };
+
+    for base in ["HEAD", "main~0", "gone"] {
+        let preview = prepare(&Project, &Project, &provider, &f.root, Some(base)).unwrap();
+        let refused = submit(&Project, &provider, &f.root, &preview, &request);
+        assert!(refused.is_err(), "{base}: {refused:?}");
+        assert_eq!(git(&f.remote, &["rev-parse", "main"]), f.base, "{base}");
+    }
+}

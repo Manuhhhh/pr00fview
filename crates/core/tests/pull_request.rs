@@ -302,3 +302,16 @@ fn a_refused_push_the_same_branch_or_no_title_create_nothing() {
     assert_eq!(failed, Err(SubmitError::SameBranch));
     assert!(fake.calls().is_empty() && main.calls().is_empty());
 }
+
+#[test]
+fn nothing_is_published_when_the_remote_points_elsewhere_than_previewed() {
+    let fake = Fake::new("feat");
+    let mut preview = prepare(&fake, &fake, &fake, root(), None).unwrap();
+    preview.repository.slug = "o/before".into();
+    fake.calls();
+
+    let failed = submit(&fake, &fake, root(), &preview, &request());
+
+    assert_eq!(failed, Err(SubmitError::Publish(WriteError::Changed)));
+    assert!(fake.calls().is_empty());
+}

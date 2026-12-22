@@ -120,8 +120,8 @@ impl GitWrite for Fake {
         Ok(())
     }
 
-    fn remote_head(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, WriteError> {
-        Ok(None)
+    fn remote_head(&self, _: &Path, _: &str, branch: &str) -> Result<Option<String>, WriteError> {
+        Ok((branch == "main").then(|| "base".into()))
     }
 }
 
