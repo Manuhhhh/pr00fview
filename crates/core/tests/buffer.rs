@@ -434,3 +434,28 @@ fn occurrences_ignore_case_do_not_overlap_and_keep_byte_offsets() {
     assert!(occurrences("abc", "").is_empty());
     assert!(occurrences("abc", "abcd").is_empty());
 }
+
+#[test]
+fn over_text_two_clicks_take_the_word_three_the_line_and_four_the_file() {
+    let text = "one two\nthree\n";
+    let mut b = Buffer::new(text);
+    for (clicks, selection) in [(2, 4..7), (3, 0..7), (4, 0..text.len()), (5, 0..text.len())] {
+        b.select_click(5, clicks, true);
+        assert_eq!(b.selection(), selection, "{clicks} clicks");
+    }
+}
+
+#[test]
+fn away_from_text_two_clicks_take_the_line_and_three_the_file() {
+    let text = "one two\n\n    three\n";
+    let mut b = Buffer::new(text);
+    for (at, clicks, selection) in [
+        (7, 2, 0..7),
+        (8, 2, 8..8),
+        (11, 2, 9..18),
+        (7, 3, 0..text.len()),
+    ] {
+        b.select_click(at, clicks, false);
+        assert_eq!(b.selection(), selection, "{clicks} clicks at {at}");
+    }
+}

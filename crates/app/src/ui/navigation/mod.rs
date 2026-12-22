@@ -5,6 +5,8 @@ mod git;
 #[cfg(test)]
 mod git_tests;
 mod layout;
+#[cfg(test)]
+mod search_tests;
 mod widgets;
 
 use super::*;
@@ -18,7 +20,8 @@ use proofview_core::domain::terminal::CloseAnswer;
 use proofview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
-const LIMIT: usize = 300;
+/// Files read between two updates of the search results.
+const SEARCH_BATCH: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -86,6 +89,13 @@ pub(super) struct Navigator {
     rows: Vec<Row>,
     tree_list: ListState,
     results: Vec<Hit>,
+    results_list: ListState,
+    /// What each row of the results shows: a file of `results`, or one of its lines.
+    result_rows: Vec<(usize, Option<usize>)>,
+    /// Files whose lines are listed.
+    open_hits: HashSet<PathBuf>,
+    /// The line of the results last clicked, as `(file, line)` of `results`.
+    chosen_match: Option<(usize, usize)>,
     searching: bool,
     git: git::GitState,
     files_note: String,
@@ -149,6 +159,10 @@ impl Navigator {
             rows: vec![],
             tree_list: list_state(),
             results: vec![],
+            results_list: list_state(),
+            result_rows: vec![],
+            open_hits: HashSet::new(),
+            chosen_match: None,
             searching: false,
             git: Default::default(),
             files_note: String::new(),
@@ -354,6 +368,10 @@ impl ReviewView {
         self.nav.search_epoch += 1;
         let epoch = self.nav.search_epoch;
         self.nav.results.clear();
+        self.nav.result_rows.clear();
+        self.nav.open_hits.clear();
+        self.nav.chosen_match = None;
+        self.nav.results_list.reset(0);
         self.nav.searching = false;
         let Some(root) = self.root.clone() else {
             return;
@@ -375,21 +393,67 @@ impl ReviewView {
             {
                 return;
             }
-            let results = cx
-                .background_executor()
-                .spawn(async move { service.search(&root, &files, &query, LIMIT) })
-                .await;
-            this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.search_epoch != epoch {
+            // A batch at a time, so the counts grow on screen and a newer search stops this one.
+            for batch in files.chunks(SEARCH_BATCH) {
+                let (service, root, query) = (service.clone(), root.clone(), query.clone());
+                let batch = batch.to_vec();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { service.search(&root, &batch, &query) })
+                    .await;
+                let current = this.update(cx, |v, cx| {
+                    let current = v.workspace == ws && v.nav.search_epoch == epoch;
+                    if current && !found.is_empty() {
+                        let (first, rows) = (v.nav.results.len(), v.nav.result_rows.len());
+                        v.nav.results_list.splice(rows..rows, found.len());
+                        v.nav
+                            .result_rows
+                            .extend((first..first + found.len()).map(|i| (i, None)));
+                        v.nav.results.extend(found);
+                        cx.notify();
+                    }
+                    current
+                });
+                if current.ok() != Some(true) {
                     return;
                 }
-                v.nav.searching = false;
-                v.nav.results = results;
-                cx.notify();
+            }
+            this.update(cx, |v, cx| {
+                if v.workspace == ws && v.nav.search_epoch == epoch {
+                    v.nav.searching = false;
+                    cx.notify();
+                }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Lists or hides the lines under a file of the search results.
+    fn toggle_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.nav.results.get(index) else {
+            return;
+        };
+        let Some(row) = self
+            .nav
+            .result_rows
+            .iter()
+            .position(|row| *row == (index, None))
+        else {
+            return;
+        };
+        let lines = hit.lines.len();
+        if self.nav.open_hits.remove(&hit.path) {
+            self.nav.result_rows.drain(row + 1..row + 1 + lines);
+            self.nav.results_list.splice(row + 1..row + 1 + lines, 0);
+        } else {
+            self.nav.open_hits.insert(hit.path.clone());
+            self.nav
+                .result_rows
+                .splice(row + 1..row + 1, (0..lines).map(|l| (index, Some(l))));
+            self.nav.results_list.splice(row + 1..row + 1, lines);
+        }
+        cx.notify();
     }
 
     pub(super) fn refresh_navigation(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -673,7 +737,7 @@ impl ReviewView {
                     }
                     Field::Code => {
                         if let Some(hit) = self.nav.results.first() {
-                            self.browse(hit.path.clone(), Some(hit.line), cx);
+                            self.browse(hit.path.clone(), hit.lines.first().map(|l| l.number), cx);
                         }
                     }
                     Field::Theorems => {

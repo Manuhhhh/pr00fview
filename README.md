@@ -49,13 +49,13 @@ Or review one pair of files against an explicit module:
 
 ## Menu bar
 
-The top bar holds the logo, the menus and, on the right, the **Rust / Both / Lean** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Proofview already does, with its shortcut; an entry that does not apply now is dimmed.
+The top bar holds the logo, the menus and, on the right, the **Code / Both / Checks** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Proofview already does, with its shortcut; an entry that does not apply now is dimmed.
 
 | Menu | Entries |
 | --- | --- |
 | File (Archivo) | Open… · Go to file… · Save · Discard changes… · Settings… |
 | Edit (Editar) | Undo · Redo · Cut · Copy · Paste · Select all (the editor) |
-| View (Ver) | Rust · Both · Lean · Explorer · Git changes · Search project · Syntax colors · Show/Hide diff · Refresh diff |
+| View (Ver) | Code · Both · Checks · Explorer · Git changes · Search project · Syntax colors · Show/Hide diff · Refresh diff |
 | Go (Ir) | Go to file… · Previous function · Next function |
 | Run (Ejecutar) | Verify · Accept statements · Undo acceptance · Remove all acceptances |
 | Terminal | New terminal · Back to code · Close terminal… |
@@ -165,7 +165,7 @@ The state shown is only what the agent reports through OSC 7501, the Program Sta
 
 Beside the terminal, a panel shows the Git changes of **that terminal's folder**: fixed totals, a list of changed files that scrolls on its own, and below it the colored diffs with a second scroll. Choosing a file scrolls the diffs to it; its header folds it. App data, lockfiles and build output are counted but hidden until **generated (show)**. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width. The panel names the folder it reads, with an amber warning when it is not inside the open project. Right click a file for **Open diff** or **Open file**; both act in the diff's folder, and a file outside the open project opens read only.
 
-The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the Rust/Both/Lean buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
+The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the Code/Both/Checks buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
 
 ## Panes and scrollbars
 

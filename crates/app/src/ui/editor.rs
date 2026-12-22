@@ -705,6 +705,30 @@ impl Editor {
         self.laid.starts[row] + within
     }
 
+    /// Whether `position` lies on a character, not on blank space or past a line's end.
+    fn over_text(&self, position: Point<Pixels>) -> bool {
+        let Some(bounds) = self.laid.bounds else {
+            return false;
+        };
+        let visual = ((position.y - bounds.top()) / self.laid.line_height).floor();
+        if visual < 0. {
+            return false;
+        }
+        // Only a prepared row holds text: a comparison also has rows without a line.
+        let Some(line) = self
+            .laid
+            .places
+            .iter()
+            .position(|(at, _)| *at == visual as usize)
+            .and_then(|row| self.laid.lines.get(row))
+        else {
+            return false;
+        };
+        line.index_for_x(position.x - bounds.left())
+            .and_then(|i| line.text.get(i..)?.chars().next())
+            .is_some_and(|c| !c.is_whitespace())
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -753,14 +777,16 @@ impl Editor {
         if self.read_only {
             cx.emit(Pressed(self.buffer.line_of(self.offset_at(event.position))));
         }
-        // A double click keeps its word: the pointer must not redraw it while still pressed.
-        let word = event.click_count > 1 && !event.modifiers.shift;
-        self.selecting = !word;
+        // Repeated clicks keep what they selected: the pointer must not redraw it while
+        // still pressed.
+        let repeated = event.click_count > 1 && !event.modifiers.shift;
+        self.selecting = !repeated;
         let at = self.offset_at(event.position);
         if event.modifiers.shift {
             self.apply(cx, |b| b.select_to(at));
-        } else if word {
-            self.apply(cx, |b| b.select_word(at));
+        } else if repeated {
+            let on_text = self.over_text(event.position);
+            self.apply(cx, |b| b.select_click(at, event.click_count, on_text));
         } else {
             self.apply(cx, |b| b.set_cursor(at));
         }

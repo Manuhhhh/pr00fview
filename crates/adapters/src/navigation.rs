@@ -1,5 +1,5 @@
 //! Workspace browsing never changes a file or the Git index.
-use proofview_core::ports::navigation::{Change, Hit, Navigation};
+use proofview_core::ports::navigation::{Change, Hit, Match, Navigation};
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
@@ -163,10 +163,10 @@ impl Navigation for Project {
         Ok(text)
     }
 
-    fn search(&self, root: &Path, files: &[PathBuf], query: &str, limit: usize) -> Vec<Hit> {
+    fn search(&self, root: &Path, files: &[PathBuf], query: &str) -> Vec<Hit> {
         let needle = query.to_lowercase();
         let mut hits = vec![];
-        if needle.is_empty() || limit == 0 {
+        if needle.is_empty() {
             return hits;
         }
         for path in files {
@@ -180,17 +180,25 @@ impl Navigation for Project {
             let Ok(text) = self.read(root, path) else {
                 continue;
             };
+            let mut lines = vec![];
+            let mut count = 0;
             for (row, line) in text.lines().enumerate() {
-                if line.to_lowercase().contains(&needle) {
-                    hits.push(Hit {
-                        path: path.clone(),
-                        line: row + 1,
+                let found = line.to_lowercase().matches(&needle).count();
+                if found > 0 {
+                    lines.push(Match {
+                        number: row + 1,
                         snippet: line.trim().chars().take(240).collect(),
+                        count: found,
                     });
-                    if hits.len() == limit {
-                        return hits;
-                    }
                 }
+                count += found;
+            }
+            if count > 0 {
+                hits.push(Hit {
+                    path: path.clone(),
+                    lines,
+                    count,
+                });
             }
         }
         hits

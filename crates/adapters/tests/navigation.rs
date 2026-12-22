@@ -19,10 +19,23 @@ fn search_is_relative_bounded_and_skips_binary_and_build_output() {
     std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
     let files = Project.files(root).unwrap();
     assert_eq!(files, [PathBuf::from("a/b/file.lean"), "bin".into()]);
-    let hits = Project.search(root, &files, "tokEN", 1);
+    // One hit per file, however often it matches, with the line to open it at.
+    let hits = Project.search(root, &files, "tokEN");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].line, 2);
-    assert_eq!(hits[0].snippet, "Token ∀ n");
+    assert_eq!(hits[0].path, Path::new("a/b/file.lean"));
+    assert_eq!(hits[0].count, 2);
+    let listed: Vec<_> = hits[0]
+        .lines
+        .iter()
+        .map(|l| (l.number, l.snippet.as_str(), l.count))
+        .collect();
+    assert_eq!(listed, [(2, "Token ∀ n", 1), (3, "token", 1)]);
+    fs::write(root.join("a/b/file.lean"), "token Token\ntoken").unwrap();
+    assert_eq!(Project.search(root, &files, "token")[0].count, 3);
+    assert!(Project.search(root, &files, "").is_empty());
+    // Every matching line is listed, however many there are.
+    fs::write(root.join("a/b/file.lean"), "token\n".repeat(1000)).unwrap();
+    assert_eq!(Project.search(root, &files, "token")[0].lines.len(), 1000);
     assert!(Project.read(root, Path::new("../secret")).is_err());
     assert!(Project.read(root, Path::new("link/b/file.lean")).is_err());
     assert!(Project.changes(root).is_err());

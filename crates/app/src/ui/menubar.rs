@@ -484,16 +484,9 @@ impl ReviewView {
             Item::Copy => text("Copiar", "Copy"),
             Item::Paste => text("Pegar", "Paste"),
             Item::SelectAll => text("Seleccionar todo", "Select all"),
-            Item::Rust => marked(
-                view(View::Rust),
-                if self.current.is_some() {
-                    "Rust".into()
-                } else {
-                    text("Código", "Code")
-                },
-            ),
+            Item::Rust => marked(view(View::Rust), text("Código", "Code")),
             Item::Both => marked(view(View::Both), text("Ambos", "Both")),
-            Item::Lean => marked(view(View::Lean), "Lean".into()),
+            Item::Lean => marked(view(View::Lean), text("Pruebas", "Checks")),
             Item::Colors => marked(self.colors, text("Colores de sintaxis", "Syntax colors")),
             Item::Explorer => marked(panel(Panel::Files), text("Explorador", "Explorer")),
             Item::Git => marked(panel(Panel::Git), text("Cambios de Git", "Git changes")),

@@ -896,7 +896,7 @@ mod tests {
         fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
             Ok(vec![])
         }
-        fn search(&self, _: &Path, _: &[PathBuf], _: &str, _: usize) -> Vec<Hit> {
+        fn search(&self, _: &Path, _: &[PathBuf], _: &str) -> Vec<Hit> {
             vec![]
         }
         fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
@@ -926,7 +926,7 @@ mod tests {
         fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
             Ok(vec![])
         }
-        fn search(&self, _: &Path, _: &[PathBuf], _: &str, _: usize) -> Vec<Hit> {
+        fn search(&self, _: &Path, _: &[PathBuf], _: &str) -> Vec<Hit> {
             vec![]
         }
         fn read(&self, _: &Path, _: &Path) -> io::Result<String> {

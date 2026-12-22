@@ -85,7 +85,7 @@ impl Navigation for Fake {
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
-    fn search(&self, _: &Path, _: &[PathBuf], _: &str, _: usize) -> Vec<Hit> {
+    fn search(&self, _: &Path, _: &[PathBuf], _: &str) -> Vec<Hit> {
         vec![]
     }
     fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
