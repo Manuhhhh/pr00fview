@@ -584,3 +584,130 @@ fn a_pinned_terminal_tab_cannot_be_closed() {
         assert!(v.terminals.sessions.tab(second).is_some());
     });
 }
+
+/// The two stored workspaces over a live connection, the second one on screen.
+fn connected(v: &mut ReviewView, cx: &mut Context<ReviewView>) -> (FakeHost, [(u64, u64); 2]) {
+    let host = FakeHost::default();
+    let (list, ids) = stored();
+    v.adopt_terminals(list, Box::new(host.clone()), cx);
+    host.answer([
+        Update::Link(Link::Connected),
+        Update::Snapshot(vec![(ids[0].1, TabState::Live), (ids[1].1, TabState::Live)]),
+    ]);
+    v.poll_terminals(cx);
+    host.asked();
+    (host, ids)
+}
+
+/// A new running tab of `session` whose agent says `activity`.
+fn agent_tab(
+    v: &mut ReviewView,
+    host: &FakeHost,
+    session: u64,
+    activity: Activity,
+    cx: &mut Context<ReviewView>,
+) -> u64 {
+    let tab = v.terminals.sessions.open_tab(session).unwrap();
+    say(v, host, tab, activity, cx);
+    host.asked();
+    tab
+}
+
+fn say(
+    v: &mut ReviewView,
+    host: &FakeHost,
+    tab: u64,
+    activity: Activity,
+    cx: &mut Context<ReviewView>,
+) {
+    let presence = Presence {
+        agent: Agent::Codex,
+        activity: Some(activity),
+    };
+    host.answer([
+        Update::State(tab, TabState::Live),
+        Update::Agent(tab, Some(presence)),
+    ]);
+    v.poll_terminals(cx);
+}
+
+fn tabs_of(v: &ReviewView, session: u64) -> Vec<u64> {
+    let session = v.terminals.sessions.get(session).unwrap();
+    session.tabs.iter().map(|t| t.id).collect()
+}
+
+#[test]
+fn closing_a_tab_with_an_agent_in_progress_always_asks() {
+    with_view(|v, cx| {
+        let (host, [_, (id, first)]) = connected(v, cx);
+        v.request_close_terminal(id, cx);
+        v.answer_close(CloseAnswer::Cancel, cx);
+        v.terminals.close_without_asking = true;
+
+        for activity in [Activity::Working, Activity::AwaitingReply] {
+            let tab = agent_tab(v, &host, id, activity, cx);
+            v.close_tab(tab, cx);
+            assert_eq!(v.terminals.closing, Some(id));
+            assert_eq!(
+                v.close_answers(),
+                [CloseAnswer::Cancel, CloseAnswer::Accept]
+            );
+            v.answer_close(CloseAnswer::Cancel, cx);
+            assert!(tabs_of(v, id).contains(&tab));
+            assert_eq!(host.asked(), []);
+
+            v.close_tab(tab, cx);
+            v.answer_close(CloseAnswer::Accept, cx);
+            assert_eq!(tabs_of(v, id), [first]);
+            assert!(host.asked().contains(&Command::Close { tab }));
+        }
+
+        // A finished agent closes as before.
+        let done = agent_tab(v, &host, id, Activity::Done, cx);
+        v.close_tab(done, cx);
+        assert_eq!(v.terminals.closing, None);
+        assert_eq!(tabs_of(v, id), [first]);
+    });
+}
+
+#[test]
+fn closing_a_workspace_with_an_agent_in_progress_ignores_dont_ask_again() {
+    with_view(|v, cx| {
+        let (host, [(other, other_tab), (id, tab)]) = connected(v, cx);
+        v.terminals.close_without_asking = true;
+        say(v, &host, tab, Activity::Working, cx);
+        host.asked();
+
+        v.request_close_terminal(id, cx);
+        assert_eq!(v.terminals.closing, Some(id));
+        v.answer_close(CloseAnswer::Accept, cx);
+        assert_eq!(v.terminals.sessions.get(id), None);
+
+        say(v, &host, other_tab, Activity::Done, cx);
+        v.request_close_terminal(other, cx);
+        assert_eq!(v.terminals.closing, None);
+        assert!(v.terminals.sessions.is_empty());
+    });
+}
+
+#[test]
+fn close_others_asks_once_about_every_agent_in_progress() {
+    with_view(|v, cx| {
+        let (host, [_, (id, keep)]) = connected(v, cx);
+        let working = agent_tab(v, &host, id, Activity::Working, cx);
+        let waiting = agent_tab(v, &host, id, Activity::AwaitingReply, cx);
+        let done = agent_tab(v, &host, id, Activity::Done, cx);
+
+        v.close_others(WindowRef::Tab(keep), cx);
+        // What interrupts nothing is gone at once; the rest waits for the answer.
+        assert_eq!(tabs_of(v, id), [keep, working, waiting]);
+        assert_eq!(v.terminals.closing, Some(id));
+        assert!(host.asked().contains(&Command::Close { tab: done }));
+
+        v.answer_close(CloseAnswer::Accept, cx);
+        assert_eq!(tabs_of(v, id), [keep]);
+        let asked = host.asked();
+        assert!(asked.contains(&Command::Close { tab: working }));
+        assert!(asked.contains(&Command::Close { tab: waiting }));
+    });
+}

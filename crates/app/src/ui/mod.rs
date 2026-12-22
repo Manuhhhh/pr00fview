@@ -730,13 +730,6 @@ enum Jump {
     Definition(pr00fview_core::domain::symbols::Theorem),
 }
 
-/// The buttons of «close this terminal?», in the order shown.
-const CLOSE_ANSWERS: [CloseAnswer; 3] = [
-    CloseAnswer::Cancel,
-    CloseAnswer::DontAskAgain,
-    CloseAnswer::Accept,
-];
-
 /// What a key does to an open confirmation modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModalKey {
@@ -2475,14 +2468,15 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         let closing = self.discard.is_none();
-        let buttons = if closing { CLOSE_ANSWERS.len() } else { 2 };
+        let answers = self.close_answers();
+        let buttons = if closing { answers.len() } else { 2 };
         match modal_key(&stroke.key, &stroke.modifiers) {
             ModalKey::Step(step) => {
                 let next = self.modal_choice as isize + step;
                 self.modal_choice = next.rem_euclid(buttons as isize) as usize;
                 cx.notify();
             }
-            ModalKey::Press if closing => self.answer_close(CLOSE_ANSWERS[self.modal_choice], cx),
+            ModalKey::Press if closing => self.answer_close(answers[self.modal_choice], cx),
             ModalKey::Press if self.modal_choice == 1 => self.confirm_discard(cx),
             ModalKey::Press => self.cancel_discard(window, cx),
             ModalKey::Cancel if closing => self.answer_close(CloseAnswer::Cancel, cx),

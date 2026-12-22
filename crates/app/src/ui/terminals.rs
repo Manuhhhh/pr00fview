@@ -145,7 +145,7 @@ pub(super) struct Terminals {
     /// Pointer height and block height when the separator was grabbed.
     pub(super) grabbed: Option<(f32, f32)>,
     /// The user chose not to be asked before closing a terminal.
-    close_without_asking: bool,
+    pub(super) close_without_asking: bool,
     /// Absent in tests and until the window connects it.
     host: Option<Box<dyn TerminalHost>>,
     pub(super) link: Link,
@@ -162,6 +162,8 @@ pub(super) struct Terminals {
     restore: Option<u64>,
     /// The session whose «close this terminal?» is open.
     pub(super) closing: Option<u64>,
+    /// The tabs that question is about; empty when it is about the whole session.
+    pub(super) closing_tabs: Vec<u64>,
     surface: screen::Surface,
 }
 
@@ -198,6 +200,7 @@ impl Terminals {
             saved: SavedList::default(),
             restore: None,
             closing: None,
+            closing_tabs: Vec::new(),
             surface: Default::default(),
         }
     }
@@ -530,8 +533,8 @@ impl ReviewView {
         true
     }
 
-    /// The × of a tab. Closing one of several is immediate; closing the only one closes the
-    /// terminal, which asks.
+    /// The × of a tab. Closing one of several is immediate unless its agent is in progress;
+    /// closing the only one closes the terminal, which asks.
     pub(super) fn close_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
         if self.pinned(&WindowRef::Tab(tab)) {
             return;
@@ -539,17 +542,25 @@ impl ReviewView {
         let Some(id) = self.terminals.selected else {
             return;
         };
-        let Some(state) = self.terminals.sessions.tab(tab).map(|t| t.state) else {
+        if self.terminals.sessions.tab(tab).is_none() {
             return;
-        };
+        }
         let Some(tabs) = self.terminals.sessions.get(id).map(|s| s.tabs.len()) else {
             return;
         };
         let skip = self.terminals.close_without_asking;
-        if closing_tab(tabs, skip) != Closing::Tab {
-            return self.request_close_terminal(id, cx);
+        let busy = self.busy(tab);
+        match closing_tab(tabs, skip, busy) {
+            _ if tabs == 1 => self.request_close_terminal(id, cx),
+            Closing::Ask => self.ask_close(id, vec![tab], cx),
+            Closing::Tab | Closing::Terminal => self.drop_tab(id, tab, cx),
         }
-        if needs_confirmation(state) && self.cannot_end() {
+    }
+
+    /// Ends one tab of several.
+    fn drop_tab(&mut self, id: u64, tab: u64, cx: &mut Context<Self>) {
+        let state = self.terminals.sessions.tab(tab).map(|t| t.state);
+        if state.is_some_and(needs_confirmation) && self.cannot_end() {
             return;
         }
         if self.terminals.sessions.close_tab(id, tab) {
@@ -559,12 +570,65 @@ impl ReviewView {
         }
     }
 
+    /// Whether closing `tab` would interrupt an agent.
+    fn busy(&self, tab: u64) -> bool {
+        self.terminals
+            .agents
+            .get(&tab)
+            .is_some_and(|a| a.in_progress())
+    }
+
+    fn ask_close(&mut self, id: u64, tabs: Vec<u64>, cx: &mut Context<Self>) {
+        self.terminals.closing = Some(id);
+        self.terminals.closing_tabs = tabs;
+        self.modal_choice = 0;
+        cx.notify();
+    }
+
+    /// Closes several tabs of the selected terminal, asking once for all the busy ones.
+    pub(super) fn close_tabs(&mut self, tabs: Vec<u64>, cx: &mut Context<Self>) {
+        let (busy, idle): (Vec<u64>, Vec<u64>) = tabs.into_iter().partition(|t| self.busy(*t));
+        for tab in idle {
+            self.close_tab(tab, cx);
+        }
+        let busy: Vec<u64> = busy
+            .into_iter()
+            .filter(|t| !self.pinned(&WindowRef::Tab(*t)))
+            .collect();
+        if let Some(id) = self.terminals.selected
+            && !busy.is_empty()
+            && !self.cannot_end()
+        {
+            self.ask_close(id, busy, cx);
+        }
+    }
+
+    /// The answers the open question offers: one about an agent cannot be silenced.
+    pub(super) fn close_answers(&self) -> &'static [CloseAnswer] {
+        let about_agent = !self.terminals.closing_tabs.is_empty()
+            || self
+                .terminals
+                .closing
+                .and_then(|id| self.terminals.sessions.get(id))
+                .is_some_and(|s| s.tabs.iter().any(|t| self.busy(t.id)));
+        if about_agent {
+            &[CloseAnswer::Cancel, CloseAnswer::Accept]
+        } else {
+            &[
+                CloseAnswer::Cancel,
+                CloseAnswer::DontAskAgain,
+                CloseAnswer::Accept,
+            ]
+        }
+    }
+
     /// Without a connection a process could not be ended.
     fn cannot_end(&self) -> bool {
         self.terminals.host.is_some() && self.terminals.link != Link::Connected
     }
 
-    /// The × of a terminal: asks, unless the user chose not to be asked.
+    /// The × of a terminal: asks, unless the user chose not to be asked and no agent is
+    /// in progress.
     pub(super) fn request_close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(session) = self.terminals.sessions.get(id) else {
             return;
@@ -579,10 +643,9 @@ impl ReviewView {
         if session.tabs.iter().any(|t| needs_confirmation(t.state)) && self.cannot_end() {
             return;
         }
-        if closing_terminal(self.terminals.close_without_asking) == Closing::Ask {
-            self.terminals.closing = Some(id);
-            self.modal_choice = 0;
-            cx.notify();
+        let busy = session.tabs.iter().any(|t| self.busy(t.id));
+        if closing_terminal(self.terminals.close_without_asking, busy) == Closing::Ask {
+            self.ask_close(id, Vec::new(), cx);
         } else {
             self.close_terminal(id, cx);
         }
@@ -593,9 +656,21 @@ impl ReviewView {
         let Some(id) = self.terminals.closing.take() else {
             return;
         };
+        let tabs = std::mem::take(&mut self.terminals.closing_tabs);
         self.terminals.close_without_asking |= answer.remembers();
         if answer.closes() {
-            self.close_terminal(id, cx);
+            if tabs.is_empty() {
+                self.close_terminal(id, cx);
+            } else {
+                for tab in tabs {
+                    // The last one left takes the workspace with it.
+                    if self.terminals.sessions.get(id).map(|s| s.tabs.len()) == Some(1) {
+                        self.close_terminal(id, cx);
+                    } else {
+                        self.drop_tab(id, tab, cx);
+                    }
+                }
+            }
         }
         cx.notify();
     }
