@@ -177,6 +177,17 @@ impl Navigation for Project {
     }
 
     fn changes(&self, root: &Path) -> io::Result<Vec<Change>> {
+        // Outside a repository `git diff` answers with its whole usage text.
+        let inside = git(root)
+            .env("LC_ALL", "C")
+            .args(["rev-parse", "--git-dir"])
+            .output()?;
+        if String::from_utf8_lossy(&inside.stderr).contains("not a git repository") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Not a Git repository",
+            ));
+        }
         let list = output(diff_command(root)?.args(["--name-status", "-z", "--", "."]))?;
         let mut fields = list.split_terminator('\0');
         let mut changes = vec![];

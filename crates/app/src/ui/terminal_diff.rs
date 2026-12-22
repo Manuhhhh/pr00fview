@@ -109,8 +109,8 @@ fn read_changes(
     git: &dyn Navigation,
     highlight: &Highlight,
     folder: &Path,
-) -> Result<(Vec<FileDiff>, bool), String> {
-    let mut changes = git.changes(folder).map_err(|e| e.to_string())?;
+) -> io::Result<(Vec<FileDiff>, bool)> {
+    let mut changes = git.changes(folder)?;
     // Sources first: they get the room for lines.
     changes.sort_by_key(|c| is_generated(&c.path.to_string_lossy()));
     let mut room = MAX_LINES;
@@ -712,14 +712,14 @@ impl ReviewView {
 
 impl DiffPanel {
     /// Both scroll positions stay where they were.
-    fn show(&mut self, read: Result<(Vec<FileDiff>, bool), String>) {
+    fn show(&mut self, read: io::Result<(Vec<FileDiff>, bool)>) {
         let (files, cut) = match read {
             Ok(read) => {
                 self.status = Some(Ok(()));
                 read
             }
             Err(e) => {
-                self.status = Some(Err(e));
+                self.status = Some(Err(super::navigation::git_error(&e)));
                 (Vec::new(), false)
             }
         };

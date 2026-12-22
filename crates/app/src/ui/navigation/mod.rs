@@ -31,6 +31,19 @@ pub(super) enum Field {
     Picker,
 }
 
+/// What a failed Git read says; on the GPUI thread, which owns the language.
+pub(super) fn git_error(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::Unsupported {
+        tr(
+            "Esta carpeta no es un repositorio Git",
+            "This folder is not a Git repository",
+        )
+        .to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 impl Field {
     const ALL: [Self; 4] = [Self::Files, Self::Code, Self::Theorems, Self::Picker];
 }
@@ -390,7 +403,7 @@ impl ReviewView {
                 v.nav.git_status = Some(
                     changes
                         .map(|list| v.nav.changes = list)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| git_error(&e)),
                 );
                 cx.notify();
             })

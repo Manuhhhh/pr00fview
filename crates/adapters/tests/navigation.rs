@@ -70,3 +70,11 @@ fn git_compares_staged_and_unstaged_text_and_previews_new_files() {
     git(&["config", "filter.example.clean", "false"]);
     assert!(Project.changes(root).is_err());
 }
+
+#[test]
+fn a_folder_that_is_not_a_repository_says_so_without_the_git_usage_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = Project.changes(dir.path()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(error.to_string(), "Not a Git repository");
+}
