@@ -3807,7 +3807,7 @@ fn an_outside_change_reloads_the_theorem_list_of_an_open_lean_file() {
     *files.0.lock().unwrap() = "a".into();
     let counts = Rc::new(RefCell::new((0, 0)));
     let report = counts.clone();
-    Application::headless().run(move |cx| {
+    gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("demo");
         let mut services = services_with(
             Arc::new(|_| unreachable!()),
@@ -3837,20 +3837,16 @@ fn an_outside_change_reloads_the_theorem_list_of_an_open_lean_file() {
         cx.spawn(async move |cx| {
             let wait = std::time::Duration::from_millis(300);
             cx.background_executor().timer(wait).await;
-            driven
-                .update(cx, |v, cx| {
-                    report.borrow_mut().0 = v.nav.catalog.visible.len();
-                    *files.0.lock().unwrap() = "a\nb".into();
-                    v.recheck_disk(cx);
-                })
-                .unwrap();
+            driven.update(cx, |v, cx| {
+                report.borrow_mut().0 = v.nav.catalog.visible.len();
+                *files.0.lock().unwrap() = "a\nb".into();
+                v.recheck_disk(cx);
+            });
             cx.background_executor().timer(wait).await;
-            driven
-                .update(cx, |v, _| {
-                    report.borrow_mut().1 = v.nav.catalog.visible.len()
-                })
-                .unwrap();
-            cx.update(|cx| cx.quit()).unwrap();
+            driven.update(cx, |v, _| {
+                report.borrow_mut().1 = v.nav.catalog.visible.len()
+            });
+            cx.update(|cx| cx.quit());
         })
         .detach();
         stop_after(cx, 4000, move |_| drop(view));
