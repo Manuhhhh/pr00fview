@@ -1,0 +1,21 @@
+# Explorer context menu
+
+Menú de clic derecho sobre el árbol de archivos. Rama: `feat/explorer-context-menu` (sobre `feat/persistent-terminals`). Entrega: `ask-on-risk`. Pruebas: `make ci`; no usar `./flint` mientras la app del usuario esté abierta.
+
+## Specs
+
+- S1: clic derecho sobre archivos y carpetas del explorer (y sobre su zona vacía, para la raíz) abre un menú con, en este orden y separado por grupos: Nuevo archivo, Nueva carpeta · Revelar en explorador de archivos, Open in terminal · Cortar, Copiar, Pegar · Copy path, Copy relative path · Rename, Eliminar. Textos bilingües como el resto de la app. Se cierra con Escape o clic fuera, no se sale de la ventana y, abierto, ninguna tecla actúa sobre el editor ni la terminal.
+- S2: Nuevo archivo / Nueva carpeta piden el nombre en el propio árbol, dentro de la carpeta pulsada (o la del archivo). Enter crea, Escape cancela. Un nombre vacío, con `/`, `.`, `..` o ya existente muestra el error y no crea nada. Un archivo nuevo se abre en el editor.
+- S3: Rename edita el nombre en el árbol con las mismas reglas; nunca sobrescribe. Si el archivo renombrado, movido o su carpeta está abierto, el editor sigue al nuevo path sin perder el borrador.
+- S4: Cortar / Copiar / Pegar para archivos y carpetas. Pegar sin nada copiado aparece deshabilitado. Nunca sobrescribe: ante un nombre ocupado crea `nombre copy`, `nombre copy 2`. No se puede pegar una carpeta dentro de sí misma. Cortar solo mueve al pegar.
+- S5: Eliminar pide confirmación nombrando el archivo o carpeta y lo envía a la papelera del sistema; si la papelera no está disponible, informa y no borra. Nunca borra de forma permanente. Si hay un borrador sin guardar afectado, se avisa antes (supuesto: misma protección que al descartar).
+- S6: Revelar abre el gestor de archivos del sistema en la carpeta que contiene el elemento. Open in terminal crea una terminal de Proofview en la carpeta pulsada (o la del archivo). Copy path copia la ruta absoluta; Copy relative path la relativa al proyecto.
+- S7 (supuesto): ninguna operación sale del proyecto abierto, ni a través de enlaces simbólicos; sobre un enlace se actúa sobre el enlace, no sobre su destino. La raíz del proyecto no se puede renombrar, cortar ni eliminar. Un fallo se muestra con su motivo y el árbol se refresca. Ninguna operación inicia una verificación.
+
+## Tasks
+
+- [ ] T1 (S1-S7): menú y operaciones. Route: delegada (contexto de la sesión). Commit: pending.
+
+## Log
+
+- L1: 2026-12-22, pedido original: «Hace pueda hacer click derecho en los archivos del explorer, para eliminar, copiar, cortar, pegegar, nuevo archivo, nueva carpeta, revelar en explorador de archivos open in terminal, copy path, copy relative path rename. Ordenalos».
