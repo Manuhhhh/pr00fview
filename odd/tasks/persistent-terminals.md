@@ -3,6 +3,8 @@ Plan de producto y ejecución. La lista de terminales pertenece al usuario en es
 máquina y está disponible desde cualquier proyecto. Abrir otra carpeta cambia
 el código que se revisa y el directorio inicial de la próxima terminal. Cada
 terminal existente conserva su directorio y sus procesos.
+Rama `feat/persistent-terminals` (sobre `feat/workflow-extensions`). Entrega:
+`ask-on-risk`. Pruebas: `./flint test --locked`, cierre con `make ci`.
 
 ## Specs
 Texto citado literalmente de esta propuesta, que el usuario confirma como expresión de lo que quiere implementar (ver L1).
@@ -18,8 +20,8 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
-- [ ] T0 (S1, S6, S8): prototipo descartable del motor y del servicio. Route: inline, entorno de prueba propio. Commit: pending.
-- [ ] T1 (S1-S4, S9): barra y navegación con sesiones simuladas. Route: pending. Commit: pending.
+- [x] T0 (S1, S6, S8): prototipo descartable del motor y del servicio. Route: inline, entorno de prueba propio. Evidencia: L3-L5.
+- [ ] T1 (S1-S4, S9): barra y navegación con sesiones simuladas. Route: inline. Commit: pending.
 - [ ] T2 (S2, S5-S7, S9): terminal interactiva y persistencia. Route: pending. Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
 - [ ] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
 
@@ -191,3 +193,6 @@ sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el eq
 ## Log
 - L1: 2026-12-21, el usuario confirmó que no hace falta registrar su petición original: esta propuesta ya expresa lo que quiere implementar. Sus frases son la fuente de las Specs.
 - L2: 2026-12-21, el usuario pidió convertir esta propuesta en documento ODD completo, igual que `workflow-extensions.md`. Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
+- L3: 2026-12-21, «vamos con @odd/tasks/persistent-terminals.md». T0 en entorno aislado (entorno vacío, HOME/XDG propios, `HC_SESSION` propia; el Herdr del usuario no se tocó). `hc` 0.1.23 oficial (SHA-256 verificado, sin instalar), Apache-2.0, binario estático de 8,6 MB para Linux y macOS; compilarlo pide Zig 0.16. API JSON-RPC por socket Unix, en estado «preview». `master` ya tiene métodos (`network.*`) que la release no. Probado: mismo PID y contador tras cerrar el cliente, `server restart` y SIGKILL del core; historial, color, Unicode, redimensionado, Ctrl+C, vim en pantalla alternativa; eventos `created`, `foreground`, `size`; filtro por etiqueta aísla lista y eventos. Con `server stop` una terminal sin `keep` queda `finished`/`server_stop`. Una sesión de `hc` no es frontera de seguridad. No probado: reinicio real, cierre de sesión con systemd, macOS.
+- L4: señales por agente (arranque sin iniciar sesión, sin enviar prompts). OpenCode y Pi: proceso y OSC 7501 `idle`. Claude Code: proceso `claude`, sin estado en la pantalla de arranque. Codex: `hc` no informa proceso porque `/proc/<pid>/cwd` está denegado (`comm` y `cmdline` sí se leen): T3 necesita lectura propia del proceso en primer plano. `node script codex` se informa como `node`. Antigravity CLI no está instalado. No observados: `working`, `blocked` y `done` reales.
+- L5: propuesta para T2. Servicio `hc` detrás del puerto, con `HC_SESSION=proofview`, etiquetas propias y `keep` desactivado (`keep` abre una shell solo y puede reanudar programas; S6 pide ofrecerlo y no repetir comandos). Emulador `alacritty_terminal` 0.26.0 (Apache-2.0, Rust puro): reconstruyó pantalla e historial de una pintura real de `hc`. Abierto para T2: distribuir `hc` o exigirlo instalado; un evento `size` transitorio 200×120 al reconectar.
