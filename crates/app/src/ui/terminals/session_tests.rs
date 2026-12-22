@@ -527,6 +527,12 @@ fn alt_picks_and_steps_through_the_terminal_tabs_and_shift_moves_them() {
                         let numbers: Vec<u32> = session.tabs.iter().map(|t| t.number).collect();
                         (numbers, session.active_tab().number)
                     };
+                    // A focused program keeps the Ctrl arrows, even with files open.
+                    v.windows.files.push("/w/a.rs".into());
+                    for keys in ["ctrl-left", "ctrl-right", "ctrl-shift-left"] {
+                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                        assert!(!v.window_keystroke(&stroke, window, cx), "{keys}");
+                    }
                     let mut press = |v: &mut ReviewView, keys: &'static str| {
                         let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
                         assert!(v.window_keystroke(&stroke, window, cx), "{keys}");

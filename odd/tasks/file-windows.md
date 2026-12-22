@@ -20,6 +20,7 @@ Numbered window bars for open files and terminal tabs. Branch `feat/file-windows
 - T5 (S5, S6, S7) Terminal bar in both views, header removed, diff icon in the footer. inline. done; tests `cargo test --workspace --no-fail-fast` 947 passed.
 
 ## Log
+- 2026-12-22: review found a stale discard flag losing a draft and Ctrl arrows taken from a focused terminal; both fixed with tests.
 - 2026-12-22: intermittent failures in `verify-core` terminal tests (untouched by this branch) under `make ci`; they pass on rerun. Editor-focus rule (S3) and the layout have no automated test.
 - L1 (2026-12-22): "Quiero cambiar el binding de ctrl + num para cambiar de ventana de terminal a alt + num, el ctrl + num va a quedar para moverse de archivos, quiero implementar un sistema de ventanas de archivos [...]" (quoted in S1, S4-S7).
 - Risk: item 6 and 3 (keyboard contract; unsaved drafts must not be lost).

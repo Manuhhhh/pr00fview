@@ -1413,6 +1413,61 @@ fn a_definition_jump_rechecks_links_before_replacing_the_open_file() {
     ]);
 }
 
+/// A discard accepted for a file that then cannot be read is not owed to a later one.
+#[test]
+fn a_failed_open_never_makes_the_next_one_drop_the_draft() {
+    let seen = Rc::new(RefCell::new(None));
+    let report = seen.clone();
+    gpui_platform::headless().run(move |cx| {
+        let root = PathBuf::from("draft-workspace");
+        let targets = ["src/a.rs", "src/bad.rs", "src/b.rs"]
+            .map(|path| target_at(&root, path))
+            .to_vec();
+        let services = services_with(
+            Arc::new(|t| {
+                if t.rust.ends_with("src/bad.rs") {
+                    Err(io::Error::other("unreadable"))
+                } else {
+                    Ok(review_with("t"))
+                }
+            }),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
+        );
+        let view = cx.new(|cx| test_view(services, &root, targets, cx));
+        view.update(cx, |v, cx| v.open_target(0, cx));
+        cx.spawn(async move |cx| {
+            let wait = || cx.background_executor().timer(Duration::from_millis(300));
+            wait().await;
+            cx.update(|cx| {
+                let draft = view.read(cx).editor.as_ref().unwrap().editor.clone();
+                draft.update(cx, |e, cx| e.type_text("// edited\n", cx));
+            });
+            wait().await;
+            cx.update(|cx| {
+                view.update(cx, |v, cx| {
+                    v.windows.replacing = true;
+                    v.open_target(1, cx);
+                });
+            });
+            wait().await;
+            cx.update(|cx| view.update(cx, |v, cx| v.open_target(2, cx)));
+            wait().await;
+            cx.update(|cx| {
+                let v = view.read(cx);
+                *report.borrow_mut() = Some(v.unsaved_file(cx));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+    assert_eq!(
+        seen.borrow_mut().take().expect("observed"),
+        Some(PathBuf::from("draft-workspace/src/a.rs"))
+    );
+}
+
 #[test]
 fn each_open_file_keeps_its_draft_and_closing_an_edited_one_asks() {
     let seen = Rc::new(RefCell::new(Vec::new()));

@@ -1392,6 +1392,8 @@ impl ReviewView {
         jump: Option<Jump>,
         cx: &mut Context<Self>,
     ) {
+        // It belongs to this open alone: one that fails or is superseded takes it along.
+        let replacing = std::mem::take(&mut self.windows.replacing);
         if self.activity == Activity::Saving {
             return;
         }
@@ -1439,7 +1441,7 @@ impl ReviewView {
                         this.request_statements(cx);
                         this.selected = 0;
                         this.notice = None;
-                        this.switch_draft(path.clone(), cx);
+                        this.switch_draft(path.clone(), replacing, cx);
                         this.git_draft_opened(cx);
                         // The previous file's declarations must not show under the new one.
                         this.gathered = Default::default();

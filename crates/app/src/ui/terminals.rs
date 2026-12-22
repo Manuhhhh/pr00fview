@@ -205,12 +205,9 @@ impl Terminals {
         self.filter.read(cx).text()
     }
 
-    /// Whether the keys are going into the list filter or a new name.
+    /// Whether the keys are going into a program, the list filter or a new name.
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
-        matches!(
-            self.target(window, cx),
-            KeyTarget::Filter | KeyTarget::Rename
-        )
+        self.target(window, cx) != KeyTarget::Elsewhere
     }
 
     fn target(&self, window: &Window, cx: &App) -> KeyTarget {

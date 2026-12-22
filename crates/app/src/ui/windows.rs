@@ -169,12 +169,12 @@ impl ReviewView {
 
     /// Puts `path` on screen after its review was read. The draft being left waits in its
     /// window; a waiting one comes back unless the file changed under an unedited copy.
-    pub(super) fn switch_draft(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn switch_draft(&mut self, path: PathBuf, replacing: bool, cx: &mut Context<Self>) {
         let held = self
             .draft_of(&path)
             .map(|d| d.editor.read(cx))
             .is_some_and(|e| e.modified() || e.persisted() == self.review.source);
-        if std::mem::take(&mut self.windows.replacing) {
+        if replacing {
             self.drop_draft(cx);
         } else if let Some(draft) = self.editor.take() {
             self.windows.parked.push(draft);
