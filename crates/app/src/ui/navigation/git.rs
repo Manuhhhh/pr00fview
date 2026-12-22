@@ -73,7 +73,7 @@ pub(super) struct GitView {
     /// The document asked for and not yet open.
     opening: Option<PathBuf>,
     /// Where the cursor goes, and takes the keyboard, once the document is open.
-    pressed: Option<usize>,
+    pressed: Option<(Key, usize)>,
     focus_draft: bool,
     split: bool,
     /// Tells answers for this view from those for an earlier one.
@@ -493,6 +493,9 @@ impl ReviewView {
 
     /// A press on a row of the list.
     pub(super) fn open_change(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.nav.git.view {
+            view.pressed = None;
+        }
         let Some(wanted) = self.nav.git.status.entries.get(index).map(key) else {
             return;
         };
@@ -531,7 +534,7 @@ impl ReviewView {
         let Some(section) = self.nav.git.view.as_ref().and_then(|v| v.sections.get(at)) else {
             return;
         };
-        if !working(&section.entry) {
+        if !working(&section.entry) || matches!(section.body, Body::Patch(_)) {
             return;
         }
         let wanted = key(&section.entry);
@@ -588,6 +591,12 @@ impl ReviewView {
             return;
         };
         if !matches!(section.body, Body::Text(_)) {
+            // It turned out not to be a text: the accepted discard is not for another file.
+            if matches!(section.body, Body::Patch(_))
+                && let Some(view) = &mut self.nav.git.view
+            {
+                view.replace = false;
+            }
             return;
         }
         let replace = view.replace;
@@ -639,7 +648,8 @@ impl ReviewView {
         let Some(view) = &mut self.nav.git.view else {
             return;
         };
-        if let Some(line) = view.pressed.take() {
+        let edited = view.editing.as_ref();
+        if let Some((_, line)) = view.pressed.take_if(|(k, _)| edited == Some(k)) {
             view.focus_draft = true;
             if let Some(draft) = &self.editor {
                 draft.editor.update(cx, |e, cx| e.cursor_to(line, cx));
@@ -945,7 +955,8 @@ impl ReviewView {
             return;
         };
         if let Some(view) = &mut self.nav.git.view {
-            view.pressed = working(&view.sections[at].entry).then_some(line);
+            let entry = &view.sections[at].entry;
+            view.pressed = working(entry).then(|| (key(entry), line));
         }
         self.git_activate(at, true, cx);
     }
@@ -1019,7 +1030,8 @@ impl ReviewView {
             return;
         };
         let path = section.entry.path.clone();
-        let visual = ((view.offset() - view.top(at)) / ROW).max(0.) as usize;
+        // Rows start below the header of the section.
+        let visual = ((view.offset() - view.top(at) - HEADER) / ROW).max(0.) as usize;
         let line = match &section.body {
             Body::Pending => None,
             Body::Patch(lines) => lines.iter().skip(visual).chain(lines.iter()).find_map(|l| {

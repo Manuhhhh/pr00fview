@@ -531,3 +531,91 @@ fn a_modified_draft_keeps_its_comparison_when_its_file_leaves_the_list() {
     );
     assert_eq!(seen[2], ("li".into(), true));
 }
+
+fn press_side(at: usize, line: usize) -> Step {
+    step(move |v, cx| {
+        let view = v.nav.git.view.as_ref().unwrap();
+        let git::Body::Text(text) = &view.sections[at].body else {
+            panic!("a text comparison");
+        };
+        text.editor
+            .clone()
+            .update(cx, |_, cx| cx.emit(crate::ui::editor::Pressed(line)));
+    })
+}
+
+#[test]
+fn a_cancelled_press_does_not_move_the_draft_cursor_later() {
+    fn read(v: &ReviewView, cx: &App) -> (String, usize) {
+        let (file, _, line) = draft(v, cx);
+        (file, line)
+    }
+    let seen = run(
+        two_working_files(),
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| edit(v, cx, |e, cx| e.type_text("x ", cx))),
+            press_side(1, 40),
+            step(|v, cx| {
+                v.discard = None;
+                cx.notify();
+            }),
+            // Window activation.
+            step(|v, cx| v.load_changes(cx)),
+        ],
+    );
+    assert_eq!((seen[4].0.as_str(), seen[4].1), ("a.rs", 0), "{seen:?}");
+}
+
+#[test]
+fn a_discard_accepted_for_a_binary_is_not_reused_for_another_file() {
+    let fake = Arc::new(Fake::default());
+    for path in ["a.rs", "c.rs"] {
+        fake.change(Group::Unstaged, path, "1\n", None);
+        fake.write(path, "2\n");
+    }
+    // No sides: shown as a patch.
+    fake.changes
+        .lock()
+        .unwrap()
+        .insert(1, (Group::Unstaged, "b.bin", 'M'));
+    fn read(v: &ReviewView, cx: &App) -> (bool, String, String) {
+        let (file, text, _) = draft(v, cx);
+        (matches!(v.discard, Some(Pending::Compare(_))), file, text)
+    }
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| edit(v, cx, |e, cx| e.type_text("x", cx))),
+            step(|v, cx| v.open_change(1, cx)),
+            step(|v, cx| v.confirm_discard(cx)),
+            step(|v, cx| v.open_change(2, cx)),
+        ],
+    );
+    assert!(seen[4].0, "{seen:?}");
+}
+
+#[test]
+fn open_file_keeps_the_change_at_the_top_of_the_screen() {
+    let fake = Arc::new(Fake::default());
+    fake.change(Group::Unstaged, "a.rs", &text(60, &[]), None);
+    fake.write("a.rs", &text(60, &[10, 40]));
+    let seen = run(
+        fake,
+        draft,
+        vec![
+            open_panel(),
+            // Rows: fold, 7, 8, 9, changed 10. Header is 58 px, a row 23 px.
+            step(|v, cx| {
+                let view = v.nav.git.view.as_ref().unwrap();
+                view.scroll
+                    .set_offset(gpui::point(px(0.), px(-(view.top(0) + 58. + 4. * 23.))));
+                v.git_open_file(0, cx);
+            }),
+        ],
+    );
+    assert_eq!(seen[1].2, 10);
+}
