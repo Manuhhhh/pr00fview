@@ -1,6 +1,6 @@
 # Pr00fview · Extensiones de editor
 Objetivo: soportar por extensiones iconos de archivo, paletas de colores, coloreado, LSP de lenguajes y linters.
-Rama: `feat/editor-extensions`. Estado: T1 y T2 hechas. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
+Rama: `feat/editor-extensions`. Estado: T1 a T3 hechas. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
 
 Relacionado y no repetido aquí:
 - Tests, propiedades y teoremas: [workflow-extensions](workflow-extensions.md) (T0 a T4 hechas; T5 pendiente de verificación y revisión).
@@ -18,7 +18,7 @@ Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el
 ## Tasks
 - [x] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: 44ceb15, 0af49d3
 - [x] T2 (S1): iconos por formato de archivo. Ruta: inline. Commit: 43893f8
-- [ ] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: —
+- [x] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: 90b68a7, b1f7209
 - [ ] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítems 2 y 4): commit propio.
 - [ ] T5 (S5): declaración de linters, ejecución y diagnósticos en el editor. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 2): commit propio.
 - [ ] T6 (S6): migrar el soporte existente a extensiones nativas, sin cambio de comportamiento. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 3: rutas, preferencias y formato ya en uso).
@@ -59,7 +59,7 @@ Para S4 y S5 se propone reutilizar el permiso por proyecto, ligado a la huella d
 ### Por resolver antes de implementar
 - Hoy hay dos directorios: `pr00fview/extensions` (coloreado) y `pr00fview/providers` (proveedores). Decidir si se unifican bajo un solo manifiesto o conviven.
 - T2 (resuelto): GPUI 0.3.0 decodifica SVG y PNG con color fuera del hilo de interfaz. Formato: `icons.json` en la carpeta de la extensión.
-- T3: los colores de la interfaz son constantes en `crates/app/src/ui/style.rs` y hay literales sueltos; hay que centralizarlos antes de poder cambiarlos.
+- T3 (resuelto): los colores de la interfaz se leen por rol (`ink::`) desde `theme.rs`; los de tipo de archivo siguen fijos en `style.rs`. Formato: `palettes.json`.
 - T4: un comando del manifiesto que apunte a un servidor instalado en el sistema difiere de la regla actual de los proveedores (el programa debe estar en la carpeta).
 
 ### Orden
@@ -73,3 +73,4 @@ T1 es la más chica porque el cargador de gramáticas ya existe. T2 y T3 son ind
 - L5: 2026-12-22, «vamos con @odd/tasks/editor-extensions.md». T1: el adaptador ya resolvía cualquier extensión; faltaban los archivos reconocidos por nombre. El puerto recibe el nombre del archivo y prueba nombre completo y luego sufijo. RED: `an_installed_grammar_colors_any_language_by_suffix_or_whole_file_name`; GREEN: `make ci`. No visto en la ventana. Sigue T2.
 - L6: 2026-12-22, revisión nativa de T1 aprobada (lente reliability, consentida). Tres avisos no bloqueantes corregidos en 0af49d3: sesiones por gramática y no por nombre visible (RED observado), orden nombre/sufijo fijado con test, sufijo conservado en nombres no UTF-8. `make ci` pasa.
 - L7: 2026-12-22, «Dale». T2 en 43893f8: `icons.json` mapea nombre completo o sufijo a un SVG o PNG (64 KiB, PNG hasta 512 px); dominio `icons`, adaptador `icons`, `file_icon` usa el icono con la marca integrada como respaldo. `make ci` pasa. No visto en la ventana.
+- L8: 2026-12-22, «dale, probé los iconos y se ven bien, seguí con T3». T2 verificado por el usuario. T3: 90b68a7 (roles, sin cambio visible) y b1f7209 (`palettes.json`, selector en Configuración, preferencia `palette`; lo elegido a mano queda encima; los colores de estado se ajustan si no se ven). `make ci` pasa. No visto en la ventana.
