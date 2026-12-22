@@ -498,7 +498,21 @@ impl ReviewView {
             TerminalKey::Send => {
                 self.terminals.confirm = None;
                 let writable = self.terminals.writable();
-                match terminal_input(key) {
+                let input = terminal_input(key);
+                // Text selected in the diff takes Ctrl+C once: it is copied, not sent, so it
+                // cannot interrupt the program. Any other key drops that selection.
+                let copies = matches!(input, TerminalInput::Copy)
+                    || key.modifiers == gpui::Modifiers::control() && key.key == "c";
+                let selected = self.terminals.diff.selected_text();
+                if self.terminals.diff.has_selection() {
+                    self.terminals.diff.clear_selection();
+                    cx.notify();
+                }
+                if copies && let Some(text) = selected {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    return Some(true);
+                }
+                match input {
                     TerminalInput::Copy => self.terminals.command(Command::Copy),
                     TerminalInput::Paste => {
                         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())

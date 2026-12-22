@@ -22,6 +22,10 @@ const NAME_ROW: f32 = 22.;
 const CHAR: f32 = 7.3;
 /// The diffs sit in a box slightly raised over the panel.
 const RAISED: u32 = 0x161616;
+const SELECTION: u32 = 0x264f78;
+
+/// A place in the diffs: file, line within it, byte within the line. Ordered as displayed.
+type Spot = (usize, usize, usize);
 
 pub(super) struct FileDiff {
     pub(super) path: String,
@@ -68,6 +72,10 @@ pub(super) struct DiffPanel {
     show_generated: bool,
     /// Paths of the files whose lines are folded.
     collapsed: HashSet<String>,
+    /// Where the selected text starts and where the pointer left it.
+    selection: Option<(Spot, Spot)>,
+    /// The button is down on the diffs: moving extends the selection.
+    selecting: bool,
 }
 
 impl Default for DiffPanel {
@@ -85,6 +93,8 @@ impl Default for DiffPanel {
             menu: None,
             show_generated: false,
             collapsed: HashSet::new(),
+            selection: None,
+            selecting: false,
         }
     }
 }
@@ -252,6 +262,7 @@ impl ReviewView {
             diff.list.reset(0);
             diff.names.set_offset(gpui::point(px(0.), px(0.)));
             diff.collapsed.clear();
+            diff.clear_selection();
         }
         let git = self.services.navigation.clone();
         let highlight = self.services.highlight.clone();
@@ -337,6 +348,15 @@ impl ReviewView {
                     .bg(rgb(RAISED))
                     .relative()
                     .overflow_hidden()
+                    .cursor_text()
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, _| v.terminals.diff.selecting = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, _| v.terminals.diff.selecting = false),
+                    )
                     .child(
                         list(
                             diff.list.clone(),
@@ -658,7 +678,40 @@ impl ReviewView {
                     Kind::Removed => ("-", RED, 0xf851491c),
                     _ => (" ", MUTED, 0),
                 };
+                let mut styles = code.styles.clone();
+                if let Some(range) = diff.selected_in(f, l).filter(|r| !r.is_empty()) {
+                    let selected = gpui::HighlightStyle {
+                        background_color: Some(rgb(SELECTION).into()),
+                        ..Default::default()
+                    };
+                    styles = gpui::combine_highlights(styles, [(range, selected)]).collect();
+                }
+                let text = gpui::StyledText::new(code.text.clone()).with_highlights(styles);
+                // Filled while painting; the presses that read it come afterwards.
+                let (pressed, dragged) = (text.layout().clone(), text.layout().clone());
+                let focus = self.terminals.focus.clone();
                 div()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &gpui::MouseDownEvent, window, cx| {
+                            // Keys stay with the terminal, which also copies this selection.
+                            window.focus(&focus);
+                            window.prevent_default();
+                            let at = pressed.index_for_position(e.position);
+                            let at = at.unwrap_or_else(|nearest| nearest);
+                            v.terminals.diff.select_from((f, l, at), e.click_count);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
+                        if v.terminals.diff.selecting && e.pressed_button == Some(MouseButton::Left)
+                        {
+                            let at = dragged.index_for_position(e.position);
+                            let at = at.unwrap_or_else(|nearest| nearest);
+                            v.terminals.diff.select_to((f, l, at));
+                            cx.notify();
+                        }
+                    }))
                     .w_full()
                     .flex()
                     .px(px(6.))
@@ -686,12 +739,7 @@ impl ReviewView {
                             .child(mark),
                     )
                     // Its own column: wrapped text stays under the code.
-                    .child(
-                        div().flex_1().min_w_0().text_color(rgb(TEXT)).child(
-                            gpui::StyledText::new(code.text.clone())
-                                .with_highlights(code.styles.clone()),
-                        ),
-                    )
+                    .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(text))
                     .into_any_element()
             }
             DiffRow::Error(f) => line
@@ -723,9 +771,85 @@ impl DiffPanel {
                 (Vec::new(), false)
             }
         };
+        let selected = self.selected_text();
         self.files = Arc::new(files);
         self.cut = cut;
         self.rebuild();
+        // A selection outlives a reload only while it still covers the same text.
+        if self.selected_text() != selected {
+            self.clear_selection();
+        }
+    }
+
+    /// A press at `at`: a double click takes the word there, a single one starts a drag.
+    fn select_from(&mut self, at: Spot, clicks: usize) {
+        self.selecting = clicks < 2;
+        let (file, line, offset) = at;
+        self.selection = Some((at, at));
+        if clicks > 1
+            && let Some(code) = self.files.get(file).and_then(|f| f.lines.get(line))
+        {
+            let mut word = proofview_core::domain::buffer::Buffer::new(code.text.to_string());
+            word.select_word(offset);
+            let word = word.selection();
+            self.selection = Some(((file, line, word.start), (file, line, word.end)));
+        }
+    }
+
+    fn select_to(&mut self, at: Spot) {
+        if self.selecting
+            && let Some((_, head)) = &mut self.selection
+        {
+            *head = at;
+        }
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selecting = false;
+    }
+
+    /// The bytes of a line that are selected.
+    fn selected_in(&self, file: usize, line: usize) -> Option<std::ops::Range<usize>> {
+        let (anchor, head) = self.selection?;
+        let (start, end) = (anchor.min(head), anchor.max(head));
+        let here = (file, line);
+        if start == end || here < (start.0, start.1) || here > (end.0, end.1) {
+            return None;
+        }
+        let length = self.files.get(file)?.lines.get(line)?.text.len();
+        let from = if here == (start.0, start.1) {
+            start.2.min(length)
+        } else {
+            0
+        };
+        let to = if here == (end.0, end.1) {
+            end.2.min(length)
+        } else {
+            length
+        };
+        Some(from..to)
+    }
+
+    /// The selected code as it reads on screen: folded files and gaps are left out.
+    pub(super) fn selected_text(&self) -> Option<String> {
+        let lines: Vec<&str> = self
+            .rows
+            .iter()
+            .filter_map(|row| match *row {
+                DiffRow::Code(f, l) => {
+                    let code = &self.files[f].lines[l];
+                    let range = self.selected_in(f, l)?;
+                    (code.kind != Kind::Gap).then(|| &code.text[range])
+                }
+                _ => None,
+            })
+            .collect();
+        Some(lines.join("\n")).filter(|text| !text.is_empty())
     }
 
     fn rebuild(&mut self) {
@@ -825,6 +949,39 @@ mod tests {
             ]
         );
         assert!(cut);
+    }
+
+    #[test]
+    fn a_selection_copies_the_dragged_text_and_a_double_click_its_word() {
+        let highlight: Highlight = Arc::new(|_, _| vec![]);
+        let mut panel = DiffPanel::default();
+        panel.show(read_changes(&Fake, &highlight, Path::new("repo")));
+        assert_eq!(panel.selected_text(), None);
+
+        // Dragged upwards, from the middle of "new" back to the middle of "same".
+        panel.select_from((0, 3, 2), 1);
+        panel.select_to((0, 1, 2));
+        assert_eq!(panel.selected_text().as_deref(), Some("me\nold\nne"));
+        assert_eq!(panel.selected_in(0, 1), Some(2..4));
+        assert_eq!(panel.selected_in(0, 2), Some(0..3));
+        assert_eq!(panel.selected_in(0, 3), Some(0..2));
+        assert_eq!(panel.selected_in(1, 0), None);
+
+        // A click alone selects nothing.
+        panel.select_from((0, 2, 1), 1);
+        assert_eq!(panel.selected_text(), None);
+
+        // A double click takes the word, and moving the pressed pointer keeps it.
+        panel.select_from((0, 2, 1), 2);
+        panel.select_to((0, 3, 3));
+        assert_eq!(panel.selected_text().as_deref(), Some("old"));
+
+        // Reading the same changes again keeps it; a folded file has nothing to copy.
+        panel.show(read_changes(&Fake, &highlight, Path::new("repo")));
+        assert_eq!(panel.selected_text().as_deref(), Some("old"));
+        panel.collapsed.insert("a.rs".into());
+        panel.rebuild();
+        assert_eq!(panel.selected_text(), None);
     }
 
     #[test]

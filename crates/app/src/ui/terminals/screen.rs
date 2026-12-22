@@ -395,6 +395,7 @@ impl ReviewView {
                 MouseButton::Left,
                 cx.listener(move |v, e: &gpui::MouseDownEvent, w, _| {
                     w.focus(&focus);
+                    v.terminals.diff.clear_selection();
                     v.terminals.surface.selecting = true;
                     let at = v.pointed_cell(e.position);
                     v.terminals
