@@ -158,6 +158,8 @@ fn diff_command(root: &Path) -> io::Result<Command> {
         "--no-textconv",
         "--no-renames",
         "--ignore-submodules=all",
+        // Whatever `diff.submodule` says: a diff inside one runs the programs it configures.
+        "--submodule=short",
         "--relative",
     ]);
     if git(root)

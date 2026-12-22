@@ -31,6 +31,8 @@ fn diff(root: &Path, group: Group) -> Command {
         "--ignore-submodules=dirty",
         "--relative",
         "--find-renames",
+        // Whatever `diff.submodule` says: a diff inside one runs the programs it configures.
+        "--submodule=short",
     ]);
     if group == Group::Staged {
         // Works before the first commit too: the index against the empty tree.

@@ -333,3 +333,73 @@ fn reading_history_runs_no_program_the_repository_configures() {
         .unwrap();
     assert!(!marker.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_submodule_change_never_runs_the_programs_of_the_submodule() {
+    use pr00fview_core::ports::git::Group;
+    use std::os::unix::fs::PermissionsExt;
+
+    let library = repository();
+    write(library.path(), "lib.txt", "one\n");
+    commit(library.path(), "one");
+
+    let dir = repository();
+    let root = dir.path();
+    let url = library.path().to_str().unwrap();
+    git(
+        root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            url,
+            "m",
+        ],
+    );
+    let added = commit(root, "add the module");
+    let module = root.join("m");
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.org")] {
+        git(&module, &["config", key, value]);
+    }
+    git(&module, &["config", "commit.gpgsign", "false"]);
+    write(&module, "lib.txt", "two\n");
+    commit(&module, "two");
+    let moved = commit(root, "move the module");
+
+    let tools = tempfile::tempdir().unwrap();
+    let marker = tools.path().join("ran");
+    let script = tools.path().join("diff.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    git(root, &["config", "diff.submodule", "diff"]);
+    git(
+        &module,
+        &["config", "diff.external", script.to_str().unwrap()],
+    );
+
+    let (compared, changed) = files(root, &moved, Some(&added));
+    let entry = &changed.entries[0];
+    assert_eq!(Project.commit_sides(root, &compared, entry).unwrap(), None);
+    let patch = Project.commit_patch(root, &compared, entry).unwrap();
+    assert!(patch.contains("+Subproject commit"), "{patch}");
+    assert!(!marker.exists(), "the commit ran the submodule's program");
+
+    git(&module, &["checkout", "-q", "HEAD~1"]);
+    let status = Project.status(root).unwrap();
+    let entry = status
+        .entries
+        .iter()
+        .find(|e| e.group == Group::Unstaged)
+        .unwrap();
+    let patch = Project.patch(root, entry).unwrap();
+    assert!(patch.contains("+Subproject commit"), "{patch}");
+    assert_eq!(Project.sides(root, entry).unwrap(), None);
+    assert!(!marker.exists(), "the change ran the submodule's program");
+}
