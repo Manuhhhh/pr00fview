@@ -19,7 +19,7 @@ Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el
 - [x] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: 44ceb15, 0af49d3
 - [x] T2 (S1): iconos por formato de archivo. Ruta: inline. Commit: 43893f8
 - [x] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: 90b68a7, b1f7209
-- [x] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: f129002, 6cbd8b9, 20c699a.
+- [x] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: f129002, 6cbd8b9, 20c699a, d7ad5b1.
 - [x] T5 (S5): declaración de linters, ejecución y diagnósticos en el editor. Ruta: inline + verificación independiente. Commit: c99cc56, 2aed62c. Alto riesgo (ítem 2): commit propio.
 - [ ] T6 (S6): migrar el soporte existente a extensiones nativas, sin cambio de comportamiento. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 3: rutas, preferencias y formato ya en uso).
 
@@ -78,3 +78,4 @@ T1 es la más chica porque el cargador de gramáticas ya existe. T2 y T3 son ind
 - L10: 2026-12-22, «las extensiones van a poder instalar un LSP, cierto?»: sí, es T4, pendiente.
 - L11: 2026-12-22, revisión nativa de T5 aprobada (risk, resilience, reliability; rango 6498569..2aed62c; el rango con T2 y T3 excedía el presupuesto). Corregido: una pasada cancelada ya no lanza el siguiente linter (RED observado). Notas sin corregir: el error de un linter muestra solo los primeros 200 caracteres de stderr y no el código de salida; la lista dibuja todos los hallazgos sin virtualizar; sin test de que una pasada vieja no pise a una nueva.
 - L12: 2026-12-22, «dale, arrancá con T4». Un servidor es un proveedor `"category": "lsp"` con `"language"`; diagnósticos, hover e ir a la definición (F12, Ctrl+clic). f129002, 6cbd8b9. Verificación independiente: bloqueante (los servidores sobrevivían al cerrar la ventana), corregido en 20c699a y confirmado con `ps`. `bash ci/quality.sh` pasa (964 tests, 7 ignorados); sin pasada de Flint. Probado con clangd; rust-analyzer no está instalado. No visto en la ventana. Límites: avisos viejos quedan hasta que el servidor republica; un proceso que sale del grupo, o una señal que mata la app, dejan procesos vivos; un `didClose` perdido no se reintenta.
+- L13: 2026-12-22, revisión nativa de T4 aprobada (risk, resilience, reliability). Un crítico corregido en d7ad5b1: con dos servidores para el mismo archivo, uno caído apagaba los avisos del sano (RED observado). `bash ci/quality.sh` pasa.
