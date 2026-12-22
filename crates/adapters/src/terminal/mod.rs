@@ -7,6 +7,7 @@ mod emulator;
 mod endpoint;
 mod pty;
 mod service;
+mod status;
 mod store;
 mod wire;
 

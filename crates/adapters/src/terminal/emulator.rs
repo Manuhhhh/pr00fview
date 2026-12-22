@@ -1,5 +1,6 @@
 //! `alacritty_terminal` behind the screen data the window draws. History is bounded.
 
+use super::status::{self, Found, Scanner};
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
@@ -9,7 +10,10 @@ use alacritty_terminal::{
     vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor},
 };
 use proofview_core::{
-    domain::screen::{Color, Run, Screen, Style},
+    domain::{
+        agent::Report,
+        screen::{Color, Run, Screen, Style},
+    },
     ports::terminal::{SelectPoint, Selecting},
 };
 use std::{
@@ -54,6 +58,8 @@ pub struct Emulator {
     term: Term<Replies>,
     parser: Processor,
     replies: Receiver<String>,
+    answer: Sender<String>,
+    status: Scanner,
 }
 
 fn size(columns: u16, rows: u16) -> Size {
@@ -71,14 +77,31 @@ impl Emulator {
             ..Config::default()
         };
         Self {
-            term: Term::new(config, &size(columns, rows), Replies(send)),
+            term: Term::new(config, &size(columns, rows), Replies(send.clone())),
             parser: Processor::new(),
             replies,
+            answer: send,
+            status: Scanner::default(),
         }
     }
 
-    pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+    /// Draws the output and returns the program's status reports in it.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Report> {
+        let mut reports = Vec::new();
+        let mut drawn = 0;
+        for (end, found) in self.status.scan(bytes) {
+            match found {
+                // Answered in the order asked: programs close their questions with another.
+                Found::Query => {
+                    self.parser.advance(&mut self.term, &bytes[drawn..end]);
+                    drawn = end;
+                    let _ = self.answer.send(status::QUERY_REPLY.into());
+                }
+                Found::Report(report) => reports.push(report),
+            }
+        }
+        self.parser.advance(&mut self.term, &bytes[drawn..]);
+        reports
     }
 
     pub fn take_replies(&mut self) -> Vec<u8> {
@@ -349,5 +372,12 @@ mod tests {
         term.feed(b"\x1b[6n");
         assert_eq!(term.take_replies(), b"\x1b[1;1R");
         assert!(term.take_replies().is_empty());
+
+        // The status question is answered before the one that closes it.
+        let reports = term.feed(b"\x1b]7501;?\x1b\\\x1b[6n\x1b]7501;state=idle\x07");
+        assert_eq!(reports.len(), 1);
+        let expected = [status::QUERY_REPLY.as_bytes(), b"\x1b[1;1R"].concat();
+        assert_eq!(term.take_replies(), expected);
+        assert_eq!(term.screen().text(), "\n\n");
     }
 }

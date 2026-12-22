@@ -15,6 +15,27 @@ fn row_state(session: &Session) -> Option<&'static str> {
     (session.active_tab().state == TabState::Interrupted).then(|| tr("Interrumpida", "Interrupted"))
 }
 
+/// What an agent said, or that it said nothing.
+pub(super) fn activity_text(activity: Option<Activity>) -> &'static str {
+    match activity {
+        Some(Activity::Working) => tr("Trabajando", "Working"),
+        Some(Activity::AwaitingReply) => tr("Espera respuesta", "Awaiting reply"),
+        Some(Activity::Done) => tr("Listo", "Done"),
+        Some(Activity::Error) => tr("Error", "Error"),
+        None => tr("Sin estado", "No status"),
+    }
+}
+
+pub(super) fn activity_color(activity: Option<Activity>) -> u32 {
+    match activity {
+        Some(Activity::AwaitingReply) => AMBER,
+        Some(Activity::Error) => RED,
+        Some(Activity::Done) => GREEN,
+        Some(Activity::Working) => WHITE,
+        None => MUTED,
+    }
+}
+
 impl ReviewView {
     pub(in crate::ui) fn terminal_block(&self, cx: &mut Context<Self>) -> Div {
         let terminals = &self.terminals;
@@ -137,16 +158,30 @@ impl ReviewView {
             .unwrap_or(session.cwd.as_os_str())
             .to_string_lossy()
             .into_owned();
-        let detail = match row_state(session) {
-            Some(state) => format!("{folder} · {state}"),
-            None => folder,
+        let agent = self.terminals.session_agent(session);
+        let (state, color) = match agent {
+            Some(agent) => (
+                Some(activity_text(agent.activity)),
+                activity_color(agent.activity),
+            ),
+            None => (row_state(session), MUTED),
+        };
+        // A request from a terminal that is not on screen stands out where it is.
+        let attention = !(selected && self.terminals.shown)
+            && agent.is_some_and(|a| a.activity.is_some_and(Activity::needs_attention));
+        let edge = if attention {
+            color
+        } else if selected {
+            WHITE
+        } else {
+            PANEL
         };
         div()
             .id(("terminal", id as usize))
             .px(px(12.))
             .py(px(3.))
             .border_l_2()
-            .border_color(rgb(if selected { WHITE } else { PANEL }))
+            .border_color(rgb(edge))
             .when(selected, |el| el.bg(rgb(SELECTED)))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(0x303030)))
@@ -168,6 +203,13 @@ impl ReviewView {
                             .truncate()
                             .child(session.name.clone()),
                     )
+                    .children(agent.map(|a| {
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(a.agent.name())
+                    }))
                     .when(selected, |el| {
                         el.child(
                             small_button("rename-terminal", tr("Renombrar", "Rename").into(), true)
@@ -194,11 +236,17 @@ impl ReviewView {
                     )
             })
             .child(
-                div()
-                    .truncate()
+                row()
+                    .gap(px(4.))
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
-                    .child(detail),
+                    .child(div().min_w_0().truncate().child(folder))
+                    .children(state.map(|state| {
+                        div()
+                            .flex_none()
+                            .text_color(rgb(color))
+                            .child(format!("· {state}"))
+                    })),
             )
     }
 }

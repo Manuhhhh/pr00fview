@@ -106,7 +106,7 @@ The lower part of the sidebar lists terminals. They run your shell and keep runn
 
 ### The terminal service
 
-Nothing to install. The first time a terminal is needed, Proofview starts itself again in a hidden mode (`proofview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/proofview-<uid>` without it); it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running. Linux only has been tested; macOS has not been built or checked.
+Nothing to install. The first time a terminal is needed, Proofview starts itself again in a hidden mode (`proofview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/proofview-<uid>` without it); it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running, with its terminals; the new window cannot use them. To upgrade, finish and close your terminals in the previous version before updating, then close it: the service leaves a few seconds later. If you already updated, run the previous build to do the same, or end the `proofview --terminal-service` process yourself, which ends every program in those terminals. Agent recognition needs protocol 2. Linux only has been tested; macOS has not been built or checked.
 
 ### Using terminals
 
@@ -117,6 +117,20 @@ With the terminal focused every key goes to the program, including Ctrl+C, Escap
 Each terminal can hold several tabs, each with its own process: `+` above the screen opens one and `×` closes it. Closing a running tab asks for a second press. `×` on the only tab, `×` on a sidebar row and **Close terminal** close the whole terminal after a question: **Accept** ends its processes and removes it, **Cancel** or Escape changes nothing, and **Don't show again** closes it and stops asking (remembered in `proofview/close-terminals` under your configuration folder; delete that file to be asked again).
 
 The list (names, folders, tabs, identifiers and last known states) is stored in `proofview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Proofview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A process lost to a reboot shows as **Interrupted**: you can open a new shell, and no command is run again. One Proofview window manages the list at a time.
+
+### Coding agents
+
+When the program in a tab's foreground is a coding agent, the row and the tab name it next to the session name, which never changes. It is recognized by the running program (or, under `node`, `bun`, `deno` or a shell, by the script it runs), not by arguments, folder names or printed text, and the mark goes away when it exits.
+
+| Profile | Command | Seen with the real program |
+| --- | --- | --- |
+| Codex | `codex` | Recognized; no status reported on its start screen |
+| Claude Code | `claude` | Recognized; asks for the status protocol, no state seen on its start screen |
+| OpenCode | `opencode` | Recognized; reported `idle` in an earlier prototype |
+| Antigravity CLI | `agy` | Not installed: from its documented command only, unverified |
+| Pi | `pi` | Recognized; reported `idle` |
+
+The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Awaiting reply**, **Done** or **Error**; otherwise **No status**. No agent has been observed reporting those four with a real session; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Proofview never answers or approves anything. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
 
 Beside the terminal, a panel shows the Git changes of **that terminal's folder**: fixed totals, a list of changed files that scrolls on its own, and below it the colored diffs with a second scroll. Choosing a file scrolls the diffs to it; its header folds it. App data, lockfiles and build output are counted but hidden until **generated (show)**. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width. The panel names the folder it reads, with an amber warning when it is not inside the open project. Right click a file for **Open diff** or **Open file**; both act in the diff's folder, and a file outside the open project opens read only.
 

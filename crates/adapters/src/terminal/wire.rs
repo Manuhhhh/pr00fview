@@ -3,6 +3,7 @@
 
 use proofview_core::{
     domain::{
+        agent::{Activity, Agent, Presence},
         keys::KeyPress,
         screen::{Color, Run, Screen, Style},
         terminal::TabState,
@@ -16,7 +17,7 @@ use std::{
 };
 
 /// Bumped whenever the messages below change meaning.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 
@@ -220,6 +221,26 @@ fn read_run(value: &Value) -> Option<Run> {
     })
 }
 
+fn activity(activity: Activity) -> &'static str {
+    match activity {
+        Activity::Working => "working",
+        Activity::AwaitingReply => "awaiting",
+        Activity::Done => "done",
+        Activity::Error => "error",
+    }
+}
+
+/// An agent or activity this build does not know is shown as none.
+fn read_presence(value: &Value) -> Option<Presence> {
+    let agent = value["agent"].as_str()?;
+    Some(Presence {
+        agent: Agent::ALL.into_iter().find(|a| a.command() == agent)?,
+        activity: Activity::ALL
+            .into_iter()
+            .find(|a| value["activity"] == activity(*a)),
+    })
+}
+
 /// `None` for what only the window itself reports.
 pub fn encode_update(update: &Update) -> Option<Value> {
     Some(match update {
@@ -243,6 +264,11 @@ pub fn encode_update(update: &Update) -> Option<Value> {
                 "scrolled": screen.scrolled, "history": screen.history, "lines": lines,
             })
         }
+        Update::Agent(tab, presence) => json!({
+            "is": "agent", "tab": tab,
+            "agent": presence.map(|p| p.agent.command()),
+            "activity": presence.and_then(|p| p.activity).map(activity),
+        }),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Failed(Fault::MissingFolder(path)) => {
             json!({"is": "failed", "folder": path.to_string_lossy()})
@@ -278,6 +304,7 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             };
             Update::Screen(number(&value["tab"])?, Arc::new(screen))
         }
+        "agent" => Update::Agent(number(&value["tab"])?, read_presence(value)),
         "copied" => Update::Copied(value["text"].as_str()?.into()),
         "failed" => Update::Failed(if let Some(folder) = value["folder"].as_str() {
             Fault::MissingFolder(folder.into())
@@ -430,6 +457,18 @@ mod tests {
                 Some(Update::Snapshot(r)) if r == [(1, s)]
             ));
         }
+        for agent in Agent::ALL {
+            for activity in Activity::ALL.map(Some).into_iter().chain([None]) {
+                let presence = Some(Presence { agent, activity });
+                let sent = encode_update(&Update::Agent(3, presence)).unwrap();
+                assert!(matches!(
+                    decode_update(&sent),
+                    Some(Update::Agent(3, read)) if read == presence
+                ));
+            }
+        }
+        let sent = encode_update(&Update::Agent(3, None)).unwrap();
+        assert!(matches!(decode_update(&sent), Some(Update::Agent(3, None))));
         let fault = Fault::MissingFolder("/gone".into());
         let sent = encode_update(&Update::Failed(fault.clone())).unwrap();
         assert!(matches!(decode_update(&sent), Some(Update::Failed(f)) if f == fault));

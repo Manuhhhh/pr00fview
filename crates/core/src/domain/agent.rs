@@ -1,0 +1,281 @@
+//! Coding agents running inside terminals: recognizing the foreground program, keeping what
+//! it explicitly reported and choosing the tab that matters most. Pure rules.
+
+use std::{collections::BTreeMap, path::PathBuf};
+
+/// The supported profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    Codex,
+    ClaudeCode,
+    OpenCode,
+    Antigravity,
+    Pi,
+}
+
+struct Profile {
+    agent: Agent,
+    name: &'static str,
+    command: &'static str,
+    /// Scripts of published packages, as they appear below `node_modules`.
+    scripts: &'static [&'static str],
+}
+
+const PROFILES: [Profile; 5] = [
+    Profile {
+        agent: Agent::Codex,
+        name: "Codex",
+        command: "codex",
+        scripts: &["@openai/codex/bin/codex.js"],
+    },
+    Profile {
+        agent: Agent::ClaudeCode,
+        name: "Claude Code",
+        command: "claude",
+        scripts: &["@anthropic-ai/claude-code/cli.js"],
+    },
+    Profile {
+        agent: Agent::OpenCode,
+        name: "OpenCode",
+        command: "opencode",
+        scripts: &[],
+    },
+    Profile {
+        agent: Agent::Antigravity,
+        name: "Antigravity",
+        command: "agy",
+        scripts: &[],
+    },
+    Profile {
+        agent: Agent::Pi,
+        name: "Pi",
+        command: "pi",
+        scripts: &[
+            "@mariozechner/pi-coding-agent/dist/cli.js",
+            "@earendil-works/pi-coding-agent/dist/cli.js",
+        ],
+    },
+];
+
+impl Agent {
+    pub const ALL: [Self; 5] = [
+        Self::Codex,
+        Self::ClaudeCode,
+        Self::OpenCode,
+        Self::Antigravity,
+        Self::Pi,
+    ];
+
+    fn profile(self) -> &'static Profile {
+        PROFILES
+            .iter()
+            .find(|p| p.agent == self)
+            .unwrap_or(&PROFILES[0])
+    }
+
+    /// The name shown to the user.
+    pub fn name(self) -> &'static str {
+        self.profile().name
+    }
+
+    /// The command that starts it, also its identifier.
+    pub fn command(self) -> &'static str {
+        self.profile().command
+    }
+}
+
+/// What the system says about the leader of a terminal's foreground process group. It is
+/// looked at and dropped: nothing of it is kept.
+#[derive(Clone, Debug, Default)]
+pub struct ProcessFacts {
+    pub comm: String,
+    pub argv: Vec<String>,
+    /// Absent when the process denies it.
+    pub exe: Option<PathBuf>,
+}
+
+/// Programs that run a script: only the script says who they are.
+const INTERPRETERS: [&str; 8] = ["node", "nodejs", "bun", "deno", "sh", "bash", "dash", "zsh"];
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn by_command(name: &str) -> Option<Agent> {
+    PROFILES.iter().find(|p| p.command == name).map(|p| p.agent)
+}
+
+/// The script an interpreter was given: the first argument that is neither an option nor the
+/// value of one. `None` when the code comes from the command line.
+fn entry<'a>(interpreter: &str, arguments: &'a [String]) -> Option<&'a str> {
+    let shell = interpreter.ends_with("sh");
+    let mut arguments = arguments.iter().map(String::as_str);
+    let mut subcommand = matches!(interpreter, "bun" | "deno");
+    while let Some(argument) = arguments.next() {
+        match argument {
+            "--" => return arguments.next(),
+            "-e" | "--eval" | "-p" | "--print" if !shell => return None,
+            "-r" | "--require" | "--import" | "--loader" if !shell => {
+                arguments.next();
+            }
+            "run" if subcommand => subcommand = false,
+            flags if flags.starts_with('-') => {
+                // `sh -c` takes the code, not a script; it may be grouped, as in `-lc`.
+                if shell && !flags.starts_with("--") && flags.contains('c') {
+                    return None;
+                }
+            }
+            script => return Some(script),
+        }
+    }
+    None
+}
+
+/// The agent a process is. A folder name, a loose argument or printed text never counts.
+pub fn recognize(facts: &ProcessFacts) -> Option<Agent> {
+    // A login shell calls itself `-bash`.
+    let called = facts
+        .argv
+        .first()
+        .map(|a| file_name(a).trim_start_matches('-'))
+        .unwrap_or_default();
+    if INTERPRETERS.contains(&called) {
+        let script = entry(called, &facts.argv[1..])?;
+        return by_command(file_name(script)).or_else(|| {
+            PROFILES
+                .iter()
+                .find(|p| {
+                    p.scripts
+                        .iter()
+                        .any(|s| script.ends_with(&format!("/node_modules/{s}")))
+                })
+                .map(|p| p.agent)
+        });
+    }
+    let exe = facts
+        .exe
+        .as_ref()
+        .and_then(|e| e.file_name()?.to_str())
+        .unwrap_or_default();
+    by_command(called)
+        .or_else(|| by_command(exe))
+        .or_else(|| by_command(&facts.comm))
+}
+
+/// What an agent said it is doing, when it said something worth showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Working,
+    AwaitingReply,
+    Done,
+    Error,
+}
+
+impl Activity {
+    pub const ALL: [Self; 4] = [Self::Working, Self::AwaitingReply, Self::Done, Self::Error];
+
+    /// The user has something to do.
+    pub fn needs_attention(self) -> bool {
+        matches!(self, Self::AwaitingReply | Self::Error)
+    }
+}
+
+/// The states of the Program Status Protocol (OSC 7501).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+/// One report of a program. An empty `id` is the program itself; no state clears the record
+/// and the ones below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub id: String,
+    pub state: Option<ReportState>,
+}
+
+const MAX_RECORDS: usize = 64;
+
+/// What the foreground program has reported and not cleared.
+#[derive(Clone, Debug, Default)]
+pub struct Records(BTreeMap<String, ReportState>);
+
+impl Records {
+    pub fn apply(&mut self, report: Report) {
+        let Some(state) = report.state else {
+            if report.id.is_empty() {
+                self.0.clear();
+            } else {
+                let below = format!("{}/", report.id);
+                self.0
+                    .retain(|id, _| *id != report.id && !id.starts_with(&below));
+            }
+            return;
+        };
+        if self.0.len() >= MAX_RECORDS && !self.0.contains_key(&report.id) {
+            // Any child makes room; the program's own record stays.
+            if let Some(child) = self.0.keys().find(|id| !id.is_empty()).cloned() {
+                self.0.remove(&child);
+            }
+        }
+        self.0.insert(report.id, state);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The program's own state, unless a part of it is waiting for the user.
+    pub fn activity(&self) -> Option<Activity> {
+        if self.0.values().any(|s| *s == ReportState::Blocked) {
+            return Some(Activity::AwaitingReply);
+        }
+        match self.0.get("")? {
+            ReportState::Working => Some(Activity::Working),
+            ReportState::Blocked => Some(Activity::AwaitingReply),
+            ReportState::Done => Some(Activity::Done),
+            ReportState::Error => Some(Activity::Error),
+            ReportState::Idle => None,
+        }
+    }
+}
+
+/// The agent in a tab's foreground and, when it said so, what it is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub agent: Agent,
+    pub activity: Option<Activity>,
+}
+
+fn urgency(presence: Presence) -> u8 {
+    match presence.activity {
+        None => 0,
+        Some(Activity::Working) => 1,
+        Some(Activity::Done) => 2,
+        Some(Activity::Error) => 3,
+        Some(Activity::AwaitingReply) => 4,
+    }
+}
+
+/// The one that speaks for several tabs; the first of equals.
+pub fn most_urgent(all: impl IntoIterator<Item = Presence>) -> Option<Presence> {
+    all.into_iter().reduce(|best, next| {
+        if urgency(next) > urgency(best) {
+            next
+        } else {
+            best
+        }
+    })
+}

@@ -1,5 +1,8 @@
 //! The visible terminal: its header, tabs, state and screen, with the diff beside it.
-use super::*;
+use super::{
+    list::{activity_color, activity_text},
+    *,
+};
 use proofview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
@@ -218,6 +221,17 @@ impl ReviewView {
                     })
                     .on_click(cx.listener(move |v, _, w, cx| v.select_tab(id, w, cx)))
                     .child(localize!("Terminal {}", "Terminal {}", tab.number))
+                    .children(self.terminals.agents.get(&id).map(|a| {
+                        row()
+                            .gap(px(4.))
+                            .text_size(px(11.))
+                            .child(div().text_color(rgb(MUTED)).child(a.agent.name()))
+                            .child(
+                                div()
+                                    .text_color(rgb(activity_color(a.activity)))
+                                    .child(activity_text(a.activity)),
+                            )
+                    }))
                     .child(
                         row()
                             .id(("close-tab", id as usize))

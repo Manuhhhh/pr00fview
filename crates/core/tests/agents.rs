@@ -1,0 +1,189 @@
+//! Coding agents in terminals: who is in the foreground, what it reported and which tab
+//! matters most. The process facts are samples of our own.
+
+use proofview_core::domain::agent::{
+    Activity, Agent, Presence, ProcessFacts, Records, Report, ReportState, most_urgent, recognize,
+};
+use std::path::PathBuf;
+
+fn facts(comm: &str, argv: &[&str], exe: Option<&str>) -> ProcessFacts {
+    ProcessFacts {
+        comm: comm.into(),
+        argv: argv.iter().map(|a| a.to_string()).collect(),
+        exe: exe.map(PathBuf::from),
+    }
+}
+
+#[test]
+fn each_profile_is_recognized_by_its_program() {
+    for (sample, agent) in [
+        // Codex denies `exe`.
+        (
+            facts(
+                "codex",
+                &["/usr/lib/openai-codex/bin/codex", "-c", "x"],
+                None,
+            ),
+            Agent::Codex,
+        ),
+        (
+            facts("claude", &["claude"], Some("/usr/lib/claude-code/claude")),
+            Agent::ClaudeCode,
+        ),
+        // A versioned install names the file after the version.
+        (
+            facts(
+                "2.1.9",
+                &["claude"],
+                Some("/home/u/.local/share/claude/versions/2.1.9"),
+            ),
+            Agent::ClaudeCode,
+        ),
+        (
+            facts("opencode", &["/usr/lib/opencode/opencode"], None),
+            Agent::OpenCode,
+        ),
+        (facts("agy", &["agy", "--resume"], None), Agent::Antigravity),
+        (
+            facts("pi", &["/usr/lib/pi-coding-agent/pi"], None),
+            Agent::Pi,
+        ),
+        // A runtime that retitled itself.
+        (
+            facts("MainThread", &["pi"], Some("/usr/bin/node")),
+            Agent::Pi,
+        ),
+    ] {
+        assert_eq!(recognize(&sample), Some(agent), "{sample:?}");
+    }
+}
+
+#[test]
+fn an_interpreter_counts_only_by_its_script_entry_point() {
+    let node = |argv: &[&str]| recognize(&facts("node", argv, Some("/usr/bin/node")));
+    for (argv, agent) in [
+        (&["node", "/usr/local/bin/codex"][..], Agent::Codex),
+        (
+            &["node", "/n/lib/node_modules/@openai/codex/bin/codex.js"][..],
+            Agent::Codex,
+        ),
+        (
+            &[
+                "node",
+                "--no-warnings",
+                "--require",
+                "/x/hook.js",
+                "/n/node_modules/@anthropic-ai/claude-code/cli.js",
+            ][..],
+            Agent::ClaudeCode,
+        ),
+        (
+            &["/usr/bin/node", "/n/node_modules/opencode-ai/bin/opencode"][..],
+            Agent::OpenCode,
+        ),
+        (
+            &[
+                "node",
+                "/n/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            ][..],
+            Agent::Pi,
+        ),
+        (&["bun", "run", "/home/u/.bun/bin/pi"][..], Agent::Pi),
+        (&["/bin/sh", "/usr/bin/codex"][..], Agent::Codex),
+    ] {
+        assert_eq!(node(argv), Some(agent), "{argv:?}");
+    }
+}
+
+#[test]
+fn look_alike_names_and_loose_arguments_are_not_an_agent() {
+    for sample in [
+        facts("codex-helper", &["codex-helper"], None),
+        facts("claudette", &["/usr/bin/claudette"], None),
+        facts("pip", &["pip", "install", "pi"], None),
+        facts("vim", &["vim", "codex"], Some("/usr/bin/vim")),
+        facts("cat", &["cat", "/w/opencode/notes"], None),
+        facts("bash", &["-bash"], Some("/usr/bin/bash")),
+        facts("sh", &["sh", "-c", "sleep 9", "claude"], None),
+        facts("sh", &["sh", "/w/claude/run.sh"], None),
+        facts("node", &["node", "server.js", "codex"], None),
+        facts("node", &["node", "-e", "codex"], None),
+        facts("node", &["node", "--eval", "0", "/usr/bin/pi"], None),
+        facts("node", &["node", "--require", "codex", "app.js"], None),
+        facts("node", &["node", "/w/pi-coding-agent/dist/cli.js"], None),
+        facts("node", &["node"], None),
+        facts("", &[], None),
+    ] {
+        assert_eq!(recognize(&sample), None, "{sample:?}");
+    }
+}
+
+fn report(id: &str, state: Option<ReportState>) -> Report {
+    Report {
+        id: id.into(),
+        state,
+    }
+}
+
+#[test]
+fn only_explicit_reports_become_an_activity() {
+    let mut records = Records::default();
+    assert_eq!(records.activity(), None);
+    for (state, activity) in [
+        (ReportState::Working, Some(Activity::Working)),
+        (ReportState::Blocked, Some(Activity::AwaitingReply)),
+        (ReportState::Done, Some(Activity::Done)),
+        (ReportState::Error, Some(Activity::Error)),
+        (ReportState::Idle, None),
+    ] {
+        records.apply(report("", Some(state)));
+        assert_eq!(records.activity(), activity, "{state:?}");
+    }
+}
+
+#[test]
+fn a_blocked_child_asks_for_attention_and_clearing_removes_its_tree() {
+    let mut records = Records::default();
+    records.apply(report("", Some(ReportState::Working)));
+    records.apply(report("job/ask", Some(ReportState::Blocked)));
+    records.apply(report("jobs", Some(ReportState::Done)));
+    assert_eq!(records.activity(), Some(Activity::AwaitingReply));
+    records.apply(report("job", None));
+    assert_eq!(records.activity(), Some(Activity::Working));
+    records.apply(report("", None));
+    assert_eq!(records.activity(), None);
+}
+
+#[test]
+fn records_are_bounded() {
+    let mut records = Records::default();
+    records.apply(report("", Some(ReportState::Working)));
+    for n in 0..1000 {
+        records.apply(report(&format!("c{n}"), Some(ReportState::Idle)));
+    }
+    assert!(records.len() <= 64);
+    assert_eq!(records.activity(), Some(Activity::Working));
+}
+
+#[test]
+fn the_most_urgent_tab_speaks_for_the_session_and_ties_keep_the_first() {
+    let of = |agent, activity| Presence { agent, activity };
+    let tabs = [
+        of(Agent::Pi, None),
+        of(Agent::Codex, Some(Activity::Working)),
+        of(Agent::OpenCode, Some(Activity::Done)),
+        of(Agent::ClaudeCode, Some(Activity::Error)),
+        of(Agent::Antigravity, Some(Activity::AwaitingReply)),
+    ];
+    for end in 1..=tabs.len() {
+        assert_eq!(
+            most_urgent(tabs[..end].iter().copied()),
+            Some(tabs[end - 1])
+        );
+    }
+    let tie = [of(Agent::Pi, None), of(Agent::Codex, None)];
+    assert_eq!(most_urgent(tie), Some(tie[0]));
+    assert_eq!(most_urgent([]), None);
+    assert!(Activity::AwaitingReply.needs_attention() && Activity::Error.needs_attention());
+    assert!(!Activity::Working.needs_attention() && !Activity::Done.needs_attention());
+}

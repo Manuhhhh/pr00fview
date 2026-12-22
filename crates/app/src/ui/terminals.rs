@@ -10,15 +10,17 @@ use super::*;
 use gpui::ScrollHandle;
 use proofview_core::{
     domain::{
+        agent::{Activity, Presence, most_urgent},
         keys::KeyPress,
         screen::Screen,
         terminal::{
-            CloseAnswer, Closing, Sessions, TabState, closing_tab, closing_terminal,
+            CloseAnswer, Closing, Session, Sessions, TabState, closing_tab, closing_terminal,
             needs_confirmation,
         },
     },
     ports::terminal::{Command, Link, SavedList, TerminalHost},
 };
+use std::collections::HashMap;
 
 const MIN_HEIGHT: f32 = 90.;
 
@@ -111,6 +113,8 @@ pub(super) struct Terminals {
     problem: Option<proofview_core::ports::terminal::Fault>,
     /// The screen of the visible tab.
     screen: Option<(u64, Arc<Screen>)>,
+    /// The agent in each tab's foreground. Never stored: only the service knows it.
+    agents: HashMap<u64, Presence>,
     /// The tab the service was last told is on screen.
     streaming: Option<u64>,
     pub(in crate::ui) saved: SavedList,
@@ -150,6 +154,7 @@ impl Terminals {
             link: Link::Idle,
             problem: None,
             screen: None,
+            agents: HashMap::new(),
             streaming: None,
             saved: SavedList::default(),
             restore: None,
@@ -191,6 +196,17 @@ impl Terminals {
         self.selected
             .and_then(|id| self.sessions.get(id))
             .map(|s| s.active_tab())
+    }
+
+    /// The agent that speaks for a session: its most urgent tab, the shown one among equals.
+    pub(super) fn session_agent(&self, session: &Session) -> Option<Presence> {
+        let shown = session.active_tab().id;
+        let others = session.tabs.iter().map(|t| t.id).filter(|id| *id != shown);
+        most_urgent(
+            std::iter::once(shown)
+                .chain(others)
+                .filter_map(|id| self.agents.get(&id).copied()),
+        )
     }
 
     /// Input reaches a process only over a live connection to a running tab.

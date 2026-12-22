@@ -9,6 +9,7 @@ use super::{
 };
 use proofview_core::{
     domain::{
+        agent::{Presence, Records, recognize},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
@@ -45,6 +46,8 @@ const PENDING_INPUT: usize = 64;
 const PENDING_EVENTS: usize = 1024;
 /// Work waiting for the state thread; output producers pause when it is full.
 const PENDING_WORK: usize = 64;
+/// How often the foreground programs are looked at, while a window and a program are there.
+const PROBE: Duration = Duration::from_millis(500);
 
 enum Work {
     Connected(u64, UnixStream),
@@ -99,6 +102,29 @@ struct Terminal {
     emulator: Emulator,
     master: File,
     input: SyncSender<Vec<u8>>,
+    /// The foreground group the records belong to.
+    reporter: Option<libc::pid_t>,
+    records: Records,
+    /// What the windows were last told.
+    presence: Option<Presence>,
+}
+
+impl Terminal {
+    /// Forgets the reports of a program that is no longer in front, and names the one that is.
+    fn look(&mut self) -> Option<Presence> {
+        let group = (self.state == TabState::Live)
+            .then(|| pty::foreground(&self.master))
+            .flatten();
+        if group != self.reporter {
+            self.reporter = group;
+            self.records.clear();
+        }
+        let agent = recognize(&pty::process_facts(group?))?;
+        Some(Presence {
+            agent,
+            activity: self.records.activity(),
+        })
+    }
 }
 
 struct Service {
@@ -110,6 +136,7 @@ struct Service {
     processes: HashMap<u64, (u32, Option<Instant>)>,
     serial: u64,
     idle_since: Instant,
+    probed: Instant,
 }
 
 /// Writes a window's mail until it is closed.
@@ -257,6 +284,19 @@ impl Service {
                     .map(|(name, t)| (name.1, t.state))
                     .collect();
                 self.send(id, &Update::Snapshot(records));
+                // Nothing was looked at while no window was there.
+                let names: Vec<Name> = self
+                    .terminals
+                    .keys()
+                    .filter(|name| name.0 == list)
+                    .cloned()
+                    .collect();
+                for name in names {
+                    self.probe(&name);
+                    if let Some(presence) = self.terminals.get(&name).and_then(|t| t.presence) {
+                        self.send(id, &Update::Agent(name.1, Some(presence)));
+                    }
+                }
             }
             Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
             Command::Close { tab } => self.close(&(list, tab)),
@@ -351,7 +391,33 @@ impl Service {
             emulator: Emulator::new(size.0, size.1),
             master,
             input,
+            reporter: None,
+            records: Records::default(),
+            presence: None,
         })
+    }
+
+    /// Looks at a terminal's foreground and tells its windows what changed.
+    fn probe(&mut self, name: &Name) {
+        let Some(terminal) = self.terminals.get_mut(name) else {
+            return;
+        };
+        let presence = terminal.look();
+        if presence != terminal.presence {
+            terminal.presence = presence;
+            self.announce(&name.0, &Update::Agent(name.1, presence));
+        }
+    }
+
+    /// The running terminals some window lists: there is nobody else to tell.
+    fn watched(&self) -> impl Iterator<Item = &Name> {
+        self.terminals
+            .iter()
+            .filter(|(name, t)| {
+                t.state == TabState::Live
+                    && self.clients.values().any(|c| c.greeted && c.list == name.0)
+            })
+            .map(|(name, _)| name)
     }
 
     fn launch(&mut self, id: u64, name: Name, cwd: &Path) {
@@ -465,12 +531,23 @@ impl Service {
         let Some(terminal) = self.terminals.get_mut(&name) else {
             return;
         };
-        terminal.emulator.feed(bytes);
+        let reports = terminal.emulator.feed(bytes);
         let replies = terminal.emulator.take_replies();
         if !replies.is_empty() {
             let _ = terminal.input.try_send(replies);
         }
+        let reported = !reports.is_empty();
+        if reported {
+            // Names whose reports these are before keeping them.
+            terminal.look();
+            for report in reports {
+                terminal.records.apply(report);
+            }
+        }
         self.redraw(&name);
+        if reported {
+            self.probe(&name);
+        }
     }
 
     fn exited(&mut self, serial: u64, code: Option<i32>) {
@@ -486,6 +563,7 @@ impl Service {
             // Nothing is left to signal once the leader is reaped.
             terminal.leader = 0;
             self.announce(&name.0, &Update::State(name.1, TabState::Ended(code)));
+            self.probe(&name);
         }
     }
 
@@ -503,6 +581,13 @@ impl Service {
 
     fn tick(&mut self) {
         let now = Instant::now();
+        if self.probed + PROBE <= now {
+            self.probed = now;
+            let names: Vec<Name> = self.watched().cloned().collect();
+            for name in names {
+                self.probe(&name);
+            }
+        }
         self.processes.retain(|_, (leader, deadline)| {
             let due = deadline.is_some_and(|at| at <= now);
             if due {
@@ -563,7 +648,8 @@ impl Service {
             .filter_map(|t| t.emulator.sync_deadline())
             .min();
         let idle = (!self.busy()).then(|| self.idle_since + grace);
-        [kill, frame, sync, idle]
+        let probe = self.watched().next().map(|_| self.probed + PROBE);
+        [kill, frame, sync, idle, probe]
             .into_iter()
             .flatten()
             .min()
@@ -620,6 +706,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         processes: HashMap::new(),
         serial: 0,
         idle_since: Instant::now(),
+        probed: Instant::now(),
     };
     service.run(received, grace);
     fs::remove_file(socket)

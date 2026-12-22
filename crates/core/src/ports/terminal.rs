@@ -2,6 +2,7 @@
 //! Calls never block; the answers arrive through [`TerminalHost::poll`].
 
 use crate::domain::{
+    agent::Presence,
     keys::KeyPress,
     screen::Screen,
     terminal::{Sessions, TabState},
@@ -99,6 +100,8 @@ pub enum Update {
     Snapshot(Vec<(u64, TabState)>),
     State(u64, TabState),
     Screen(u64, Arc<Screen>),
+    /// The agent in a tab's foreground, sent when it changes, on screen or not.
+    Agent(u64, Option<Presence>),
     /// The selected text, to be put on the clipboard.
     Copied(String),
     Failed(Fault),

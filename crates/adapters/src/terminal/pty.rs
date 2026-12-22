@@ -1,9 +1,10 @@
 //! A pseudoterminal running the user's shell as the leader of its own session.
 
 use super::endpoint::{Env, shell_env};
+use proofview_core::domain::agent::ProcessFacts;
 use std::{
     fs::File,
-    io,
+    io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::process::CommandExt,
@@ -31,6 +32,37 @@ pub fn resize(master: &File, columns: u16, rows: u16) {
     let size = window(columns, rows);
     // SAFETY: the descriptor is open and `size` lives across the call.
     unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+}
+
+/// The process group that has the terminal: what the user is looking at.
+pub fn foreground(master: &File) -> Option<libc::pid_t> {
+    // SAFETY: `tcgetpgrp` only reads the descriptor, which `master` keeps open.
+    let group = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+    (group > 1).then_some(group)
+}
+
+/// The leader of a group, read from `/proc`. Looked at to name the agent and dropped:
+/// arguments are never kept or written anywhere. A program may deny its `exe`.
+pub fn process_facts(pid: libc::pid_t) -> ProcessFacts {
+    /// Enough for a program and its script.
+    const MAX_READ: u64 = 4096;
+    let read = |file: &str| {
+        let mut bytes = Vec::new();
+        if let Ok(open) = File::open(format!("/proc/{pid}/{file}")) {
+            let _ = open.take(MAX_READ).read_to_end(&mut bytes);
+        }
+        bytes
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    ProcessFacts {
+        comm: text(&read("comm")).trim_end().into(),
+        argv: read("cmdline")
+            .split(|b| *b == 0)
+            .filter(|a| !a.is_empty())
+            .map(text)
+            .collect(),
+        exe: std::fs::read_link(format!("/proc/{pid}/exe")).ok(),
+    }
 }
 
 /// The session of a running process, from `/proc/<pid>/stat`.

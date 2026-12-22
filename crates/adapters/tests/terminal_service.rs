@@ -2,13 +2,21 @@
 //! service too: [`the_service_of_these_tests`] is what the hosts start.
 
 use proofview_core::{
-    domain::{keys::KeyPress, screen::Screen, terminal::TabState},
+    domain::{
+        agent::{Activity, Agent, Presence},
+        keys::KeyPress,
+        screen::Screen,
+        terminal::TabState,
+    },
     ports::terminal::{Command, Link, SavedList, TerminalHost, Unavailable, Update},
 };
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::{fs::DirBuilderExt, net::UnixListener},
+    os::unix::{
+        fs::{DirBuilderExt, PermissionsExt},
+        net::UnixListener,
+    },
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -513,6 +521,125 @@ fn a_service_of_another_version_is_reported_and_left_alone() {
     )));
     assert!(older.join().unwrap().is_empty());
     assert!(sandbox.services().is_empty());
+}
+
+impl Seen {
+    /// The last thing said about the agent of a tab.
+    fn agent(&self, tab: u64) -> Option<Presence> {
+        self.updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                Update::Agent(t, presence) if *t == tab => Some(*presence),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    fn says(&mut self, host: &Host, tab: u64, agent: Agent, activity: Option<Activity>) {
+        let wanted = Some(Presence { agent, activity });
+        self.until(host, &format!("{wanted:?}"), |s| s.agent(tab) == wanted);
+    }
+}
+
+/// A script that stands for an agent: each line it reads is the next status it reports.
+fn fake_agent(folder: &Path, name: &str) -> PathBuf {
+    let path = folder.join(name);
+    fs::write(
+        &path,
+        "#!/bin/sh\nprintf 'up-%s\\n' $$\n\
+         while read -r state; do\n\
+         [ \"$state\" = quit ] && exit 0\n\
+         printf '\\033]7501;state=%s\\033\\\\' \"$state\"\n\
+         done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn the_foreground_agent_and_what_it_reports_follow_it_in_and_out() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    for name in ["codex", "claude", "opencode", "agy", "pi", "codex-helper"] {
+        fake_agent(&work, name);
+    }
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+
+    // Look-alikes, arguments and printed text are nobody.
+    run(&host, "./codex-helper");
+    seen.shows(&host, "up-");
+    run(&host, "quit");
+    run(&host, "sh -c 'echo decoy-$((1+1)); sleep 2' codex");
+    seen.shows(&host, "decoy-2");
+    run(
+        &host,
+        "printf '\\033]7501;state=working\\033\\\\'; echo codex claude text-$((1+1))",
+    );
+    seen.shows(&host, "text-2");
+    assert!(
+        !seen
+            .updates
+            .iter()
+            .any(|u| matches!(u, Update::Agent(_, Some(_))))
+    );
+
+    for (name, agent) in [
+        ("codex", Agent::Codex),
+        ("claude", Agent::ClaudeCode),
+        ("opencode", Agent::OpenCode),
+        ("agy", Agent::Antigravity),
+        ("pi", Agent::Pi),
+    ] {
+        run(&host, &format!("./{name}"));
+        seen.says(&host, 1, agent, None);
+        for (word, activity) in [
+            ("working", Some(Activity::Working)),
+            ("blocked", Some(Activity::AwaitingReply)),
+            ("done", Some(Activity::Done)),
+            ("error", Some(Activity::Error)),
+            ("idle", None),
+            ("working", Some(Activity::Working)),
+        ] {
+            run(&host, word);
+            seen.says(&host, 1, agent, activity);
+        }
+        // Back in the shell, nothing is left of it, and the next one starts clean.
+        run(&host, "quit");
+        seen.until(&host, "the shell again", |s| s.agent(1).is_none());
+    }
+
+    // A tab off screen still reports, and a new window hears of it at once.
+    run(&host, "./pi");
+    seen.says(&host, 1, Agent::Pi, None);
+    run(&host, "blocked");
+    host.send(Command::Show(None));
+    seen.says(&host, 1, Agent::Pi, Some(Activity::AwaitingReply));
+    drop(host);
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    host.send(Command::Connect);
+    seen.says(&host, 1, Agent::Pi, Some(Activity::AwaitingReply));
+    host.send(Command::Close { tab: 1 });
+}
+
+#[test]
+fn a_status_question_is_answered_to_the_program() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    run(
+        &host,
+        "stty raw -echo min 0 time 10; printf '\\033]7501;?\\033\\\\'; \
+         x=$(dd bs=200 count=1 2>/dev/null); stty sane; \
+         case $x in *'7501;?:states='*) echo yes-$((1+1));; esac",
+    );
+    seen.shows(&host, "yes-2");
+    host.send(Command::Close { tab: 1 });
 }
 
 #[test]
