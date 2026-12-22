@@ -1,11 +1,12 @@
 //! Shared drawing primitives for the review window.
+use super::settings::zpx;
 use super::tr;
 use std::ops::Range;
 
 use gpui::{
     Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Pixels, Point,
-    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px,
-    relative, rgb, rgba,
+    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, relative,
+    rgb, rgba,
 };
 use proofview_core::domain::{
     highlight::LineSpans,
@@ -61,7 +62,7 @@ pub fn row() -> Div {
 }
 
 pub fn separator() -> Div {
-    div().w(px(1.)).h(px(16.)).bg(rgb(LINE)).flex_none()
+    div().w(zpx(1.)).h(zpx(16.)).bg(rgb(LINE)).flex_none()
 }
 
 /// Text glyph of a theorem state. Shape, not color, tells the states apart.
@@ -110,13 +111,13 @@ pub fn statement_label(state: StatementState) -> &'static str {
 pub fn statement_badge(state: StatementState) -> Div {
     row()
         .flex_none()
-        .gap(px(6.))
-        .text_size(px(12.))
+        .gap(zpx(6.))
+        .text_size(zpx(12.))
         .child(
             row()
                 .flex_none()
                 .justify_center()
-                .w(px(12.))
+                .w(zpx(12.))
                 .text_color(rgb(statement_color(state)))
                 .font_weight(FontWeight::BOLD)
                 .child(statement_glyph(state)),
@@ -135,12 +136,12 @@ pub struct Hint(pub &'static str);
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.))
-            .py(px(4.))
+            .px(zpx(8.))
+            .py(zpx(4.))
             .bg(rgb(SELECTED))
             .text_color(rgb(WHITE))
-            .text_size(px(12.))
-            .rounded(px(4.))
+            .text_size(zpx(12.))
+            .rounded(zpx(4.))
             .child(self.0)
     }
 }
@@ -150,12 +151,12 @@ pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .size(px(28.))
+        .size(zpx(28.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
-        .text_size(px(20.))
+        .rounded(zpx(4.))
+        .text_size(zpx(20.))
         .text_color(rgb(WHITE))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0x404040)))
@@ -167,13 +168,13 @@ pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stat
     div()
         .id(id)
         .flex_none()
-        .px(px(13.))
-        .line_height(px(30.))
-        .rounded(px(4.))
+        .px(zpx(13.))
+        .line_height(zpx(30.))
+        .rounded(zpx(4.))
         .border_1()
         .border_color(rgb(if strong { WHITE } else { LINE }))
         .when(strong, |el| el.bg(rgb(SELECTED)))
-        .text_size(px(12.))
+        .text_size(zpx(12.))
         .text_color(rgb(WHITE))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0x363636)))
@@ -186,13 +187,13 @@ pub fn menu_panel(id: &'static str) -> Stateful<Div> {
         .id(id)
         .flex()
         .flex_col()
-        .py(px(4.))
-        .min_w(px(180.))
+        .py(zpx(4.))
+        .min_w(zpx(180.))
         .bg(rgb(PANEL))
         .border_1()
         .border_color(rgb(LINE))
-        .rounded(px(6.))
-        .text_size(px(12.))
+        .rounded(zpx(6.))
+        .text_size(zpx(12.))
         .occlude()
 }
 
@@ -200,8 +201,8 @@ pub fn menu_panel(id: &'static str) -> Stateful<Div> {
 pub fn menu_entry(id: &'static str, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(14.))
-        .py(px(5.))
+        .px(zpx(14.))
+        .py(zpx(5.))
         .text_color(rgb(if on { WHITE } else { MUTED }))
         .when(on, |el| el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))))
         .child(label.into())
@@ -241,17 +242,17 @@ pub fn modal_box(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(14.))
-                .w(px(440.))
+                .gap(zpx(14.))
+                .w(zpx(440.))
                 .max_w_full()
-                .p(px(22.))
-                .rounded(px(8.))
+                .p(zpx(22.))
+                .rounded(zpx(8.))
                 .border_1()
                 .border_color(rgb(LINE))
                 .bg(rgb(PANEL))
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(zpx(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(WHITE))
                         .child(title),
@@ -262,7 +263,7 @@ pub fn modal_box(
                         .flex()
                         .flex_wrap()
                         .justify_end()
-                        .gap(px(10.))
+                        .gap(zpx(10.))
                         .children(buttons),
                 ),
         )
@@ -272,12 +273,12 @@ pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> S
     div()
         .id(id)
         .flex_none()
-        .px(px(8.))
-        .line_height(px(20.))
-        .rounded(px(4.))
+        .px(zpx(8.))
+        .line_height(zpx(20.))
+        .rounded(zpx(4.))
         .border_1()
         .border_color(rgb(LINE))
-        .text_size(px(11.))
+        .text_size(zpx(11.))
         .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
         .when(enabled, |el| {
             el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED)))
@@ -296,7 +297,7 @@ pub fn standing_marker(standing: Standing) -> Div {
     row()
         .flex_none()
         .justify_center()
-        .w(px(12.))
+        .w(zpx(12.))
         .text_color(rgb(standing_color(standing)))
         .font_weight(FontWeight::BOLD)
         .child(glyph_text(standing))
@@ -305,10 +306,10 @@ pub fn standing_marker(standing: Standing) -> Div {
 /// Margin and list marker: a hollow ring when nothing is linked, a glyph otherwise.
 pub fn marker(state: FunctionState) -> Div {
     match state {
-        FunctionState::NoContract => row().flex_none().justify_center().w(px(12.)).child(
+        FunctionState::NoContract => row().flex_none().justify_center().w(zpx(12.)).child(
             div()
                 .flex_none()
-                .size(px(8.))
+                .size(zpx(8.))
                 .rounded_full()
                 .border_1()
                 .border_color(rgb(MUTED)),
@@ -460,16 +461,19 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
             let mut path = if matches!(icon, Icon::Logo) {
                 PathBuilder::fill()
             } else {
-                PathBuilder::stroke(px(1.5))
+                PathBuilder::stroke(zpx(1.5))
             };
-            let at = |(x, y): (i8, i8)| bounds.origin + point(px(x as f32), px(y as f32));
+            let at = |(x, y): (i8, i8)| bounds.origin + point(zpx(f32::from(x)), zpx(f32::from(y)));
             if matches!(icon, Icon::Rust) {
                 // The cog and the R share a 16 px grid and need no installed icon font.
                 for i in 0..=32 {
                     let angle = std::f32::consts::TAU * i as f32 / 32.;
                     let radius = if i % 2 == 0 { 7.5 } else { 6. };
                     let p = bounds.origin
-                        + point(px(8. + radius * angle.cos()), px(8. + radius * angle.sin()));
+                        + point(
+                            zpx(8. + radius * angle.cos()),
+                            zpx(8. + radius * angle.sin()),
+                        );
                     if i == 0 {
                         path.move_to(p);
                     } else {
@@ -488,7 +492,7 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
             }
         },
     )
-    .size(px(16.))
+    .size(zpx(16.))
     .flex_none()
 }
 
@@ -499,18 +503,18 @@ pub fn file_icon(path: &std::path::Path) -> Div {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    let mark = row().size(px(16.)).flex_none().justify_center();
+    let mark = row().size(zpx(16.)).flex_none().justify_center();
     let label = |text: &'static str, bg: u32, fg: u32| {
         row()
-            .size(px(16.))
+            .size(zpx(16.))
             .flex_none()
             .justify_center()
-            .rounded(px(2.))
+            .rounded(zpx(2.))
             .bg(rgb(bg))
             .text_color(rgb(fg))
             .font_weight(FontWeight::BOLD)
-            .text_size(px(if text.len() == 1 { 13. } else { 10. }))
-            .line_height(px(16.))
+            .text_size(zpx(if text.len() == 1 { 13. } else { 10. }))
+            .line_height(zpx(16.))
             .child(text)
     };
     match ext.as_str() {

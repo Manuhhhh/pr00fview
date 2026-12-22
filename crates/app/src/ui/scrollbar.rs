@@ -18,7 +18,7 @@ fn thumb(track: f32, viewport: f32, max: f32, offset: f32) -> Option<(f32, f32)>
     if max <= 0.5 || viewport <= 0. || track <= 0. {
         return None;
     }
-    let length = (track * viewport / (viewport + max)).clamp(MIN_THUMB.min(track), track);
+    let length = (track * viewport / (viewport + max)).clamp(zf(MIN_THUMB).min(track), track);
     Some(((track - length) * (offset / max).clamp(0., 1.), length))
 }
 
@@ -113,7 +113,7 @@ pub(super) fn scrollbar(id: impl Into<ElementId>, scrolled: Scrolled) -> impl In
         .top_0()
         .right_0()
         .bottom_0()
-        .w(px(WIDTH))
+        .w(zpx(WIDTH))
         .child(
             canvas(
                 |_, _, _| {},
@@ -143,10 +143,10 @@ fn paint(
         rgba(0xffffff48)
     };
     let shape = Bounds::from_corners(
-        point(bounds.origin.x + px(2.), px(top + at)),
-        point(bounds.right() - px(2.), px(top + at + length)),
+        point(bounds.origin.x + zpx(2.), px(top + at)),
+        point(bounds.right() - zpx(2.), px(top + at + length)),
     );
-    window.paint_quad(fill(shape, color).corner_radii(px(4.)));
+    window.paint_quad(fill(shape, color).corner_radii(zpx(4.)));
 
     let drag = {
         let scrolled = scrolled.clone();

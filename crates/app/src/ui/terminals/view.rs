@@ -51,9 +51,9 @@ fn banner(text: String, color: u32) -> Div {
     row()
         .flex_none()
         .flex_wrap()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(4.))
+        .gap(zpx(8.))
+        .px(zpx(12.))
+        .py(zpx(4.))
         .border_b_1()
         .border_color(rgb(LINE))
         .child(div().min_w_0().text_color(rgb(color)).child(text))
@@ -70,9 +70,9 @@ impl ReviewView {
         Some(
             div()
                 .flex_none()
-                .px(px(12.))
-                .pb(px(4.))
-                .text_size(px(11.))
+                .px(zpx(12.))
+                .pb(zpx(4.))
+                .text_size(zpx(11.))
                 .text_color(rgb(color))
                 .child(text),
         )
@@ -198,7 +198,7 @@ impl ReviewView {
         let mut strip = row()
             .id("terminal-tabs")
             .flex_none()
-            .h(px(32.))
+            .h(zpx(32.))
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(LINE))
@@ -210,8 +210,8 @@ impl ReviewView {
                     .id(("terminal-tab", id as usize))
                     .flex_none()
                     .h_full()
-                    .px(px(12.))
-                    .gap(px(8.))
+                    .px(zpx(12.))
+                    .gap(zpx(8.))
                     .border_r_1()
                     .border_color(rgb(LINE))
                     .cursor_pointer()
@@ -239,7 +239,7 @@ impl ReviewView {
                         // A click places the cursor; it must not reach the tab.
                         div()
                             .id("rename-tab-input")
-                            .w(px(120.))
+                            .w(zpx(120.))
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(self.terminals.rename.clone())
                             .into_any_element()
@@ -253,8 +253,8 @@ impl ReviewView {
                     })
                     .children(self.terminals.agents.get(&id).map(|a| {
                         row()
-                            .gap(px(4.))
-                            .text_size(px(11.))
+                            .gap(zpx(4.))
+                            .text_size(zpx(11.))
                             .child(div().text_color(rgb(MUTED)).child(a.agent.name()))
                             .child(
                                 div()
@@ -265,10 +265,10 @@ impl ReviewView {
                     .child(
                         row()
                             .id(("close-tab", id as usize))
-                            .h(px(22.))
-                            .min_w(px(22.))
+                            .h(zpx(22.))
+                            .min_w(zpx(22.))
                             .justify_center()
-                            .rounded(px(4.))
+                            .rounded(zpx(4.))
                             .hover(|s| s.bg(rgb(0x404040)))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 cx.stop_propagation();
@@ -282,7 +282,7 @@ impl ReviewView {
             );
         }
         strip.child(
-            row().flex_none().h_full().px(px(4.)).child(
+            row().flex_none().h_full().px(zpx(4.)).child(
                 plus_button("new-tab", tr("Nueva pestaña", "New tab"))
                     .on_click(cx.listener(|v, _, w, cx| v.open_tab(w, cx))),
             ),
@@ -311,9 +311,9 @@ impl ReviewView {
             .child(
                 row()
                     .flex_none()
-                    .h(px(44.))
-                    .px(px(12.))
-                    .gap(px(10.))
+                    .h(zpx(44.))
+                    .px(zpx(12.))
+                    .gap(zpx(10.))
                     .border_b_1()
                     .border_color(rgb(LINE))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
@@ -355,7 +355,7 @@ impl ReviewView {
                     ),
             )
             .child({
-                let stacked = available < 640.;
+                let stacked = available < zf(640.);
                 let width = self.layout.diff_width(available);
                 let open = self.terminals.diff.open;
                 let height = f32::from(window.viewport_size().height);

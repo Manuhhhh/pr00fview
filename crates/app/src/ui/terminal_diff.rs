@@ -92,7 +92,7 @@ impl Default for DiffPanel {
             cut: false,
             missing: false,
             rows: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            list: ListState::new(0, ListAlignment::Top, zpx(200.)),
             names: ScrollHandle::new(),
             menu: None,
             show_generated: false,
@@ -185,7 +185,7 @@ fn read_changes(
 /// Rows of the file list: at most eight, about a third of a short panel, never more than
 /// there are files.
 fn list_rows(files: usize, panel_height: f32) -> usize {
-    let room = (panel_height * 0.3 / NAME_ROW) as usize;
+    let room = (panel_height * 0.3 / zf(NAME_ROW)) as usize;
     files.min(room.clamp(3, 8))
 }
 
@@ -200,7 +200,7 @@ fn counts(added: usize, removed: usize) -> Div {
     row()
         .flex_none()
         .justify_end()
-        .gap(px(6.))
+        .gap(zpx(6.))
         .when(added > 0, |el| {
             el.child(div().text_color(rgb(GREEN)).child(format!("+{added}")))
         })
@@ -212,7 +212,7 @@ fn counts(added: usize, removed: usize) -> Div {
 /// A path on one line: the folder in `folder` color, shortened from its start, and the file
 /// name in full.
 fn path_line(path: &str, width: f32, folder: u32, name: u32) -> Div {
-    let shown = elide(path, (width / CHAR).max(0.) as usize);
+    let shown = elide(path, (width / zf(CHAR)).max(0.) as usize);
     let at = shown.rfind('/').map_or(0, |slash| slash + 1);
     let (before, after) = shown.split_at(at);
     row()
@@ -313,7 +313,7 @@ impl ReviewView {
             .min_h_0()
             .bg(rgb(PANEL))
             .font_family(self.mono)
-            .text_size(px(12.));
+            .text_size(zpx(12.));
         // Above any message: which folder this is matters with no changes too.
         let panel = panel.children(self.diff_folder(width));
         if let Some(message) = message {
@@ -321,7 +321,7 @@ impl ReviewView {
                 .missing
                 .then(|| self.init_git_button(diff.folder.clone(), cx));
             return panel
-                .child(div().p(px(12.)).text_color(rgb(MUTED)).child(message))
+                .child(div().p(zpx(12.)).text_color(rgb(MUTED)).child(message))
                 .children(init);
         }
         let added = diff.files.iter().map(|f| f.added).sum();
@@ -330,9 +330,9 @@ impl ReviewView {
             .child(
                 row()
                     .flex_none()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .gap(px(10.))
+                    .px(zpx(12.))
+                    .py(zpx(8.))
+                    .gap(zpx(10.))
                     .border_b_1()
                     .border_color(rgb(LINE))
                     .child(
@@ -352,8 +352,8 @@ impl ReviewView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .m(px(6.))
-                    .rounded(px(6.))
+                    .m(zpx(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(RAISED))
@@ -463,7 +463,7 @@ impl ReviewView {
         let name = named(folder);
         let full = elide(
             &folder.display().to_string(),
-            ((width - 24.) / CHAR).max(0.) as usize,
+            ((width - zf(24.)) / zf(CHAR)).max(0.) as usize,
         );
         let warning = self
             .root
@@ -486,8 +486,8 @@ impl ReviewView {
                 .when_some(warning, |el, warning| {
                     el.child(
                         div()
-                            .px(px(12.))
-                            .py(px(4.))
+                            .px(zpx(12.))
+                            .py(zpx(4.))
                             .bg(rgb(AMBER))
                             .text_color(rgb(PAGE))
                             .font_weight(FontWeight::BOLD)
@@ -496,14 +496,14 @@ impl ReviewView {
                 })
                 .child(
                     row()
-                        .px(px(12.))
-                        .pt(px(6.))
-                        .gap(px(8.))
+                        .px(zpx(12.))
+                        .pt(zpx(6.))
+                        .gap(zpx(8.))
                         .child(div().font_weight(FontWeight::BOLD).child(name.clone())),
                 )
                 .child(
                     div()
-                        .px(px(12.))
+                        .px(zpx(12.))
                         .text_color(rgb(MUTED))
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -520,7 +520,7 @@ impl ReviewView {
             .collect();
         let generated = diff.files.iter().filter(|f| f.generated).count();
         let visible = list_rows(listed.len(), height);
-        let first = (-f32::from(diff.names.offset().y) / NAME_ROW).max(0.) as usize;
+        let first = (-f32::from(diff.names.offset().y) / zf(NAME_ROW)).max(0.) as usize;
         let (above, below) = hidden_rows(listed.len(), visible, first);
         let scrolls = listed.len() > visible;
         let rows = listed.iter().map(|&f| {
@@ -528,9 +528,9 @@ impl ReviewView {
             row()
                 .id(("diff-summary", f))
                 .flex_none()
-                .h(px(NAME_ROW))
-                .px(px(12.))
-                .gap(px(8.))
+                .h(zpx(NAME_ROW))
+                .px(zpx(12.))
+                .gap(zpx(8.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(SELECTED)))
                 .on_click(cx.listener(move |v, _, _, cx| v.jump_to_file(f, cx)))
@@ -541,13 +541,13 @@ impl ReviewView {
                     }),
                 )
                 .child(path_line(&file.path, width - 120., MUTED, WHITE))
-                .child(counts(file.added, file.removed).w(px(80.)))
+                .child(counts(file.added, file.removed).w(zpx(80.)))
         });
         let note = |text: String| {
             div()
                 .flex_none()
-                .h(px(NAME_ROW))
-                .px(px(12.))
+                .h(zpx(NAME_ROW))
+                .px(zpx(12.))
                 .text_color(rgb(MUTED))
                 .child(text)
         };
@@ -555,7 +555,7 @@ impl ReviewView {
             .flex()
             .flex_col()
             .flex_none()
-            .py(px(4.))
+            .py(zpx(4.))
             // Both indicators keep their row while the list scrolls, so nothing jumps.
             .when(scrolls, |el| {
                 el.child(note(if above > 0 {
@@ -573,7 +573,7 @@ impl ReviewView {
                             .id("diff-names")
                             .flex()
                             .flex_col()
-                            .h(px(visible as f32 * NAME_ROW))
+                            .h(zpx(visible as f32 * NAME_ROW))
                             .overflow_y_scroll()
                             .track_scroll(&diff.names)
                             .children(rows),
@@ -638,15 +638,15 @@ impl ReviewView {
         let Some(&item) = diff.rows.get(index) else {
             return div().into_any_element();
         };
-        let line = row().w_full().px(px(10.)).gap(px(8.));
+        let line = row().w_full().px(zpx(10.)).gap(zpx(8.));
         match item {
             DiffRow::Title(f) => {
                 let file = &diff.files[f];
                 let folded = diff.collapsed.contains(&file.path);
                 let path = file.path.clone();
                 line.id(("diff-title", f))
-                    .mt(px(10.))
-                    .py(px(5.))
+                    .mt(zpx(10.))
+                    .py(zpx(5.))
                     .border_t_1()
                     .border_b_1()
                     .border_color(rgb(LINE))
@@ -671,7 +671,7 @@ impl ReviewView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(10.))
+                            .w(zpx(10.))
                             .text_color(rgb(MUTED))
                             .child(if folded { "›" } else { "⌄" }),
                     )
@@ -725,14 +725,14 @@ impl ReviewView {
                     }))
                     .w_full()
                     .flex()
-                    .px(px(6.))
-                    .gap(px(6.))
-                    .line_height(px(21.))
+                    .px(zpx(6.))
+                    .gap(zpx(6.))
+                    .line_height(zpx(21.))
                     .bg(rgba(background))
                     .child(
                         div()
                             .flex_none()
-                            .w(px(32.))
+                            .w(zpx(32.))
                             .flex()
                             .justify_end()
                             .text_color(rgb(if code.kind == Kind::Context {
@@ -745,7 +745,7 @@ impl ReviewView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(8.))
+                            .w(zpx(8.))
                             .text_color(rgb(color))
                             .child(mark),
                     )
@@ -758,7 +758,7 @@ impl ReviewView {
                 .child(diff.files[f].error.clone().unwrap_or_default())
                 .into_any_element(),
             DiffRow::Cut => line
-                .py(px(8.))
+                .py(zpx(8.))
                 .text_color(rgb(AMBER))
                 .child(tr(
                     "El diff es muy largo: se muestra una parte.",
@@ -770,6 +770,10 @@ impl ReviewView {
 }
 
 impl DiffPanel {
+    pub(super) fn list(&self) -> &ListState {
+        &self.list
+    }
+
     /// Both scroll positions stay where they were.
     fn show(&mut self, read: io::Result<(Vec<FileDiff>, bool)>) {
         self.missing = read

@@ -176,7 +176,7 @@ impl Terminals {
             renaming: None,
             collapsed: false,
             scroll: ScrollHandle::new(),
-            height: 220.,
+            height: zf(220.),
             grabbed: None,
             close_without_asking: false,
             host: None,
@@ -214,8 +214,10 @@ impl Terminals {
 
     pub(super) fn drag_to(&mut self, y: f32, window_height: f32) {
         if let Some((from, height)) = self.grabbed {
-            self.height =
-                (height + from - y).clamp(MIN_HEIGHT, (window_height - 200.).max(MIN_HEIGHT));
+            self.height = (height + from - y).clamp(
+                zf(MIN_HEIGHT),
+                (window_height - zf(200.)).max(zf(MIN_HEIGHT)),
+            );
         }
     }
 
@@ -319,7 +321,7 @@ impl ReviewView {
         self.show_terminal(id, cx);
         window.focus(&self.terminals.focus);
         // In a narrow window the sidebar covers the terminal.
-        if window.viewport_size().width < px(620.) {
+        if window.viewport_size().width < zpx(620.) {
             self.nav.close_panel();
         }
     }

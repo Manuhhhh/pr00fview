@@ -37,13 +37,13 @@ fn section(label: &'static str, ty: Option<&str>, body: Div) -> Div {
         .items_start()
         .border_t_1()
         .border_color(rgb(LINE))
-        .py(px(6.))
-        .gap(px(8.))
+        .py(zpx(6.))
+        .gap(zpx(8.))
         .child(
             div()
-                .w(px(88.))
+                .w(zpx(88.))
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(zpx(12.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .when_some(ty, |el, ty| {
                     el.child(div().text_color(rgb(MUTED)).child(ty.to_owned()))
@@ -147,7 +147,7 @@ impl ReviewView {
             .child(body.when(selected, |el| {
                 el.child(match reading {
                     Some(summary) => self.summary(summary),
-                    None => div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(
+                    None => div().text_size(zpx(12.)).text_color(rgb(MUTED)).child(tr(
                         "Resumen no disponible para esta sintaxis.",
                         "No summary available for this syntax.",
                     )),
@@ -172,15 +172,15 @@ impl ReviewView {
             .flex()
             .flex_col()
             .min_w_0()
-            .line_height(px(19.))
+            .line_height(zpx(19.))
             .child(
                 row()
-                    .gap(px(10.))
-                    .py(px(4.))
+                    .gap(zpx(10.))
+                    .py(zpx(4.))
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .text_color(rgb(MUTED))
                             .child(tr("Resumen", "Summary")),
                     )
@@ -205,13 +205,13 @@ impl ReviewView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(zpx(2.))
                 .font_family(self.mono)
                 .children(ranges.iter().map(|range| div().child(fragment(range))))
         };
         panel
             .when_some(parts.description, |el, sentence| {
-                el.child(div().pt(px(2.)).pb(px(7.)).child(sentence))
+                el.child(div().pt(zpx(2.)).pb(zpx(7.)).child(sentence))
             })
             .when(parts.description.is_none(), |el| {
                 el.when_some(parts.call.as_ref(), |el, range| {
@@ -227,13 +227,13 @@ impl ReviewView {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_y(px(2.))
+                        .gap_y(zpx(2.))
                         .children(parts.parameters.iter().map(|param| {
                             row()
                                 .flex_basis(relative(0.5))
-                                .min_w(px(146.))
+                                .min_w(zpx(146.))
                                 .flex_grow()
-                                .gap(px(6.))
+                                .gap(zpx(6.))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -244,7 +244,7 @@ impl ReviewView {
                                     el.child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .text_color(rgb(MUTED))
                                             .child(role),
                                     )
@@ -253,7 +253,7 @@ impl ReviewView {
                                     el.child(
                                         div()
                                             .text_color(rgb(MUTED))
-                                            .text_size(px(12.))
+                                            .text_size(zpx(12.))
                                             .child(param.ty.clone()),
                                     )
                                 })
@@ -276,10 +276,10 @@ impl ReviewView {
                     tr("Devuelve", "Returns"),
                     None,
                     div()
-                        .rounded(px(4.))
+                        .rounded(zpx(4.))
                         .bg(rgb(SELECTED))
-                        .px(px(9.))
-                        .py(px(5.))
+                        .px(zpx(9.))
+                        .py(zpx(5.))
                         .font_family(self.mono)
                         .text_color(rgb(WHITE))
                         .child(fragment(range)),

@@ -335,11 +335,11 @@ impl ReviewView {
         };
         let id = id.to_owned();
         row()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(rgb(MUTED))
                     .child(state),
             )
@@ -411,12 +411,12 @@ impl ReviewView {
     pub(super) fn small_button(&self, id: SharedString, label: &'static str) -> Stateful<Div> {
         div()
             .id(id)
-            .px(px(10.))
-            .line_height(px(24.))
-            .rounded(px(4.))
+            .px(zpx(10.))
+            .line_height(zpx(24.))
+            .rounded(zpx(4.))
             .border_1()
             .border_color(rgb(LINE))
-            .text_size(px(12.))
+            .text_size(zpx(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(SELECTED)))
             .child(label)
@@ -425,25 +425,25 @@ impl ReviewView {
     fn extension_row(&self, row_model: IntegrationRow, cx: &mut Context<Self>) -> Div {
         let open = self.editor.is_some();
         let id = row_model.id.clone();
-        let muted = |text: String| div().text_size(px(12.)).text_color(rgb(MUTED)).child(text);
+        let muted = |text: String| div().text_size(zpx(12.)).text_color(rgb(MUTED)).child(text);
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(zpx(4.))
             .child(
                 row()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(div().flex_1().child(row_model.name.clone()))
-                    .child(row().p(px(3.)).bg(rgb(PAGE)).rounded(px(5.)).children(
+                    .child(row().p(zpx(3.)).bg(rgb(PAGE)).rounded(zpx(5.)).children(
                         [Mode::Auto, Mode::On, Mode::Off].map(|mode| {
                             let selected = row_model.mode == mode;
                             let id = id.clone();
                             div()
                                 .id(SharedString::from(format!("ext-{id}-{mode:?}")))
-                                .px(px(10.))
-                                .line_height(px(26.))
-                                .rounded(px(4.))
-                                .text_size(px(12.))
+                                .px(zpx(10.))
+                                .line_height(zpx(26.))
+                                .rounded(zpx(4.))
+                                .text_size(zpx(12.))
                                 .when(selected, |el| el.bg(rgb(0x363636)).text_color(rgb(WHITE)))
                                 .when(!selected, |el| {
                                     el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
@@ -468,20 +468,20 @@ impl ReviewView {
                 el.children(row_model.manual.iter().enumerate().map(|(i, file)| {
                     let id = id.clone();
                     row()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .font_family(self.mono)
                                 .child(file.display().to_string()),
                         )
                         .child(
                             row()
                                 .id(SharedString::from(format!("ext-drop-{id}-{i}")))
-                                .size(px(22.))
+                                .size(zpx(22.))
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(SELECTED)))
@@ -514,7 +514,7 @@ impl ReviewView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(14.))
+                .gap(zpx(14.))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)

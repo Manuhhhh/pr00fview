@@ -38,7 +38,7 @@ fn grid_size(width: f32, height: f32, cell_width: f32) -> (u16, u16) {
     };
     (
         fit(width, cell_width.max(1.), 2., 500.),
-        fit(height, LINE_HEIGHT, 1., 300.),
+        fit(height, zf(LINE_HEIGHT), 1., 300.),
     )
 }
 
@@ -47,7 +47,7 @@ fn cell_at(x: f32, y: f32, cell_width: f32) -> SelectPoint {
     let column = (x / cell_width.max(1.)).max(0.);
     SelectPoint {
         column: column as u16,
-        row: (y / LINE_HEIGHT).max(0.) as u16,
+        row: (y / zf(LINE_HEIGHT)).max(0.) as u16,
         right_half: column.fract() >= 0.5,
     }
 }
@@ -106,7 +106,7 @@ impl Painter {
     }
 
     fn y(&self, row: f32) -> f32 {
-        grid::edge(self.origin.1, row, LINE_HEIGHT, self.scale)
+        grid::edge(self.origin.1, row, zf(LINE_HEIGHT), self.scale)
     }
 
     fn area(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
@@ -244,12 +244,12 @@ impl Painter {
         };
         let line = window.text_system().shape_line(
             text.into(),
-            px(FONT_SIZE),
+            zpx(FONT_SIZE),
             &[style],
             single_width.then(|| px(self.cell_width)),
         );
         // A glyph that cannot be drawn leaves its cell empty; the rest stays in place.
-        let _ = line.paint(point(px(left), px(top)), px(LINE_HEIGHT), window, cx);
+        let _ = line.paint(point(px(left), px(top)), zpx(LINE_HEIGHT), window, cx);
     }
 }
 
@@ -280,10 +280,10 @@ impl ReviewView {
     fn wheel_terminal(&mut self, event: &ScrollWheelEvent) {
         let at = self.pointed_cell(event.position);
         let surface = &mut self.terminals.surface;
-        surface.wheel += f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y);
-        let lines = (surface.wheel / LINE_HEIGHT).trunc();
+        surface.wheel += f32::from(event.delta.pixel_delta(zpx(LINE_HEIGHT)).y);
+        let lines = (surface.wheel / zf(LINE_HEIGHT)).trunc();
         if lines != 0. {
-            surface.wheel -= lines * LINE_HEIGHT;
+            surface.wheel -= lines * zf(LINE_HEIGHT);
             let lines = lines as i32;
             // Shift keeps the wheel on the history even when a program captures the mouse.
             self.terminals.command(if event.modifiers.shift {
@@ -301,8 +301,8 @@ impl ReviewView {
     ) -> gpui::Stateful<Div> {
         let text = window.text_system();
         let cell_width = text
-            .advance(text.resolve_font(&font(self.mono)), px(FONT_SIZE), 'm')
-            .map_or(FONT_SIZE * 0.6, |a| f32::from(a.width));
+            .advance(text.resolve_font(&font(self.mono)), zpx(FONT_SIZE), 'm')
+            .map_or(zf(FONT_SIZE * 0.6), |a| f32::from(a.width));
         let focus = self.terminals.focus.clone();
         let geometry = self.terminals.surface.geometry.clone();
         let view = cx.entity().downgrade();
@@ -311,7 +311,7 @@ impl ReviewView {
         let grid = canvas(
             move |bounds, _, cx| {
                 // A pane not laid out yet must not shrink the program to nothing.
-                if f32::from(bounds.size.height) < LINE_HEIGHT
+                if f32::from(bounds.size.height) < zf(LINE_HEIGHT)
                     || f32::from(bounds.size.width) < cell_width * 2.
                 {
                     return;
@@ -350,7 +350,7 @@ impl ReviewView {
                 };
                 for (row, line) in screen.lines.iter().enumerate() {
                     // Rows below the pane are not shaped.
-                    if row as f32 * LINE_HEIGHT >= f32::from(bounds.size.height) {
+                    if row as f32 * zf(LINE_HEIGHT) >= f32::from(bounds.size.height) {
                         break;
                     }
                     for run in line {
@@ -386,10 +386,10 @@ impl ReviewView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .p(px(PADDING))
+            .p(zpx(PADDING))
             .font_family(self.mono)
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .text_size(zpx(FONT_SIZE))
+            .line_height(zpx(LINE_HEIGHT))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -434,6 +434,16 @@ impl ReviewView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zoomed_grid_reports_the_cells_that_still_fit() {
+        assert_eq!(grid_size(800., 360., 8.), (100, 20));
+        crate::ui::settings::set_zoom(200);
+        // The pane is the same; rows and columns are twice as big.
+        assert_eq!(grid_size(800., 360., 16.), (50, 10));
+        assert_eq!(cell_at(17., 37., 16.).row, 1);
+        crate::ui::settings::set_zoom(100);
+    }
 
     #[test]
     fn the_grid_follows_the_pane_and_the_pointer_finds_its_cell() {

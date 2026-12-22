@@ -136,6 +136,7 @@ fn main() {
         tool_status: Arc::new(tool_status),
         read_text: Arc::new(|root, rel| ProjectFiles::new(root).read(rel)),
         save_language: verify_core::preferences::save_language,
+        save_preference: verify_core::preferences::save_preference,
         recent: Arc::new(verify_core::recent::UserRecent::for_user()),
         navigation: Arc::new(verify_core::navigation::Project),
         git: Arc::new(verify_core::navigation::Project),
@@ -203,6 +204,7 @@ fn main() {
     if let Ok(code) = verify_core::preferences::language() {
         language::Language::from_code(&code).select();
     }
+    ui::load_preferences(verify_core::preferences::preference);
     ui::run(mode, services, verify_core::terminal::start_for_user());
 }
 

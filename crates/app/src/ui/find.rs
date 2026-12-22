@@ -170,18 +170,18 @@ impl ReviewView {
         };
         let input = |input: &Entity<editor::Editor>| {
             div()
-                .w(px(240.))
-                .h(px(26.))
-                .px(px(6.))
+                .w(zpx(240.))
+                .h(zpx(26.))
+                .px(zpx(6.))
                 .overflow_hidden()
-                .rounded(px(4.))
+                .rounded(zpx(4.))
                 .border_1()
                 .border_color(rgb(LINE))
                 .bg(rgb(PAGE))
                 .child(input.clone())
         };
-        let label = |text| div().w(px(70.)).text_color(rgb(MUTED)).child(text);
-        let bar_row = || row().px(px(8.)).py(px(3.)).gap(px(8.));
+        let label = |text| div().w(zpx(70.)).text_color(rgb(MUTED)).child(text);
+        let bar_row = || row().px(zpx(8.)).py(zpx(3.)).gap(zpx(8.));
         let toggle = if self.find.replacing { "⌄" } else { "›" };
         div()
             .flex()
@@ -202,7 +202,7 @@ impl ReviewView {
                     )
                     .child(label(tr("Buscar", "Find")))
                     .child(input(&self.find.query))
-                    .child(div().min_w(px(90.)).text_color(rgb(MUTED)).child(count))
+                    .child(div().min_w(zpx(90.)).text_color(rgb(MUTED)).child(count))
                     .child(
                         small_button("find-previous", "↑".into(), true)
                             .on_click(cx.listener(|v, _, _, cx| v.find_step(true, cx))),
@@ -219,7 +219,7 @@ impl ReviewView {
             .when(self.find.replacing, |el| {
                 el.child(
                     bar_row()
-                        .pl(px(40.))
+                        .pl(zpx(40.))
                         .child(label(tr("Reemplazar", "Replace")))
                         .child(input(&self.find.with))
                         .child(

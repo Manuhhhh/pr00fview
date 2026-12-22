@@ -14,8 +14,10 @@ mod panel;
 mod panes;
 mod recheck;
 mod scrollbar;
+mod settings;
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use proofview_core::ports::navigation::Navigation;
+use settings::{zf, zpx};
 mod style;
 mod summary;
 mod terminal_diff;
@@ -24,7 +26,7 @@ mod workspaces;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -68,6 +70,8 @@ pub struct Services {
     pub declarations: fn(&str) -> Vec<proofview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
     pub save_language: fn(&str) -> io::Result<()>,
+    /// Stores one interface preference by name. Blocking.
+    pub save_preference: fn(&str, &str) -> io::Result<()>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
     pub recent: Arc<dyn proofview_core::ports::recent::RecentWorkspaces>,
     pub navigation: Arc<dyn Navigation>,
@@ -603,6 +607,9 @@ struct ReviewView {
     ext: extensions::Extensions,
     execution: execution::State,
     saving_language: bool,
+    /// Preferences waiting to be written, and whether a write is running.
+    unsaved: BTreeMap<&'static str, String>,
+    persisting: bool,
     readings: Readings,
     nav: Navigator,
     terminals: terminals::Terminals,
@@ -2197,17 +2204,17 @@ impl ReviewView {
         row()
             .flex_none()
             .flex_wrap()
-            .min_h(px(36.))
-            .py(px(3.))
-            .px(px(10.))
-            .gap(px(8.))
+            .min_h(zpx(36.))
+            .py(zpx(3.))
+            .px(zpx(10.))
+            .gap(zpx(8.))
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(
                 row()
                     .flex_none()
-                    .gap(px(7.))
+                    .gap(zpx(7.))
                     .text_color(rgb(WHITE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(Icon::Logo, WHITE))
@@ -2221,7 +2228,7 @@ impl ReviewView {
                     .flex_1()
                     .truncate()
                     .text_color(rgb(MUTED))
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .font_family(self.mono)
                     .child(self.title()),
             )
@@ -2229,31 +2236,37 @@ impl ReviewView {
                 row()
                     .flex_none()
                     .ml_auto()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .when(self.panel_offered(), |el| {
-                        el.child(row().p(px(2.)).rounded(px(6.)).bg(rgb(0x171717)).children(
-                            views.into_iter().map(|(view, label)| {
-                                let active = view == self.view
-                                    && !self.terminals.shown
-                                    && !self.git_view_shown();
-                                div()
-                                    .id(label)
-                                    .px(px(10.))
-                                    .line_height(px(22.))
-                                    .rounded(px(4.))
-                                    .text_size(px(12.))
-                                    .text_color(rgb(MUTED))
-                                    .cursor_pointer()
-                                    .when(active, |el| el.bg(rgb(0x363636)).text_color(rgb(WHITE)))
-                                    .when(!active, |el| {
-                                        el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-                                    })
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.show_view(view, cx)),
-                                    )
-                                    .child(label)
-                            }),
-                        ))
+                        el.child(
+                            row()
+                                .p(zpx(2.))
+                                .rounded(zpx(6.))
+                                .bg(rgb(0x171717))
+                                .children(views.into_iter().map(|(view, label)| {
+                                    let active = view == self.view
+                                        && !self.terminals.shown
+                                        && !self.git_view_shown();
+                                    div()
+                                        .id(label)
+                                        .px(zpx(10.))
+                                        .line_height(zpx(22.))
+                                        .rounded(zpx(4.))
+                                        .text_size(zpx(12.))
+                                        .text_color(rgb(MUTED))
+                                        .cursor_pointer()
+                                        .when(active, |el| {
+                                            el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                        })
+                                        .when(!active, |el| {
+                                            el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.show_view(view, cx)
+                                        }))
+                                        .child(label)
+                                })),
+                        )
                     })
                     .when(self.contracts_shown(), |el| {
                         let button = self.verify_button(cx);
@@ -2312,13 +2325,13 @@ impl ReviewView {
         div()
             .id("save")
             .flex_none()
-            .px(px(13.))
-            .line_height(px(30.))
-            .rounded(px(4.))
+            .px(zpx(13.))
+            .line_height(zpx(30.))
+            .rounded(zpx(4.))
             .border_1()
             .border_color(rgb(if enabled { WHITE } else { LINE }))
             .bg(rgb(SELECTED))
-            .text_size(px(12.))
+            .text_size(zpx(12.))
             .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -2334,12 +2347,12 @@ impl ReviewView {
         div()
             .id("discard")
             .flex_none()
-            .px(px(13.))
-            .line_height(px(30.))
-            .rounded(px(4.))
+            .px(zpx(13.))
+            .line_height(zpx(30.))
+            .rounded(zpx(4.))
             .border_1()
             .border_color(rgb(LINE))
-            .text_size(px(12.))
+            .text_size(zpx(12.))
             .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -2379,12 +2392,12 @@ impl ReviewView {
         div()
             .id("verify")
             .flex_none()
-            .px(px(13.))
-            .line_height(px(22.))
-            .rounded(px(4.))
+            .px(zpx(13.))
+            .line_height(zpx(22.))
+            .rounded(zpx(4.))
             .border_1()
             .border_color(rgb(LINE))
-            .text_size(px(12.))
+            .text_size(zpx(12.))
             .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -2425,17 +2438,17 @@ impl ReviewView {
         let nav = [(-1, Icon::Previous), (1, Icon::Next)];
         row()
             .flex_none()
-            .h(px(42.))
-            .px(px(20.))
-            .gap(px(14.))
+            .h(zpx(42.))
+            .px(zpx(20.))
+            .gap(zpx(14.))
             .border_t_1()
             .border_color(rgb(LINE))
             .text_color(rgb(MUTED))
-            .text_size(px(12.))
+            .text_size(zpx(12.))
             .when(wide && count > 0 && contracts, |el| {
                 el.children(self.function_counts().map(|(state, n, label)| {
                     row()
-                        .gap(px(7.))
+                        .gap(zpx(7.))
                         .child(marker(state))
                         .child(format!("{n} {label}"))
                 }))
@@ -2498,14 +2511,14 @@ impl ReviewView {
             .when(
                 lean && !self.using_catalog() && self.visible.len() > 1,
                 |el| {
-                    el.child(row().gap(px(4.)).children(nav.into_iter().enumerate().map(
+                    el.child(row().gap(zpx(4.)).children(nav.into_iter().enumerate().map(
                         |(id, (step, arrow))| {
                             let target = step_visible(&self.visible, self.selected, step);
                             row()
                                 .id(("nav", id))
                                 .justify_center()
-                                .size(px(28.))
-                                .rounded(px(4.))
+                                .size(zpx(28.))
+                                .rounded(zpx(4.))
                                 .border_1()
                                 .border_color(rgb(LINE))
                                 .child(icon(arrow, if target.is_some() { WHITE } else { 0x606060 }))
@@ -2590,8 +2603,8 @@ impl ReviewView {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(8.))
-            .p(px(20.))
+            .gap(zpx(8.))
+            .p(zpx(20.))
             .text_color(rgb(MUTED))
             .child(message)
             .child(tr(
@@ -2617,6 +2630,8 @@ impl Render for ReviewView {
         } else {
             View::Rust
         };
+        // The sizes GPUI counts in rems follow the zoom with the rest.
+        window.set_rem_size(zpx(16.));
         let width = window.viewport_size().width;
         let widths = self.widths(window);
         let stacked = widths.stacked;
@@ -2636,8 +2651,8 @@ impl Render for ReviewView {
             .flex_col()
             .bg(rgb(PAGE))
             .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .line_height(px(20.))
+            .text_size(zpx(13.))
+            .line_height(zpx(20.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(|v, e: &gpui::KeyUpEvent, _, cx| {
@@ -2673,7 +2688,7 @@ impl Render for ReviewView {
                     .min_h_0()
                     .relative()
                     .child(self.rail(cx))
-                    .when(widths.side > 0. && width >= px(620.), |el| {
+                    .when(widths.side > 0. && width >= zpx(620.), |el| {
                         el.child(self.sidebar(widths.side, cx))
                             .child(self.divider(Divider::Side, cx))
                     })
@@ -2703,16 +2718,23 @@ impl Render for ReviewView {
                             }),
                         None => self.empty_state(),
                     })
-                    .when(widths.side > 0. && width < px(620.), |el| {
+                    .when(widths.side > 0. && width < zpx(620.), |el| {
                         el.child(self.narrow_sidebar(widths.side, cx))
                     }),
             )
-            .child(self.footer(width >= px(720.), &verdicts, cx))
+            .child(self.footer(width >= zpx(720.), &verdicts, cx))
             .children(self.file_menu(cx))
             .children(self.explorer_menu(cx))
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
             .children(self.close_terminal_modal(cx))
+    }
+}
+
+/// Applies the stored interface preferences; call it before `run`.
+pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
+    if let Ok(code) = stored(settings::ZOOM) {
+        settings::set_zoom(settings::zoom_from(&code));
     }
 }
 
@@ -2784,6 +2806,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                             menus: Default::default(),
                             selector: Default::default(),
                             saving_language: false,
+                            unsaved: Default::default(),
+                            persisting: false,
                             readings: Vec::new(),
                             layout: Layout::default(),
                             services: Arc::new(services),
@@ -2814,7 +2838,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                             discard: None,
                             highlight_epoch: 0,
                             refocus: false,
-                            contracts: ListState::new(0, ListAlignment::Top, px(300.))
+                            contracts: ListState::new(0, ListAlignment::Top, zpx(300.))
                                 .measure_all(),
                             function_at: Vec::new(),
                             statements: StatementsView::default(),

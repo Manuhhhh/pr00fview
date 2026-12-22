@@ -92,6 +92,8 @@ fn test_view(
         menus: Default::default(),
         selector: Default::default(),
         saving_language: false,
+        unsaved: Default::default(),
+        persisting: false,
         readings: Vec::new(),
         layout: Layout::default(),
         services: Arc::new(services),
@@ -213,6 +215,7 @@ fn services_with(
         functions: |_| vec![],
         explain: |_| None,
         save_language: |_| Ok(()),
+        save_preference: |_, _| Ok(()),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
@@ -478,6 +481,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             functions: |_| vec![],
             explain: |_| None,
             save_language: |_| Ok(()),
+            save_preference: |_, _| Ok(()),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
@@ -531,6 +535,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 menus: Default::default(),
                 selector: Default::default(),
                 saving_language: false,
+                unsaved: Default::default(),
+                persisting: false,
                 readings: Vec::new(),
                 layout: Layout::default(),
                 services,
@@ -3512,4 +3518,41 @@ mod workspace_selector {
         );
         assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/other")]);
     }
+}
+
+#[test]
+fn a_zoom_choice_is_stored_and_the_last_one_stays() {
+    static STORED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    Application::headless().run(|cx| {
+        let view = cx.new(|cx| {
+            let mut view = plain_view(&PathBuf::from("preferences-workspace"), "", cx);
+            let services = Arc::get_mut(&mut view.services).unwrap();
+            services.save_preference = |name, value| {
+                STORED.lock().unwrap().push((name.into(), value.into()));
+                Ok(())
+            };
+            view
+        });
+        view.update(cx, |v, cx| {
+            v.apply_zoom(settings::Zoom::In, cx);
+            v.apply_zoom(settings::Zoom::In, cx);
+        });
+        stop_after(cx, 500, |_| {
+            settings::set_zoom(settings::DEFAULT_ZOOM);
+        });
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    let stored = STORED.lock().unwrap();
+    let last = |name: &str| {
+        stored
+            .iter()
+            .rev()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(last("zoom"), Some("120"));
 }

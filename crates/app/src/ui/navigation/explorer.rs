@@ -354,7 +354,7 @@ impl ReviewView {
             }));
         for (group, entries) in groups.into_iter().enumerate() {
             if group > 0 {
-                panel = panel.child(div().my(px(4.)).h(px(1.)).bg(rgb(LINE)));
+                panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(LINE)));
             }
             for (action, label, on) in entries {
                 let id = action.id();

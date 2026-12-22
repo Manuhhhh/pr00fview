@@ -1,0 +1,198 @@
+//! The interface preferences the GPUI thread owns, like the language: the zoom of the whole
+//! interface.
+//!
+//! GPUI takes the window's scale from the platform and offers no way to change it. The zoom
+//! is therefore applied where sizes are written: [`zpx`] for every fixed size and the
+//! window's rem size for the ones GPUI counts in rems. Sizes measured from the window are
+//! already real pixels and use `px`.
+use super::{Context, ReviewView, localize};
+use gpui::{ListState, Modifiers, Pixels, px};
+use std::cell::Cell;
+
+/// Zoom in percent: its bounds, its step and where it starts.
+pub const MIN_ZOOM: u16 = 50;
+pub const MAX_ZOOM: u16 = 200;
+const ZOOM_STEP: u16 = 10;
+pub const DEFAULT_ZOOM: u16 = 100;
+
+/// Names under which the preferences are stored.
+pub const ZOOM: &str = "zoom";
+
+thread_local! {
+    static PERCENT: Cell<u16> = const { Cell::new(DEFAULT_ZOOM) };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    In,
+    Out,
+    Reset,
+}
+
+pub fn zoom() -> u16 {
+    PERCENT.get()
+}
+
+pub fn set_zoom(percent: u16) {
+    PERCENT.set(percent.clamp(MIN_ZOOM, MAX_ZOOM));
+}
+
+/// How many times its designed size everything is drawn.
+pub fn scale() -> f32 {
+    f32::from(zoom()) / 100.
+}
+
+/// `size` designed pixels at the current zoom.
+pub fn zpx(size: f32) -> Pixels {
+    px(size * scale())
+}
+
+/// `size` designed pixels at the current zoom, for arithmetic with measured ones.
+pub fn zf(size: f32) -> f32 {
+    size * scale()
+}
+
+pub fn zoomed(percent: u16, by: Zoom) -> u16 {
+    match by {
+        Zoom::In => percent.saturating_add(ZOOM_STEP),
+        Zoom::Out => percent.saturating_sub(ZOOM_STEP),
+        Zoom::Reset => DEFAULT_ZOOM,
+    }
+    .clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+/// The zoom a key asks for: Ctrl with +, =, - or 0, also from the keypad, whose keys GPUI
+/// names `add` and `subtract`.
+pub fn zoom_key(key: &str, modifiers: &Modifiers) -> Option<Zoom> {
+    if !modifiers.control || modifiers.alt || modifiers.platform {
+        return None;
+    }
+    match key {
+        "+" | "=" | "add" => Some(Zoom::In),
+        "-" | "subtract" => Some(Zoom::Out),
+        "0" => Some(Zoom::Reset),
+        _ => None,
+    }
+}
+
+/// A stored zoom; anything unreadable is the default.
+pub fn zoom_from(code: &str) -> u16 {
+    code.trim()
+        .parse()
+        .map_or(DEFAULT_ZOOM, |p: u16| p.clamp(MIN_ZOOM, MAX_ZOOM))
+}
+
+/// What a list measured at another size is measured again, without losing its place.
+fn remeasure(list: &ListState) {
+    let top = list.logical_scroll_top();
+    list.reset(list.item_count());
+    list.scroll_to(top);
+}
+
+impl ReviewView {
+    /// Zooms the whole window and stores the new zoom.
+    pub(super) fn apply_zoom(&mut self, by: Zoom, cx: &mut Context<Self>) {
+        let (before, after) = (zoom(), zoomed(zoom(), by));
+        if before == after {
+            return;
+        }
+        set_zoom(after);
+        // Sizes and positions kept in real pixels follow along.
+        let ratio = f32::from(after) / f32::from(before);
+        self.layout.rescale(ratio);
+        self.terminals.height *= ratio;
+        if let Some(draft) = &self.editor {
+            draft.editor.update(cx, |e, _| e.rescale(ratio));
+        }
+        self.nav.rescale(ratio);
+        self.remeasure_theorems();
+        for list in self.nav.lists().chain([self.terminals.diff.list()]) {
+            remeasure(list);
+        }
+        self.persist(ZOOM, after.to_string(), cx);
+    }
+
+    /// Stores a preference off the UI thread. One write runs at a time, so the last value
+    /// chosen is the one that stays.
+    fn persist(&mut self, name: &'static str, value: String, cx: &mut Context<Self>) {
+        self.unsaved.insert(name, value);
+        cx.notify();
+        if std::mem::replace(&mut self.persisting, true) {
+            return;
+        }
+        let save = self.services.save_preference;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |v, _| {
+                    let next = v.unsaved.pop_first();
+                    v.persisting = next.is_some();
+                    next
+                });
+                let Ok(Some((name, value))) = next else {
+                    return;
+                };
+                let saved = cx
+                    .background_executor()
+                    .spawn(async move { save(name, &value) })
+                    .await;
+                if let Err(e) = saved {
+                    this.update(cx, |v, cx| {
+                        v.notice = Some(localize!(
+                            "No se pudo guardar la preferencia: {e}",
+                            "Could not save preference: {e}"
+                        ));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_steps_within_its_bounds_and_resets() {
+        assert_eq!(zoomed(100, Zoom::In), 110);
+        assert_eq!(zoomed(100, Zoom::Out), 90);
+        assert_eq!(zoomed(MAX_ZOOM, Zoom::In), MAX_ZOOM);
+        assert_eq!(zoomed(MIN_ZOOM, Zoom::Out), MIN_ZOOM);
+        assert_eq!(zoomed(170, Zoom::Reset), DEFAULT_ZOOM);
+    }
+
+    #[test]
+    fn control_with_plus_minus_or_zero_zooms_and_other_keys_do_not() {
+        let ctrl = Modifiers::control();
+        for key in ["+", "=", "add"] {
+            assert_eq!(zoom_key(key, &ctrl), Some(Zoom::In), "{key}");
+        }
+        for key in ["-", "subtract"] {
+            assert_eq!(zoom_key(key, &ctrl), Some(Zoom::Out), "{key}");
+        }
+        assert_eq!(zoom_key("0", &ctrl), Some(Zoom::Reset));
+        assert_eq!(zoom_key("_", &ctrl), None);
+        assert_eq!(zoom_key("1", &ctrl), None);
+        assert_eq!(zoom_key("+", &Modifiers::default()), None);
+        let mut alt = ctrl;
+        alt.alt = true;
+        assert_eq!(zoom_key("-", &alt), None);
+    }
+
+    #[test]
+    fn a_stored_zoom_is_bounded_and_garbage_is_the_default() {
+        assert_eq!(zoom_from("130\n"), 130);
+        assert_eq!(zoom_from("900"), MAX_ZOOM);
+        assert_eq!(zoom_from("big"), DEFAULT_ZOOM);
+    }
+
+    #[test]
+    fn fixed_sizes_follow_the_zoom() {
+        set_zoom(150);
+        assert_eq!(zpx(10.), px(15.));
+        set_zoom(DEFAULT_ZOOM);
+    }
+}

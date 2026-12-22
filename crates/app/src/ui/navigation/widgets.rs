@@ -10,18 +10,18 @@ pub(super) fn patch_line(line: &SharedString, patch: bool) -> Div {
         _ => TEXT,
     };
     row()
-        .min_h(px(21.))
-        .px(px(12.))
-        .gap(px(12.))
+        .min_h(zpx(21.))
+        .px(zpx(12.))
+        .gap(zpx(12.))
         .text_color(rgb(color))
         .child(div().min_w_0().flex_1().child(line.clone()))
 }
 
 fn note(message: &str) -> Div {
     div()
-        .px(px(12.))
-        .py(px(6.))
-        .text_size(px(12.))
+        .px(zpx(12.))
+        .py(zpx(6.))
+        .text_size(zpx(12.))
         .text_color(rgb(MUTED))
         .child(message.to_owned())
 }
@@ -46,7 +46,7 @@ fn quick_path(path: &Path, query: &str) -> gpui::StyledText {
 pub(super) fn path_line(path: &Path) -> Div {
     row()
         .min_w_0()
-        .gap(px(8.))
+        .gap(zpx(8.))
         .child(
             div().flex_none().max_w_full().truncate().child(
                 path.file_name()
@@ -61,7 +61,7 @@ pub(super) fn path_line(path: &Path) -> Div {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .text_color(rgb(MUTED))
                     .child(dir.display().to_string()),
             )
@@ -82,12 +82,12 @@ impl ReviewView {
             .id(("search-box", field as usize))
             .min_w_0()
             .flex_1()
-            .h(px(30.))
-            .px(px(7.))
-            .gap(px(6.))
+            .h(zpx(30.))
+            .px(zpx(7.))
+            .gap(zpx(6.))
             .border_1()
             .border_color(rgb(0x404040))
-            .rounded(px(4.))
+            .rounded(zpx(4.))
             .bg(rgb(PAGE))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
@@ -97,18 +97,18 @@ impl ReviewView {
                     .relative()
                     .min_w_0()
                     .flex_1()
-                    .h(px(20.))
-                    .line_height(px(20.))
+                    .h(zpx(20.))
+                    .line_height(zpx(20.))
                     .overflow_hidden()
                     .when(empty, |el| {
                         el.child(
                             div()
                                 .absolute()
-                                .left(px(2.))
+                                .left(zpx(2.))
                                 .right_0()
                                 .truncate()
                                 .text_color(rgb(MUTED))
-                                .text_size(px(12.))
+                                .text_size(zpx(12.))
                                 .child(label),
                         )
                     })
@@ -158,7 +158,7 @@ impl ReviewView {
             .flex_none()
             .flex()
             .flex_col()
-            .w(px(layout::RAIL))
+            .w(zpx(layout::RAIL))
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(LINE))
@@ -176,7 +176,7 @@ impl ReviewView {
                     let active = self.nav.panel == Some(panel);
                     row()
                         .id(label)
-                        .h(px(44.))
+                        .h(zpx(44.))
                         .justify_center()
                         .border_l_2()
                         .border_color(rgb(if active { WHITE } else { PANEL }))
@@ -197,7 +197,7 @@ impl ReviewView {
     fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         row()
             .id("settings")
-            .size(px(40.))
+            .size(zpx(40.))
             .flex_none()
             .justify_center()
             .cursor_pointer()
@@ -211,11 +211,11 @@ impl ReviewView {
         div()
             .flex()
             .flex_col()
-            .p(px(18.))
-            .gap(px(20.))
+            .p(zpx(18.))
+            .gap(zpx(20.))
             .child(
                 row()
-                    .gap(px(10.))
+                    .gap(zpx(10.))
                     .child(icon(Icon::Settings, TEXT))
                     .child(
                         div()
@@ -226,7 +226,7 @@ impl ReviewView {
                     .child(
                         row()
                             .id("close-settings")
-                            .size(px(24.))
+                            .size(zpx(24.))
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(SELECTED)))
@@ -239,10 +239,10 @@ impl ReviewView {
             )
             .child(
                 row()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(div().flex_1().child(tr("Idioma", "Language")))
                     .child(
-                        row().p(px(3.)).bg(rgb(PAGE)).rounded(px(5.)).children(
+                        row().p(zpx(3.)).bg(rgb(PAGE)).rounded(zpx(5.)).children(
                             [
                                 (Language::Spanish, "Español"),
                                 (Language::English, "English"),
@@ -251,9 +251,9 @@ impl ReviewView {
                                 let selected = Language::current() == lang;
                                 div()
                                     .id(lang.code())
-                                    .px(px(12.))
-                                    .line_height(px(28.))
-                                    .rounded(px(4.))
+                                    .px(zpx(12.))
+                                    .line_height(zpx(28.))
+                                    .rounded(zpx(4.))
                                     .when(selected, |el| {
                                         el.bg(rgb(0x363636)).text_color(rgb(WHITE))
                                     })
@@ -306,7 +306,7 @@ impl ReviewView {
         div()
             .absolute()
             .inset_0()
-            .left(px(layout::RAIL))
+            .left(zpx(layout::RAIL))
             .occlude()
             .flex()
             .child(self.sidebar(width, cx))
@@ -339,10 +339,10 @@ impl ReviewView {
             .bg(rgb(PANEL))
             .child(
                 row()
-                    .px(px(12.))
+                    .px(zpx(12.))
                     .flex_none()
-                    .h(px(44.))
-                    .gap(px(6.))
+                    .h(zpx(44.))
+                    .gap(zpx(6.))
                     .child(
                         div()
                             .flex_1()
@@ -379,8 +379,8 @@ impl ReviewView {
                 el.child(
                     row()
                         .flex_none()
-                        .px(px(10.))
-                        .pb(px(8.))
+                        .px(zpx(10.))
+                        .pb(zpx(8.))
                         .child(self.search_box(field, label, cx)),
                 )
             })
@@ -475,9 +475,9 @@ impl ReviewView {
                             let action = path.clone();
                             div()
                                 .id(("tree", i))
-                                .pl(px(8. + 13. * depth.min(8) as f32))
-                                .pr(px(6.))
-                                .py(px(5.))
+                                .pl(zpx(8. + 13. * depth.min(8) as f32))
+                                .pr(zpx(6.))
+                                .py(zpx(5.))
                                 .when(active, |el| {
                                     el.bg(rgb(SELECTED))
                                         .text_color(rgb(WHITE))
@@ -513,7 +513,7 @@ impl ReviewView {
                                         w.focus(&v.nav.explorer.focus);
                                         cx.notify();
                                     } else {
-                                        if w.viewport_size().width < px(620.) {
+                                        if w.viewport_size().width < zpx(620.) {
                                             v.nav.panel = None;
                                             // A hidden tree cannot hold the keyboard.
                                             v.nav.explorer.keep = false;
@@ -523,14 +523,14 @@ impl ReviewView {
                                 }))
                                 .child(
                                     row()
-                                        .gap(px(5.))
+                                        .gap(zpx(5.))
                                         .when(folder, |el| {
                                             el.child(icon(
                                                 if open { Icon::Next } else { Icon::Closed },
                                                 TEXT,
                                             ))
                                         })
-                                        .when(!folder && !filtered, |el| el.pl(px(21.)))
+                                        .when(!folder && !filtered, |el| el.pl(zpx(21.)))
                                         .child(if folder {
                                             row().child(icon(Icon::Folder, MUTED))
                                         } else {
@@ -570,19 +570,19 @@ impl ReviewView {
         let input = self.nav.explorer.name_input().clone();
         div()
             .w_full()
-            .pl(px(8. + 13. * depth.min(8) as f32))
-            .pr(px(6.))
+            .pl(zpx(8. + 13. * depth.min(8) as f32))
+            .pr(zpx(6.))
             .child(
                 row()
-                    .gap(px(5.))
+                    .gap(zpx(5.))
                     .child(icon(if folder { Icon::Folder } else { Icon::File }, MUTED))
                     .child(
                         div()
                             .id("explorer-name")
                             .flex_1()
                             .min_w_0()
-                            .h(px(22.))
-                            .line_height(px(20.))
+                            .h(zpx(22.))
+                            .line_height(zpx(20.))
                             .overflow_hidden()
                             .border_1()
                             .border_color(rgb(if error.is_some() { RED } else { BLUE }))
@@ -591,7 +591,7 @@ impl ReviewView {
                     ),
             )
             .when_some(error, |el, error| {
-                el.child(div().text_size(px(11.)).text_color(rgb(RED)).child(error))
+                el.child(div().text_size(zpx(11.)).text_color(rgb(RED)).child(error))
             })
     }
 
@@ -600,7 +600,7 @@ impl ReviewView {
         folder: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Div {
-        div().px(px(12.)).pt(px(8.)).flex().child(
+        div().px(zpx(12.)).pt(zpx(8.)).flex().child(
             small_button(
                 "init-git",
                 tr("Inicializar Git", "Initialize Git").into(),
@@ -669,15 +669,15 @@ impl ReviewView {
         };
         row()
             .id(("hit", file))
-            .px(px(12.))
-            .py(px(6.))
-            .gap(px(6.))
+            .px(zpx(12.))
+            .py(zpx(6.))
+            .gap(zpx(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(SELECTED)))
             .child(
                 div()
                     .flex_none()
-                    .w(px(10.))
+                    .w(zpx(10.))
                     .text_color(rgb(MUTED))
                     .child(chevron),
             )
@@ -687,8 +687,8 @@ impl ReviewView {
                 row()
                     .flex_none()
                     .ml_auto()
-                    .gap(px(4.))
-                    .text_size(px(12.))
+                    .gap(zpx(4.))
+                    .text_size(zpx(12.))
                     .text_color(rgb(MUTED))
                     .child(
                         div()
@@ -731,22 +731,27 @@ impl ReviewView {
         let place = localize!("Línea {number}", "Line {number}");
         div()
             .id(gpui::SharedString::from(format!("hit-{file}-{index}")))
-            .pl(px(34.))
-            .pr(px(12.))
-            .py(px(5.))
+            .pl(zpx(34.))
+            .pr(zpx(12.))
+            .py(zpx(5.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(SELECTED)))
-            .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(place))
+            .child(
+                div()
+                    .text_size(zpx(11.))
+                    .text_color(rgb(MUTED))
+                    .child(place),
+            )
             .child(
                 div()
                     .truncate()
-                    .text_size(px(13.))
+                    .text_size(zpx(13.))
                     .font_family(self.mono)
                     .child(snippet),
             )
             .on_click(cx.listener(move |v, _, w, cx| {
                 v.nav.chosen_match = Some((file, index));
-                if w.viewport_size().width < px(620.) {
+                if w.viewport_size().width < zpx(620.) {
                     v.nav.panel = None;
                 }
                 v.browse_match(path.clone(), number, column.clone(), cx)
@@ -777,7 +782,7 @@ impl ReviewView {
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(0x414141))
-            .rounded(px(6.))
+            .rounded(zpx(6.))
             .overflow_hidden()
             .on_click(|_, _, cx| cx.stop_propagation());
         if self.nav.settings {
@@ -787,7 +792,7 @@ impl ReviewView {
                     .child(
                         surface
                             .w(relative(0.90))
-                            .max_w(px(480.))
+                            .max_w(zpx(480.))
                             .child(self.language_settings(cx)),
                     )
                     .into_any_element(),
@@ -800,10 +805,10 @@ impl ReviewView {
                     .child(
                         surface
                             .w(relative(0.9))
-                            .max_w(px(610.))
+                            .max_w(zpx(610.))
                             .h(relative(0.78))
-                            .max_h(px(400.))
-                            .child(row().flex_none().p(px(10.)).child(self.search_box(
+                            .max_h(zpx(400.))
+                            .child(row().flex_none().p(zpx(10.)).child(self.search_box(
                                 Field::Picker,
                                 tr("Buscar por nombre o ruta", "Find by name or path"),
                                 cx,
@@ -827,9 +832,9 @@ impl ReviewView {
                                             };
                                             row()
                                                 .id(("quick", i))
-                                                .gap(px(8.))
-                                                .px(px(14.))
-                                                .py(px(5.))
+                                                .gap(zpx(8.))
+                                                .px(zpx(14.))
+                                                .py(zpx(5.))
                                                 .cursor_pointer()
                                                 .hover(|s| s.bg(rgb(SELECTED)))
                                                 .when(v.nav.chosen == i, |el| {
@@ -881,9 +886,9 @@ impl ReviewView {
                         .child(
                             row()
                                 .flex_none()
-                                .h(px(44.))
-                                .px(px(14.))
-                                .gap(px(10.))
+                                .h(zpx(44.))
+                                .px(zpx(14.))
+                                .gap(zpx(10.))
                                 .border_b_1()
                                 .border_color(rgb(LINE))
                                 .child(file_icon(&p.path))

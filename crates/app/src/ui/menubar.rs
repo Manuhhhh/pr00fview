@@ -1,15 +1,20 @@
 //! The menu bar: which entries each menu offers, when they act, and its keys.
+use super::settings::zpx;
 use gpui::{
     Action, App, Context, FocusHandle, Focusable, KeystrokeEvent, MouseButton, MouseDownEvent,
-    ScrollHandle, Window, div, prelude::*, px, rgb,
+    ScrollHandle, Window, div, prelude::*, rgb,
 };
 use proofview_core::application::standing::SUFFICIENCY_NOTE;
 
 use super::{
     Activity, Pending, ReviewView, View, clear_label, editor, may_accept, may_clear, may_start,
-    may_undo, navigation::Panel, step_visible, style::*,
+    may_undo,
+    navigation::Panel,
+    settings::{self, Zoom},
+    step_visible,
+    style::*,
 };
-use crate::language::tr;
+use crate::language::{localize, tr};
 
 /// The menus, in bar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,9 @@ enum Item {
     Both,
     Lean,
     Colors,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     Explorer,
     Git,
     Search,
@@ -96,6 +104,8 @@ struct Facts {
     may_accept: bool,
     may_undo: bool,
     may_clear: bool,
+    can_zoom_in: bool,
+    can_zoom_out: bool,
 }
 
 /// The groups of a menu, each entry with whether it can act now.
@@ -131,6 +141,11 @@ fn entries(menu: Menu, f: &Facts) -> Vec<Vec<(Item, bool)>> {
             ],
             vec![(Explorer, true), (Git, true), (Search, true)],
             vec![(Colors, code)],
+            vec![
+                (ZoomIn, f.can_zoom_in),
+                (ZoomOut, f.can_zoom_out),
+                (ZoomReset, true),
+            ],
             vec![(Diff, f.terminal), (RefreshDiff, f.terminal && f.diff_open)],
         ],
         Menu::Go => vec![
@@ -256,6 +271,9 @@ impl Item {
             Self::Both => "menu-both",
             Self::Lean => "menu-lean",
             Self::Colors => "menu-colors",
+            Self::ZoomIn => "menu-zoom-in",
+            Self::ZoomOut => "menu-zoom-out",
+            Self::ZoomReset => "menu-zoom-reset",
             Self::Explorer => "menu-explorer",
             Self::Git => "menu-git",
             Self::Search => "menu-search",
@@ -290,6 +308,9 @@ impl Item {
             Self::Both => "2",
             Self::Lean => "3",
             Self::Colors => "c",
+            Self::ZoomIn => "Ctrl++",
+            Self::ZoomOut => "Ctrl+-",
+            Self::ZoomReset => "Ctrl+0",
             Self::Previous => "↑",
             Self::Next => "↓",
             Self::Verify => "v",
@@ -332,6 +353,8 @@ impl ReviewView {
             may_accept: may_accept(root, &self.statements, self.activity),
             may_undo: may_undo(root, &self.statements, self.activity),
             may_clear: may_clear(root, &self.statements, self.activity),
+            can_zoom_in: settings::zoom() < settings::MAX_ZOOM,
+            can_zoom_out: settings::zoom() > settings::MIN_ZOOM,
         }
     }
 
@@ -454,6 +477,9 @@ impl ReviewView {
             Item::Both => self.show_view(View::Both, cx),
             Item::Lean => self.show_view(View::Lean, cx),
             Item::Colors => self.colors = !self.colors,
+            Item::ZoomIn => self.apply_zoom(Zoom::In, cx),
+            Item::ZoomOut => self.apply_zoom(Zoom::Out, cx),
+            Item::ZoomReset => self.apply_zoom(Zoom::Reset, cx),
             Item::Explorer => self.toggle_panel(Panel::Files, window, cx),
             Item::Git => self.toggle_panel(Panel::Git, window, cx),
             Item::Search => self.toggle_panel(Panel::Search, window, cx),
@@ -512,6 +538,12 @@ impl ReviewView {
             Item::Both => marked(view(View::Both), text("Ambos", "Both")),
             Item::Lean => marked(view(View::Lean), text("Pruebas", "Checks")),
             Item::Colors => marked(self.colors, text("Colores de sintaxis", "Syntax colors")),
+            Item::ZoomIn => text("Agrandar la interfaz", "Zoom in"),
+            Item::ZoomOut => text("Achicar la interfaz", "Zoom out"),
+            Item::ZoomReset => {
+                let percent = settings::zoom();
+                localize!("Tamaño normal ({percent} %)", "Reset zoom ({percent}%)")
+            }
             Item::Explorer => marked(panel(Panel::Files), text("Explorador", "Explorer")),
             Item::Git => marked(panel(Panel::Git), text("Cambios de Git", "Git changes")),
             Item::Search => marked(
@@ -558,10 +590,10 @@ impl ReviewView {
                     .child(
                         div()
                             .id(menu.id())
-                            .px(px(8.))
-                            .line_height(px(24.))
-                            .rounded(px(4.))
-                            .text_size(px(12.))
+                            .px(zpx(8.))
+                            .line_height(zpx(24.))
+                            .rounded(zpx(4.))
+                            .text_size(zpx(12.))
                             .text_color(rgb(if open { WHITE } else { TEXT }))
                             .when(open, |el| el.bg(rgb(SELECTED)))
                             .cursor_pointer()
@@ -591,7 +623,7 @@ impl ReviewView {
 
     fn menu_list(&self, menu: Menu, cx: &mut Context<Self>) -> impl IntoElement {
         let mut panel = menu_panel("menu-list")
-            .min_w(px(240.))
+            .min_w(zpx(240.))
             .whitespace_nowrap()
             .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, window, cx| {
                 // A title opens, closes or switches by itself.
@@ -602,7 +634,7 @@ impl ReviewView {
         let mut index = 0;
         for (group, items) in entries(menu, &self.menu_facts(cx)).into_iter().enumerate() {
             if group > 0 {
-                panel = panel.child(div().my(px(4.)).h(px(1.)).bg(rgb(LINE)));
+                panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(LINE)));
             }
             for (item, on) in items {
                 let at = index;
@@ -611,7 +643,7 @@ impl ReviewView {
                     menu_entry(item.id(), self.item_label(item), on)
                         .flex()
                         .justify_between()
-                        .gap(px(24.))
+                        .gap(zpx(24.))
                         .when(self.menus.highlight == Some(at), |el| el.bg(rgb(SELECTED)))
                         .child(div().text_color(rgb(MUTED)).child(item.shortcut()))
                         .when(on, |el| {
@@ -652,6 +684,8 @@ mod tests {
             may_accept: true,
             may_undo: true,
             may_clear: true,
+            can_zoom_in: true,
+            can_zoom_out: true,
         }
     }
 
@@ -702,6 +736,20 @@ mod tests {
         ] {
             assert!(on.contains(&item), "{item:?}");
         }
+    }
+
+    #[test]
+    fn the_view_menu_offers_zoom_within_its_bounds() {
+        let view = |facts: &Facts| entries(Menu::View, facts).concat();
+        let all = view(&everything());
+        for item in [Item::ZoomIn, Item::ZoomOut, Item::ZoomReset] {
+            assert!(all.contains(&(item, true)), "{item:?}");
+        }
+        let largest = view(&Facts {
+            can_zoom_in: false,
+            ..everything()
+        });
+        assert!(largest.contains(&(Item::ZoomIn, false)));
     }
 
     #[test]

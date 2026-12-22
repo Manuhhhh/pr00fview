@@ -30,7 +30,7 @@ impl Default for Catalog {
             items: vec![],
             visible: vec![],
             selected: 0,
-            list: ListState::new(0, ListAlignment::Top, px(250.)),
+            list: ListState::new(0, ListAlignment::Top, zpx(250.)),
             message: String::new(),
         }
     }
@@ -314,7 +314,7 @@ impl ReviewView {
             .when_some(message, |el, message| {
                 el.child(
                     div()
-                        .p(px(16.))
+                        .p(zpx(16.))
                         .text_color(rgb(MUTED))
                         .child(message.to_owned()),
                 )
@@ -352,9 +352,9 @@ impl ReviewView {
         let t = &item.theorem;
         let key = summary::Key::Declaration(item.path.clone(), t.line);
         let title = row()
-            .px(px(14.))
-            .py(px(8.))
-            .gap(px(7.))
+            .px(zpx(14.))
+            .py(zpx(8.))
+            .gap(zpx(7.))
             .bg(rgb(PANEL))
             .child(
                 div()
@@ -369,7 +369,7 @@ impl ReviewView {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .text_color(rgb(MUTED))
                             .child(format!("{} · L{}", item.path.display(), t.line)),
                     ),
@@ -388,13 +388,13 @@ impl ReviewView {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(14.))
-            .py(px(12.))
+            .gap(zpx(6.))
+            .px(zpx(14.))
+            .py(zpx(12.))
             .child(
                 div()
                     .font_family(self.mono)
-                    .line_height(px(21.))
+                    .line_height(zpx(21.))
                     .child(self.colored(t.statement.clone().into(), Some(&item.styles))),
             );
         self.theorem_row(key, pos, title, body, item.reading.as_ref(), cx)
@@ -404,24 +404,24 @@ impl ReviewView {
 
     pub(super) fn theorem_tools(&self, cx: &mut Context<Self>) -> Div {
         let only = !self.nav.catalog.all;
-        row().flex_none().gap(px(10.)).when(
+        row().flex_none().gap(zpx(10.)).when(
             self.root.is_some() && self.native_lean_enabled(),
             |el| {
                 el.child(
                     row()
                         .id("only-file")
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .child(
                             row()
-                                .w(px(26.))
-                                .h(px(15.))
-                                .rounded(px(8.))
-                                .px(px(2.))
+                                .w(zpx(26.))
+                                .h(zpx(15.))
+                                .rounded(zpx(8.))
+                                .px(zpx(2.))
                                 .bg(rgb(if only { WHITE } else { 0x505050 }))
                                 .when(only, |el| el.justify_end())
-                                .child(div().size(px(11.)).rounded_full().bg(rgb(if only {
+                                .child(div().size(zpx(11.)).rounded_full().bg(rgb(if only {
                                     PANEL
                                 } else {
                                     WHITE

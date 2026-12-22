@@ -31,7 +31,7 @@ const SIDE_SHARE: f32 = 0.3;
 
 /// Width taken at the left of the content by the rail and a sidebar `side` wide.
 pub(in crate::ui) fn layout_left(side: f32) -> f32 {
-    RAIL + if side > 0. { side + HANDLE } else { 0. }
+    zf(RAIL) + if side > 0. { side + zf(HANDLE) } else { 0. }
 }
 
 impl Layout {
@@ -39,27 +39,34 @@ impl Layout {
     pub(in crate::ui) fn diff_width(&self, available: f32) -> f32 {
         self.diff
             .unwrap_or(available * SIDE_SHARE)
-            .clamp(280., (available - 300. - HANDLE).max(280.))
+            .clamp(zf(280.), (available - zf(300. + HANDLE)).max(zf(280.)))
+    }
+
+    /// Dragged widths are real pixels: they grow and shrink with the zoom.
+    pub(in crate::ui) fn rescale(&mut self, ratio: f32) {
+        for width in [&mut self.side, &mut self.lean, &mut self.diff] {
+            *width = width.map(|w| w * ratio);
+        }
     }
 
     pub(in crate::ui) fn widths(&self, width: f32, rail: bool, open: bool) -> Widths {
-        let available = width - if rail { RAIL } else { 0. };
+        let available = width - if rail { zf(RAIL) } else { 0. };
         let side = if rail && open {
             self.side
-                .unwrap_or(228.)
-                .clamp(172., (available - 300. - HANDLE).max(172.))
+                .unwrap_or(zf(228.))
+                .clamp(zf(172.), (available - zf(300. + HANDLE)).max(zf(172.)))
         } else {
             0.
         };
-        let remaining = available - side - if side > 0. { HANDLE } else { 0. };
+        let remaining = available - side - if side > 0. { zf(HANDLE) } else { 0. };
         let lean = self
             .lean
             .unwrap_or(remaining * SIDE_SHARE)
-            .clamp(315., (remaining - 300. - HANDLE).max(315.));
+            .clamp(zf(315.), (remaining - zf(300. + HANDLE)).max(zf(315.)));
         Widths {
             side,
             lean,
-            stacked: remaining < 640.,
+            stacked: remaining < zf(640.),
         }
     }
 }
@@ -99,12 +106,14 @@ impl ReviewView {
         }
         let x = f32::from(event.position.x);
         match drag {
-            Divider::Side => self.layout.side = Some(x - RAIL - HANDLE / 2.),
+            Divider::Side => self.layout.side = Some(x - zf(RAIL + HANDLE / 2.)),
             Divider::Lean => {
-                self.layout.lean = Some(f32::from(window.viewport_size().width) - x - HANDLE / 2.)
+                self.layout.lean =
+                    Some(f32::from(window.viewport_size().width) - x - zf(HANDLE / 2.))
             }
             Divider::Diff => {
-                self.layout.diff = Some(f32::from(window.viewport_size().width) - x - HANDLE / 2.)
+                self.layout.diff =
+                    Some(f32::from(window.viewport_size().width) - x - zf(HANDLE / 2.))
             }
         }
         let sizes = self.widths(window);
@@ -132,7 +141,7 @@ impl ReviewView {
                 Divider::Lean => "resize-lean",
                 Divider::Diff => "resize-diff",
             })
-            .w(px(HANDLE))
+            .w(zpx(HANDLE))
             .flex_none()
             .h_full()
             .flex()
@@ -156,7 +165,7 @@ impl ReviewView {
                     cx.stop_propagation();
                 }),
             )
-            .child(div().w(px(1.)).h_full().bg(rgb(LINE)))
+            .child(div().w(zpx(1.)).h_full().bg(rgb(LINE)))
     }
 }
 

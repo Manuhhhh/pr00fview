@@ -226,9 +226,9 @@ impl ReviewView {
         Some(
             row()
                 .flex_none()
-                .gap(px(4.))
-                .px(px(12.))
-                .h(px(44.))
+                .gap(zpx(4.))
+                .px(zpx(12.))
+                .h(zpx(44.))
                 .border_b_1()
                 .border_color(rgb(LINE))
                 .children(tabs.into_iter().map(|category| {
@@ -239,10 +239,10 @@ impl ReviewView {
                             "tab-{}",
                             category_name(category)
                         )))
-                        .px(px(10.))
-                        .line_height(px(28.))
-                        .text_size(px(12.))
-                        .rounded(px(4.))
+                        .px(zpx(10.))
+                        .line_height(zpx(28.))
+                        .text_size(zpx(12.))
+                        .rounded(zpx(4.))
                         .cursor_pointer()
                         .text_color(rgb(if active { WHITE } else { MUTED }))
                         // Weight and underline mark the active tab besides its color.
@@ -269,14 +269,14 @@ impl ReviewView {
     ) -> Stateful<Div> {
         row()
             .id(("declaration", index))
-            .gap(px(10.))
-            .px(px(20.))
-            .py(px(6.))
+            .gap(zpx(10.))
+            .px(zpx(20.))
+            .py(zpx(6.))
             .cursor_pointer()
             .when(selected, |el| el.bg(rgb(SELECTED)))
             .hover(|s| s.bg(rgb(SELECTED)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_row(category, index, cx)))
-            .child(div().w(px(10.)).child(if selected { "›" } else { "" }))
+            .child(div().w(zpx(10.)).child(if selected { "›" } else { "" }))
             .child(
                 div()
                     .min_w_0()
@@ -289,18 +289,18 @@ impl ReviewView {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .text_color(rgb(MUTED))
                     .child(declaration.identity.provider.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .px(px(6.))
-                    .rounded(px(4.))
+                    .px(zpx(6.))
+                    .rounded(zpx(4.))
                     .border_1()
                     .border_color(rgb(LINE))
-                    .text_size(px(11.))
+                    .text_size(zpx(11.))
                     .child(relation_text(declaration.relation)),
             )
     }
@@ -310,9 +310,9 @@ impl ReviewView {
         let scope = self.panel.scope();
         row()
             .flex_none()
-            .px(px(12.))
-            .py(px(6.))
-            .gap(px(8.))
+            .px(zpx(12.))
+            .py(zpx(6.))
+            .gap(zpx(8.))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(self.search_box(Field::Theorems, tr("Buscar", "Search"), cx))
@@ -320,8 +320,8 @@ impl ReviewView {
             .child(
                 row()
                     .flex_none()
-                    .p(px(2.))
-                    .rounded(px(6.))
+                    .p(zpx(2.))
+                    .rounded(zpx(6.))
                     .bg(rgb(0x171717))
                     .children(
                         [
@@ -332,10 +332,10 @@ impl ReviewView {
                             let on = each == scope;
                             div()
                                 .id(SharedString::from(format!("scope-{label}")))
-                                .px(px(10.))
-                                .line_height(px(20.))
-                                .rounded(px(4.))
-                                .text_size(px(11.))
+                                .px(zpx(10.))
+                                .line_height(zpx(20.))
+                                .rounded(zpx(4.))
+                                .text_size(zpx(11.))
                                 .cursor_pointer()
                                 .text_color(rgb(if on { WHITE } else { MUTED }))
                                 .when(on, |el| el.bg(rgb(0x363636)))
@@ -382,10 +382,10 @@ impl ReviewView {
                 el.child(
                     div()
                         .flex_none()
-                        .px(px(20.))
-                        .py(px(6.))
+                        .px(zpx(20.))
+                        .py(zpx(6.))
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .text_color(rgb(MUTED))
                         .border_b_1()
                         .border_color(rgb(LINE))
@@ -415,7 +415,7 @@ impl ReviewView {
             .when(empty, |el| {
                 el.child(
                     div()
-                        .p(px(20.))
+                        .p(zpx(20.))
                         .text_color(rgb(MUTED))
                         .child(failure.unwrap_or_else(|| {
                             if searching {
@@ -432,10 +432,10 @@ impl ReviewView {
                             el.child(
                                 div()
                                     .id("show-project")
-                                    .mt(px(10.))
-                                    .px(px(10.))
-                                    .line_height(px(26.))
-                                    .rounded(px(4.))
+                                    .mt(zpx(10.))
+                                    .px(zpx(10.))
+                                    .line_height(zpx(26.))
+                                    .rounded(zpx(4.))
                                     .border_1()
                                     .border_color(rgb(LINE))
                                     .text_color(rgb(WHITE))

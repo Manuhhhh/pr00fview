@@ -43,15 +43,15 @@ impl ReviewView {
         let collapsed = terminals.collapsed;
         let header = row()
             .flex_none()
-            .h(px(32.))
-            .px(px(12.))
-            .gap(px(6.))
+            .h(zpx(32.))
+            .px(zpx(12.))
+            .gap(zpx(6.))
             .child(
                 row()
                     .id("toggle-terminals")
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .cursor_pointer()
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.terminals.collapsed = !v.terminals.collapsed;
@@ -80,7 +80,7 @@ impl ReviewView {
             .child(
                 div()
                     .id("resize-terminals")
-                    .h(px(5.))
+                    .h(zpx(5.))
                     .flex_none()
                     .border_t_1()
                     .border_color(rgb(LINE))
@@ -110,12 +110,12 @@ impl ReviewView {
                 row()
                     .id("terminal-filter")
                     .flex_none()
-                    .mx(px(10.))
-                    .mb(px(6.))
-                    .px(px(8.))
-                    .h(px(26.))
+                    .mx(zpx(10.))
+                    .mb(zpx(6.))
+                    .px(zpx(8.))
+                    .h(zpx(26.))
                     .bg(rgb(PAGE))
-                    .rounded(px(4.))
+                    .rounded(zpx(4.))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
                     .child(
@@ -175,8 +175,8 @@ impl ReviewView {
         };
         div()
             .id(("terminal", id as usize))
-            .px(px(12.))
-            .py(px(3.))
+            .px(zpx(12.))
+            .py(zpx(3.))
             .border_l_2()
             .border_color(rgb(edge))
             .when(selected, |el| el.bg(rgb(SELECTED)))
@@ -197,7 +197,7 @@ impl ReviewView {
             } else {
                 row()
                     .id("terminal-name")
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(
                         div()
                             .flex_1()
@@ -208,7 +208,7 @@ impl ReviewView {
                     .children(agent.map(|a| {
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(zpx(11.))
                             .text_color(rgb(MUTED))
                             .child(a.agent.name())
                     }))
@@ -225,10 +225,10 @@ impl ReviewView {
                         row()
                             .id(("close-row", id as usize))
                             .flex_none()
-                            .h(px(22.))
-                            .min_w(px(22.))
+                            .h(zpx(22.))
+                            .min_w(zpx(22.))
                             .justify_center()
-                            .rounded(px(4.))
+                            .rounded(zpx(4.))
                             .hover(|s| s.bg(rgb(0x404040)))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
@@ -239,8 +239,8 @@ impl ReviewView {
             })
             .child(
                 row()
-                    .gap(px(4.))
-                    .text_size(px(11.))
+                    .gap(zpx(4.))
+                    .text_size(zpx(11.))
                     .text_color(rgb(MUTED))
                     .child(div().min_w_0().truncate().child(folder))
                     .children(state.map(|state| {

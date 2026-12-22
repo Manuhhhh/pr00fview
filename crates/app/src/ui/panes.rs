@@ -1,4 +1,5 @@
 //! The source and contract panes share the same selected function index.
+use super::settings::zpx;
 use super::{
     EMPTY_FILTERED, Field, ReviewView, StatementFilter, StatementsView, View, editor::Mark,
     filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
@@ -55,9 +56,9 @@ impl ReviewView {
         let source = matches!(glyph, Icon::Source);
         row()
             .flex_none()
-            .h(px(44.))
-            .gap(px(8.))
-            .px(px(12.))
+            .h(zpx(44.))
+            .gap(zpx(8.))
+            .px(zpx(12.))
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(LINE))
@@ -71,7 +72,7 @@ impl ReviewView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .line_height(px(17.))
+                    .line_height(zpx(17.))
                     .child(
                         div()
                             .truncate()
@@ -85,7 +86,7 @@ impl ReviewView {
                             div()
                                 .truncate()
                                 .text_color(rgb(MUTED))
-                                .text_size(px(11.))
+                                .text_size(zpx(11.))
                                 .child(detail.clone()),
                         )
                     }),
@@ -94,9 +95,9 @@ impl ReviewView {
                 el.child(
                     row()
                         .flex_none()
-                        .gap(px(6.))
+                        .gap(zpx(6.))
                         .font_family(self.mono)
-                        .text_size(px(11.))
+                        .text_size(zpx(11.))
                         .children(
                             super::coverage_parts(&self.states.coverage())
                                 .map(|(label, color)| div().text_color(rgb(color)).child(label)),
@@ -110,7 +111,7 @@ impl ReviewView {
                         .min_w_0()
                         .truncate()
                         .text_color(rgb(MUTED))
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .child(detail),
                 )
             })
@@ -173,7 +174,7 @@ impl ReviewView {
                 source_detail(count, modified),
                 modified.then(|| {
                     row()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(self.save_button(cx))
                         .child(self.discard_button(cx))
                 }),
@@ -184,9 +185,9 @@ impl ReviewView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .py(px(16.))
+                    .py(zpx(16.))
                     .font_family(self.mono)
-                    .line_height(px(23.))
+                    .line_height(zpx(23.))
                     .child(draft.editor.clone()),
             )
     }
@@ -208,9 +209,9 @@ impl ReviewView {
             .child(
                 row()
                     .id(("function", index))
-                    .px(px(20.))
-                    .py(px(11.))
-                    .gap(px(10.))
+                    .px(zpx(20.))
+                    .py(zpx(11.))
+                    .gap(zpx(10.))
                     .cursor_pointer()
                     .bg(rgb(PANEL))
                     .when(active, |el| el.bg(rgb(SELECTED)))
@@ -233,8 +234,8 @@ impl ReviewView {
                     )
                     .child(
                         row()
-                            .gap(px(8.))
-                            .text_size(px(12.))
+                            .gap(zpx(8.))
+                            .text_size(zpx(12.))
                             .child(marker(mark))
                             .child(
                                 div()
@@ -274,7 +275,7 @@ impl ReviewView {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(div().p(px(20.)).text_color(rgb(MUTED)).child(tr(
+                .child(div().p(zpx(20.)).text_color(rgb(MUTED)).child(tr(
                     "No se encontraron funciones en Rust.",
                     "No Rust functions found.",
                 )))
@@ -285,7 +286,7 @@ impl ReviewView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(20.))
+                .p(zpx(20.))
                 .text_color(rgb(MUTED))
                 .child(if self.nav.theorem_query.is_empty() {
                     tr(EMPTY_FILTERED, "Nothing pending acceptance")
@@ -364,12 +365,12 @@ impl ReviewView {
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
-                            .px(px(20.))
-                            .py(px(8.))
+                            .gap(zpx(6.))
+                            .px(zpx(20.))
+                            .py(zpx(8.))
                             .border_b_1()
                             .border_color(rgb(LINE))
-                            .text_size(px(12.))
+                            .text_size(zpx(12.))
                             .text_color(rgb(MUTED))
                             .font_family(self.mono)
                             .child(div().truncate().child(removed))
@@ -382,7 +383,7 @@ impl ReviewView {
                                 );
                                 let target = name.clone();
                                 row()
-                                    .gap(px(8.))
+                                    .gap(zpx(8.))
                                     .child(
                                         small_button(
                                             SharedString::from(format!("accept-one-{name}")),
@@ -412,9 +413,9 @@ impl ReviewView {
         let enabled = matches!(self.statements, StatementsView::Ready(_));
         row()
             .flex_none()
-            .px(px(12.))
-            .py(px(6.))
-            .gap(px(8.))
+            .px(zpx(12.))
+            .py(zpx(6.))
+            .gap(zpx(8.))
             .child(self.search_box(Field::Theorems, tr("Buscar teoremas", "Find theorems"), cx))
             .border_b_1()
             .border_color(rgb(LINE))
@@ -422,8 +423,8 @@ impl ReviewView {
                 el.child(
                     row()
                         .flex_none()
-                        .p(px(2.))
-                        .rounded(px(6.))
+                        .p(zpx(2.))
+                        .rounded(zpx(6.))
                         .bg(rgb(0x171717))
                         .children(
                             [StatementFilter::All, StatementFilter::Pending].map(|filter| {
@@ -433,10 +434,10 @@ impl ReviewView {
                                         "filter-{}",
                                         filter_label(filter)
                                     )))
-                                    .px(px(10.))
-                                    .line_height(px(20.))
-                                    .rounded(px(4.))
-                                    .text_size(px(11.))
+                                    .px(zpx(10.))
+                                    .line_height(zpx(20.))
+                                    .rounded(zpx(4.))
+                                    .text_size(zpx(11.))
                                     .text_color(rgb(if !enabled {
                                         0x606060
                                     } else if selected {
@@ -512,9 +513,9 @@ impl ReviewView {
             contract: index,
         };
         let title = row()
-            .px(px(14.))
-            .py(px(8.))
-            .gap(px(7.))
+            .px(zpx(14.))
+            .py(zpx(8.))
+            .gap(zpx(7.))
             .child(
                 div()
                     .flex_1()
@@ -526,19 +527,19 @@ impl ReviewView {
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(rgb(MUTED))
                     .child(format!("L{}", contract.line)),
             );
         let label = row()
             .flex_wrap()
-            .gap_x(px(10.))
-            .gap_y(px(5.))
+            .gap_x(zpx(10.))
+            .gap_y(zpx(5.))
             .when_some(state.as_ref(), |el, state| {
                 el.child(
                     row()
-                        .gap(px(6.))
-                        .text_size(px(12.))
+                        .gap(zpx(6.))
+                        .text_size(zpx(12.))
                         .child(standing_marker(state.standing))
                         .child(
                             div()
@@ -564,23 +565,23 @@ impl ReviewView {
             );
 
         let body = div()
-            .mx(px(14.))
-            .pt(px(4.))
-            .pb(px(12.))
+            .mx(zpx(14.))
+            .pt(zpx(4.))
+            .pb(zpx(12.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .child(label)
             .when_some(state.filter(|s| !s.detail.is_empty()), |el, state| {
                 el.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(zpx(12.))
                         .text_color(rgb(MUTED))
                         .child(state.detail),
                 )
             })
             .child(
-                div().font_family(self.mono).line_height(px(21.)).child(
+                div().font_family(self.mono).line_height(zpx(21.)).child(
                     self.colored(
                         contract.statement.clone().into(),
                         self.statement_styles

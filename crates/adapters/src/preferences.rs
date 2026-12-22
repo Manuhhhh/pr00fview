@@ -32,6 +32,29 @@ pub fn save_language(code: &str) -> io::Result<()> {
     save(&path()?, code)
 }
 
+/// A stored preference, as written by [`save_preference`].
+pub fn preference(name: &str) -> io::Result<String> {
+    read_in(&config_dir()?, name)
+}
+
+pub fn save_preference(name: &str, value: &str) -> io::Result<()> {
+    save_in(&config_dir()?, name, value)
+}
+
+fn file_in(config: &Path, name: &str) -> PathBuf {
+    config.join("proofview").join(name)
+}
+
+fn read_in(config: &Path, name: &str) -> io::Result<String> {
+    Ok(fs::read_to_string(file_in(config, name))?
+        .trim()
+        .to_string())
+}
+
+fn save_in(config: &Path, name: &str, value: &str) -> io::Result<()> {
+    save(&file_in(config, name), value)
+}
+
 fn save(path: &Path, code: &str) -> io::Result<()> {
     write_atomic(path, format!("{code}\n").as_bytes())
 }
@@ -51,6 +74,15 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_preference_is_read_back_from_its_own_file() {
+        let config = tempfile::tempdir().unwrap();
+        assert!(read_in(config.path(), "zoom").is_err());
+        save_in(config.path(), "zoom", "120").unwrap();
+        save_in(config.path(), "wrap", "on").unwrap();
+        assert_eq!(read_in(config.path(), "zoom").unwrap(), "120");
+        assert_eq!(read_in(config.path(), "wrap").unwrap(), "on");
+    }
     #[test]
     fn changing_language_only_replaces_the_preference() {
         let home = tempfile::tempdir().unwrap();

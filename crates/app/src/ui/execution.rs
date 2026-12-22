@@ -466,14 +466,14 @@ impl ReviewView {
         };
         Some(
             div()
-                .px(px(20.))
-                .py(px(8.))
-                .text_size(px(12.))
+                .px(zpx(20.))
+                .py(zpx(8.))
+                .text_size(zpx(12.))
                 .border_t_1()
                 .border_color(rgb(LINE))
                 .child(
                     row()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(div().flex_1().min_w_0().child(title))
                         .child(
                             self.small_button(format!("run-file-{index}").into(), action)
@@ -556,10 +556,10 @@ impl ReviewView {
         };
         Some(
             div()
-                .pl(px(40.))
-                .pr(px(20.))
-                .pb(px(6.))
-                .text_size(px(12.))
+                .pl(zpx(40.))
+                .pr(zpx(20.))
+                .pb(zpx(6.))
+                .text_size(zpx(12.))
                 .text_color(rgb(MUTED))
                 .child(text)
                 .when_some(outcome, |el, outcome| {

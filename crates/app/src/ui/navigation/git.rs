@@ -160,7 +160,7 @@ impl Section {
     }
 
     fn height(&self) -> f32 {
-        HEADER + self.rows() as f32 * ROW
+        zf(HEADER) + self.rows() as f32 * zf(ROW)
     }
 }
 
@@ -224,6 +224,11 @@ impl GitView {
         }
     }
 
+    /// Keeps the same rows in view when everything is drawn `ratio` times as big.
+    pub(super) fn rescale(&self, ratio: f32) {
+        self.set_offset(self.offset() * ratio);
+    }
+
     fn lay_all(&mut self, split: bool) {
         self.split = split;
         self.anchored(|view| {
@@ -262,8 +267,8 @@ fn counts(entry: &Entry) -> Div {
     row()
         .flex_none()
         .ml_auto()
-        .gap(px(6.))
-        .text_size(px(12.))
+        .gap(zpx(6.))
+        .text_size(zpx(12.))
         .when(added > 0, |el| {
             el.child(div().text_color(rgb(GREEN)).child(format!("+{added}")))
         })
@@ -970,7 +975,7 @@ impl ReviewView {
             let blocks = (0..text.aligned.shown.len())
                 .filter(|&v| changed(v) && (v == 0 || !changed(v - 1)))
                 // The header and a little context stay above the block.
-                .map(|v| top + v.saturating_sub(CONTEXT) as f32 * ROW);
+                .map(|v| top + v.saturating_sub(CONTEXT) as f32 * zf(ROW));
             let before = stops.len();
             stops.extend(blocks);
             if stops.len() == before {
@@ -1000,7 +1005,7 @@ impl ReviewView {
         };
         let path = section.entry.path.clone();
         // Rows start below the header of the section.
-        let visual = ((view.offset() - view.top(at) - HEADER) / ROW).max(0.) as usize;
+        let visual = ((view.offset() - view.top(at) - zf(HEADER)) / zf(ROW)).max(0.) as usize;
         let line = match &section.body {
             Body::Pending => None,
             Body::Patch(lines) => lines.iter().skip(visual).chain(lines.iter()).find_map(|l| {
@@ -1066,7 +1071,7 @@ impl ReviewView {
             patch: false,
             path: section.entry.path.clone(),
             deleted: true,
-            list: ListState::new(lines.len(), ListAlignment::Top, px(100.)),
+            list: ListState::new(lines.len(), ListAlignment::Top, zpx(100.)),
             lines,
         });
         self.refocus = true;
@@ -1128,11 +1133,11 @@ impl ReviewView {
                 rows.push(
                     row()
                         .flex_none()
-                        .px(px(12.))
-                        .pt(px(8.))
-                        .pb(px(3.))
-                        .gap(px(6.))
-                        .text_size(px(12.))
+                        .px(zpx(12.))
+                        .pt(zpx(8.))
+                        .pb(zpx(3.))
+                        .gap(zpx(6.))
+                        .text_size(zpx(12.))
                         .text_color(rgb(MUTED))
                         .child(group_label(entry.group))
                         .child(total.to_string())
@@ -1149,16 +1154,16 @@ impl ReviewView {
                     .id(("diff", i))
                     .flex_none()
                     .overflow_hidden()
-                    .px(px(12.))
-                    .py(px(4.))
-                    .gap(px(8.))
+                    .px(zpx(12.))
+                    .py(zpx(4.))
+                    .gap(zpx(8.))
                     .cursor_pointer()
                     .when(open, |el| el.bg(rgb(SELECTED)))
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .child(
                         div()
                             .flex_none()
-                            .w(px(10.))
+                            .w(zpx(10.))
                             .font_family(self.mono)
                             .text_color(rgb(match entry.status {
                                 'A' | '?' => GREEN,
@@ -1186,17 +1191,17 @@ impl ReviewView {
                 el.child(
                     row()
                         .flex_none()
-                        .px(px(12.))
-                        .pb(px(6.))
-                        .gap(px(8.))
+                        .px(zpx(12.))
+                        .pb(zpx(6.))
+                        .gap(zpx(8.))
                         .child(icon(Icon::Git, MUTED))
                         .child(div().truncate().font_family(self.mono).child(branch)),
                 )
                 .child(
                     row()
                         .flex_none()
-                        .px(px(10.))
-                        .pb(px(4.))
+                        .px(zpx(10.))
+                        .pb(zpx(4.))
                         .child(self.search_box(
                             Field::Changes,
                             tr("Buscar cambios", "Find changes"),
@@ -1216,8 +1221,8 @@ impl ReviewView {
                     .when_some(message, |el, message| {
                         el.child(
                             div()
-                                .px(px(12.))
-                                .py(px(6.))
+                                .px(zpx(12.))
+                                .py(zpx(6.))
                                 .text_color(rgb(MUTED))
                                 .child(message),
                         )
@@ -1239,7 +1244,7 @@ impl ReviewView {
         if !self.git_view_shown() || self.terminals.shown {
             return;
         }
-        let split = !self.nav.git.one_column.unwrap_or(width < NARROW);
+        let split = !self.nav.git.one_column.unwrap_or(width < zf(NARROW));
         if let Some(view) = &mut self.nav.git.view
             && view.split != split
         {
@@ -1281,9 +1286,9 @@ impl ReviewView {
         };
         let toolbar = row()
             .flex_none()
-            .h(px(36.))
-            .px(px(14.))
-            .gap(px(8.))
+            .h(zpx(36.))
+            .px(zpx(14.))
+            .gap(zpx(8.))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(div().flex_1().truncate().child(localize!(
@@ -1346,7 +1351,7 @@ impl ReviewView {
             text.lay(split);
             let aligned = text.aligned.clone();
             let scroll = view.scroll.clone();
-            let top = px(view.top(at) + HEADER);
+            let top = px(view.top(at) + zf(HEADER));
             draft.update(cx, |e, cx| {
                 e.set_diff(Some(Placed {
                     aligned,
@@ -1409,22 +1414,22 @@ impl ReviewView {
         let Some(view) = &self.nav.git.view else {
             return section;
         };
-        let body_top = view.top(at) + HEADER;
+        let body_top = view.top(at) + zf(HEADER);
         let mono = self.mono;
         match &view.sections[at].body {
             Body::Pending => section.child(
                 div()
                     .flex_none()
-                    .h(px(view.sections[at].rows() as f32 * ROW))
-                    .px(px(14.))
+                    .h(px(view.sections[at].rows() as f32 * zf(ROW)))
+                    .px(zpx(14.))
                     .text_color(rgb(MUTED))
                     .child(tr("Cargando…", "Loading…")),
             ),
             Body::Patch(lines) => {
                 // Only the rows near the viewport are built.
-                let first = ((view.offset() - body_top) / ROW).max(0.) as usize;
+                let first = ((view.offset() - body_top) / zf(ROW)).max(0.) as usize;
                 let first = first.saturating_sub(4).min(lines.len());
-                let shown = (view.viewport() / ROW) as usize + 8;
+                let shown = (view.viewport() / zf(ROW)) as usize + 8;
                 let end = (first + shown).min(lines.len());
                 section.child(
                     div()
@@ -1432,9 +1437,13 @@ impl ReviewView {
                         .flex_col()
                         .flex_none()
                         .font_family(mono)
-                        .child(div().flex_none().h(px(first as f32 * ROW)))
+                        .child(div().flex_none().h(px(first as f32 * zf(ROW))))
                         .children(lines[first..end].iter().map(patch_row))
-                        .child(div().flex_none().h(px((lines.len() - end) as f32 * ROW))),
+                        .child(
+                            div()
+                                .flex_none()
+                                .h(px((lines.len() - end) as f32 * zf(ROW))),
+                        ),
                 )
             }
             Body::Text(text) => {
@@ -1447,7 +1456,7 @@ impl ReviewView {
                     scroll: view.scroll.clone(),
                     top: px(body_top),
                 };
-                let height = text.aligned.shown.len() as f32 * ROW;
+                let height = text.aligned.shown.len() as f32 * zf(ROW);
                 let colored = self.colors;
                 editor.update(cx, |e, _| {
                     e.set_view(Vec::new(), colored);
@@ -1459,7 +1468,7 @@ impl ReviewView {
                         .h(px(height))
                         .overflow_hidden()
                         .font_family(mono)
-                        .line_height(px(ROW))
+                        .line_height(zpx(ROW))
                         .child(editor),
                 )
             }
@@ -1554,7 +1563,7 @@ impl ReviewView {
         let deleted = entry.status == 'D';
         let active = self.nav.git.selected.as_ref() == Some(&key(entry));
         let first_line = row()
-            .gap(px(10.))
+            .gap(zpx(10.))
             .child(file_icon(&entry.path))
             .child(div().min_w_0().truncate().child(title(entry)))
             .child(counts(&counted).ml(px(0.)))
@@ -1562,7 +1571,7 @@ impl ReviewView {
                 div()
                     .flex_1()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(rgb(MUTED))
                     .children(location),
             )
@@ -1584,8 +1593,8 @@ impl ReviewView {
                 })
             });
         let second_line = row()
-            .gap(px(10.))
-            .text_size(px(12.))
+            .gap(zpx(10.))
+            .text_size(zpx(12.))
             .child(
                 div()
                     .flex_1()
@@ -1602,10 +1611,10 @@ impl ReviewView {
             .flex_col()
             .flex_none()
             .justify_center()
-            .gap(px(3.))
-            .h(px(HEADER))
+            .gap(zpx(3.))
+            .h(zpx(HEADER))
             .overflow_hidden()
-            .px(px(14.))
+            .px(zpx(14.))
             .bg(rgb(if active { SELECTED } else { PANEL }))
             .border_t_1()
             .border_color(rgb(LINE))
@@ -1619,9 +1628,9 @@ fn patch_row(line: &PatchLine) -> Div {
     let number = |n: Option<usize>| {
         div()
             .flex_none()
-            .w(px(48.))
-            .pr(px(6.))
-            .text_size(px(12.))
+            .w(zpx(48.))
+            .pr(zpx(6.))
+            .text_size(zpx(12.))
             .text_color(rgb(MUTED))
             .flex()
             .justify_end()
@@ -1630,7 +1639,7 @@ fn patch_row(line: &PatchLine) -> Div {
     row()
         .flex_none()
         .w_full()
-        .h(px(ROW))
+        .h(zpx(ROW))
         .overflow_hidden()
         .whitespace_nowrap()
         .when_some(patch_tint(line.kind), |el, tint| el.bg(rgba(tint)))
@@ -1640,7 +1649,7 @@ fn patch_row(line: &PatchLine) -> Div {
         .when(line.kind == PatchKind::Hunk, |el| el.text_color(rgb(BLUE)))
         .child(number(line.old))
         .child(number(line.new))
-        .child(div().min_w_0().pl(px(8.)).child(line.text.clone()))
+        .child(div().min_w_0().pl(zpx(8.)).child(line.text.clone()))
 }
 
 fn patch_tint(kind: PatchKind) -> Option<u32> {

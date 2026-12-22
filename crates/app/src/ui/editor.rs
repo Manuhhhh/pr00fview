@@ -14,6 +14,7 @@ use std::{
 use super::{
     aligned::{Aligned, Tint},
     scrollbar,
+    settings::zpx,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
@@ -514,8 +515,15 @@ impl Editor {
         if self.laid.line_height > px(0.) {
             self.laid.line_height
         } else {
-            px(FALLBACK_LINE_HEIGHT)
+            zpx(FALLBACK_LINE_HEIGHT)
         }
+    }
+
+    /// Keeps what is on screen in place when everything is redrawn `ratio` times as big.
+    pub fn rescale(&mut self, ratio: f32) {
+        let offset = self.scroll.offset();
+        self.scroll.set_offset(point(offset.x, offset.y * ratio));
+        self.laid.line_height *= ratio;
     }
 
     /// Colors for the text; rows whose text no longer matches stay plain.
@@ -1120,7 +1128,7 @@ impl Render for Editor {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .when(!self.single_line, |el| el.pl(px(TEXT_GAP)))
+                            .when(!self.single_line, |el| el.pl(zpx(TEXT_GAP)))
                             .child(EditorElement { editor: me }),
                     ),
             );
@@ -1273,7 +1281,7 @@ impl Element for EditorElement {
                             len: to - from,
                             underline: Some(UnderlineStyle {
                                 color: Some(run.color),
-                                thickness: px(1.),
+                                thickness: zpx(1.),
                                 wavy: false,
                             }),
                             ..run.clone()
@@ -1307,7 +1315,7 @@ impl Element for EditorElement {
         let shift = if editor.single_line
             && let Some(line) = lines.first()
         {
-            (line.x_for_index(cursor) + px(3.) - bounds.size.width).max(px(0.))
+            (line.x_for_index(cursor) + zpx(3.) - bounds.size.width).max(px(0.))
         } else {
             px(0.)
         };
@@ -1346,7 +1354,7 @@ impl Element for EditorElement {
                 let spans_break = selection.end > end;
                 if hi > lo || spans_break {
                     let right =
-                        line.x_for_index(hi - start) + if spans_break { px(6.) } else { px(0.) };
+                        line.x_for_index(hi - start) + if spans_break { zpx(6.) } else { px(0.) };
                     quads.push(fill(
                         Bounds::new(
                             point(bounds.left() + line.x_for_index(lo - start), top),
@@ -1360,7 +1368,7 @@ impl Element for EditorElement {
                 caret = Some(fill(
                     Bounds::new(
                         point(bounds.left() + line.x_for_index(cursor - start), top),
-                        size(px(2.), line_height),
+                        size(zpx(2.), line_height),
                     ),
                     gpui::rgb(WHITE),
                 ));
@@ -1482,7 +1490,7 @@ impl Element for GutterElement {
         let editor = self.editor.read(cx);
         let rows = editor.visual_rows();
         let mut style = Style::default();
-        style.size.width = px(gutter_width(editor.numbered_lines()) + editor.old_numbers()).into();
+        style.size.width = zpx(gutter_width(editor.numbered_lines()) + editor.old_numbers()).into();
         style.size.height = (window.line_height() * rows as f32).into();
         style.flex_shrink = 0.;
         (window.request_layout(style, [], cx), ())
@@ -1562,8 +1570,8 @@ impl Element for GutterElement {
     ) {
         let height = prepaint.line_height;
         let editor = self.editor.read(cx);
-        let old_width = px(editor.old_numbers());
-        let numbers = old_width + px(number_column(editor.numbered_lines()));
+        let old_width = zpx(editor.old_numbers());
+        let numbers = old_width + zpx(number_column(editor.numbered_lines()));
         for line in &prepaint.rows {
             let top = bounds.top() + height * line.row as f32;
             // The color of a changed row starts at its number.
@@ -1571,13 +1579,13 @@ impl Element for GutterElement {
                 window.paint_quad(fill(
                     Bounds::new(
                         point(bounds.left(), top),
-                        size(bounds.size.width + px(TEXT_GAP), height),
+                        size(bounds.size.width + zpx(TEXT_GAP), height),
                     ),
                     tint_color(tint),
                 ));
             }
             if let Some(old) = &line.old {
-                let x = bounds.left() + old_width - px(6.) - old.width;
+                let x = bounds.left() + old_width - zpx(6.) - old.width;
                 old.paint(point(x, top), height, window, cx).ok();
             }
             if line.active {
@@ -1585,21 +1593,21 @@ impl Element for GutterElement {
                 window.paint_quad(fill(
                     Bounds::new(
                         point(bounds.left(), top),
-                        size(bounds.size.width + px(TEXT_GAP), height),
+                        size(bounds.size.width + zpx(TEXT_GAP), height),
                     ),
                     gpui::rgb(SELECTED),
                 ));
                 window.paint_quad(fill(
-                    Bounds::new(point(bounds.left(), top), size(px(2.), height)),
+                    Bounds::new(point(bounds.left(), top), size(zpx(2.), height)),
                     gpui::rgb(WHITE),
                 ));
             }
             if let Some(number) = &line.number {
-                let x = bounds.left() + numbers - px(6.) - number.width;
+                let x = bounds.left() + numbers - zpx(6.) - number.width;
                 number.paint(point(x, top), height, window, cx).ok();
             }
             if let Some(glyph) = &line.glyph {
-                let x = bounds.left() + numbers + (px(MARKER_COLUMN) - glyph.width) / 2.;
+                let x = bounds.left() + numbers + (zpx(MARKER_COLUMN) - glyph.width) / 2.;
                 glyph.paint(point(x, top), height, window, cx).ok();
             }
         }
@@ -1620,7 +1628,7 @@ fn label(text: SharedString, size: f32, color: u32, window: &mut Window) -> Shap
     };
     window
         .text_system()
-        .shape_line(text, px(size), &[run], None)
+        .shape_line(text, zpx(size), &[run], None)
 }
 
 /// An old line with its own syntax colors.
@@ -1731,8 +1739,8 @@ impl Element for OldColumn {
             return prepaint;
         };
         let colored = editor.colored;
-        let numbers = px(number_column(editor.numbered_lines()));
-        let text_left = bounds.left() + numbers + px(MARKER_COLUMN + TEXT_GAP);
+        let numbers = zpx(number_column(editor.numbered_lines()));
+        let text_left = bounds.left() + numbers + zpx(MARKER_COLUMN + TEXT_GAP);
         let rows = visible_rows(
             f32::from(window.content_mask().bounds.top() - bounds.top()),
             f32::from(window.content_mask().bounds.bottom() - bounds.top()),
@@ -1763,12 +1771,12 @@ impl Element for OldColumn {
                 continue;
             };
             let number = label((old + 1).to_string().into(), 12., MUTED, window);
-            let x = bounds.left() + numbers - px(6.) - number.width;
+            let x = bounds.left() + numbers - zpx(6.) - number.width;
             prepaint.texts.push((point(x, top), number));
             let text = old_line(&diff, old, colored, window);
             if row.changed {
                 let sign = label("−".into(), 13., RED, window);
-                let x = bounds.left() + numbers + (px(MARKER_COLUMN) - sign.width) / 2.;
+                let x = bounds.left() + numbers + (zpx(MARKER_COLUMN) - sign.width) / 2.;
                 prepaint.texts.push((point(x, top), sign));
             }
             prepaint.texts.push((point(text_left, top), text));

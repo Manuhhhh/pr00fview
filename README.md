@@ -67,7 +67,7 @@ The top bar holds the logo, the menus, the [workspace selector](#recent-workspac
 | --- | --- |
 | File (Archivo) | Open… · Go to file… · Save · Discard changes… · Settings… |
 | Edit (Editar) | Undo · Redo · Cut · Copy · Paste · Select all (the editor) |
-| View (Ver) | Code · Both · Checks · Explorer · Git changes · Search project · Syntax colors · Show/Hide diff · Refresh diff |
+| View (Ver) | Code · Both · Checks · Explorer · Git changes · Search project · Syntax colors · Zoom in · Zoom out · Reset zoom · Show/Hide diff · Refresh diff |
 | Go (Ir) | Go to file… · Previous function · Next function |
 | Run (Ejecutar) | Verify · Accept statements · Undo acceptance · Remove all acceptances |
 | Terminal | New terminal · Back to code · Close terminal… |
@@ -182,6 +182,10 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 ## Panes and scrollbars
 
 The code and the terminal take about 70% of the width; the contracts and the diff take the rest until you drag the divider (double click resets it). The editor, the contracts and tests panel, the diff, its file list and the terminal history have scrollbars you can drag or click to jump.
+
+## Zoom
+
+**Ctrl +** (also **Ctrl =** and the keypad) enlarges the whole interface, **Ctrl -** shrinks it and **Ctrl 0** returns to 100%, between 50% and 200% in steps of 10. These keys never reach the editor or a terminal program; a terminal is resized to the rows and columns that still fit. The zoom is saved in `$XDG_CONFIG_HOME/proofview/zoom` or `~/.config/proofview/zoom`.
 
 ## Review window
 

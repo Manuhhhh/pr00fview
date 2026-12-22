@@ -114,8 +114,24 @@ pub(super) struct Navigator {
     pub(super) explorer: ExplorerState,
 }
 
+impl Navigator {
+    /// The comparison stays where it was at another zoom.
+    pub(super) fn rescale(&self, ratio: f32) {
+        if let Some(view) = &self.git.view {
+            view.rescale(ratio);
+        }
+    }
+
+    /// The lists whose rows are measured once.
+    pub(super) fn lists(&self) -> impl Iterator<Item = &ListState> {
+        [&self.tree_list, &self.results_list, &self.quick_list]
+            .into_iter()
+            .chain(self.preview.as_ref().map(|p| &p.list))
+    }
+}
+
 fn list_state() -> ListState {
-    ListState::new(0, ListAlignment::Top, px(160.))
+    ListState::new(0, ListAlignment::Top, zpx(160.))
 }
 
 impl Navigator {
@@ -520,7 +536,7 @@ impl ReviewView {
             path: change.path.clone(),
             deleted: change.status == 'D',
             lines: vec![tr("Cargando…", "Loading…").into()],
-            list: ListState::new(1, ListAlignment::Top, px(100.)),
+            list: ListState::new(1, ListAlignment::Top, zpx(100.)),
         });
         self.refocus = true;
         cx.notify();
@@ -653,6 +669,14 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The zoom is the window's: its keys reach no editor, program or dialog.
+        let typed = &event.keystroke;
+        if let Some(zoom) = settings::zoom_key(&typed.key, &typed.modifiers) {
+            self.apply_zoom(zoom, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();
         if self.discard.is_some() {

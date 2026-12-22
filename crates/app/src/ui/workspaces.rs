@@ -1,7 +1,8 @@
 //! The workspace selector of the top bar: the open folder and the recent ones.
+use super::settings::zpx;
 use gpui::{
     Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, ScrollHandle, Window, div,
-    prelude::*, px, rgb,
+    prelude::*, rgb,
 };
 use proofview_core::ports::recent::Recent;
 
@@ -193,14 +194,14 @@ impl ReviewView {
             .child(
                 div()
                     .id("workspace-selector")
-                    .max_w(px(220.))
+                    .max_w(zpx(220.))
                     .truncate()
-                    .px(px(8.))
-                    .line_height(px(22.))
-                    .rounded(px(4.))
+                    .px(zpx(8.))
+                    .line_height(zpx(22.))
+                    .rounded(zpx(4.))
                     .border_1()
                     .border_color(rgb(LINE))
-                    .text_size(px(12.))
+                    .text_size(zpx(12.))
                     .text_color(rgb(if open { WHITE } else { TEXT }))
                     .when(open, |el| el.bg(rgb(SELECTED)))
                     .cursor_pointer()
@@ -226,10 +227,10 @@ impl ReviewView {
         let highlight = self.selector.highlight;
         let count = self.selector.entries.len();
         menu_panel("workspace-list")
-            .min_w(px(280.))
-            .max_w(px(360.))
+            .min_w(zpx(280.))
+            .max_w(zpx(360.))
             // The smallest window still reaches every entry.
-            .max_h(px(300.))
+            .max_h(zpx(300.))
             .overflow_y_scroll()
             .track_scroll(&self.selector.list)
             .whitespace_nowrap()
@@ -249,8 +250,8 @@ impl ReviewView {
                         div()
                             .id(("workspace", index))
                             .flex_none()
-                            .px(px(14.))
-                            .py(px(4.))
+                            .px(zpx(14.))
+                            .py(zpx(4.))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(SELECTED)))
                             .when(highlight == Some(index), |el| el.bg(rgb(SELECTED)))
