@@ -1,6 +1,6 @@
 # Pr00fview · Extensiones de editor
 Objetivo: soportar por extensiones iconos de archivo, paletas de colores, coloreado, LSP de lenguajes y linters.
-Rama: `feat/editor-extensions`. Estado: T1 a T3 y T5 hechas. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
+Rama: `feat/editor-extensions`. Estado: T1 a T5 hechas. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
 
 Relacionado y no repetido aquí:
 - Tests, propiedades y teoremas: [workflow-extensions](workflow-extensions.md) (T0 a T4 hechas; T5 pendiente de verificación y revisión).
@@ -19,7 +19,7 @@ Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el
 - [x] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: 44ceb15, 0af49d3
 - [x] T2 (S1): iconos por formato de archivo. Ruta: inline. Commit: 43893f8
 - [x] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: 90b68a7, b1f7209
-- [ ] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítems 2 y 4): commit propio.
+- [x] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: f129002, 6cbd8b9, 20c699a.
 - [x] T5 (S5): declaración de linters, ejecución y diagnósticos en el editor. Ruta: inline + verificación independiente. Commit: c99cc56, 2aed62c. Alto riesgo (ítem 2): commit propio.
 - [ ] T6 (S6): migrar el soporte existente a extensiones nativas, sin cambio de comportamiento. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 3: rutas, preferencias y formato ya en uso).
 
@@ -77,3 +77,4 @@ T1 es la más chica porque el cargador de gramáticas ya existe. T2 y T3 son ind
 - L9: 2026-12-22, «se ve bien, seguí con T5». Un linter es un proveedor instalable con `"category": "linter"` (misma instalación, huella y permiso; el programa está en la carpeta y puede llamar herramientas del sistema). Dominio `diagnostic`, puerto `lint` para reutilizar en T4. c99cc56 (ejecución) y 2aed62c (interfaz). `make ci` pasa en un worktree limpio con solo estos cambios; Flint no está disponible en ese worktree. Verificación independiente: S5 pasa, sin bloqueantes. Notas pendientes: al abrir otro workspace la pasada se cancela antes del cambio; el permiso mostrado no se actualiza sin un archivo abierto (igual que los proveedores); un archivo cambiado en disco bajo un borrador intacto puede desfasar líneas; sin test de UI para revocar o cambiar de workspace durante una pasada. No visto en la ventana.
 - L10: 2026-12-22, «las extensiones van a poder instalar un LSP, cierto?»: sí, es T4, pendiente.
 - L11: 2026-12-22, revisión nativa de T5 aprobada (risk, resilience, reliability; rango 6498569..2aed62c; el rango con T2 y T3 excedía el presupuesto). Corregido: una pasada cancelada ya no lanza el siguiente linter (RED observado). Notas sin corregir: el error de un linter muestra solo los primeros 200 caracteres de stderr y no el código de salida; la lista dibuja todos los hallazgos sin virtualizar; sin test de que una pasada vieja no pise a una nueva.
+- L12: 2026-12-22, «dale, arrancá con T4». Un servidor es un proveedor `"category": "lsp"` con `"language"`; diagnósticos, hover e ir a la definición (F12, Ctrl+clic). f129002, 6cbd8b9. Verificación independiente: bloqueante (los servidores sobrevivían al cerrar la ventana), corregido en 20c699a y confirmado con `ps`. `bash ci/quality.sh` pasa (964 tests, 7 ignorados); sin pasada de Flint. Probado con clangd; rust-analyzer no está instalado. No visto en la ventana. Límites: avisos viejos quedan hasta que el servidor republica; un proceso que sale del grupo, o una señal que mata la app, dejan procesos vivos; un `didClose` perdido no se reintenta.
