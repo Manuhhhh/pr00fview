@@ -217,3 +217,28 @@ fn undoing_a_creation_or_a_copy_trashes_it_only_when_unchanged() {
         },
     );
 }
+
+#[test]
+fn a_read_only_folder_copies_without_leftovers() {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    fs::create_dir_all(d.join("ro/inner")).unwrap();
+    fs::write(d.join("ro/inner/f"), "x").unwrap();
+    fs::create_dir(d.join("dst")).unwrap();
+    let mode = |p: &str, m| fs::set_permissions(d.join(p), fs::Permissions::from_mode(m));
+    mode("ro/inner", 0o555).unwrap();
+    mode("ro", 0o555).unwrap();
+    let done = verify_core::explorer::LocalExplorer.copy(d, Path::new("ro"), Path::new("dst"));
+    let names: Vec<_> = fs::read_dir(d.join("dst"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let copied = fs::metadata(d.join("dst/ro")).map(|m| m.permissions().mode() & 0o777);
+    for p in ["ro", "ro/inner", "dst/ro", "dst/ro/inner"] {
+        let _ = mode(p, 0o755);
+    }
+    assert!(done.is_ok(), "{done:?}");
+    assert_eq!(names, ["ro"]);
+    assert_eq!(copied.unwrap(), 0o555);
+}

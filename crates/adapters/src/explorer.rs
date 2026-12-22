@@ -149,28 +149,56 @@ fn open_nofollow(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-/// Copies an entry to a path that must not exist. Links are copied as links.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(from)?;
-    if meta.is_symlink() {
-        symlink(fs::read_link(from)?, to)
-    } else if meta.is_dir() {
-        fs::create_dir(to)?;
-        for name in names(from)? {
-            copy_tree(&from.join(&name), &to.join(&name))?;
+/// Copies an entry to a path that must not exist. Links are copied as links. Folders stay
+/// writable: their permissions are returned, deepest first, to be applied once in place.
+fn copy_tree(from: &Path, to: &Path) -> io::Result<Vec<(PathBuf, fs::Permissions)>> {
+    fn copy(
+        from: &Path,
+        to: &Path,
+        below: &Path,
+        folders: &mut Vec<(PathBuf, fs::Permissions)>,
+    ) -> io::Result<()> {
+        let meta = fs::symlink_metadata(from)?;
+        if meta.is_symlink() {
+            symlink(fs::read_link(from)?, to)
+        } else if meta.is_dir() {
+            fs::create_dir(to)?;
+            for name in names(from)? {
+                copy(
+                    &from.join(&name),
+                    &to.join(&name),
+                    &below.join(&name),
+                    folders,
+                )?;
+            }
+            folders.push((below.into(), meta.permissions()));
+            Ok(())
+        } else if meta.is_file() {
+            let mut source = open_nofollow(from)?;
+            let mut target = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(to)?;
+            io::copy(&mut source, &mut target)?;
+            target.set_permissions(meta.permissions())
+        } else {
+            Err(io::Error::other("not a file, folder or link"))
         }
-        fs::set_permissions(to, meta.permissions())
-    } else if meta.is_file() {
-        let mut source = open_nofollow(from)?;
-        let mut target = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(to)?;
-        io::copy(&mut source, &mut target)?;
-        target.set_permissions(meta.permissions())
-    } else {
-        Err(io::Error::other("not a file, folder or link"))
     }
+    let mut folders = Vec::new();
+    copy(from, to, Path::new(""), &mut folders)?;
+    Ok(folders)
+}
+
+fn apply_permissions(at: &Path, folders: &[(PathBuf, fs::Permissions)]) -> io::Result<()> {
+    folders.iter().try_for_each(|(below, permissions)| {
+        let folder = if below.as_os_str().is_empty() {
+            at.to_path_buf()
+        } else {
+            at.join(below)
+        };
+        fs::set_permissions(folder, permissions.clone())
+    })
 }
 
 /// Sends the entry to the trash and returns the name of the entry it made there.
@@ -202,7 +230,7 @@ fn restore(full: &Path, content: &str, ticket: &str) -> Result<(), Failure> {
     if fs::symlink_metadata(full).is_ok() {
         return Err(Failure::Taken);
     }
-    let item = trash::os_limited::list()
+    trash::os_limited::list()
         .map_err(|e| Failure::NoTrash(e.to_string()))?
         .into_iter()
         .find(|item| item.id == *ticket && item.original_path() == full)
@@ -218,10 +246,35 @@ fn restore(full: &Path, content: &str, ticket: &str) -> Result<(), Failure> {
     if stamp(&stored).map_err(io_failure)? != content {
         return Err(Failure::Changed);
     }
-    trash::os_limited::restore_all([item]).map_err(|e| match e {
-        trash::Error::RestoreCollision { .. } => Failure::Taken,
-        e => Failure::NoTrash(e.to_string()),
-    })
+    match rename_noreplace(&stored, full) {
+        Ok(()) => {
+            // Only the description of an entry that is no longer in the trash.
+            let _ = fs::remove_file(info);
+            Ok(())
+        }
+        // The trash is on another filesystem: copy back and leave the trashed one there.
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            let folder = full.parent().ok_or(Failure::Outside)?;
+            let name = full.file_name().ok_or(Failure::Outside)?;
+            let staging = tempfile::Builder::new()
+                .prefix(".proofview-copy-")
+                .tempdir_in(folder)
+                .map_err(io_failure)?;
+            let staged = staging.path().join(name);
+            let folders = copy_tree(&stored, &staged).map_err(io_failure)?;
+            rename_noreplace(&staged, full).map_err(taken)?;
+            apply_permissions(full, &folders).map_err(io_failure)
+        }
+        Err(e) => Err(taken(e)),
+    }
+}
+
+fn taken(error: io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        Failure::Taken
+    } else {
+        io_failure(error)
+    }
 }
 
 /// Collects the folders below `dir` that hold no file; true when `dir` holds none.
@@ -362,15 +415,17 @@ impl Explorer for LocalExplorer {
             .tempdir_in(&folder)
             .map_err(io_failure)?;
         let staged = staging.path().join(name);
-        copy_tree(&from, &staged).map_err(io_failure)?;
-        let content = stamp(&staged).map_err(io_failure)?;
+        let folders = copy_tree(&from, &staged).map_err(io_failure)?;
         for attempt in 0..COPIES {
             let free = copy_name(name, meta.is_dir(), attempt);
             match rename_noreplace(&staged, &folder.join(&free)) {
                 Ok(()) => {
+                    let placed = folder.join(&free);
+                    apply_permissions(&placed, &folders).map_err(io_failure)?;
+                    // Unreadable content only means this copy cannot be undone.
                     return Ok(Done::Copied {
                         path: into.join(free),
-                        stamp: content,
+                        stamp: stamp(&placed).unwrap_or_default(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
