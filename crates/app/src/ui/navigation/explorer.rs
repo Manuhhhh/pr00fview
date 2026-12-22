@@ -14,6 +14,10 @@ use proofview_core::{
 /// Pointer travel that turns a press into a drag.
 const SLACK: f32 = 4.;
 const FRAME: Duration = Duration::from_millis(16);
+/// How long a notice of a file operation stays on screen.
+pub(super) const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+/// Older notices make room for newer ones.
+const TOASTS: usize = 3;
 
 struct Menu {
     at: Point<Pixels>,
@@ -86,6 +90,13 @@ pub(super) struct Drag {
     pub(super) active: bool,
 }
 
+/// A notice in the lower right corner.
+pub(super) struct Toast {
+    id: u64,
+    pub(super) text: String,
+    failed: bool,
+}
+
 #[derive(Debug, Clone)]
 enum Request {
     Create(PathBuf, bool),
@@ -112,6 +123,9 @@ pub(crate) struct ExplorerState {
     pub(super) drag: Option<Drag>,
     drags: u64,
     pub(super) empty: Vec<PathBuf>,
+    pub(super) toasts: Vec<Toast>,
+    /// Tells a notice apart from the ones before it.
+    announced: u64,
 }
 
 impl ExplorerState {
@@ -137,6 +151,8 @@ impl ExplorerState {
             drag: None,
             drags: 0,
             empty: Vec::new(),
+            toasts: Vec::new(),
+            announced: 0,
         }
     }
 
@@ -198,6 +214,66 @@ fn reason(failure: &Failure) -> String {
         )
         .into(),
         Failure::Io(e) => e.clone(),
+    }
+}
+
+/// Where a path is shown to be: a folder of the project, or its root.
+fn place(folder: &Path) -> String {
+    if folder.as_os_str().is_empty() {
+        tr("la raíz del proyecto", "the project root").into()
+    } else {
+        format!("{}/", folder.display())
+    }
+}
+
+/// What to say once an operation worked.
+fn announcement(request: &Request, done: Option<&Done>) -> String {
+    match (request, done) {
+        (Request::Undo(step), _) => {
+            let name = operation_name(step.operation());
+            localize!("Se deshizo: {name}", "Undone: {name}")
+        }
+        (Request::Trash(path), _) => {
+            let name = leaf(path);
+            localize!(
+                "{name} está en la papelera (Ctrl+Z lo recupera)",
+                "{name} moved to the trash (Ctrl+Z brings it back)"
+            )
+        }
+        (_, Some(Done::Moved { from, to })) if from.parent() == to.parent() => {
+            let (old, new) = (leaf(from), leaf(to));
+            localize!("Se renombró {old} a {new}", "Renamed {old} to {new}")
+        }
+        (_, Some(Done::Moved { from, to })) => {
+            let name = leaf(from);
+            let into = place(to.parent().unwrap_or(Path::new("")));
+            localize!("Se movió {name} a {into}", "Moved {name} to {into}")
+        }
+        (_, Some(Done::Copied { path, .. })) => {
+            let to = path.display().to_string();
+            localize!("Se copió en {to}", "Copied to {to}")
+        }
+        (Request::Create(path, _), _) => {
+            let name = path.display().to_string();
+            localize!("Se creó {name}", "Created {name}")
+        }
+        _ => tr("Listo", "Done").into(),
+    }
+}
+
+/// What releasing a dragged `source` over `into` would do, and whether it is allowed.
+fn drop_hint(source: &Path, into: Option<&Path>) -> (String, bool) {
+    let Some(into) = into else {
+        return (tr("Soltá sobre el árbol", "Drop on the tree").into(), false);
+    };
+    match check_move(source, into) {
+        Ok(()) => {
+            let into = place(into);
+            (localize!("Mover a {into}", "Move to {into}"), true)
+        }
+        Err(MoveError::SameFolder) => (tr("Ya está ahí", "Already there").into(), false),
+        Err(MoveError::IntoItself) => (reason(&Failure::IntoItself), false),
+        Err(MoveError::Outside) => (reason(&Failure::Outside), false),
     }
 }
 
@@ -483,8 +559,8 @@ impl ReviewView {
         match check_move(&source, &into) {
             Ok(()) => self.run_explorer(Request::PasteCut(source, into), cx),
             Err(MoveError::SameFolder) => self.nav.explorer.clip = None,
-            Err(MoveError::IntoItself) => self.notice = Some(reason(&Failure::IntoItself)),
-            Err(MoveError::Outside) => self.notice = Some(reason(&Failure::Outside)),
+            Err(MoveError::IntoItself) => self.refuse(&Failure::IntoItself, cx),
+            Err(MoveError::Outside) => self.refuse(&Failure::Outside, cx),
         }
     }
 
@@ -497,9 +573,116 @@ impl ReviewView {
                     self.run_explorer(Request::Relocate(source, to), cx);
                 }
             }
-            Err(MoveError::IntoItself) => self.notice = Some(reason(&Failure::IntoItself)),
+            Err(MoveError::IntoItself) => self.refuse(&Failure::IntoItself, cx),
             Err(MoveError::SameFolder | MoveError::Outside) => {}
         }
+    }
+
+    fn refuse(&mut self, failure: &Failure, cx: &mut Context<Self>) {
+        let why = reason(failure);
+        let text = localize!("No se pudo completar: {why}", "Could not do that: {why}");
+        self.fail(text, cx);
+    }
+
+    /// A problem stays in the footer and is also announced.
+    fn fail(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice = Some(text.clone());
+        self.announce(text, true, cx);
+    }
+
+    fn announce(&mut self, text: String, failed: bool, cx: &mut Context<Self>) {
+        let explorer = &mut self.nav.explorer;
+        explorer.announced += 1;
+        let id = explorer.announced;
+        explorer.toasts.push(Toast { id, text, failed });
+        if explorer.toasts.len() > TOASTS {
+            explorer.toasts.remove(0);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_LIFETIME).await;
+            this.update(cx, |v, cx| v.dismiss_toast(id, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.nav.explorer.toasts.retain(|t| t.id != id);
+        cx.notify();
+    }
+
+    /// The notices, above the footer in the lower right corner.
+    pub(in crate::ui) fn toasts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let toasts = &self.nav.explorer.toasts;
+        if toasts.is_empty() {
+            return None;
+        }
+        let stack = div()
+            .absolute()
+            .right(zpx(16.))
+            .bottom(zpx(54.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(zpx(8.))
+            .children(toasts.iter().map(|toast| {
+                let id = toast.id;
+                div()
+                    .id(("toast", id as usize))
+                    .max_w(zpx(420.))
+                    .px(zpx(14.))
+                    .py(zpx(10.))
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_l_4()
+                    .border_color(rgb(if toast.failed { AMBER } else { BLUE }))
+                    .rounded(zpx(6.))
+                    .shadow_lg()
+                    .text_color(rgb(WHITE))
+                    .text_size(zpx(13.))
+                    .cursor_pointer()
+                    .occlude()
+                    .on_click(cx.listener(move |v, _, _, cx| v.dismiss_toast(id, cx)))
+                    .child(toast.text.clone())
+            }));
+        Some(gpui::deferred(stack))
+    }
+
+    /// The label that follows the pointer while an entry is dragged.
+    pub(in crate::ui) fn drag_label(&self) -> Option<impl IntoElement + use<>> {
+        let drag = self.nav.explorer.drag.as_ref().filter(|d| d.active)?;
+        let into = self.nav.drop_folder_at(drag.at);
+        let (hint, allowed) = drop_hint(&drag.source, into.as_deref());
+        let label = div()
+            .flex()
+            .flex_col()
+            .px(zpx(10.))
+            .py(zpx(6.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(if allowed { BLUE } else { AMBER }))
+            .rounded(zpx(6.))
+            .shadow_lg()
+            .text_size(zpx(12.))
+            .child(
+                div()
+                    .text_color(rgb(WHITE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(leaf(&drag.source)),
+            )
+            .child(
+                div()
+                    .text_color(rgb(if allowed { BLUE } else { AMBER }))
+                    .child(hint),
+            );
+        let at = drag.at + Point::new(zpx(14.), zpx(14.));
+        Some(context_menu(at, label))
+    }
+
+    /// The entry being dragged, to dim its row.
+    pub(super) fn dragged(&self) -> Option<&Path> {
+        let drag = self.nav.explorer.drag.as_ref().filter(|d| d.active)?;
+        Some(&drag.source)
     }
 
     /// Whether the unsaved draft is `path` or lies under it.
@@ -542,12 +725,12 @@ impl ReviewView {
         if let Done::Created { path, .. } | Done::Copied { path, .. } = &done
             && self.draft_under(path, cx)
         {
-            self.notice = Some(localize!(
+            let text = localize!(
                 "No se deshizo: {} tiene cambios sin guardar",
                 "Not undone: {} has unsaved changes",
                 path.display()
-            ));
-            cx.notify();
+            );
+            self.fail(text, cx);
             return;
         }
         self.run_explorer(Request::Undo(done), cx);
@@ -563,14 +746,11 @@ impl ReviewView {
             if let Request::Undo(done) = request {
                 self.nav.explorer.history.push(done);
             }
-            self.notice = Some(
-                tr(
-                    "Esperá a que termine el guardado o la verificación",
-                    "Wait for the save or verification to finish",
-                )
-                .into(),
+            let text = tr(
+                "Esperá a que termine el guardado o la verificación",
+                "Wait for the save or verification to finish",
             );
-            cx.notify();
+            self.fail(text.into(), cx);
             return;
         }
         self.confirm_clear = false;
@@ -627,7 +807,7 @@ impl ReviewView {
         {
             return self.naming_error(why, cx);
         }
-        self.notice = Some(match request {
+        let text = match request {
             Request::Undo(done) => {
                 let name = operation_name(done.operation());
                 localize!(
@@ -636,12 +816,14 @@ impl ReviewView {
                 )
             }
             _ => localize!("No se pudo completar: {why}", "Could not do that: {why}"),
-        });
+        };
+        self.fail(text, cx);
     }
 
     fn applied(&mut self, request: Request, done: Option<Done>, cx: &mut Context<Self>) {
         self.evidence.invalidate_after_save();
         self.verdict_epoch += 1;
+        self.announce(announcement(&request, done.as_ref()), false, cx);
         // The name input goes away: the tree takes its keyboard.
         if self.nav.explorer.naming.is_some() {
             self.nav.explorer.keep = true;

@@ -2725,6 +2725,11 @@ impl Render for ReviewView {
             .child(self.footer(width >= zpx(720.), &verdicts, cx))
             .children(self.file_menu(cx))
             .children(self.explorer_menu(cx))
+            .children(self.toasts(cx))
+            .children(self.drag_label())
+            .when(self.dragging(), |el| {
+                el.cursor(gpui::CursorStyle::ClosedHand)
+            })
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
             .children(self.close_terminal_modal(cx))

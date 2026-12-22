@@ -445,6 +445,7 @@ impl ReviewView {
             .track_focus(&self.nav.explorer.focus)
             .border_1()
             .border_color(rgb(if into_root { BLUE } else { PANEL }))
+            .when(into_root, |el| el.bg(rgb(0x17263a)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, _, _| v.nav.explorer.keep = true),
@@ -515,7 +516,17 @@ impl ReviewView {
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(0x292929)))
-                                .when(receives, |el| el.bg(rgb(0x1e3a5f)))
+                                // The folder that receives stands out from what it holds.
+                                .border_l_4()
+                                .border_color(gpui::rgba(0))
+                                .when(receives, |el| el.bg(rgb(0x1e3a5f)).border_color(rgb(BLUE)))
+                                .when(receiver.as_deref() == Some(path.as_path()), |el| {
+                                    el.bg(rgb(0x2b5288)).text_color(rgb(WHITE))
+                                })
+                                .when(v.dragged().is_some(), |el| {
+                                    el.cursor(gpui::CursorStyle::ClosedHand)
+                                })
+                                .when(v.dragged() == Some(path.as_path()), |el| el.opacity(0.4))
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {

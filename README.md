@@ -172,8 +172,9 @@ Right click a file, a folder or the empty area (the project root) for **New file
 
 - New names are typed in the tree: **Enter** accepts, **Escape** cancels. An empty name, `/`, `.`, `..` or a taken name is refused with its reason.
 - Nothing is overwritten. Paste takes a free name (`name copy`, `name copy 2`; a file keeps its extension). Rename and drag and drop refuse a taken name.
-- Drag an entry onto a folder (or a file in it) to move it there, or onto the empty area to move it to the root. The receiving folder is highlighted, resting near the top or bottom edge scrolls the tree, and Escape or releasing outside the tree cancels.
+- Drag an entry onto a folder (or a file in it) to move it there, or onto the empty area to move it to the root. The receiving folder is highlighted, the dragged row is dimmed, a label by the pointer says where it would go or why it cannot, resting near the top or bottom edge scrolls the tree, and Escape or releasing outside the tree cancels.
 - **Delete** asks first, warns about unsaved changes and moves the entry to the system trash (freedesktop trash). It never deletes permanently: without a usable trash, nothing happens.
+- Every operation is announced in the lower right corner, failures in amber; a notice leaves after a few seconds or on a click.
 - The editor follows a renamed or moved file and keeps the draft. Any of these operations marks the last verification as out of date; none starts one.
 - Operations stay inside the open project. Symbolic links are never followed: an operation on a link acts on the link.
 
