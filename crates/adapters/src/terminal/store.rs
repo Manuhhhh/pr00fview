@@ -29,10 +29,21 @@ pub struct Store {
     path: PathBuf,
     /// Labels the terminals of this list, so no other terminal is ever touched.
     pub list_id: String,
-    _lock: File,
+    _lock: Lock,
 }
 
-fn lock(path: &Path) -> Result<File, OpenError> {
+/// The held lock file. Closing it is not enough to free the list: a `fork` on another thread
+/// copies the descriptor until its `exec`, so the lock is released by name.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // SAFETY: `flock` only reads the descriptor, which `self` still owns.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn lock(path: &Path) -> Result<Lock, OpenError> {
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -42,7 +53,7 @@ fn lock(path: &Path) -> Result<File, OpenError> {
     // SAFETY: `flock` only reads the descriptor, which `file` keeps open.
     let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if taken == 0 {
-        Ok(file)
+        Ok(Lock(file))
     } else {
         Err(OpenError::Locked)
     }
@@ -273,12 +284,7 @@ mod tests {
         store.save(&list).unwrap();
         drop(store);
 
-        // Another test's `fork` may hold the lock for an instant.
-        let read = (0..100).find_map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            Store::open(home.path()).ok()
-        });
-        assert!(read.expect("reopen").1.close_without_asking);
+        assert!(opened(home.path()).1.close_without_asking);
     }
 
     #[test]
@@ -287,12 +293,19 @@ mod tests {
         let first = opened(home.path());
         assert!(matches!(Store::open(home.path()), Err(OpenError::Locked)));
         drop(first);
-        // Another test may be between `fork` and `exec`, still holding the descriptor.
-        let taken = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            Store::open(home.path()).is_ok()
-        });
-        assert!(taken);
+        assert!(Store::open(home.path()).is_ok());
+    }
+
+    #[test]
+    fn closing_the_list_frees_it_even_while_a_copy_of_its_descriptor_lives() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, _) = opened(home.path());
+        // What a `fork` on another thread leaves behind until its `exec`.
+        let copy = store._lock.0.try_clone().unwrap();
+        drop(store);
+
+        assert!(Store::open(home.path()).is_ok());
+        drop(copy);
     }
 
     #[test]
