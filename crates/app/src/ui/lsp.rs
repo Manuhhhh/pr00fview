@@ -231,8 +231,10 @@ impl ReviewView {
             }
         }
         if let Some(document) = &mut self.lsp.document {
-            if unsent.is_none() {
+            if unsent.is_none() && document.synced != text {
                 document.synced = text;
+                // The margin hides its marks until this moment, whatever the findings say.
+                cx.notify();
             }
             document.unsent = unsent;
         }

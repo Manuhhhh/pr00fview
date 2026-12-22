@@ -371,8 +371,8 @@ impl ReviewView {
                         "It will run with your permissions when files open; it is not a sandbox",
                     ),
                     Runs::Server => tr(
-                        "Correrá con tus permisos mientras haya archivos abiertos y puede ejecutar código del proyecto (scripts de compilación, macros); no es un sandbox",
-                        "It will run with your permissions while files are open and may execute code of the project (build scripts, macros); it is not a sandbox",
+                        "Correrá con tus permisos al abrir un archivo suyo, sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación, y puede ejecutar código del proyecto (scripts de compilación, macros); no es un sandbox",
+                        "It will run with your permissions once you open a file it serves, keeps running until you switch projects, revoke it or quit, and may execute code of the project (build scripts, macros); it is not a sandbox",
                     ),
                 },
                 tr("Confirmar", "Confirm"),

@@ -463,3 +463,29 @@ fn the_server_follows_drafts_between_file_windows() {
         });
     });
 }
+
+#[test]
+fn the_margin_is_redrawn_once_the_server_has_the_edited_text() {
+    gpui_platform::headless().run(|cx| {
+        let view = fixture(cx, Arc::new(Log::default()), true, "a.demo");
+        after(cx, 100, move |cx| {
+            view.update(cx, |v, cx| {
+                editor(v).update(cx, |e, cx| e.type_text("x", cx));
+            });
+            // Past what the edit itself redraws, before the text is sent.
+            after(cx, 150, move |cx| {
+                let redrawn = Arc::new(AtomicUsize::new(0));
+                let count = redrawn.clone();
+                let watch = cx.observe(&view, move |_, _| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                });
+                after(cx, 500, move |cx| {
+                    assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
+                    assert!(redrawn.load(Ordering::Relaxed) > 0, "the marks stay hidden");
+                    drop(watch);
+                    cx.quit();
+                });
+            });
+        });
+    });
+}
