@@ -255,10 +255,12 @@ impl GitRead for Fake {
             },
             merge_base: "fork".into(),
             base_sha: "base".into(),
-            commits: vec![Commit {
-                subject: "add the thing".into(),
-                ..Commit::default()
-            }],
+            commits: ["add the thing", "test the thing"]
+                .map(|subject| Commit {
+                    subject: subject.into(),
+                    ..Commit::default()
+                })
+                .into(),
             more: false,
         }))
     }
@@ -1240,10 +1242,10 @@ fn a_branch_is_made_published_and_proposed_and_a_failure_keeps_the_form() {
             }),
         ],
     );
-    let title = "add the thing".to_owned();
-    assert_eq!(seen[1], ("main main".into(), title.clone(), None));
-    assert_eq!(seen[2], ("feat main".into(), title.clone(), None));
-    assert_eq!(seen[3], ("feat main".into(), title, None));
+    // Two commits are proposed under the branch's name, so none before the branch exists.
+    assert_eq!(seen[1], ("main main".into(), String::new(), None));
+    assert_eq!(seen[2], ("feat main".into(), "feat".into(), None));
+    assert_eq!(seen[3], ("feat main".into(), "feat".into(), None));
     assert_eq!(seen[4].2, Some(5));
     assert_eq!(
         *writes.writes.lock().unwrap(),
@@ -1251,7 +1253,7 @@ fn a_branch_is_made_published_and_proposed_and_a_failure_keeps_the_form() {
             "branch feat",
             "publish 0123456789abcdef",
             "publish 0123456789abcdef",
-            "create feat main add the thing",
+            "create feat main feat",
         ]
     );
 }

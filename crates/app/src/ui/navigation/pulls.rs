@@ -312,6 +312,8 @@ impl ReviewView {
     fn pull_prepared(&mut self, preview: Result<Preview, PrepareError>, cx: &mut Context<Self>) {
         // A title is proposed, never put over one already written.
         if let Ok(preview) = &preview
+            // Until there is a branch to propose, its name is not one to suggest.
+            && !preview.same_branch()
             && self.nav.query(Field::PrTitle, cx).is_empty()
             && let Some(proposal) = &preview.proposal
         {
