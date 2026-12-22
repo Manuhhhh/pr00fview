@@ -11,11 +11,13 @@ Menú de clic derecho sobre el árbol de archivos. Rama: `feat/explorer-context-
 - S5: Eliminar pide confirmación nombrando el archivo o carpeta y lo envía a la papelera del sistema; si la papelera no está disponible, informa y no borra. Nunca borra de forma permanente. Si hay un borrador sin guardar afectado, se avisa antes (supuesto: misma protección que al descartar).
 - S6: Revelar abre el gestor de archivos del sistema en la carpeta que contiene el elemento. Open in terminal crea una terminal de Proofview en la carpeta pulsada (o la del archivo). Copy path copia la ruta absoluta; Copy relative path la relativa al proyecto.
 - S7 (supuesto): ninguna operación sale del proyecto abierto, ni a través de enlaces simbólicos; sobre un enlace se actúa sobre el enlace, no sobre su destino. La raíz del proyecto no se puede renombrar, cortar ni eliminar. Un fallo se muestra con su motivo y el árbol se refresca. Ninguna operación inicia una verificación.
+- S8: mantener el clic y arrastrar un archivo o carpeta para moverlo dentro o fuera de un directorio: soltarlo sobre una carpeta lo mueve adentro, sobre un archivo a la carpeta de ese archivo, y sobre la zona vacía a la raíz. Se ve qué carpeta lo va a recibir. Sigue las reglas de S3, S4 y S7 (nunca sobrescribe, no una carpeta dentro de sí misma, el editor sigue al archivo). Escape o soltar fuera del explorer cancela; un clic sin arrastre sigue abriendo como hoy. Ante un nombre ocupado informa y no mueve (supuesto).
 
 ## Tasks
 
-- [ ] T1 (S1-S7): menú y operaciones. Route: delegada (contexto de la sesión). Commit: pending.
+- [ ] T1 (S1-S8): menú y operaciones. Route: delegada (contexto de la sesión). Commit: pending.
 
 ## Log
 
 - L1: 2026-12-22, pedido original: «Hace pueda hacer click derecho en los archivos del explorer, para eliminar, copiar, cortar, pegegar, nuevo archivo, nueva carpeta, revelar en explorador de archivos open in terminal, copy path, copy relative path rename. Ordenalos».
+- L2: 2026-12-22, «tambien mantener zlick y arrastrar para mover adentro o fuera de un directorio».
