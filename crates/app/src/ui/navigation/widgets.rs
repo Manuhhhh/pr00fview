@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::theme::{self, Face};
 use crate::ui::theme::{
     ACTIVE, BORDER, DRAGGED, DROP, DROP_ROOT, HOVER, HOVER_SOFT, MATCH, SHADE, SHADE_LIGHT,
     SURFACE_EDGE,
@@ -14,7 +15,7 @@ pub(super) fn patch_line(line: &SharedString, patch: bool) -> Div {
         _ => TEXT,
     };
     row()
-        .min_h(zpx(21.))
+        .min_h(zpx(theme::text_line(21.)))
         .px(zpx(12.))
         .gap(zpx(12.))
         .text_color(rgb(color))
@@ -153,6 +154,7 @@ impl ReviewView {
     pub(in crate::ui) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.nav.settings = true;
+        self.nav.font_list = None;
         self.confirm_clear = false;
         cx.notify();
     }
@@ -299,6 +301,7 @@ impl ReviewView {
                         ),
                     ),
             )
+            .child(self.font_settings(cx))
             .children(self.extensions_section(cx))
     }
 
@@ -834,7 +837,14 @@ impl ReviewView {
                         surface
                             .w(relative(0.90))
                             .max_w(zpx(480.))
-                            .child(self.language_settings(cx)),
+                            .max_h(relative(0.9))
+                            .child(
+                                div()
+                                    .id("settings-scroll")
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(self.language_settings(cx)),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -975,21 +985,27 @@ impl ReviewView {
                                 ),
                         )
                         .child(
-                            div().flex_1().min_h_0().font_family(self.mono).child(
-                                list(
-                                    p.list.clone(),
-                                    cx.processor(|v, i: usize, _, _| {
-                                        let Some(p) = &v.nav.preview else {
-                                            return div().into_any_element();
-                                        };
-                                        let Some(line) = p.lines.get(i) else {
-                                            return div().into_any_element();
-                                        };
-                                        patch_line(line, p.patch).into_any_element()
-                                    }),
-                                )
-                                .size_full(),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .font_family(theme::family(Face::Text, self.mono))
+                                .text_size(zpx(theme::text_size(13.)))
+                                .line_height(zpx(theme::text_line(20.)))
+                                .child(
+                                    list(
+                                        p.list.clone(),
+                                        cx.processor(|v, i: usize, _, _| {
+                                            let Some(p) = &v.nav.preview else {
+                                                return div().into_any_element();
+                                            };
+                                            let Some(line) = p.lines.get(i) else {
+                                                return div().into_any_element();
+                                            };
+                                            patch_line(line, p.patch).into_any_element()
+                                        }),
+                                    )
+                                    .size_full(),
+                                ),
                         ),
                 )
                 .into_any_element(),

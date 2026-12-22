@@ -1,6 +1,7 @@
 //! Source-order list of actual declarations, independent of Rust links and verification.
 use super::*;
 use crate::ui::theme::SWITCH_OFF;
+use crate::ui::theme::{self, Face};
 use gpui::list;
 use pr00fview_core::domain::symbols::Theorem;
 
@@ -394,8 +395,9 @@ impl ReviewView {
             .py(zpx(12.))
             .child(
                 div()
-                    .font_family(self.mono)
-                    .line_height(zpx(21.))
+                    .font_family(theme::family(Face::Text, self.mono))
+                    .text_size(zpx(theme::text_size(13.)))
+                    .line_height(zpx(theme::text_line(21.)))
                     .child(self.colored(t.statement.clone().into(), Some(&item.styles))),
             );
         self.theorem_row(key, pos, title, body, item.reading.as_ref(), cx)

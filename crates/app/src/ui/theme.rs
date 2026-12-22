@@ -2,7 +2,8 @@
 //!
 //! Fixed colors are constants. What the user may choose lives in [`Appearance`], read on the
 //! GPUI thread by whatever draws, like the zoom, and stored as `name=value` lines.
-use std::cell::Cell;
+use gpui::SharedString;
+use std::cell::RefCell;
 
 // Surfaces and lines of the interface.
 pub const PAGE: u32 = 0x090909;
@@ -58,6 +59,49 @@ pub const VARIABLES: [u32; 8] = [
 /// Name under which the appearance is stored.
 pub const APPEARANCE: &str = "appearance";
 
+// Sizes and line heights, in designed pixels before the zoom.
+pub const DEFAULT_SIZE: u16 = 13;
+pub const MIN_SIZE: u16 = 8;
+pub const MAX_SIZE: u16 = 32;
+/// The line height is the size plus this much, so a bigger font keeps its spacing.
+pub const MIN_LEADING: u16 = 2;
+pub const MAX_LEADING: u16 = 24;
+const TEXT_LEADING: u16 = 10;
+const TERMINAL_LEADING: u16 = 5;
+
+/// Which of the two monospace faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    /// File text: the editor, comparisons, patches and statements.
+    Text,
+    Terminal,
+}
+
+/// The font chosen for a face; no family is the window's default monospace one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typeface {
+    pub family: Option<String>,
+    pub size: u16,
+    pub leading: u16,
+}
+
+impl Typeface {
+    pub const TEXT: Self = Self::new(TEXT_LEADING);
+    pub const TERMINAL: Self = Self::new(TERMINAL_LEADING);
+
+    const fn new(leading: u16) -> Self {
+        Self {
+            family: None,
+            size: DEFAULT_SIZE,
+            leading,
+        }
+    }
+
+    pub fn line(&self) -> u16 {
+        self.size + self.leading
+    }
+}
+
 /// Colors of the editor and of the other views of file text. `selection`, `added` and
 /// `removed` are RGBA, the rest RGB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,14 +128,18 @@ pub struct TerminalColors {
 }
 
 /// Everything the user can change about how the window looks. The default is the designed look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appearance {
+    pub text: Typeface,
+    pub terminal_face: Typeface,
     pub editor: EditorColors,
     pub terminal: TerminalColors,
 }
 
 impl Appearance {
     pub const DEFAULT: Self = Self {
+        text: Typeface::TEXT,
+        terminal_face: Typeface::TERMINAL,
         editor: EditorColors {
             selection: 0x3b82f640,
             cursor: WHITE,
@@ -111,6 +159,20 @@ impl Appearance {
             ],
         },
     };
+
+    pub fn face(&self, face: Face) -> &Typeface {
+        match face {
+            Face::Text => &self.text,
+            Face::Terminal => &self.terminal_face,
+        }
+    }
+
+    pub fn face_mut(&mut self, face: Face) -> &mut Typeface {
+        match face {
+            Face::Text => &mut self.text,
+            Face::Terminal => &mut self.terminal_face,
+        }
+    }
 
     /// Every color with its stored name and how many hex digits it takes.
     fn colors(&mut self) -> Vec<(String, usize, &mut u32)> {
@@ -141,8 +203,9 @@ impl Appearance {
     pub fn from_stored(stored: &str) -> Self {
         let mut read = Self::DEFAULT;
         for (name, value) in stored.lines().filter_map(|line| line.split_once('=')) {
-            let value = value.trim();
-            if let Some((_, digits, color)) = read.colors().into_iter().find(|c| c.0 == name.trim())
+            let (name, value) = (name.trim(), value.trim());
+            read.read_face(name, value);
+            if let Some((_, digits, color)) = read.colors().into_iter().find(|c| c.0 == name)
                 && value.len() == digits
                 && value.bytes().all(|b| b.is_ascii_hexdigit())
                 && let Ok(parsed) = u32::from_str_radix(value, 16)
@@ -153,33 +216,62 @@ impl Appearance {
         read
     }
 
+    fn read_face(&mut self, name: &str, value: &str) {
+        let Some((face, what)) = name.split_once('.') else {
+            return;
+        };
+        let face = match face {
+            "text" => &mut self.text,
+            "terminal" => &mut self.terminal_face,
+            _ => return,
+        };
+        match (what, value.parse::<u16>()) {
+            ("family", _) if !value.is_empty() => face.family = Some(value.into()),
+            ("size", Ok(size)) => face.size = size.clamp(MIN_SIZE, MAX_SIZE),
+            ("leading", Ok(leading)) => face.leading = leading.clamp(MIN_LEADING, MAX_LEADING),
+            _ => {}
+        }
+    }
+
     /// The lines to store: only what differs from the default.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "written by the settings that change the appearance"
-        )
-    )]
-    pub fn to_stored(mut self) -> String {
-        let mut default = Self::DEFAULT;
-        self.colors()
-            .into_iter()
-            .zip(default.colors())
-            .filter(|(chosen, default)| *chosen.2 != *default.2)
-            .map(|((name, digits, color), _)| format!("{name}={:0digits$x}", *color))
-            .collect::<Vec<_>>()
-            .join("\n")
+    pub fn to_stored(&self) -> String {
+        let mut lines = Vec::new();
+        for (name, face, default) in [
+            ("text", &self.text, Typeface::TEXT),
+            ("terminal", &self.terminal_face, Typeface::TERMINAL),
+        ] {
+            if let Some(family) = &face.family {
+                lines.push(format!("{name}.family={family}"));
+            }
+            if face.size != default.size {
+                lines.push(format!("{name}.size={}", face.size));
+            }
+            if face.leading != default.leading {
+                lines.push(format!("{name}.leading={}", face.leading));
+            }
+        }
+        let (mut chosen, mut default) = (self.clone(), Self::DEFAULT);
+        lines.extend(
+            chosen
+                .colors()
+                .into_iter()
+                .zip(default.colors())
+                .filter(|(chosen, default)| *chosen.2 != *default.2)
+                .map(|((name, digits, color), _)| format!("{name}={:0digits$x}", *color)),
+        );
+        lines.join("\n")
     }
 }
 
 thread_local! {
     /// Read and written on the GPUI thread only.
-    static CURRENT: Cell<Appearance> = const { Cell::new(Appearance::DEFAULT) };
+    static CURRENT: RefCell<Appearance> = const { RefCell::new(Appearance::DEFAULT) };
+    /// The installed font families; empty while unknown.
+    static INSTALLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn current() -> Appearance {
-    CURRENT.get()
+    CURRENT.with_borrow(Appearance::clone)
 }
 
 pub fn set(appearance: Appearance) {
@@ -187,11 +279,49 @@ pub fn set(appearance: Appearance) {
 }
 
 pub fn editor() -> EditorColors {
-    current().editor
+    CURRENT.with_borrow(|a| a.editor)
 }
 
 pub fn terminal() -> TerminalColors {
-    current().terminal
+    CURRENT.with_borrow(|a| a.terminal)
+}
+
+pub fn terminal_face() -> Typeface {
+    CURRENT.with_borrow(|a| a.terminal_face.clone())
+}
+
+pub fn set_installed(families: Vec<String>) {
+    INSTALLED.set(families);
+}
+
+pub fn installed() -> Vec<String> {
+    INSTALLED.with_borrow(Vec::clone)
+}
+
+/// The chosen family of `face` when it is not installed.
+pub fn missing(face: Face) -> Option<String> {
+    let family = CURRENT.with_borrow(|a| a.face(face).family.clone())?;
+    INSTALLED
+        .with_borrow(|all| !all.is_empty() && !all.contains(&family))
+        .then_some(family)
+}
+
+/// The family to draw `face` with: the chosen one if installed, else `default`.
+pub fn family(face: Face, default: &'static str) -> SharedString {
+    match CURRENT.with_borrow(|a| a.face(face).family.clone()) {
+        Some(family) if missing(face).is_none() => family.into(),
+        _ => default.into(),
+    }
+}
+
+/// A text size designed for the default font, at the chosen one.
+pub fn text_size(designed: f32) -> f32 {
+    designed * f32::from(CURRENT.with_borrow(|a| a.text.size)) / f32::from(Typeface::TEXT.size)
+}
+
+/// A line height of file text designed for the default font, at the chosen one.
+pub fn text_line(designed: f32) -> f32 {
+    designed * f32::from(CURRENT.with_borrow(|a| a.text.line())) / f32::from(Typeface::TEXT.line())
 }
 
 #[cfg(test)]
@@ -221,5 +351,60 @@ mod tests {
         let mut expected = Appearance::DEFAULT;
         expected.terminal.selection = 0x010203;
         assert_eq!(Appearance::from_stored(stored), expected);
+    }
+
+    #[test]
+    fn a_chosen_typeface_is_stored_and_read_back() {
+        let mut chosen = Appearance::DEFAULT;
+        chosen.text.family = Some("Fira Code".into());
+        chosen.text.size = 16;
+        chosen.terminal_face.leading = 8;
+        let stored = chosen.to_stored();
+        assert_eq!(
+            stored,
+            "text.family=Fira Code\ntext.size=16\nterminal.leading=8"
+        );
+        assert_eq!(Appearance::from_stored(&stored), chosen);
+    }
+
+    #[test]
+    fn a_stored_size_is_bounded_and_garbage_is_the_default() {
+        let read = Appearance::from_stored("text.size=900\nterminal.size=big\ntext.leading=0");
+        assert_eq!(read.text.size, MAX_SIZE);
+        assert_eq!(read.text.leading, MIN_LEADING);
+        assert_eq!(read.terminal_face.size, 13);
+        assert_eq!(Appearance::from_stored("text.family= ").text.family, None);
+    }
+
+    #[test]
+    fn the_default_faces_are_the_designed_look_and_the_rest_scales_with_them() {
+        set(Appearance::DEFAULT);
+        assert_eq!(
+            (text_size(12.), text_line(23.), text_line(21.)),
+            (12., 23., 21.)
+        );
+        assert_eq!(terminal_face().line(), 18);
+        let mut bigger = Appearance::DEFAULT;
+        bigger.text.size = 26;
+        set(bigger);
+        assert_eq!(text_size(12.), 24.);
+        assert_eq!(text_line(23.), 36.);
+        set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn a_font_that_is_not_installed_falls_back_and_says_so() {
+        let mut chosen = Appearance::DEFAULT;
+        chosen.text.family = Some("Gone Mono".into());
+        set(chosen);
+        set_installed(vec!["Here Mono".into()]);
+        assert_eq!(family(Face::Text, "Here Mono"), "Here Mono");
+        assert_eq!(missing(Face::Text).as_deref(), Some("Gone Mono"));
+        assert_eq!(missing(Face::Terminal), None);
+        set_installed(vec!["Gone Mono".into()]);
+        assert_eq!(family(Face::Text, "Here Mono"), "Gone Mono");
+        assert_eq!(missing(Face::Text), None);
+        set_installed(Vec::new());
+        set(Appearance::DEFAULT);
     }
 }

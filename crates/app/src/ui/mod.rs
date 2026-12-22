@@ -1,5 +1,6 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
 mod aligned;
+mod appearance;
 mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
@@ -2774,6 +2775,7 @@ impl Render for ReviewView {
             .children(self.file_menu(cx))
             .children(self.explorer_menu(cx))
             .children(self.toasts(cx))
+            .children(self.font_warning(cx))
             .children(self.drag_label())
             .when(self.dragging(), |el| {
                 el.cursor(gpui::CursorStyle::ClosedHand)
@@ -2816,6 +2818,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
         cx.set_cursor_hide_mode(CursorHideMode::Never);
         let bounds = Bounds::centered(None, size(px(1280.), px(760.)), cx);
         let fonts = cx.text_system().all_font_names();
+        theme::set_installed(fonts.clone());
         let mono = [
             "JetBrains Mono",
             "JetBrainsMono Nerd Font",

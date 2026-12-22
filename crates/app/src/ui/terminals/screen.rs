@@ -1,6 +1,6 @@
 //! Draws the emulator's grid and turns the pointer into cells.
 use super::*;
-use crate::ui::theme::{self};
+use crate::ui::theme::{self, Face};
 use gpui::{
     BorderStyle, Bounds, Corners, Edges, Font, FontStyle, MouseButton, Pixels, Point, ScrollEvent,
     TextAlign, TextRun, canvas, fill, font, point, quad,
@@ -11,9 +11,16 @@ use pr00fview_core::{
 };
 use std::{cell::Cell, rc::Rc};
 
-const FONT_SIZE: f32 = 13.;
-const LINE_HEIGHT: f32 = 18.;
 const PADDING: f32 = 8.;
+
+/// The chosen font size and line height of the terminal, in designed pixels.
+fn font_size() -> f32 {
+    f32::from(theme::terminal_face().size)
+}
+
+fn line_height() -> f32 {
+    f32::from(theme::terminal_face().line())
+}
 
 /// Where the grid was last drawn, to size it and to locate the pointer.
 #[derive(Clone, Copy, Default)]
@@ -38,7 +45,7 @@ fn grid_size(width: f32, height: f32, cell_width: f32) -> (u16, u16) {
     };
     (
         fit(width, cell_width.max(1.), 2., 500.),
-        fit(height, zf(LINE_HEIGHT), 1., 300.),
+        fit(height, zf(line_height()), 1., 300.),
     )
 }
 
@@ -47,7 +54,7 @@ fn cell_at(x: f32, y: f32, cell_width: f32) -> SelectPoint {
     let column = (x / cell_width.max(1.)).max(0.);
     SelectPoint {
         column: column as u16,
-        row: (y / zf(LINE_HEIGHT)).max(0.) as u16,
+        row: (y / zf(line_height())).max(0.) as u16,
         right_half: column.fract() >= 0.5,
     }
 }
@@ -103,7 +110,7 @@ impl Painter {
     }
 
     fn y(&self, row: f32) -> f32 {
-        grid::edge(self.origin.1, row, zf(LINE_HEIGHT), self.scale)
+        grid::edge(self.origin.1, row, zf(line_height()), self.scale)
     }
 
     fn area(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
@@ -241,14 +248,14 @@ impl Painter {
         };
         let line = window.text_system().shape_line(
             text.into(),
-            zpx(FONT_SIZE),
+            zpx(font_size()),
             &[style],
             single_width.then(|| px(self.cell_width)),
         );
         // A glyph that cannot be drawn leaves its cell empty; the rest stays in place.
         let _ = line.paint(
             point(px(left), px(top)),
-            zpx(LINE_HEIGHT),
+            zpx(line_height()),
             TextAlign::Left,
             None,
             window,
@@ -284,10 +291,10 @@ impl ReviewView {
     fn wheel_terminal(&mut self, event: &ScrollEvent) {
         let at = self.pointed_cell(event.position);
         let surface = &mut self.terminals.surface;
-        surface.wheel += f32::from(event.delta.pixel_delta(zpx(LINE_HEIGHT)).y);
-        let lines = (surface.wheel / zf(LINE_HEIGHT)).trunc();
+        surface.wheel += f32::from(event.delta.pixel_delta(zpx(line_height())).y);
+        let lines = (surface.wheel / zf(line_height())).trunc();
         if lines != 0. {
-            surface.wheel -= lines * zf(LINE_HEIGHT);
+            surface.wheel -= lines * zf(line_height());
             let lines = lines as i32;
             // Shift keeps the wheel on the history even when a program captures the mouse.
             self.terminals.command(if event.modifiers.shift {
@@ -303,19 +310,24 @@ impl ReviewView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let family = theme::family(Face::Terminal, self.mono);
         let text = window.text_system();
         let cell_width = text
-            .advance(text.resolve_font(&font(self.mono)), zpx(FONT_SIZE), 'm')
-            .map_or(zf(FONT_SIZE * 0.6), |a| f32::from(a.width));
+            .advance(
+                text.resolve_font(&font(family.clone())),
+                zpx(font_size()),
+                'm',
+            )
+            .map_or(zf(font_size() * 0.6), |a| f32::from(a.width));
         let focus = self.terminals.focus.clone();
         let geometry = self.terminals.surface.geometry.clone();
         let view = cx.entity().downgrade();
         let screen = self.terminals.screen.as_ref().map(|s| s.1.clone());
-        let mono = font(self.mono);
+        let mono = font(family.clone());
         let grid = canvas(
             move |bounds, _, cx| {
                 // A pane not laid out yet must not shrink the program to nothing.
-                if f32::from(bounds.size.height) < zf(LINE_HEIGHT)
+                if f32::from(bounds.size.height) < zf(line_height())
                     || f32::from(bounds.size.width) < cell_width * 2.
                 {
                     return;
@@ -354,7 +366,7 @@ impl ReviewView {
                 };
                 for (row, line) in screen.lines.iter().enumerate() {
                     // Rows below the pane are not shaped.
-                    if row as f32 * zf(LINE_HEIGHT) >= f32::from(bounds.size.height) {
+                    if row as f32 * zf(line_height()) >= f32::from(bounds.size.height) {
                         break;
                     }
                     for run in line {
@@ -395,9 +407,9 @@ impl ReviewView {
             .when(theme::terminal().background != PAGE, |el| {
                 el.bg(rgb(theme::terminal().background))
             })
-            .font_family(self.mono)
-            .text_size(zpx(FONT_SIZE))
-            .line_height(zpx(LINE_HEIGHT))
+            .font_family(family)
+            .text_size(zpx(font_size()))
+            .line_height(zpx(line_height()))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -451,6 +463,16 @@ mod tests {
         assert_eq!(grid_size(800., 360., 16.), (50, 10));
         assert_eq!(cell_at(17., 37., 16.).row, 1);
         crate::ui::settings::set_zoom(100);
+    }
+
+    #[test]
+    fn the_grid_follows_the_chosen_line_height() {
+        let mut taller = theme::Appearance::DEFAULT;
+        taller.terminal_face.leading = 11;
+        theme::set(taller);
+        assert_eq!(grid_size(800., 360., 8.), (100, 15));
+        assert_eq!(cell_at(0., 25., 8.).row, 1);
+        theme::set(theme::Appearance::DEFAULT);
     }
 
     #[test]

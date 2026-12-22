@@ -127,6 +127,8 @@ pub(super) struct Navigator {
     space: Option<bool>,
     search_epoch: u64,
     preview_epoch: u64,
+    /// The face whose font list is open in Settings.
+    pub(super) font_list: Option<crate::ui::appearance::FontList>,
     pub(super) theorem_query: String,
     /// What Lean's search showed, untrimmed, while a provider tab borrows the input.
     pub(super) theorem_text: String,
@@ -216,6 +218,7 @@ impl Navigator {
             space: None,
             search_epoch: 0,
             preview_epoch: 0,
+            font_list: None,
             theorem_query: String::new(),
             theorem_text: String::new(),
             explorer: ExplorerState::new(cx),

@@ -182,7 +182,7 @@ pub fn wrap_from(code: Option<&str>) -> bool {
 }
 
 /// What a list measured at another size is measured again, without losing its place.
-fn remeasure(list: &ListState) {
+pub(super) fn remeasure(list: &ListState) {
     let top = list.logical_scroll_top();
     list.reset(list.item_count());
     list.scroll_to(top);
@@ -229,7 +229,7 @@ impl ReviewView {
 
     /// Stores a preference off the UI thread. One write runs at a time, so the last value
     /// chosen is the one that stays.
-    fn persist(&mut self, name: &'static str, value: String, cx: &mut Context<Self>) {
+    pub(super) fn persist(&mut self, name: &'static str, value: String, cx: &mut Context<Self>) {
         self.unsaved.insert(name, value);
         cx.notify();
         if std::mem::replace(&mut self.persisting, true) {

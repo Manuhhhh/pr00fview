@@ -5,6 +5,7 @@ use super::{
     filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
     source_detail, style::*, tr,
 };
+use crate::ui::theme::{self, Face};
 use crate::ui::theme::{ACTIVE, CARD, DISABLED, HOVER_FAINT, SEGMENTS};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
@@ -187,8 +188,9 @@ impl ReviewView {
                     .min_h_0()
                     .overflow_hidden()
                     .py(zpx(16.))
-                    .font_family(self.mono)
-                    .line_height(zpx(23.))
+                    .font_family(theme::family(Face::Text, self.mono))
+                    .text_size(zpx(theme::text_size(13.)))
+                    .line_height(zpx(theme::text_line(23.)))
                     .child(draft.editor.clone()),
             )
     }
@@ -582,14 +584,18 @@ impl ReviewView {
                 )
             })
             .child(
-                div().font_family(self.mono).line_height(zpx(21.)).child(
-                    self.colored(
-                        contract.statement.clone().into(),
-                        self.statement_styles
-                            .get(function)
-                            .and_then(|c| c.get(index)),
+                div()
+                    .font_family(theme::family(Face::Text, self.mono))
+                    .text_size(zpx(theme::text_size(13.)))
+                    .line_height(zpx(theme::text_line(21.)))
+                    .child(
+                        self.colored(
+                            contract.statement.clone().into(),
+                            self.statement_styles
+                                .get(function)
+                                .and_then(|c| c.get(index)),
+                        ),
                     ),
-                ),
             );
         let reading = self
             .readings

@@ -10,7 +10,7 @@ use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wr
 use super::super::{scrollbar, settings};
 use super::*;
 use super::{history, pulls};
-use crate::ui::theme::{self};
+use crate::ui::theme::{self, Face};
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, runs, section_at,
@@ -22,7 +22,10 @@ use pr00fview_core::ports::git::{Block, Entry, Group, Sides, Status};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 /// Height of a row of code, the same the editor paints.
-const ROW: f32 = 23.;
+/// Height of a row of a comparison, in designed pixels.
+fn row_height() -> f32 {
+    theme::text_line(23.)
+}
 /// Height of the header of a file.
 const HEADER: f32 = 58.;
 /// Unchanged rows kept around a change.
@@ -234,7 +237,7 @@ impl Section {
     }
 
     pub(super) fn height(&self) -> f32 {
-        zf(HEADER) + self.rows() as f32 * zf(ROW) + self.bar()
+        zf(HEADER) + self.rows() as f32 * zf(row_height()) + self.bar()
     }
 }
 
@@ -316,8 +319,11 @@ impl GitView {
         let below = within - zf(HEADER);
         let row = match self.sections.get(at).map(|s| &s.body) {
             Some(Body::Text(text)) if below >= 0. => {
-                let visual = text.visual_at((below / zf(ROW)) as usize);
-                Some((visual, below - text.first_screen(visual) as f32 * zf(ROW)))
+                let visual = text.visual_at((below / zf(row_height())) as usize);
+                Some((
+                    visual,
+                    below - text.first_screen(visual) as f32 * zf(row_height()),
+                ))
             }
             _ => None,
         };
@@ -325,7 +331,7 @@ impl GitView {
         if let Some(at) = anchor.and_then(|k| self.position(&k)) {
             let within = match (&self.sections[at].body, row) {
                 (Body::Text(text), Some((visual, rest))) => {
-                    zf(HEADER) + text.first_screen(visual) as f32 * zf(ROW) + rest
+                    zf(HEADER) + text.first_screen(visual) as f32 * zf(row_height()) + rest
                 }
                 _ => within,
             };
@@ -1102,7 +1108,9 @@ impl ReviewView {
             let blocks = (0..text.aligned.shown.len())
                 .filter(|&v| changed(v) && (v == 0 || !changed(v - 1)))
                 // The header and a little context stay above the block.
-                .map(|v| top + text.first_screen(v.saturating_sub(CONTEXT)) as f32 * zf(ROW));
+                .map(|v| {
+                    top + text.first_screen(v.saturating_sub(CONTEXT)) as f32 * zf(row_height())
+                });
             let before = stops.len();
             stops.extend(blocks);
             if stops.len() == before {
@@ -1132,7 +1140,8 @@ impl ReviewView {
         };
         let path = section.entry.path.clone();
         // Rows start below the header of the section.
-        let visual = ((view.offset() - view.top(at) - zf(HEADER)) / zf(ROW)).max(0.) as usize;
+        let visual =
+            ((view.offset() - view.top(at) - zf(HEADER)) / zf(row_height())).max(0.) as usize;
         let line = match &section.body {
             Body::Pending => None,
             Body::Patch(lines) => lines.iter().skip(visual).chain(lines.iter()).find_map(|l| {
@@ -1400,9 +1409,10 @@ impl ReviewView {
         }
         let split = !self.nav.git.one_column.unwrap_or(width < zf(NARROW));
         let text = window.text_system();
-        let size = zpx(13.);
+        let size = zpx(theme::text_size(13.));
+        let family = theme::family(Face::Text, self.mono);
         let advance = text
-            .advance(text.resolve_font(&gpui::font(self.mono)), size, 'm')
+            .advance(text.resolve_font(&gpui::font(family)), size, 'm')
             .map_or(f32::from(size) * 0.6, |a| f32::from(a.width));
         if let Some(view) = &mut self.nav.git.view {
             let painted = f32::from(view.scroll.bounds().size.width);
@@ -1603,21 +1613,21 @@ impl ReviewView {
             return section;
         };
         let body_top = view.top(at) + zf(HEADER);
-        let mono = self.mono;
+        let mono = theme::family(Face::Text, self.mono);
         match &view.sections[at].body {
             Body::Pending => section.child(
                 div()
                     .flex_none()
-                    .h(px(view.sections[at].rows() as f32 * zf(ROW)))
+                    .h(px(view.sections[at].rows() as f32 * zf(row_height())))
                     .px(zpx(14.))
                     .text_color(rgb(MUTED))
                     .child(tr("Cargando…", "Loading…")),
             ),
             Body::Patch(lines) => {
                 // Only the rows near the viewport are built.
-                let first = ((view.offset() - body_top) / zf(ROW)).max(0.) as usize;
+                let first = ((view.offset() - body_top) / zf(row_height())).max(0.) as usize;
                 let first = first.saturating_sub(4).min(lines.len());
-                let shown = (view.viewport() / zf(ROW)) as usize + 8;
+                let shown = (view.viewport() / zf(row_height())) as usize + 8;
                 let end = (first + shown).min(lines.len());
                 section.child(
                     div()
@@ -1625,12 +1635,13 @@ impl ReviewView {
                         .flex_col()
                         .flex_none()
                         .font_family(mono)
-                        .child(div().flex_none().h(px(first as f32 * zf(ROW))))
+                        .text_size(zpx(theme::text_size(13.)))
+                        .child(div().flex_none().h(px(first as f32 * zf(row_height()))))
                         .children(lines[first..end].iter().map(patch_row))
                         .child(
                             div()
                                 .flex_none()
-                                .h(px((lines.len() - end) as f32 * zf(ROW))),
+                                .h(px((lines.len() - end) as f32 * zf(row_height()))),
                         ),
                 )
             }
@@ -1646,7 +1657,7 @@ impl ReviewView {
                     columns: text.columns,
                 };
                 let section_at = &view.sections[at];
-                let height = text.screen_rows() as f32 * zf(ROW) + section_at.bar();
+                let height = text.screen_rows() as f32 * zf(row_height()) + section_at.bar();
                 let colored = self.colors;
                 editor.update(cx, |e, _| {
                     e.set_view(Vec::new(), colored);
@@ -1659,7 +1670,8 @@ impl ReviewView {
                         .h(px(height))
                         .overflow_hidden()
                         .font_family(mono)
-                        .line_height(zpx(ROW))
+                        .text_size(zpx(theme::text_size(13.)))
+                        .line_height(zpx(row_height()))
                         .child(editor)
                         .children(self.git_block_buttons(at, text, cx)),
                 )
@@ -1718,9 +1730,9 @@ impl ReviewView {
             .map(|(n, visual)| {
                 div()
                     .absolute()
-                    .top(px(text.first_screen(visual) as f32 * zf(ROW)))
+                    .top(px(text.first_screen(visual) as f32 * zf(row_height())))
                     .right(zpx(16.))
-                    .h(zpx(ROW))
+                    .h(zpx(row_height()))
                     .flex()
                     .items_center()
                     // A press on it is not a press on the code below.
@@ -1891,9 +1903,9 @@ fn patch_row(line: &PatchLine) -> Div {
     let number = |n: Option<usize>| {
         div()
             .flex_none()
-            .w(zpx(48.))
+            .w(zpx(theme::text_size(48.)))
             .pr(zpx(6.))
-            .text_size(zpx(12.))
+            .text_size(zpx(theme::text_size(12.)))
             .text_color(rgb(MUTED))
             .flex()
             .justify_end()
@@ -1902,7 +1914,7 @@ fn patch_row(line: &PatchLine) -> Div {
     row()
         .flex_none()
         .w_full()
-        .h(zpx(ROW))
+        .h(zpx(row_height()))
         .overflow_hidden()
         .whitespace_nowrap()
         .when_some(patch_tint(line.kind), |el, tint| el.bg(rgba(tint)))

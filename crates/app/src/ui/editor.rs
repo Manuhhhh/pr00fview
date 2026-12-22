@@ -120,7 +120,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Height of a row when nothing has been painted yet; the pane sets 23px.
+/// Height of a row when nothing has been painted yet; the pane sets 23px at the default font.
 const FALLBACK_LINE_HEIGHT: f32 = 23.;
 /// Width of the number column minus its digits, then per digit, then the marker column.
 const NUMBER_BASE: f32 = 18.;
@@ -185,11 +185,11 @@ fn pan_to(offset: f32, view: f32, margin: f32, anchor: f32, head: f32) -> f32 {
 
 /// Total width of the gutter for a file of `lines` lines.
 fn gutter_width(lines: usize) -> f32 {
-    number_column(lines) + MARKER_COLUMN
+    number_column(lines) + theme::text_size(MARKER_COLUMN)
 }
 
 fn number_column(lines: usize) -> f32 {
-    NUMBER_BASE + lines.to_string().len().max(2) as f32 * DIGIT
+    theme::text_size(NUMBER_BASE + lines.to_string().len().max(2) as f32 * DIGIT)
 }
 
 /// What the gutter shows for one line: the contract state of the function starting there.
@@ -811,7 +811,7 @@ impl Editor {
         if self.laid.line_height > px(0.) {
             self.laid.line_height
         } else {
-            zpx(FALLBACK_LINE_HEIGHT)
+            zpx(theme::text_line(FALLBACK_LINE_HEIGHT))
         }
     }
 
@@ -2061,7 +2061,9 @@ impl Element for GutterElement {
                     .ok();
             }
             if let Some(glyph) = &line.glyph {
-                let x = bounds.left() + numbers + (zpx(MARKER_COLUMN) - glyph.width) / 2.;
+                let x = bounds.left()
+                    + numbers
+                    + (zpx(theme::text_size(MARKER_COLUMN)) - glyph.width) / 2.;
                 glyph
                     .paint(point(x, top), height, TextAlign::Left, None, window, cx)
                     .ok();
@@ -2084,7 +2086,7 @@ fn label(text: SharedString, size: f32, color: u32, window: &mut Window) -> Shap
     };
     window
         .text_system()
-        .shape_line(text, zpx(size), &[run], None)
+        .shape_line(text, zpx(theme::text_size(size)), &[run], None)
 }
 
 /// An old line with its own syntax colors, one piece per screen row it takes.
@@ -2213,7 +2215,7 @@ impl Element for OldColumn {
         let colored = editor.colored;
         let columns = editor.wrap_at();
         let numbers = zpx(number_column(editor.numbered_lines()));
-        let text_left = bounds.left() + numbers + zpx(MARKER_COLUMN + TEXT_GAP);
+        let text_left = bounds.left() + numbers + zpx(theme::text_size(MARKER_COLUMN) + TEXT_GAP);
         prepaint.text_area = Bounds::from_corners(
             point(text_left, bounds.top()),
             point(bounds.right().max(text_left), bounds.bottom()),
@@ -2263,7 +2265,9 @@ impl Element for OldColumn {
             prepaint.numbers.push((point(x, top), number));
             if row.changed {
                 let sign = label("−".into(), 13., RED, window);
-                let x = bounds.left() + numbers + (zpx(MARKER_COLUMN) - sign.width) / 2.;
+                let x = bounds.left()
+                    + numbers
+                    + (zpx(theme::text_size(MARKER_COLUMN)) - sign.width) / 2.;
                 prepaint.numbers.push((point(x, top), sign));
             }
             for (at, text) in old_line(&diff, old, columns, colored, window)

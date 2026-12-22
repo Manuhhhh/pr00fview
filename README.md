@@ -276,6 +276,14 @@ The code and the terminal take about 70% of the width; the contracts and the dif
 
 **Ctrl +** (also **Ctrl =** and the keypad) enlarges the whole interface, **Ctrl -** shrinks it and **Ctrl 0** returns to 100%, between 50% and 200% in steps of 10. These keys never reach the editor or a terminal program; a terminal is resized to the rows and columns that still fit. The zoom is saved in `$XDG_CONFIG_HOME/pr00fview/zoom` or `~/.config/pr00fview/zoom`.
 
+## Fonts
+
+**Settings → Text font** and **Settings → Terminal font** choose the family, size (8 to 32 px) and line height of file text and of the terminal separately. File text is the editor, the Git comparison and patches, the diff beside a terminal, the file preview and theorem statements; menus, lists and labels keep their design. Changes apply at once, the terminal is resized to the rows and columns that fit, and each value has its own **Reset**. Only monospace families can be chosen. The line height follows the size, keeping the spacing you chose, and the zoom applies on top.
+
+If a chosen font is no longer installed, the default one is used and a notice says so; the choice is kept.
+
+The appearance is saved as `name=value` lines in `$XDG_CONFIG_HOME/pr00fview/appearance` or `~/.config/pr00fview/appearance`; only what differs from the default is written, and an unreadable line is ignored. The same file takes colors as hex digits (`editor.selection`, `editor.added` and `editor.removed` as `rrggbbaa`; `editor.cursor`, `editor.line-number`, `editor.current-line`, `editor.diff-selection`, `terminal.text`, `terminal.background`, `terminal.selection`, `terminal.ansi0` … `terminal.ansi15` as `rrggbb`); Settings does not offer them yet.
+
 ## Review window
 
 Use `1` for Rust, `2` for both panes or `3` for Lean. The combined view stacks

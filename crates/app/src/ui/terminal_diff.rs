@@ -2,7 +2,7 @@
 //! the diffs scroll on their own, under totals that stay put.
 use super::navigation::git_missing_text;
 use super::*;
-use crate::ui::theme::{self, RAISED};
+use crate::ui::theme::{self, Face, RAISED};
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::ports::navigation::Change;
@@ -725,12 +725,14 @@ impl ReviewView {
                     .flex()
                     .px(zpx(6.))
                     .gap(zpx(6.))
-                    .line_height(zpx(21.))
+                    .font_family(theme::family(Face::Text, self.mono))
+                    .text_size(zpx(theme::text_size(12.)))
+                    .line_height(zpx(theme::text_line(21.)))
                     .bg(rgba(background))
                     .child(
                         div()
                             .flex_none()
-                            .w(zpx(32.))
+                            .w(zpx(theme::text_size(32.)))
                             .flex()
                             .justify_end()
                             .text_color(rgb(if code.kind == Kind::Context {
@@ -743,7 +745,7 @@ impl ReviewView {
                     .child(
                         div()
                             .flex_none()
-                            .w(zpx(8.))
+                            .w(zpx(theme::text_size(8.)))
                             .text_color(rgb(color))
                             .child(mark),
                     )
