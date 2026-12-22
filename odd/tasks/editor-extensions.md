@@ -1,6 +1,6 @@
 # Pr00fview · Extensiones de editor
 Objetivo: soportar por extensiones iconos de archivo, paletas de colores, coloreado, LSP de lenguajes y linters.
-Estado: solo documentado; sin rama ni implementación. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
+Rama: `feat/editor-extensions`. Estado: T1 hecha. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
 
 Relacionado y no repetido aquí:
 - Tests, propiedades y teoremas: [workflow-extensions](workflow-extensions.md) (T0 a T4 hechas; T5 pendiente de verificación y revisión).
@@ -16,7 +16,7 @@ Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el
 - S6: "el soporte que ya existe a determinadas cosas, se migre al formato de extension como si fuera una extension estandar o nativa". Lo que hoy viene integrado pasa a declararse como extensión nativa: mismo formato, incluida con Pr00fview y visible en Configuración → Extensiones, sin cambiar lo que hace hoy. Supuesto: se comparte el formato, no la forma de ejecutar; las nativas siguen compiladas dentro de Pr00fview.
 
 ## Tasks
-- [ ] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: —
+- [x] T1 (S3): coloreado de cualquier lenguaje con gramática instalada. Ruta: inline. Commit: 44ceb15
 - [ ] T2 (S1): iconos por formato de archivo. Ruta: inline. Commit: —
 - [ ] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: —
 - [ ] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítems 2 y 4): commit propio.
@@ -70,3 +70,4 @@ T1 es la más chica porque el cargador de gramáticas ya existe. T2 y T3 son ind
 - L2: 2026-12-22, comprobado: tests y teoremas ya están en workflow-extensions; este documento cubre el resto. No se implementó nada.
 - L3: 2026-12-22, «Tmb quiero integracion con linters». Se agregan S5 y T5.
 - L4: 2026-12-22, «De hecho quiero que cuando esto se implemente, el soporte que ya existe a determinadas cosas, se migre al formato de extension como si fuera una extension estandar o nativa». Se agregan S6 y T6.
+- L5: 2026-12-22, «vamos con @odd/tasks/editor-extensions.md». T1: el adaptador ya resolvía cualquier extensión; faltaban los archivos reconocidos por nombre. El puerto recibe el nombre del archivo y prueba nombre completo y luego sufijo. RED: `an_installed_grammar_colors_any_language_by_suffix_or_whole_file_name`; GREEN: `make ci`. No visto en la ventana. Sigue T2.
