@@ -65,6 +65,15 @@ fn request(value: &Value) -> Option<PullRequest> {
     })
 }
 
+/// The address and number of a new request of `slug`, as `gh pr create` prints them.
+fn created<'a>(line: &'a str, slug: &str) -> Option<(&'a str, u64)> {
+    let path = line.strip_prefix("https://github.com/")?;
+    let (found, number) = path.split_once("/pull/")?;
+    // Names are not told apart by case there.
+    let number = number.parse().ok()?;
+    found.eq_ignore_ascii_case(slug).then_some((line, number))
+}
+
 /// The requests of this repository itself, forks apart.
 fn requests(json: &str) -> Result<(Vec<PullRequest>, usize), PrError> {
     let values: Vec<Value> = serde_json::from_str(json).map_err(|_| unreadable())?;
@@ -223,11 +232,10 @@ impl PullRequests for GitHub {
             args.push("--draft".into());
         }
         let out = self.run(&args, Some(&new.body))?;
-        let url = out.lines().rev().map(str::trim);
-        let prefix = format!("https://github.com/{}/pull/", repository.slug);
-        let (url, number) = url
-            .filter_map(|line| Some((line, line.strip_prefix(&prefix)?.parse().ok()?)))
-            .next()
+        let (url, number) = out
+            .lines()
+            .rev()
+            .find_map(|line| created(line.trim(), &repository.slug))
             .ok_or_else(unreadable)?;
         Ok(PullRequest {
             number,

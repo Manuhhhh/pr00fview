@@ -7,6 +7,7 @@
 //! already real pixels and use `px`.
 use super::{Context, ReviewView, localize};
 use gpui::{ListState, Modifiers, Pixels, px};
+use pr00fview_core::ports::pull_request::PrFilter;
 use std::{
     cell::{Cell, RefCell},
     path::Path,
@@ -21,39 +22,80 @@ pub const DEFAULT_ZOOM: u16 = 100;
 /// Names under which the preferences are stored.
 pub const ZOOM: &str = "zoom";
 pub const WRAP: &str = "wrap";
-/// The repositories whose Git panel was last left on the history, one root per line.
+/// What the Git panel of each repository was last left showing.
 pub const HISTORY: &str = "git-history";
 /// Older choices are forgotten past this many.
 const REMEMBERED: usize = 50;
 
 thread_local! {
-    /// Read and written on the GPUI thread only, like the preferences it mirrors.
-    static HISTORY_ROOTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Read and written on the GPUI thread only, like the preferences it mirrors. One line per
+    /// repository: its root, then the tab and the pull request filter when not the default ones.
+    static GIT_VIEWS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn load_history_roots(stored: &str) {
-    HISTORY_ROOTS.with_borrow_mut(|roots| {
-        *roots = stored.lines().map(str::to_owned).collect();
+/// What the Git panel of a repository shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GitTab {
+    #[default]
+    Changes,
+    History,
+    Pulls,
+}
+
+const FILTERS: [(PrFilter, &str); 4] = [
+    (PrFilter::Open, "open"),
+    (PrFilter::Draft, "draft"),
+    (PrFilter::Merged, "merged"),
+    (PrFilter::Closed, "closed"),
+];
+
+pub fn load_git_views(stored: &str) {
+    GIT_VIEWS.with_borrow_mut(|views| {
+        *views = stored.lines().map(str::to_owned).collect();
     });
 }
 
-/// Whether the Git panel of `root` shows its history.
-pub fn history_shown(root: &Path) -> bool {
+fn root_of(view: &str) -> &str {
+    view.split('\t').next().unwrap_or_default()
+}
+
+/// The tab and the pull request filter last chosen for `root`.
+pub fn git_view(root: &Path) -> (GitTab, PrFilter) {
     let root = root.to_string_lossy();
-    HISTORY_ROOTS.with_borrow(|roots| roots.iter().any(|r| *r == root))
+    GIT_VIEWS.with_borrow(|views| {
+        let Some(view) = views.iter().find(|v| root_of(v) == root) else {
+            return Default::default();
+        };
+        let mut fields = view.split('\t').skip(1);
+        // A line with only the root is from when the history was the one other tab.
+        let tab = match fields.next() {
+            Some("changes") => GitTab::Changes,
+            Some("pulls") => GitTab::Pulls,
+            _ => GitTab::History,
+        };
+        let filter = fields.next();
+        let filter = FILTERS.iter().find(|f| Some(f.1) == filter);
+        (tab, filter.map_or(PrFilter::Open, |f| f.0))
+    })
 }
 
 /// Remembers the choice for `root` and returns what to store.
-fn remember_history(root: &Path, shown: bool) -> String {
+fn remember_git_view(root: &Path, tab: GitTab, filter: PrFilter) -> String {
     let root = root.to_string_lossy().into_owned();
-    HISTORY_ROOTS.with_borrow_mut(|roots| {
-        roots.retain(|r| *r != root);
-        if shown {
-            roots.push(root);
+    let tab_name = match tab {
+        GitTab::Changes => "changes",
+        GitTab::History => "history",
+        GitTab::Pulls => "pulls",
+    };
+    GIT_VIEWS.with_borrow_mut(|views| {
+        views.retain(|v| root_of(v) != root);
+        if (tab, filter) != Default::default() {
+            let filter = FILTERS.iter().find(|f| f.0 == filter).map_or("", |f| f.1);
+            views.push(format!("{root}\t{tab_name}\t{filter}"));
         }
-        let old = roots.len().saturating_sub(REMEMBERED);
-        roots.drain(..old);
-        roots.join("\n")
+        let old = views.len().saturating_sub(REMEMBERED);
+        views.drain(..old);
+        views.join("\n")
     })
 }
 
@@ -174,9 +216,15 @@ impl ReviewView {
         self.persist(WRAP, wrap_code(on).into(), cx);
     }
 
-    pub(super) fn choose_git_view(&mut self, root: &Path, history: bool, cx: &mut Context<Self>) {
-        let roots = remember_history(root, history);
-        self.persist(HISTORY, roots, cx);
+    pub(super) fn choose_git_view(
+        &mut self,
+        root: &Path,
+        tab: GitTab,
+        filter: PrFilter,
+        cx: &mut Context<Self>,
+    ) {
+        let views = remember_git_view(root, tab, filter);
+        self.persist(HISTORY, views, cx);
     }
 
     /// Stores a preference off the UI thread. One write runs at a time, so the last value
@@ -274,5 +322,19 @@ mod wrap_tests {
         assert!(wrap_from(Some("unreadable")));
         assert!(wrap_from(Some("on\n")));
         assert!(!wrap_from(Some("off\n")));
+    }
+}
+
+#[cfg(test)]
+mod git_view_tests {
+    use super::*;
+
+    #[test]
+    fn a_line_stored_before_the_pull_requests_still_means_the_history() {
+        load_git_views("/old\n/new\tpulls\tmerged");
+        let view = |root: &str| git_view(Path::new(root));
+        assert_eq!(view("/old"), (GitTab::History, PrFilter::Open));
+        assert_eq!(view("/new"), (GitTab::Pulls, PrFilter::Merged));
+        assert_eq!(view("/other"), (GitTab::Changes, PrFilter::Open));
     }
 }

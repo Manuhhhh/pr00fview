@@ -8,8 +8,8 @@
 use super::super::aligned::{Aligned, Side};
 use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wrap_columns};
 use super::super::{scrollbar, settings};
-use super::history;
 use super::*;
+use super::{history, pulls};
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, section_at,
@@ -78,6 +78,7 @@ pub(super) struct GitState {
     /// Publish the commit just made once the list shows it.
     pub(super) publish_next: bool,
     pub(super) history: history::HistoryState,
+    pub(super) pulls: pulls::PullsState,
 }
 
 pub(super) struct GitView {
@@ -435,7 +436,10 @@ impl ReviewView {
     /// Reads the repository and shows the last chosen change, or the first one.
     pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
         // The history has no comparison to open by itself.
-        self.nav.git.open_next = !self.history_tab();
+        self.nav.git.open_next = self.git_tab() == settings::GitTab::Changes;
+        if self.git_tab() == settings::GitTab::Pulls && self.nav.git.pulls.listed.is_none() {
+            self.load_pulls(false, cx);
+        }
         self.load_changes(cx);
     }
 
@@ -453,7 +457,7 @@ impl ReviewView {
         let ws = self.workspace;
         self.nav.git.epoch += 1;
         let epoch = self.nav.git.epoch;
-        if self.history_tab() {
+        if self.git_tab() == settings::GitTab::History {
             self.load_history(false, cx);
         }
         let service = self.services.git.clone();
@@ -487,6 +491,7 @@ impl ReviewView {
                 }
                 v.publish_pending(cx);
                 v.follow_status(cx);
+                v.follow_pull_form(cx);
                 cx.notify();
             })
             .ok();
@@ -1314,14 +1319,19 @@ impl ReviewView {
             );
         }
         let tabs = git.read.is_some().then(|| self.git_tabs(cx));
-        if self.history_tab() {
+        let other = match self.git_tab() {
+            settings::GitTab::Changes => None,
+            settings::GitTab::History => Some(self.history_list(cx)),
+            settings::GitTab::Pulls => Some(self.pulls_panel(cx)),
+        };
+        if let Some(other) = other {
             return div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .children(tabs)
-                .child(self.history_list(cx));
+                .child(other);
         }
         div()
             .flex()

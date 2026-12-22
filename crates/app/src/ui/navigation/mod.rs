@@ -7,6 +7,7 @@ mod git;
 mod git_tests;
 mod history;
 mod layout;
+mod pulls;
 #[cfg(test)]
 mod search_tests;
 mod widgets;
@@ -44,6 +45,10 @@ pub(super) enum Field {
     Commit,
     History,
     HistoryFile,
+    Branch,
+    PrBase,
+    PrTitle,
+    PrBody,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -63,7 +68,7 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 12] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -72,6 +77,10 @@ impl Field {
         Self::Commit,
         Self::History,
         Self::HistoryFile,
+        Self::Branch,
+        Self::PrBase,
+        Self::PrTitle,
+        Self::PrBody,
     ];
 }
 
@@ -89,7 +98,7 @@ struct Preview {
 pub(super) struct Navigator {
     settings: bool,
     panel: Option<Panel>,
-    inputs: [Entity<Editor>; 8],
+    inputs: [Entity<Editor>; 12],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -147,12 +156,16 @@ fn list_state() -> ListState {
 impl Navigator {
     pub fn new(cx: &mut Context<ReviewView>) -> Self {
         let inputs = Field::ALL.map(|field| {
-            let input = cx.new(Editor::search_input);
+            let input = match field {
+                Field::PrBody => cx.new(Editor::text_box),
+                _ => cx.new(Editor::search_input),
+            };
             cx.subscribe(&input, move |view, input, _: &editor::TextChanged, cx| {
                 let query = input.read(cx).text().to_string();
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
                     Field::Changes | Field::Commit => cx.notify(),
+                    Field::PrBase => view.pull_base_changed(cx),
                     Field::History | Field::HistoryFile => view.search_history(cx),
                     Field::Code => view.search_code(query, cx),
                     Field::Theorems => match view.provider_tab() {
@@ -796,9 +809,16 @@ impl ReviewView {
                 }
             }
         } else if let Some(field) = field {
+            // A description takes new lines.
+            if field == Field::PrBody && key == "enter" {
+                return;
+            }
             match key {
                 "escape" => {
-                    self.nav.clear(field, cx);
+                    // What was written for a pull request is not thrown away with a key.
+                    if !matches!(field, Field::PrTitle | Field::PrBody) {
+                        self.nav.clear(field, cx);
+                    }
                     window.focus(&self.focus, cx);
                 }
                 "enter" => match field {
@@ -829,7 +849,14 @@ impl ReviewView {
                         }
                     }
                     Field::Commit => self.commit_staged(cx),
-                    Field::Picker | Field::Changes | Field::History | Field::HistoryFile => {}
+                    Field::Branch => self.create_pull_branch(cx),
+                    Field::PrBase => self.prepare_pull(cx),
+                    Field::Picker
+                    | Field::Changes
+                    | Field::History
+                    | Field::HistoryFile
+                    | Field::PrTitle
+                    | Field::PrBody => {}
                 },
                 _ => return,
             }

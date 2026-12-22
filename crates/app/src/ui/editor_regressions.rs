@@ -149,6 +149,59 @@ pub(super) fn plain_view(root: &Path, content: &str, cx: &mut Context<ReviewView
 
 /// A folder without a repository.
 struct NoGit;
+impl pr00fview_core::ports::pull_request::PullRequests for NoGit {
+    fn repository(
+        &self,
+        _: &Path,
+    ) -> Result<
+        pr00fview_core::ports::pull_request::Repository,
+        pr00fview_core::ports::pull_request::PrError,
+    > {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+    fn default_branch(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::pull_request::Repository,
+    ) -> Result<String, pr00fview_core::ports::pull_request::PrError> {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+    fn list(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::pull_request::Repository,
+        _: pr00fview_core::ports::pull_request::PrFilter,
+        _: usize,
+    ) -> Result<
+        pr00fview_core::ports::pull_request::Listing,
+        pr00fview_core::ports::pull_request::PrError,
+    > {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+    fn find_open(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::pull_request::Repository,
+        _: &str,
+        _: &str,
+    ) -> Result<
+        Option<pr00fview_core::ports::pull_request::PullRequest>,
+        pr00fview_core::ports::pull_request::PrError,
+    > {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+    fn create(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::pull_request::Repository,
+        _: &pr00fview_core::ports::pull_request::NewPull,
+    ) -> Result<
+        pr00fview_core::ports::pull_request::PullRequest,
+        pr00fview_core::ports::pull_request::PrError,
+    > {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+}
 impl pr00fview_core::ports::git::GitWrite for NoGit {
     fn stage(
         &self,
@@ -326,6 +379,7 @@ fn services_with(
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
         git_write: Arc::new(NoGit),
+        pulls: Arc::new(NoGit),
         explorer: Arc::new(FakeExplorer),
         discover: Arc::new(|_| Ok(vec![])),
         load_first: load.clone(),
@@ -594,6 +648,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
             git_write: Arc::new(NoGit),
+            pulls: Arc::new(NoGit),
             explorer: Arc::new(FakeExplorer),
             discover: Arc::new(|root| {
                 Ok(vec![Target {

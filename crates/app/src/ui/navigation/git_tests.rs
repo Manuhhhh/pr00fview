@@ -1,5 +1,6 @@
 //! The comparison of the Git panel: which change it shows, how the list follows it, and how
 //! the working side shares the draft of the editor. Repository and disk are faked.
+use super::super::settings::GitTab;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use pr00fview_core::ports::git::{
@@ -7,6 +8,9 @@ use pr00fview_core::ports::git::{
     Revision, Sides, Status, Upstream, WriteError,
 };
 use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
+use pr00fview_core::ports::pull_request::{
+    Listing, NewPull, PrError, PrFilter, PullRequest, PullRequests, Repository,
+};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -36,6 +40,8 @@ struct Fake {
     slow: Mutex<u64>,
     /// The commits of the branch, newest first.
     log: Mutex<Vec<Commit>>,
+    /// The branch checked out; empty for `main`.
+    branch: Mutex<String>,
 }
 
 impl GitWrite for Fake {
@@ -81,11 +87,14 @@ impl GitWrite for Fake {
         Ok("0123456789abcdef".into())
     }
 
-    fn create_branch(&self, _: &Path, _: &Status, _: &str) -> Result<(), WriteError> {
+    fn create_branch(&self, _: &Path, _: &Status, name: &str) -> Result<(), WriteError> {
+        self.writes.lock().unwrap().push(format!("branch {name}"));
+        *self.branch.lock().unwrap() = name.into();
         Ok(())
     }
 
-    fn fetch(&self, _: &Path, _: &str, _: &str) -> Result<(), WriteError> {
+    fn fetch(&self, _: &Path, _: &str, branch: &str) -> Result<(), WriteError> {
+        self.writes.lock().unwrap().push(format!("fetch {branch}"));
         Ok(())
     }
 
@@ -95,6 +104,13 @@ impl GitWrite for Fake {
 }
 
 impl Fake {
+    fn branch(&self) -> String {
+        match self.branch.lock().unwrap().as_str() {
+            "" => "main".into(),
+            name => name.into(),
+        }
+    }
+
     fn change(&self, group: Group, path: &'static str, old: &str, new: Option<&str>) {
         self.changes.lock().unwrap().push((group, path, 'M'));
         self.sides
@@ -113,7 +129,7 @@ impl GitRead for Fake {
     fn status(&self, _: &Path) -> io::Result<Status> {
         let changes = self.changes.lock().unwrap();
         Ok(Status {
-            branch: Some("main".into()),
+            branch: Some(self.branch()),
             entries: changes
                 .iter()
                 .map(|&(group, path, status)| Entry {
@@ -203,8 +219,78 @@ impl GitRead for Fake {
         }))
     }
 
-    fn proposal(&self, _: &Path, _: &str, _: &str, _: usize) -> io::Result<Option<Proposal>> {
+    fn proposal(&self, _: &Path, _: &str, head: &str, _: usize) -> io::Result<Option<Proposal>> {
+        Ok(Some(Proposal {
+            head: Commit {
+                sha: head.into(),
+                ..Commit::default()
+            },
+            merge_base: "fork".into(),
+            base_sha: "base".into(),
+            commits: vec![Commit {
+                subject: "add the thing".into(),
+                ..Commit::default()
+            }],
+            more: false,
+        }))
+    }
+}
+
+impl PullRequests for Fake {
+    fn repository(&self, _: &Path) -> Result<Repository, PrError> {
+        Ok(Repository {
+            remote: "origin".into(),
+            slug: "o/r".into(),
+        })
+    }
+
+    fn default_branch(&self, _: &Path, _: &Repository) -> Result<String, PrError> {
+        Ok("main".into())
+    }
+
+    fn list(
+        &self,
+        _: &Path,
+        _: &Repository,
+        filter: PrFilter,
+        limit: usize,
+    ) -> Result<Listing, PrError> {
+        if *self.offline.lock().unwrap() {
+            return Err(PrError::SignedOut);
+        }
+        let of = |n: u64| PullRequest {
+            number: n,
+            title: format!("{filter:?} {n}"),
+            ..PullRequest::default()
+        };
+        Ok(Listing {
+            pulls: (0..limit.min(40) as u64).map(of).collect(),
+            more: limit < 40,
+        })
+    }
+
+    fn find_open(
+        &self,
+        _: &Path,
+        _: &Repository,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<PullRequest>, PrError> {
         Ok(None)
+    }
+
+    fn create(&self, _: &Path, _: &Repository, new: &NewPull) -> Result<PullRequest, PrError> {
+        if *self.refuse.lock().unwrap() {
+            return Err(PrError::Failed("no".into()));
+        }
+        let call = format!("create {} {} {}", new.head, new.base, new.title);
+        self.writes.lock().unwrap().push(call);
+        Ok(PullRequest {
+            number: 5,
+            title: new.title.clone(),
+            url: "https://github.com/o/r/pull/5".into(),
+            ..PullRequest::default()
+        })
     }
 }
 
@@ -250,6 +336,7 @@ fn run<T: 'static>(fake: Arc<Fake>, read: fn(&ReviewView, &App) -> T, steps: Vec
             let services = Arc::get_mut(&mut v.services).unwrap();
             services.git = fake.clone();
             services.git_write = fake.clone();
+            services.pulls = fake.clone();
             services.navigation = fake.clone();
             let disk = fake.clone();
             services.save = Arc::new(move |root, path, before, edited| {
@@ -1049,4 +1136,111 @@ fn a_late_commit_does_not_cover_what_was_asked_for_next() {
         ],
     );
     assert_eq!((seen[1].0, seen[1].2.as_str()), (false, "Unstaged a.rs"));
+}
+
+/// The tab, the filter, how many requests are listed and whether the last read failed.
+fn listed(v: &ReviewView, _: &App) -> (GitTab, PrFilter, usize, bool) {
+    let pulls = &v.nav.git.pulls;
+    let count = pulls.listed.as_ref().map_or(0, |l| l.pulls.len());
+    (v.git_tab(), pulls.filter, count, pulls.error.is_some())
+}
+
+#[test]
+fn requests_are_listed_paged_filtered_and_kept_when_a_reload_fails() {
+    let fake = two_working_files();
+    let signed_out = fake.clone();
+    let seen = run(
+        fake,
+        listed,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_git_tab(GitTab::Pulls, cx)),
+            step(|v, cx| v.load_pulls(true, cx)),
+            step(|v, cx| v.choose_pull_filter(PrFilter::Merged, cx)),
+            step(move |v, cx| {
+                *signed_out.offline.lock().unwrap() = true;
+                v.load_pulls(false, cx);
+            }),
+            // Closing and opening the panel keeps the view of this repository.
+            step(|v, _| v.nav.panel = None),
+            open_panel(),
+        ],
+    );
+    let row = |filter, count, failed| (GitTab::Pulls, filter, count, failed);
+    assert_eq!(seen[1], row(PrFilter::Open, 30, false));
+    assert_eq!(seen[2], row(PrFilter::Open, 40, false));
+    assert_eq!(seen[3], row(PrFilter::Merged, 30, false));
+    assert_eq!(seen[4], row(PrFilter::Merged, 30, true));
+    assert_eq!(seen[6], row(PrFilter::Merged, 30, true));
+}
+
+/// The head and base of the preview, the title field, and the number of the request made.
+fn form(v: &ReviewView, cx: &App) -> (String, String, Option<u64>) {
+    let pulls = &v.nav.git.pulls;
+    let preview = pulls.form.as_ref().and_then(|f| f.preview.as_ref());
+    let branches = preview
+        .and_then(|p| p.as_ref().ok())
+        .map(|p| format!("{} {}", p.head, p.base))
+        .unwrap_or_default();
+    let title = v.nav.field(Field::PrTitle).read(cx).text().to_owned();
+    (branches, title, pulls.done.as_ref().map(|d| d.number))
+}
+
+#[test]
+fn a_branch_is_made_published_and_proposed_and_a_failure_keeps_the_form() {
+    let fake = two_working_files();
+    let (refuse, accept) = (fake.clone(), fake.clone());
+    let writes = fake.clone();
+    let seen = run(
+        fake,
+        form,
+        vec![
+            open_panel(),
+            step(|v, cx| v.open_pull_form(cx)),
+            step(|v, cx| {
+                let field = v.nav.field(Field::Branch).clone();
+                field.update(cx, |f, cx| f.type_text("feat", cx));
+                v.create_pull_branch(cx);
+            }),
+            step(move |v, cx| {
+                *refuse.refuse.lock().unwrap() = true;
+                v.submit_pull(cx);
+            }),
+            step(move |v, cx| {
+                *accept.refuse.lock().unwrap() = false;
+                v.submit_pull(cx);
+            }),
+        ],
+    );
+    let title = "add the thing".to_owned();
+    assert_eq!(seen[1], ("main main".into(), title.clone(), None));
+    assert_eq!(seen[2], ("feat main".into(), title.clone(), None));
+    assert_eq!(seen[3], ("feat main".into(), title, None));
+    assert_eq!(seen[4].2, Some(5));
+    assert_eq!(
+        *writes.writes.lock().unwrap(),
+        [
+            "branch feat",
+            "publish 0123456789abcdef",
+            "publish 0123456789abcdef",
+            "create feat main add the thing",
+        ]
+    );
+}
+
+#[test]
+fn a_preview_that_arrives_after_the_form_was_closed_is_dropped() {
+    let fake = two_working_files();
+    let seen = run(
+        fake,
+        |v, _| (v.nav.git.pulls.form.is_some(), v.git_tab()),
+        vec![
+            open_panel(),
+            step(|v, cx| {
+                v.open_pull_form(cx);
+                v.close_pull_form(cx);
+            }),
+        ],
+    );
+    assert_eq!(seen[1], (false, GitTab::Pulls));
 }

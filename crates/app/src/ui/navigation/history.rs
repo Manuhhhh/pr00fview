@@ -1,9 +1,10 @@
 //! The history of the current branch in the Git panel, and a commit in the comparison of the
 //! changes, read-only. Everything is read through the `GitRead` port off the UI thread.
+use super::super::settings::{self, GitTab};
 use super::git::{GitView, Section};
 use super::*;
 use gpui::{AnyElement, ClipboardItem, Stateful};
-use pr00fview_core::ports::git::{Commit, Compared, Entry, History, Query};
+use pr00fview_core::ports::git::{Commit, Compared, Entry, Group, History, Query};
 
 /// Commits asked for at a time.
 const PAGE: usize = 50;
@@ -28,6 +29,11 @@ impl HistoryState {
     pub(super) fn cancel_opening(&mut self) {
         self.opening += 1;
     }
+
+    /// Tells the newest comparison asked for from earlier ones.
+    pub(super) fn opening(&self) -> u64 {
+        self.opening
+    }
 }
 
 /// The commit the comparison shows.
@@ -37,6 +43,8 @@ pub(super) struct Opened {
     pub(super) parent: usize,
     /// Changed files outside the open folder.
     outside: usize,
+    /// Set when it is a whole proposal, from the common base to its last commit.
+    pub(super) pull: Option<String>,
 }
 
 impl Opened {
@@ -46,10 +54,13 @@ impl Opened {
 
     pub(super) fn title(&self, files: usize) -> String {
         let short = short(&self.commit.sha);
-        let title = localize!(
-            "Commit {short} · {files} archivos",
-            "Commit {short} · {files} files"
-        );
+        let title = match &self.pull {
+            Some(_) => localize!("PR · {files} archivos", "PR · {files} files"),
+            None => localize!(
+                "Commit {short} · {files} archivos",
+                "Commit {short} · {files} files"
+            ),
+        };
         match self.outside {
             0 => title,
             n => localize!(
@@ -83,41 +94,63 @@ fn publication(commit: &Commit, unconfirmed: bool) -> (&'static str, u32) {
     }
 }
 
-fn copy_button(id: &'static str, label: &str, text: String) -> Stateful<Div> {
+pub(super) fn copy_button(id: &'static str, label: &str, text: String) -> Stateful<Div> {
     small_button(id, label.into(), true).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
 }
 
 impl ReviewView {
-    /// Whether the Git panel of this repository shows its history.
-    pub(super) fn history_tab(&self) -> bool {
-        self.root.as_deref().is_some_and(settings::history_shown)
+    /// What the Git panel of this repository shows.
+    pub(super) fn git_tab(&self) -> GitTab {
+        let view = self.root.as_deref().map(settings::git_view);
+        view.map_or_else(Default::default, |v| v.0)
     }
 
-    /// The switch between the changes and the history.
+    #[cfg(test)]
+    pub(super) fn history_tab(&self) -> bool {
+        self.git_tab() == GitTab::History
+    }
+
+    #[cfg(test)]
     pub(super) fn show_history(&mut self, history: bool, cx: &mut Context<Self>) {
+        let tab = if history {
+            GitTab::History
+        } else {
+            GitTab::Changes
+        };
+        self.show_git_tab(tab, cx);
+    }
+
+    /// The switch between the changes, the history and the pull requests.
+    pub(super) fn show_git_tab(&mut self, tab: GitTab, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if history == self.history_tab() {
+        if tab == self.git_tab() {
             return;
         }
-        self.choose_git_view(&root, history, cx);
-        if history {
+        let filter = settings::git_view(&root).1;
+        self.choose_git_view(&root, tab, filter, cx);
+        self.nav.git.history.cancel_opening();
+        if tab == GitTab::Changes {
+            let view = self.nav.git.view.as_ref();
+            if view.is_some_and(|v| v.commit.is_some()) {
+                self.drop_git_view(cx);
+            }
+            if let Some(before) = self.nav.git.history.before.take() {
+                self.nav.git.selected = Some(before);
+            }
+            self.open_git(cx);
+        } else {
             if self.git_view_shown() {
                 self.refocus = true;
             }
             self.drop_git_view(cx);
-            self.load_history(false, cx);
-        } else {
-            self.nav.git.history.cancel_opening();
-            let view = self.nav.git.view.as_ref();
-            if view.is_some_and(|v| v.commit.is_some()) {
-                self.drop_git_view(cx);
-                self.nav.git.selected = self.nav.git.history.before.take();
+            match tab {
+                GitTab::History => self.load_history(false, cx),
+                _ => self.load_pulls(false, cx),
             }
-            self.open_git(cx);
         }
         cx.notify();
     }
@@ -195,7 +228,12 @@ impl ReviewView {
         // The commit on screen may have been published since it was opened.
         if let (Ok(page), Some(opened)) = (
             &read,
-            self.nav.git.view.as_mut().and_then(|v| v.commit.as_mut()),
+            self.nav
+                .git
+                .view
+                .as_mut()
+                .and_then(|v| v.commit.as_mut())
+                .filter(|o| o.pull.is_none()),
         ) && let Some(now) = page.commits.iter().find(|c| c.sha == opened.commit.sha)
         {
             opened.commit = now.clone();
@@ -218,11 +256,23 @@ impl ReviewView {
 
     /// Shows the files of `commit` compared with its parent number `parent`.
     pub(super) fn open_commit(&mut self, commit: Commit, parent: usize, cx: &mut Context<Self>) {
+        self.open_compared(commit, parent, None, cx);
+    }
+
+    /// Like `open_commit`; `pull` names the proposal the comparison is of.
+    pub(super) fn open_compared(
+        &mut self,
+        commit: Commit,
+        parent: usize,
+        pull: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.root.clone() else {
             return;
         };
         self.nav.git.history.cancel_opening();
         let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
+        let tab = self.git_tab();
         let service = self.services.git.clone();
         let wanted = compared(&commit, parent);
         let job = cx
@@ -231,7 +281,7 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let files = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.history.opening != ticket || !v.history_tab() {
+                if v.workspace != ws || v.nav.git.history.opening != ticket || v.git_tab() != tab {
                     return;
                 }
                 let files = match files {
@@ -246,7 +296,11 @@ impl ReviewView {
                     }
                 };
                 if v.nav.git.view.as_ref().is_none_or(|v| v.commit.is_none()) {
-                    v.nav.git.history.before = v.nav.git.selected.clone();
+                    let selected = v.nav.git.selected.clone();
+                    let changes = selected.filter(|k| k.0 != Group::Committed);
+                    if changes.is_some() {
+                        v.nav.git.history.before = changes;
+                    }
                 }
                 v.drop_git_view(cx);
                 v.nav.git.views += 1;
@@ -257,6 +311,7 @@ impl ReviewView {
                     commit,
                     parent,
                     outside: files.outside,
+                    pull,
                 });
                 let empty = view.sections.is_empty();
                 v.nav.git.view = Some(view);
@@ -277,7 +332,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        self.show_history(true, cx);
+        self.show_git_tab(GitTab::History, cx);
         self.leave_terminal(cx);
         self.nav.git.history.cancel_opening();
         let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
@@ -317,7 +372,7 @@ impl ReviewView {
             input.type_text(&path.to_string_lossy(), cx);
         });
         self.nav.panel = Some(Panel::Git);
-        self.show_history(true, cx);
+        self.show_git_tab(GitTab::History, cx);
         self.search_history(cx);
     }
 
@@ -337,19 +392,30 @@ impl ReviewView {
     }
 
     pub(super) fn git_tabs(&self, cx: &mut Context<Self>) -> Div {
-        let shown = self.history_tab();
-        let tab = |id: &'static str, label: &str, history: bool, cx: &mut Context<Self>| {
+        let shown = self.git_tab();
+        let tab = |id: &'static str, label: &str, wanted: GitTab, cx: &mut Context<Self>| {
             small_button(id, label.into(), true)
-                .when(history == shown, |el| el.bg(rgb(SELECTED)))
-                .on_click(cx.listener(move |v, _, _, cx| v.show_history(history, cx)))
+                .when(wanted == shown, |el| el.bg(rgb(SELECTED)))
+                .on_click(cx.listener(move |v, _, _, cx| v.show_git_tab(wanted, cx)))
         };
         row()
             .flex_none()
             .px(zpx(10.))
             .pb(zpx(6.))
             .gap(zpx(6.))
-            .child(tab("tab-changes", tr("Cambios", "Changes"), false, cx))
-            .child(tab("tab-history", tr("Historial", "History"), true, cx))
+            .child(tab(
+                "tab-changes",
+                tr("Cambios", "Changes"),
+                GitTab::Changes,
+                cx,
+            ))
+            .child(tab(
+                "tab-history",
+                tr("Historial", "History"),
+                GitTab::History,
+                cx,
+            ))
+            .child(tab("tab-pulls", "PR", GitTab::Pulls, cx))
     }
 
     pub(super) fn history_list(&self, cx: &mut Context<Self>) -> Div {
@@ -508,6 +574,28 @@ impl ReviewView {
         let view = self.nav.git.view.as_ref()?;
         let opened = view.commit.as_ref()?;
         let commit = &opened.commit;
+        if let Some(label) = &opened.pull {
+            let from = commit.parents.first().map(|p| short(p)).unwrap_or_default();
+            let to = short(&commit.sha);
+            let text = localize!(
+                "Desde la base común {from} hasta {to}",
+                "From the common base {from} to {to}"
+            );
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(zpx(3.))
+                    .px(zpx(14.))
+                    .py(zpx(6.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .text_size(zpx(12.))
+                    .child(div().truncate().child(label.clone()))
+                    .child(div().truncate().text_color(rgb(MUTED)).child(text)),
+            );
+        }
         let unconfirmed = self.nav.git.unconfirmed
             && self.nav.git.status.revision.head.as_ref() == Some(&commit.sha);
         let (state, color) = publication(commit, unconfirmed);

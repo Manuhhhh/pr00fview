@@ -157,7 +157,27 @@ branch's remote had the commit at the last push or fetch.
 - **Copy SHA** is always offered; **Open in browser** and **Copy link** appear for published
   commits on GitHub and GitLab. **View commit** after committing opens it here.
 
-Staging parts of a file and pull requests are not done yet.
+**Pull requests.** The **PR** tab lists the repository's open, draft, merged and closed pull
+requests, 30 at a time (**Load more**), with number, title, branches, author, state, last update
+and link. The tab and the filter are remembered for each folder. **View files** compares a
+request from the common base to its last commit when both are in your repository; otherwise
+**Update references** fetches its branches. If GitHub cannot be reached, the last list stays on
+screen with its age.
+
+**Create PR** (below the commit button or in the tab) previews the repository, source and target
+branches (the default branch unless you type another), every commit and file since the common
+base, and the uncommitted changes that are left out. On the target branch it offers to create a
+new branch at your current commit, which moves no other branch. **Publish branch and create PR**
+pushes the previewed commit, never forcing, and then creates the request with your title,
+description and **Draft** choice. If one is already open for those branches it is shown, and only
+the pending commits are published. A lost answer is looked up before anything is created again,
+and after a failed creation the form stays so you can retry.
+
+This needs the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`); Pr00fview uses
+its session and stores no token. Only branches of the same GitHub repository are supported: forks
+and GitLab are not. Without `gh`, everything local keeps working.
+
+Staging parts of a file is not done yet.
 
 Git must be installed. External diff commands and text conversion are disabled, and the
 view is unavailable when Git has clean or process filters configured, to avoid running them.

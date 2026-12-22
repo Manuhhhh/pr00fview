@@ -78,6 +78,8 @@ pub struct Services {
     /// Blocking; never called on the GPUI thread.
     pub git: Arc<dyn pr00fview_core::ports::git::GitRead>,
     pub git_write: Arc<dyn pr00fview_core::ports::git::GitWrite>,
+    /// Pull requests of the hosting service. Blocking; never called on the GPUI thread.
+    pub pulls: Arc<dyn pr00fview_core::ports::pull_request::PullRequests>,
     /// The file operations of the explorer. Blocking; never called on the GPUI thread.
     pub explorer: Arc<dyn pr00fview_core::ports::explorer::Explorer>,
     pub discover: Discover,
@@ -2787,7 +2789,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     }
     settings::set_wrapped(settings::wrap_from(stored(settings::WRAP).ok().as_deref()));
     if let Ok(roots) = stored(settings::HISTORY) {
-        settings::load_history_roots(&roots);
+        settings::load_git_views(&roots);
     }
 }
 

@@ -483,6 +483,8 @@ pub struct Editor {
     laid: Laid,
     selecting: bool,
     single_line: bool,
+    /// Several lines of plain text, without a gutter.
+    bare: bool,
     colors: Option<Colors>,
     /// How the buffer lines up with `colors`; recomputed whenever either changes.
     align: Align,
@@ -519,6 +521,7 @@ impl Editor {
             laid: Laid::default(),
             selecting: false,
             single_line: false,
+            bare: false,
             colors: None,
             align: Align::default(),
             marks: Vec::new(),
@@ -862,8 +865,16 @@ impl Editor {
         }
     }
 
+    /// A box for a few paragraphs.
+    pub fn text_box(cx: &mut Context<Self>) -> Self {
+        Self {
+            bare: true,
+            ..Self::new(String::new(), cx)
+        }
+    }
+
     pub fn clear_query(&mut self, cx: &mut Context<Self>) {
-        debug_assert!(self.single_line);
+        debug_assert!(self.single_line || self.bare);
         self.buffer = Buffer::new("");
         self.marked = None;
         self.changed(cx);
@@ -1464,7 +1475,7 @@ impl Render for Editor {
                                 .child(OldColumn { editor: me.clone() }),
                         )
                     })
-                    .when(!self.single_line, |el| {
+                    .when(!self.single_line && !self.bare, |el| {
                         el.child(GutterElement { editor: me.clone() })
                     })
                     .child(
@@ -1472,7 +1483,7 @@ impl Render for Editor {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .when(!self.single_line, |el| el.pl(zpx(TEXT_GAP)))
+                            .when(!self.single_line && !self.bare, |el| el.pl(zpx(TEXT_GAP)))
                             .child(EditorElement { editor: me.clone() })
                             .when(sideways, |el| {
                                 el.child(scrollbar::sideways(

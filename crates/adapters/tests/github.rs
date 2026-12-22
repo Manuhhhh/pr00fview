@@ -194,6 +194,11 @@ fn titles_and_bodies_are_never_read_as_options() {
         ]
     );
     assert_eq!(f.read("input"), new.body);
+
+    // GitHub answers with its own casing of the name.
+    let gh = f.gh("echo https://github.com/O/R/pull/13");
+    let made = gh.create(&f.root, &repository(), &new).unwrap();
+    assert_eq!(made.number, 13);
 }
 
 #[test]

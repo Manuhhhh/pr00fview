@@ -10,7 +10,7 @@ enum Write {
     Commit(String),
 }
 
-fn why(error: WriteError) -> String {
+pub(super) fn why(error: WriteError) -> String {
     match error {
         WriteError::Changed => tr(
             "el repositorio cambió; revisá la selección de nuevo",
@@ -356,6 +356,11 @@ impl ReviewView {
                     el.child(button.on_click(cx.listener(|v, _, _, cx| v.commit_and_publish(cx))))
                 })
                 .children(self.publication(cx))
+                .when(git.status.upstream.is_some(), |el| {
+                    let button =
+                        small_button("create-pr", tr("Crear PR", "Create PR").into(), true);
+                    el.child(button.on_click(cx.listener(|v, _, _, cx| v.open_pull_form(cx))))
+                })
                 .when_some(git.committed.clone(), |el, sha| {
                     let short: String = sha.chars().take(8).collect();
                     let viewed = sha.clone();
