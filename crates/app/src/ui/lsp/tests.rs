@@ -37,11 +37,11 @@ impl Log {
     }
 }
 
-struct Server(Arc<Log>);
+struct Server(&'static str, Arc<Log>);
 
 impl LanguageServer for Server {
     fn id(&self) -> &str {
-        "fake"
+        self.0
     }
     fn name(&self) -> &str {
         "Fake"
@@ -50,9 +50,9 @@ impl LanguageServer for Server {
         file.extension().is_some_and(|e| e == "demo")
     }
     fn start(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn LanguageSession>, String> {
-        self.0.starts.fetch_add(1, Ordering::Relaxed);
-        self.0.wait();
-        Ok(Box::new(Session(self.0.clone())))
+        self.1.starts.fetch_add(1, Ordering::Relaxed);
+        self.1.wait();
+        Ok(Box::new(Session(self.1.clone())))
     }
 }
 
@@ -62,6 +62,9 @@ impl LanguageSession for Session {
     fn sync(&self, file: &Path, text: &str) -> Result<(), SyncError> {
         if self.0.busy.load(Ordering::Relaxed) {
             return Err(SyncError::Busy);
+        }
+        if let Some(why) = self.problem() {
+            return Err(SyncError::Refused(why));
         }
         let mut synced = self.0.synced.lock().unwrap();
         synced.push((file.to_owned(), text.to_owned()));
@@ -98,20 +101,38 @@ impl LanguageSession for Session {
 const ROOT: &str = "/lsp-workspace";
 
 fn fixture(cx: &mut App, log: Arc<Log>, allowed: bool, file: &str) -> Entity<ReviewView> {
+    fixture_of(cx, vec![("fake", log)], allowed, file)
+}
+
+fn fixture_of(
+    cx: &mut App,
+    servers: Vec<(&'static str, Arc<Log>)>,
+    allowed: bool,
+    file: &str,
+) -> Entity<ReviewView> {
     let mut services = services_with(
         Arc::new(|_| Ok(empty_review())),
         Arc::new(|_, _| Err("not under test".into())),
         Arc::new(|_, _, _| unreachable!()),
         Arc::new(|_, _| unreachable!()),
     );
-    services.external.servers = vec![ServerInfo {
-        id: "fake".into(),
-        name: "Fake".into(),
-        suffixes: vec![".demo".into()],
-    }];
-    services.external.serve = Arc::new(move |_| vec![Box::new(Server(log.clone()))]);
+    services.external.servers = servers
+        .iter()
+        .map(|(id, _)| ServerInfo {
+            id: (*id).into(),
+            name: (*id).into(),
+            suffixes: vec![".demo".into()],
+        })
+        .collect();
+    let ids: Vec<String> = servers.iter().map(|(id, _)| (*id).into()).collect();
+    services.external.serve = Arc::new(move |_| {
+        servers
+            .iter()
+            .map(|(id, log)| Box::new(Server(id, log.clone())) as Box<dyn LanguageServer>)
+            .collect()
+    });
     if allowed {
-        services.external.allowed = Arc::new(|_| ["fake".to_owned()].into_iter().collect());
+        services.external.allowed = Arc::new(move |_| ids.iter().cloned().collect());
     }
     let view = cx.new(|cx| test_view(services, Path::new(ROOT), vec![], cx));
     open(&view, file, cx);
@@ -379,6 +400,36 @@ pub(crate) fn close_window(external: crate::ui::External, workspace: PathBuf, re
                 }
                 drop(view);
                 cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+            });
+        });
+    });
+}
+
+#[test]
+fn a_dead_server_does_not_silence_the_one_beside_it() {
+    gpui_platform::headless().run(|cx| {
+        let (dead, alive) = (Arc::new(Log::default()), Arc::new(Log::default()));
+        let view = fixture_of(
+            cx,
+            vec![("dead", dead.clone()), ("alive", alive.clone())],
+            true,
+            "a.demo",
+        );
+        after(cx, 100, move |cx| {
+            *dead.problem.lock().unwrap() = Some("dead: the server exited".into());
+            view.update(cx, |v, cx| {
+                editor(v).update(cx, |e, cx| e.type_text("x", cx));
+            });
+            after(cx, 600, move |cx| {
+                assert_eq!(
+                    alive.synced.lock().unwrap().last().unwrap().1,
+                    "xone\ntwo\n"
+                );
+                assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
+                let document = view.read(cx).lsp.document.as_ref().unwrap();
+                assert_eq!(document.findings.len(), 1, "the dead server's are gone");
+                assert_eq!(document.problems, ["dead: the server exited"]);
+                cx.quit();
             });
         });
     });

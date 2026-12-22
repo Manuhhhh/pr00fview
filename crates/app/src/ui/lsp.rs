@@ -134,12 +134,15 @@ impl ReviewView {
             .collect()
     }
 
-    /// The running sessions that serve `file`, in the servers' order.
+    /// The sessions still answering for `file`, in the servers' order.
     fn sessions_for(&self, file: &Path) -> Vec<Arc<dyn LanguageSession>> {
         self.servers_for(file)
             .iter()
             .filter_map(|id| match self.lsp.slots.get(id) {
-                Some(Slot::Running(session)) => Some(session.clone()),
+                // A dead one must not hold back the others: it only has its problem to tell.
+                Some(Slot::Running(session)) if session.problem().is_none() => {
+                    Some(session.clone())
+                }
                 _ => None,
             })
             .collect()
@@ -219,8 +222,12 @@ impl ReviewView {
                         .to_owned(),
                     );
                 }
-                // A dead server says why in `problem`.
-                Err(SyncError::Refused(why)) => unsent = session.problem().or(Some(why)),
+                // One that just died says why in `problem`; the text is not at fault.
+                Err(SyncError::Refused(why)) => {
+                    if session.problem().is_none() {
+                        unsent = Some(why);
+                    }
+                }
             }
         }
         if let Some(document) = &mut self.lsp.document {
@@ -343,10 +350,10 @@ impl ReviewView {
         let (mut findings, mut problems) = (Vec::new(), Vec::new());
         for id in self.servers_for(&file) {
             match self.lsp.slots.get(&id) {
-                Some(Slot::Running(session)) => {
-                    findings.extend(session.diagnostics(&file));
-                    problems.extend(session.problem());
-                }
+                Some(Slot::Running(session)) => match session.problem() {
+                    Some(why) => problems.push(why),
+                    None => findings.extend(session.diagnostics(&file)),
+                },
                 Some(Slot::Failed(why)) => problems.push(why.clone()),
                 _ => {}
             }
@@ -534,6 +541,11 @@ impl ReviewView {
         let (file, at) = (document.file.clone(), position(&document.synced, offset));
         let sessions = self.sessions_for(&file);
         if sessions.is_empty() {
+            // Every server of this file stopped: say why instead of doing nothing.
+            if let Some(why) = document.problems.first() {
+                self.notice = Some(why.clone());
+                cx.notify();
+            }
             return;
         }
         self.lsp.definition_epoch += 1;
