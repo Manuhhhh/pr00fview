@@ -2,11 +2,59 @@
 use proofview_core::ports::navigation::{Change, Hit, Match, Navigation};
 use std::{
     fs, io,
+    ops::Range,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
 pub struct Project;
+
+/// Characters kept before a match, so a long line still shows it.
+const BEFORE_MATCH: usize = 24;
+const SNIPPET_CHARS: usize = 240;
+
+/// Where `needle`, already lowercased, appears in `line`, as byte ranges of `line`.
+fn occurrences(line: &str, needle: &str) -> Vec<Range<usize>> {
+    if !line.to_lowercase().contains(needle) {
+        return vec![];
+    }
+    // Lowercasing may change lengths: remember where each lowercased byte came from.
+    let mut lower = String::with_capacity(line.len());
+    let mut from = Vec::with_capacity(line.len());
+    for (at, c) in line.char_indices() {
+        for small in c.to_lowercase() {
+            from.extend(std::iter::repeat_n(
+                (at, at + c.len_utf8()),
+                small.len_utf8(),
+            ));
+            lower.push(small);
+        }
+    }
+    lower
+        .match_indices(needle)
+        .map(|(start, found)| from[start].0..from[start + found.len() - 1].1)
+        .collect()
+}
+
+fn found(line: &str, number: usize, column: Range<usize>) -> Match {
+    let indent = line.len() - line.trim_start().len();
+    let start = line[..column.start]
+        .char_indices()
+        .rev()
+        .nth(BEFORE_MATCH - 1)
+        .map_or(0, |(at, _)| at)
+        .max(indent.min(column.start));
+    let cut = if start > indent { "…" } else { "" };
+    let shown: String = line[start..].chars().take(SNIPPET_CHARS).collect();
+    let at = cut.len() + column.start - start;
+    let end = (at + column.len()).min(cut.len() + shown.len());
+    Match {
+        number,
+        snippet: format!("{cut}{shown}"),
+        at: at..end,
+        column,
+    }
+}
 
 pub(crate) const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -180,24 +228,19 @@ impl Navigation for Project {
             let Ok(text) = self.read(root, path) else {
                 continue;
             };
-            let mut lines = vec![];
-            let mut count = 0;
-            for (row, line) in text.lines().enumerate() {
-                let found = line.to_lowercase().matches(&needle).count();
-                if found > 0 {
-                    lines.push(Match {
-                        number: row + 1,
-                        snippet: line.trim().chars().take(240).collect(),
-                        count: found,
-                    });
-                }
-                count += found;
-            }
-            if count > 0 {
+            let matches: Vec<_> = text
+                .lines()
+                .enumerate()
+                .flat_map(|(row, line)| {
+                    occurrences(line, &needle)
+                        .into_iter()
+                        .map(move |column| found(line, row + 1, column))
+                })
+                .collect();
+            if !matches.is_empty() {
                 hits.push(Hit {
                     path: path.clone(),
-                    lines,
-                    count,
+                    matches,
                 });
             }
         }

@@ -1,26 +1,28 @@
 //! Read-only project navigation. Paths are relative to the workspace, lines are one-based.
 use std::{
     io,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
-/// A line holding the searched text.
+/// One occurrence of the searched text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
     pub number: usize,
+    /// The bytes it takes in its line.
+    pub column: Range<usize>,
+    /// The line, or the part of it around the match.
     pub snippet: String,
-    /// Occurrences on this line.
-    pub count: usize,
+    /// The bytes of the match in `snippet`.
+    pub at: Range<usize>,
 }
 
 /// A file that holds the searched text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub path: PathBuf,
-    /// Every matching line, in order.
-    pub lines: Vec<Match>,
-    /// Every occurrence in the file.
-    pub count: usize,
+    /// Every occurrence, in order.
+    pub matches: Vec<Match>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

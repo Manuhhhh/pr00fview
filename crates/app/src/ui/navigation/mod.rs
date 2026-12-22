@@ -96,6 +96,8 @@ pub(super) struct Navigator {
     open_hits: HashSet<PathBuf>,
     /// The line of the results last clicked, as `(file, line)` of `results`.
     chosen_match: Option<(usize, usize)>,
+    /// The word the editor selects when it shows the line of a clicked match.
+    word: Option<(usize, std::ops::Range<usize>)>,
     searching: bool,
     git: git::GitState,
     files_note: String,
@@ -163,6 +165,7 @@ impl Navigator {
             result_rows: vec![],
             open_hits: HashSet::new(),
             chosen_match: None,
+            word: None,
             searching: false,
             git: Default::default(),
             files_note: String::new(),
@@ -442,7 +445,7 @@ impl ReviewView {
         else {
             return;
         };
-        let lines = hit.lines.len();
+        let lines = hit.matches.len();
         if self.nav.open_hits.remove(&hit.path) {
             self.nav.result_rows.drain(row + 1..row + 1 + lines);
             self.nav.results_list.splice(row + 1..row + 1 + lines, 0);
@@ -588,6 +591,18 @@ impl ReviewView {
         }
     }
 
+    /// Opens `path` with the word of a search match selected.
+    pub(super) fn browse_match(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        column: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.nav.word = Some((line, column));
+        self.browse(path, Some(line), cx);
+    }
+
     pub(super) fn reveal_line(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
         if self.view == View::Lean {
             self.view = View::Both;
@@ -595,9 +610,14 @@ impl ReviewView {
         if let Some(line) = line
             && let Some(draft) = &self.editor
         {
-            draft
-                .editor
-                .update(cx, |e, cx| e.go_to(line.saturating_sub(1), cx));
+            let word = self.nav.word.take().filter(|(at, _)| *at == line);
+            draft.editor.update(cx, |e, cx| {
+                let row = line.saturating_sub(1);
+                match word {
+                    Some((_, column)) => e.go_to_in(row, column, cx),
+                    None => e.go_to(row, cx),
+                }
+            });
         }
     }
 
@@ -736,8 +756,14 @@ impl ReviewView {
                         }
                     }
                     Field::Code => {
-                        if let Some(hit) = self.nav.results.first() {
-                            self.browse(hit.path.clone(), hit.lines.first().map(|l| l.number), cx);
+                        let first = self
+                            .nav
+                            .results
+                            .first()
+                            .and_then(|hit| Some((hit.path.clone(), hit.matches.first()?)));
+                        if let Some((path, found)) = first {
+                            let (number, column) = (found.number, found.column.clone());
+                            self.browse_match(path, number, column, cx);
                         }
                     }
                     Field::Theorems => {

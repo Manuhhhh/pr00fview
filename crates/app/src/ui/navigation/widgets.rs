@@ -616,7 +616,7 @@ impl ReviewView {
 
     fn hits(&self, cx: &mut Context<Self>) -> Div {
         let files = self.nav.results.len();
-        let matches: usize = self.nav.results.iter().map(|hit| hit.count).sum();
+        let matches: usize = self.nav.results.iter().map(|hit| hit.matches.len()).sum();
         let total = localize!(
             "{matches} coincidencias en {files} archivos",
             "{matches} matches in {files} files"
@@ -694,9 +694,9 @@ impl ReviewView {
                         div()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(AMBER))
-                            .child(hit.count.to_string()),
+                            .child(hit.matches.len().to_string()),
                     )
-                    .child(if hit.count == 1 {
+                    .child(if hit.matches.len() == 1 {
                         tr("coincidencia", "match")
                     } else {
                         tr("coincidencias", "matches")
@@ -706,49 +706,50 @@ impl ReviewView {
             .into_any_element()
     }
 
-    /// One matching line under its file: where it is, then its text.
-    fn match_row(&self, file: usize, hit: &Hit, line: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(found) = hit.lines.get(line) else {
+    /// One match under its file: its line, then the text with the word marked.
+    fn match_row(
+        &self,
+        file: usize,
+        hit: &Hit,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(found) = hit.matches.get(index) else {
             return div().into_any_element();
         };
-        let (path, number) = (hit.path.clone(), found.number);
-        let chosen = self.nav.chosen_match == Some((file, line));
+        let (path, number, column) = (hit.path.clone(), found.number, found.column.clone());
+        // Only the word is marked, never the row: filled for the one last opened.
+        let chosen = self.nav.chosen_match == Some((file, index));
+        let mark = gpui::HighlightStyle {
+            color: Some(rgb(if chosen { PAGE } else { AMBER }).into()),
+            background_color: chosen.then(|| rgb(AMBER).into()),
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        let snippet = gpui::StyledText::new(found.snippet.clone())
+            .with_highlights([(found.at.clone(), mark)]);
         let place = localize!("Línea {number}", "Line {number}");
         div()
-            .id(gpui::SharedString::from(format!("hit-{file}-{line}")))
+            .id(gpui::SharedString::from(format!("hit-{file}-{index}")))
             .pl(px(34.))
             .pr(px(12.))
             .py(px(5.))
             .cursor_pointer()
-            .when(chosen, |el| el.bg(rgb(SELECTED)))
             .hover(|s| s.bg(rgb(SELECTED)))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(place)
-                    .when(found.count > 1, |el| {
-                        el.child(
-                            div()
-                                .text_color(rgb(AMBER))
-                                .child(format!("×{}", found.count)),
-                        )
-                    }),
-            )
+            .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(place))
             .child(
                 div()
                     .truncate()
                     .text_size(px(13.))
                     .font_family(self.mono)
-                    .child(found.snippet.clone()),
+                    .child(snippet),
             )
             .on_click(cx.listener(move |v, _, w, cx| {
-                v.nav.chosen_match = Some((file, line));
+                v.nav.chosen_match = Some((file, index));
                 if w.viewport_size().width < px(620.) {
                     v.nav.panel = None;
                 }
-                v.browse(path.clone(), Some(number), cx)
+                v.browse_match(path.clone(), number, column.clone(), cx)
             }))
             .into_any_element()
     }

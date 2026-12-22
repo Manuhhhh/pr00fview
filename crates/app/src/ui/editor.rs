@@ -598,6 +598,17 @@ impl Editor {
         self.scroll_to_line(row, cx);
     }
 
+    /// Selects the bytes `column` of `row` and brings them on screen.
+    pub fn go_to_in(&mut self, row: usize, column: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let row = row.min(self.line_count() - 1);
+        self.apply(cx, |b| {
+            let line = b.line_range(row);
+            let at = |offset: usize| (line.start + offset).min(line.end);
+            b.select(at(column.start)..at(column.end));
+        });
+        self.scroll_to_line(row, cx);
+    }
+
     /// Scrolls so `row` sits a few rows below the top edge.
     pub fn scroll_to_line(&mut self, row: usize, cx: &mut Context<Self>) {
         let (scroll, origin) = self.scrolling();

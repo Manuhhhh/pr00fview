@@ -22,14 +22,14 @@ impl Navigation for Twice {
             .iter()
             .map(|path| Hit {
                 path: path.clone(),
-                lines: [1, 3]
+                matches: [1, 3]
                     .map(|number| Match {
                         number,
+                        column: 0..1,
                         snippet: "a".into(),
-                        count: 1,
+                        at: 0..1,
                     })
                     .into(),
-                count: 2,
             })
             .collect()
     }
@@ -74,7 +74,7 @@ fn every_batch_adds_its_files_to_the_results() {
                         v.toggle_hit(1, cx);
                         (open, v.nav.results_list.item_count())
                     },
-                    v.nav.results.iter().map(|h| h.count).sum::<usize>(),
+                    v.nav.results.iter().map(|h| h.matches.len()).sum::<usize>(),
                     v.nav.searching,
                 ));
             })
