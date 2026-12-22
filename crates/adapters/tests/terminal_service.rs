@@ -1,0 +1,516 @@
+//! The real terminal service, in an isolated runtime folder. The test binary plays the
+//! service too: [`the_service_of_these_tests`] is what the hosts start.
+
+use proofview_core::{
+    domain::{keys::KeyPress, screen::Screen, terminal::TabState},
+    ports::terminal::{Command, Link, SavedList, TerminalHost, Unavailable, Update},
+};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::{fs::DirBuilderExt, net::UnixListener},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use verify_core::terminal::{Config, Env, Host, SERVICE_ARGUMENT, serve, start};
+
+const SERVICE_FLAG: &str = "PROOFVIEW_TEST_SERVICE";
+
+/// Not a test by itself: the process the other tests start.
+#[test]
+fn the_service_of_these_tests() {
+    if std::env::var_os(SERVICE_FLAG).is_none() {
+        return;
+    }
+    let env: Env = std::env::vars_os().collect();
+    serve(env, Duration::from_millis(700)).unwrap();
+}
+
+/// A home and a runtime folder of its own; the names stay short for the socket.
+struct Sandbox {
+    root: tempfile::TempDir,
+    env: Env,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let root = tempfile::Builder::new().prefix("pv").tempdir().unwrap();
+        let mut env = Env::new();
+        for (name, folder) in [("HOME", "h"), ("XDG_RUNTIME_DIR", "r"), ("WORK", "w")] {
+            let path = root.path().join(folder);
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            env.insert(name.into(), path.into());
+        }
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        env.insert("SHELL".into(), "/bin/sh".into());
+        env.insert("LANG".into(), "C.UTF-8".into());
+        env.insert("HERDR_PANE".into(), "outer".into());
+        env.insert(SERVICE_FLAG.into(), "1".into());
+        Self { root, env }
+    }
+
+    fn work(&self) -> PathBuf {
+        self.root.path().join("w")
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.root.path().join("r/proofview/terminals.sock")
+    }
+
+    /// A window whose list is stored in `folder`.
+    fn window(&self, folder: &str) -> (SavedList, Host) {
+        start(self.config(folder))
+    }
+
+    fn config(&self, folder: &str) -> Config {
+        Config {
+            env: self.env.clone(),
+            service: vec![
+                std::env::current_exe().unwrap().into(),
+                "--exact".into(),
+                "the_service_of_these_tests".into(),
+                "--nocapture".into(),
+            ],
+            folder: Some(self.root.path().join(folder)),
+        }
+    }
+
+    /// Service processes of this sandbox, found by their environment.
+    fn services(&self) -> Vec<i32> {
+        let marker = [
+            b"XDG_RUNTIME_DIR=".as_slice(),
+            self.root.path().join("r").as_os_str().as_encoded_bytes(),
+        ]
+        .concat();
+        let test = b"the_service_of_these_tests";
+        let has = |file: PathBuf, wanted: &[u8]| {
+            fs::read(file).is_ok_and(|all| all.split(|b| *b == 0).any(|part| part == wanted))
+        };
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|pid| {
+                let process = PathBuf::from(format!("/proc/{pid}"));
+                // The test binary as service, or a built `proofview` being measured.
+                (has(process.join("cmdline"), test)
+                    || has(process.join("cmdline"), SERVICE_ARGUMENT.as_bytes()))
+                    && has(process.join("environ"), &marker)
+            })
+            .collect()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // Whatever a failed test left running; a passing one has nothing here.
+        for pid in self.services() {
+            // SAFETY: `kill` has no memory preconditions.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Everything one window has seen.
+#[derive(Default)]
+struct Seen {
+    updates: Vec<Update>,
+    screen: Screen,
+}
+
+impl Seen {
+    fn until(&mut self, host: &Host, what: &str, done: impl Fn(&Seen) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            for update in host.poll() {
+                if let Update::Screen(_, screen) = &update {
+                    self.screen = (**screen).clone();
+                }
+                self.updates.push(update);
+            }
+            if done(self) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}; screen:\n{}\nupdates: {:?}",
+                self.screen.text(),
+                self.updates
+                    .iter()
+                    .filter(|u| !matches!(u, Update::Screen(..)))
+                    .collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn shows(&mut self, host: &Host, text: &str) {
+        self.until(host, text, |s| s.screen.text().contains(text));
+    }
+
+    fn state(&self, tab: u64) -> Option<TabState> {
+        self.updates.iter().rev().find_map(|u| match u {
+            Update::State(t, state) if *t == tab => Some(*state),
+            Update::Snapshot(records) => records.iter().find(|r| r.0 == tab).map(|r| r.1),
+            _ => None,
+        })
+    }
+
+    /// The number after `marker` on the screen, once it is complete.
+    fn number(&mut self, host: &Host, marker: &str) -> i32 {
+        let read = |screen: &Screen| {
+            screen.text().lines().find_map(|line| {
+                let rest = line.strip_prefix(marker)?.strip_suffix(';')?;
+                rest.parse::<i32>().ok()
+            })
+        };
+        self.until(host, marker, |s| read(&s.screen).is_some());
+        read(&self.screen).expect("number")
+    }
+}
+
+fn press(host: &Host, key: &str, control: bool) {
+    host.send(Command::Key(KeyPress {
+        key: key.into(),
+        control,
+        ..KeyPress::default()
+    }));
+}
+
+fn run(host: &Host, line: &str) {
+    host.send(Command::Paste(line.into()));
+    press(host, "enter", false);
+}
+
+fn alive(pid: i32) -> bool {
+    // A reaped or zombie process no longer runs.
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
+}
+
+fn open(host: &Host, seen: &mut Seen, tab: u64, cwd: &Path) {
+    host.send(Command::Resize {
+        columns: 100,
+        rows: 30,
+    });
+    host.send(Command::Show(Some(tab)));
+    host.send(Command::Launch {
+        tab,
+        cwd: cwd.into(),
+    });
+    // Drop what the previous tab drew.
+    seen.screen = Screen::default();
+    seen.until(host, "a live shell", |s| {
+        s.state(tab) == Some(TabState::Live) && s.screen.columns == 100
+    });
+}
+
+#[test]
+fn a_shell_survives_the_window_and_the_service_exits_once_idle() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    let (mut list, host) = sandbox.window("c");
+    let id = list.sessions.create(&work);
+    let tab = list.sessions.get(id).unwrap().active_tab().id;
+    let mut seen = Seen::default();
+    open(&host, &mut seen, tab, &work);
+
+    run(&host, "printf 'pid=%s;\\n' \"$$\"");
+    let shell = seen.number(&host, "pid=");
+    run(
+        &host,
+        "printf '\\033[31mred ñ 漢\\033[0m\\n'; pwd; stty size; echo \"herdr=[$HERDR_PANE]\"",
+    );
+    seen.shows(&host, "herdr=[]");
+    seen.shows(&host, "30 100");
+    seen.shows(&host, work.to_str().unwrap());
+    seen.shows(&host, "red ñ 漢");
+
+    host.send(Command::Resize {
+        columns: 90,
+        rows: 20,
+    });
+    run(&host, "stty size");
+    seen.shows(&host, "20 90");
+
+    // A flood does not stall the terminal or the window.
+    run(
+        &host,
+        "yes 0123456789012345678901234567890123456789 | head -n 100000; echo flood-$((1+1))",
+    );
+    seen.shows(&host, "flood-2");
+
+    run(
+        &host,
+        "printf '\\033[?1049h\\033[H%s\\n' alt-$((1+2)); sleep 30",
+    );
+    seen.shows(&host, "alt-3");
+    press(&host, "c", true);
+    run(&host, "printf '\\033[?1049l'; echo back-$((2+2))");
+    seen.shows(&host, "back-4");
+
+    // The service runs in a session of its own, apart from this process.
+    let services = sandbox.services();
+    assert_eq!(services.len(), 1);
+    // SAFETY: `getsid` has no memory preconditions.
+    let session = |pid| unsafe { libc::getsid(pid) };
+    assert_eq!(session(services[0]), services[0]);
+    assert_ne!(session(services[0]), session(0));
+
+    // Closing the window disconnects; a new one finds the same process and its screen.
+    host.send(Command::Save(list.clone()));
+    drop(host);
+    let (read, host) = sandbox.window("c");
+    assert_eq!(read, list);
+    let mut seen = Seen::default();
+    host.send(Command::Show(Some(tab)));
+    host.send(Command::Connect);
+    seen.until(&host, "the same shell", |s| {
+        s.state(tab) == Some(TabState::Live)
+    });
+    seen.shows(&host, "back-4");
+    run(&host, "clear; printf 'again=%s;\\n' \"$$\"");
+    assert_eq!(seen.number(&host, "again="), shell);
+
+    run(&host, "exit 7");
+    seen.until(&host, "the exit code", |s| {
+        s.state(tab) == Some(TabState::Ended(Some(7)))
+    });
+    assert!(!alive(shell));
+    assert!(!seen.updates.iter().any(|u| matches!(u, Update::Failed(_))));
+
+    // No window and nothing running: the service leaves and takes its socket.
+    drop(host);
+    until("the idle service to exit", || sandbox.services().is_empty());
+    assert!(!sandbox.socket().exists());
+}
+
+/// Run with `-- --ignored --nocapture`: from a key press to the screen that shows it.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_keystroke_to_echo() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    run(&host, "cat >/dev/null");
+    std::thread::sleep(Duration::from_millis(200));
+    host.poll();
+
+    let mut taken = Vec::new();
+    let mut typed = String::new();
+    for index in 0..60 {
+        // Slower than a frame, as typing is.
+        std::thread::sleep(Duration::from_millis(40));
+        host.poll();
+        let letter = char::from(b'a' + index % 26).to_string();
+        typed.push_str(&letter);
+        let start = Instant::now();
+        host.send(Command::Key(KeyPress {
+            key: letter.clone(),
+            text: Some(letter),
+            ..KeyPress::default()
+        }));
+        'echo: loop {
+            assert!(start.elapsed() < Duration::from_secs(2), "no echo");
+            for update in host.poll() {
+                if let Update::Screen(_, screen) = update
+                    && screen.text().contains(&typed)
+                {
+                    break 'echo;
+                }
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        taken.push(start.elapsed());
+        if typed.len() == 20 {
+            press(&host, "enter", false);
+            typed.clear();
+        }
+    }
+    taken.sort();
+    println!(
+        "keystroke to echo: median {:?}, 90th {:?}, max {:?}",
+        taken[taken.len() / 2],
+        taken[taken.len() * 9 / 10],
+        taken[taken.len() - 1]
+    );
+}
+
+/// Run with `-- --ignored --nocapture`: from asking for a terminal to its first prompt.
+/// `PROOFVIEW_TEST_BINARY` names a built `proofview` to time its own start too.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_opening_a_terminal() {
+    let prompt = |host: &Host, tab: u64, launch: bool, cwd: &Path| {
+        let start = Instant::now();
+        host.send(Command::Show(Some(tab)));
+        if launch {
+            host.send(Command::Launch {
+                tab,
+                cwd: cwd.into(),
+            });
+        }
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(20), "no prompt");
+            for update in host.poll() {
+                if let Update::Screen(at, screen) = update
+                    && at == tab
+                    && screen.text().contains('$')
+                {
+                    return start.elapsed();
+                }
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    };
+    let [mut cold, mut tab, mut switch] = [Vec::new(), Vec::new(), Vec::new()];
+    for _ in 0..7 {
+        let sandbox = Sandbox::new();
+        let work = sandbox.work();
+        let mut config = sandbox.config("c");
+        if let Some(binary) = std::env::var_os("PROOFVIEW_TEST_BINARY") {
+            config.service = vec![binary, "--terminal-service".into()];
+        }
+        let (_, host) = start(config);
+        cold.push(prompt(&host, 1, true, &work));
+        tab.push(prompt(&host, 2, true, &work));
+        switch.push(prompt(&host, 1, false, &work));
+    }
+    let median = |mut all: Vec<Duration>| {
+        all.sort();
+        all[all.len() / 2]
+    };
+    println!(
+        "open: first terminal {:?}, new tab {:?}, switch {:?}",
+        median(cold),
+        median(tab),
+        median(switch)
+    );
+}
+
+#[test]
+fn closing_a_terminal_ends_its_process_group_even_if_it_ignores_the_hang_up() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(
+        &host,
+        "sleep 60 & printf 'job=%s;\\n' \"$!\"; printf 'pid=%s;\\n' \"$$\"",
+    );
+    let job = seen.number(&host, "job=");
+    let shell = seen.number(&host, "pid=");
+    open(&host, &mut seen, 2, &work);
+    run(&host, "trap '' HUP; printf 'pid=%s;\\n' \"$$\"");
+    let stubborn = seen.number(&host, "pid=");
+
+    host.send(Command::Close { tab: 1 });
+    until("the shell and its job to end", || {
+        !alive(shell) && !alive(job)
+    });
+    assert!(alive(stubborn));
+    host.send(Command::Close { tab: 2 });
+    until("the stubborn shell to be killed", || !alive(stubborn));
+}
+
+#[test]
+fn two_windows_starting_at_once_share_one_service_and_see_only_their_list() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    let (_, first) = sandbox.window("c1");
+    let (_, second) = sandbox.window("c2");
+    first.send(Command::Connect);
+    second.send(Command::Connect);
+    let connected = |s: &Seen| s.updates.iter().any(|u| matches!(u, Update::Snapshot(_)));
+    let (mut one, mut two) = (Seen::default(), Seen::default());
+    one.until(&first, "the first window", connected);
+    two.until(&second, "the second window", connected);
+    until("one service", || sandbox.services().len() == 1);
+
+    open(&first, &mut one, 1, &work);
+    // Another list cannot see, type into or close a terminal that is not its own.
+    second.send(Command::Show(Some(1)));
+    second.send(Command::Paste("exit\n".into()));
+    second.send(Command::Close { tab: 1 });
+    std::thread::sleep(Duration::from_millis(300));
+    run(&first, "echo still-$((3+3))");
+    one.shows(&first, "still-6");
+    two.until(&second, "nothing else", |_| true);
+    assert!(two.screen.lines.is_empty());
+    assert!(!two.updates.iter().any(|u| matches!(u, Update::State(..))));
+}
+
+#[test]
+fn losing_the_service_reconnects_and_reports_the_process_gone_without_rerunning() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    for pid in sandbox.services() {
+        // SAFETY: `kill` has no memory preconditions.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    seen.until(&host, "a new service with nothing running", |s| {
+        let reconnecting = s
+            .updates
+            .iter()
+            .position(|u| matches!(u, Update::Link(Link::Reconnecting)));
+        reconnecting.is_some_and(|at| {
+            s.updates[at..]
+                .iter()
+                .any(|u| matches!(u, Update::Snapshot(r) if r.is_empty()))
+        })
+    });
+}
+
+#[test]
+fn a_service_of_another_version_is_reported_and_left_alone() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.socket().parent().unwrap().to_path_buf();
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let listener = UnixListener::bind(sandbox.socket()).unwrap();
+    let older = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = [0; 4];
+        stream.read_exact(&mut head).unwrap();
+        let mut hello = vec![0; u32::from_le_bytes(head) as usize];
+        stream.read_exact(&mut hello).unwrap();
+        let welcome = br#"{"welcome":999}"#;
+        stream
+            .write_all(&(welcome.len() as u32).to_le_bytes())
+            .unwrap();
+        stream.write_all(welcome).unwrap();
+        // Nothing else may be asked of it.
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+        rest
+    });
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Launch {
+        tab: 1,
+        cwd: sandbox.work(),
+    });
+
+    let mut seen = Seen::default();
+    seen.until(&host, "the version", |s| {
+        s.state(1) == Some(TabState::Interrupted)
+    });
+    assert!(seen.updates.iter().any(|u| matches!(
+        u,
+        Update::Link(Link::Unavailable(Unavailable::Incompatible(999)))
+    )));
+    assert!(older.join().unwrap().is_empty());
+    assert!(sandbox.services().is_empty());
+}

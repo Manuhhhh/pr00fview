@@ -1,0 +1,115 @@
+//! The terminal service: processes that outlive the window, and the screen of the visible one.
+//! Calls never block; the answers arrive through [`TerminalHost::poll`].
+
+use crate::domain::{
+    keys::KeyPress,
+    screen::Screen,
+    terminal::{Sessions, TabState},
+};
+use std::{path::PathBuf, sync::Arc};
+
+/// The list as it is stored between runs. It holds no input, output or environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedList {
+    pub sessions: Sessions,
+    /// The session whose terminal was on screen.
+    pub visible: Option<u64>,
+    /// The user chose not to be asked before closing a terminal.
+    pub close_without_asking: bool,
+}
+
+/// A mouse selection on the visible screen, in cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectPoint {
+    pub column: u16,
+    pub row: u16,
+    /// The pointer is on the right half of the cell.
+    pub right_half: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selecting {
+    /// From here, by cell (1 click), word (2) or line (3).
+    Start(SelectPoint, usize),
+    Extend(SelectPoint),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Connect and report what the service holds.
+    Connect,
+    /// Start the user's shell for a tab. A user action only: nothing is ever started again.
+    Launch {
+        tab: u64,
+        cwd: PathBuf,
+    },
+    /// End the process of a tab, if any, and drop its record.
+    Close {
+        tab: u64,
+    },
+    /// The tab on screen. Only its output is streamed.
+    Show(Option<u64>),
+    Resize {
+        columns: u16,
+        rows: u16,
+    },
+    Key(KeyPress),
+    Paste(String),
+    /// Positive goes back into history.
+    Scroll(i32),
+    Select(Selecting),
+    Copy,
+    Save(SavedList),
+}
+
+/// Why there is no terminal service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// The running service speaks another version of the protocol; holds that version.
+    Incompatible(u64),
+    /// Another Proofview window manages the list.
+    Locked,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// Nothing has needed the service yet.
+    Idle,
+    Connected,
+    /// Input is dropped meanwhile.
+    Reconnecting,
+    Unavailable(Unavailable),
+}
+
+/// A request that was not carried out. The window words it in its language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The folder of the session no longer exists.
+    MissingFolder(PathBuf),
+    PasteTooLarge,
+    /// What the service or the filesystem answered.
+    Service(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum Update {
+    Link(Link),
+    /// Every record the service holds for the list; the rest was lost.
+    Snapshot(Vec<(u64, TabState)>),
+    State(u64, TabState),
+    Screen(u64, Arc<Screen>),
+    /// The selected text, to be put on the clipboard.
+    Copied(String),
+    Failed(Fault),
+}
+
+pub trait TerminalHost {
+    fn send(&self, command: Command);
+    /// What happened since the last call. Screens are coalesced.
+    fn poll(&self) -> Vec<Update>;
+    /// Calls `wake`, from any thread, whenever `poll` has something new.
+    fn on_update(&self, _wake: Wake) {}
+}
+
+pub type Wake = Box<dyn Fn() + Send>;

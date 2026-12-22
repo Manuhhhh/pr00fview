@@ -1,0 +1,238 @@
+//! The window against a fake terminal service: what it asks for, and what it never does.
+use super::*;
+use proofview_core::{
+    domain::terminal::{CloseAnswer, Sessions, TabState},
+    ports::terminal::{Command, Link, SavedList, TerminalHost, Update},
+};
+use std::sync::Mutex;
+
+#[derive(Clone, Default)]
+struct FakeHost {
+    sent: Arc<Mutex<Vec<Command>>>,
+    waiting: Arc<Mutex<Vec<Update>>>,
+}
+
+impl TerminalHost for FakeHost {
+    fn send(&self, command: Command) {
+        self.sent.lock().unwrap().push(command);
+    }
+
+    fn poll(&self) -> Vec<Update> {
+        std::mem::take(&mut self.waiting.lock().unwrap())
+    }
+}
+
+impl FakeHost {
+    fn answer(&self, updates: impl IntoIterator<Item = Update>) {
+        self.waiting.lock().unwrap().extend(updates);
+    }
+
+    /// What was asked since the last call, without the saves.
+    fn asked(&self) -> Vec<Command> {
+        std::mem::take(&mut *self.sent.lock().unwrap())
+            .into_iter()
+            .filter(|c| !matches!(c, Command::Save(_) | Command::Resize { .. }))
+            .collect()
+    }
+}
+
+/// Runs `script` on a window without a project.
+fn with_view(script: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static) {
+    Application::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, script);
+        stop_after(cx, 50, |_| {});
+    });
+}
+
+/// Two stored sessions whose shells ran; the second one was on screen.
+fn stored() -> (SavedList, [(u64, u64); 2]) {
+    let mut sessions = Sessions::default();
+    let ids = ["/w/api", "/w/web"].map(|folder| {
+        let id = sessions.create(Path::new(folder));
+        let tab = sessions.get(id).unwrap().active_tab().id;
+        sessions.set_state(tab, TabState::Live);
+        (id, tab)
+    });
+    let list = SavedList {
+        sessions,
+        visible: Some(ids[1].0),
+        close_without_asking: false,
+    };
+    (list, ids)
+}
+
+#[test]
+fn reopening_shows_the_list_at_once_and_returns_to_a_live_terminal_without_launching() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        let (list, [(_, first), (second_id, second)]) = stored();
+
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        assert_eq!(v.terminals.sessions.len(), 2);
+        assert!(!v.terminals.shown);
+        assert_eq!(host.asked(), [Command::Connect]);
+
+        host.answer([
+            Update::Link(Link::Connected),
+            Update::Snapshot(vec![(second, TabState::Live)]),
+        ]);
+        v.poll_terminals(cx);
+
+        assert!(v.terminals.shown);
+        assert_eq!(v.terminals.selected, Some(second_id));
+        assert_eq!(host.asked(), [Command::Show(Some(second))]);
+        // The process the service no longer has stays listed, and nothing runs again.
+        assert_eq!(
+            v.terminals.sessions.tab(first).unwrap().state,
+            TabState::Interrupted
+        );
+
+        v.show_terminal(v.terminals.sessions.all()[0].id, cx);
+        assert_eq!(host.asked(), [Command::Show(Some(first))]);
+    });
+}
+
+#[test]
+fn a_terminal_that_no_longer_runs_is_not_returned_to() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        let (list, _) = stored();
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        host.answer([Update::Snapshot(vec![])]);
+
+        v.poll_terminals(cx);
+
+        assert!(!v.terminals.shown);
+        assert_eq!(host.asked(), [Command::Connect]);
+    });
+}
+
+#[test]
+fn a_new_terminal_launches_one_shell_and_closing_it_asks_first() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        assert_eq!(host.asked(), []);
+
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        let cwd = v.terminals.sessions.get(id).unwrap().cwd.clone();
+        assert_eq!(
+            host.asked(),
+            [Command::Launch { tab, cwd }, Command::Show(Some(tab))]
+        );
+
+        host.answer([
+            Update::Link(Link::Connected),
+            Update::State(tab, TabState::Live),
+        ]);
+        v.poll_terminals(cx);
+        assert!(v.terminals.writable());
+
+        v.request_close_terminal(id, cx);
+        assert_eq!(host.asked(), []);
+        v.answer_close(CloseAnswer::Accept, cx);
+        assert!(v.terminals.sessions.is_empty());
+        assert!(!v.terminals.shown);
+        assert_eq!(host.asked(), [Command::Close { tab }, Command::Show(None)]);
+    });
+}
+
+#[test]
+fn while_reconnecting_nothing_is_written_or_ended() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.answer([
+            Update::State(tab, TabState::Live),
+            Update::Link(Link::Reconnecting),
+        ]);
+        v.poll_terminals(cx);
+        host.asked();
+
+        assert!(!v.terminals.writable());
+        // Its process could not be ended, so it is not offered.
+        v.request_close_terminal(id, cx);
+        assert_eq!(v.terminals.closing, None);
+        v.close_tab(tab, cx);
+        assert_eq!(v.terminals.sessions.len(), 1);
+        assert_eq!(host.asked(), []);
+    });
+}
+
+#[test]
+fn closing_the_only_tab_asks_and_cancel_changes_nothing() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        let (list, [(first_id, first), (second_id, second)]) = stored();
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        host.answer([
+            Update::Link(Link::Connected),
+            Update::Snapshot(vec![(first, TabState::Live), (second, TabState::Live)]),
+        ]);
+        v.poll_terminals(cx);
+        host.asked();
+
+        v.close_tab(second, cx);
+        assert_eq!(v.terminals.closing, Some(second_id));
+        v.answer_close(CloseAnswer::Cancel, cx);
+        assert_eq!(v.terminals.closing, None);
+        assert_eq!(v.terminals.sessions.len(), 2);
+        assert_eq!(host.asked(), []);
+
+        v.close_tab(second, cx);
+        v.answer_close(CloseAnswer::Accept, cx);
+        // The neighbor takes over.
+        assert_eq!(v.terminals.sessions.len(), 1);
+        assert_eq!(v.terminals.selected, Some(first_id));
+        assert!(v.terminals.shown);
+        assert_eq!(
+            host.asked(),
+            [Command::Close { tab: second }, Command::Show(Some(first))]
+        );
+        // Accepting once does not silence the question.
+        v.request_close_terminal(first_id, cx);
+        assert_eq!(v.terminals.closing, Some(first_id));
+    });
+}
+
+#[test]
+fn do_not_show_again_is_saved_and_the_next_close_is_immediate() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        let (list, [(first_id, first), (second_id, second)]) = stored();
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        host.answer([
+            Update::Link(Link::Connected),
+            Update::Snapshot(vec![(first, TabState::Live), (second, TabState::Live)]),
+        ]);
+        v.poll_terminals(cx);
+
+        v.request_close_terminal(second_id, cx);
+        v.answer_close(CloseAnswer::DontAskAgain, cx);
+        assert!(v.terminals.saved.close_without_asking);
+        assert!(
+            host.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| matches!(c, Command::Save(list) if list.close_without_asking))
+        );
+
+        v.close_tab(first, cx);
+        assert_eq!(v.terminals.closing, None);
+        assert_eq!(v.terminals.sessions.len(), 0);
+        assert_eq!(v.terminals.sessions.get(first_id), None);
+        // Nothing is left to show.
+        assert!(!v.terminals.shown);
+    });
+}

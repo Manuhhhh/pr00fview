@@ -7,6 +7,8 @@ use super::*;
 use files::{Row, Tree, ranked};
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
+use proofview_core::domain::diff::{FileOpen, open_file};
+use proofview_core::domain::terminal::CloseAnswer;
 use proofview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
@@ -32,6 +34,10 @@ impl Field {
 }
 
 struct Preview {
+    /// The folder `path` is relative to, not always the open project.
+    root: PathBuf,
+    /// Lines are a patch; otherwise the file as it is.
+    patch: bool,
     path: PathBuf,
     deleted: bool,
     lines: Vec<SharedString>,
@@ -367,14 +373,35 @@ impl ReviewView {
 
     fn show_diff(&mut self, change: Change, cx: &mut Context<Self>) {
         self.leave_terminal(cx);
-        let Some(root) = self.root.clone() else {
-            return;
-        };
+        if let Some(root) = self.root.clone() {
+            self.show_diff_in(root, change, cx);
+        }
+    }
+
+    /// The Git diff of a file of `root`, over whatever is on screen.
+    pub(super) fn show_diff_in(&mut self, root: PathBuf, change: Change, cx: &mut Context<Self>) {
+        self.preview_file(root, change, true, cx);
+    }
+
+    /// Opens a file of a diff folder: in the editor when the project holds it, else to read.
+    pub(super) fn open_diff_file(&mut self, root: PathBuf, path: PathBuf, cx: &mut Context<Self>) {
+        match open_file(&root, &path, false, self.root.as_deref()) {
+            FileOpen::Editor(inside) => {
+                self.nav.preview = None;
+                self.browse(inside, None, cx);
+            }
+            _ => self.preview_file(root, Change { path, status: ' ' }, false, cx),
+        }
+    }
+
+    fn preview_file(&mut self, root: PathBuf, change: Change, patch: bool, cx: &mut Context<Self>) {
         self.nav.preview_epoch += 1;
         let epoch = self.nav.preview_epoch;
         let ws = self.workspace;
         let service = self.services.navigation.clone();
         self.nav.preview = Some(Preview {
+            root: root.clone(),
+            patch,
             path: change.path.clone(),
             deleted: change.status == 'D',
             lines: vec![tr("Cargando…", "Loading…").into()],
@@ -383,9 +410,12 @@ impl ReviewView {
         self.refocus = true;
         cx.notify();
         let job = cx.background_executor().spawn(async move {
-            service
-                .diff(&root, &change)
-                .map(|text| text.lines().map(SharedString::new).collect::<Vec<_>>())
+            let text = if patch {
+                service.diff(&root, &change)
+            } else {
+                service.read(&root, &change.path)
+            };
+            text.map(|text| text.lines().map(SharedString::new).collect::<Vec<_>>())
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -485,6 +515,29 @@ impl ReviewView {
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();
         if self.discard.is_some() {
+            return;
+        }
+        // A menu or a preview over a terminal: nothing typed goes to what is behind it.
+        let covering = self.terminals.shown && self.nav.preview.is_some();
+        if self.has_file_menu() || covering {
+            if key == "escape" {
+                self.close_file_menu();
+                if self.nav.preview.take().is_some() {
+                    self.refocus = true;
+                }
+                cx.notify();
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        // «Close this terminal?» is open: no key may reach a process or anything behind it.
+        if self.terminals.closing.is_some() {
+            if key == "escape" {
+                self.answer_close(CloseAnswer::Cancel, cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         // The picker and settings lie over everything, the terminals included.

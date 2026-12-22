@@ -102,13 +102,29 @@ a divider to restore its default width. The panes stack when space is tight.
 
 ## Terminals
 
-The lower part of the sidebar lists terminals. Sessions are **simulated** for now: they record what you type and run nothing.
+The lower part of the sidebar lists terminals. They run your shell and keep running after you close Proofview.
 
-`+` adds a session in the open project, or in your home folder. Choosing a row replaces the editor and review panel with that terminal; **Back to code** restores them, draft included. The list is kept when you open another project, but not yet after closing Proofview. Filter by name, move with the arrows and press Enter. While a terminal has the keyboard, review shortcuts are inactive.
+### The terminal service
 
-Each terminal can hold several tabs: `+` above the screen opens one and `×` closes it. The last tab stays.
+Nothing to install. The first time a terminal is needed, Proofview starts itself again in a hidden mode (`proofview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/proofview-<uid>` without it); it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running. Linux only has been tested; macOS has not been built or checked.
 
-Beside the terminal, a panel shows the Git changes of **that terminal's folder**: files with added and removed lines, then each diff. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width.
+### Using terminals
+
+`+` opens your shell in the open project, or in your home folder. Choosing a row reconnects to it without starting anything; **Back to code** restores the editor and review panel, draft included, and reads the open file and verification inputs from disk again. Terminal output never changes a verdict. Filter by name, move with the arrows and press Enter.
+
+With the terminal focused every key goes to the program, including Ctrl+C, Escape, Tab and Ctrl+S; review shortcuts are inactive. Drag to select (double click: word, triple: line), then **Ctrl+Shift+C** copies and **Ctrl+Shift+V** pastes. The wheel scrolls back through history, or moves with the arrows in full-screen programs. Mouse reporting to programs is not supported.
+
+Each terminal can hold several tabs, each with its own process: `+` above the screen opens one and `×` closes it. Closing a running tab asks for a second press. `×` on the only tab, `×` on a sidebar row and **Close terminal** close the whole terminal after a question: **Accept** ends its processes and removes it, **Cancel** or Escape changes nothing, and **Don't show again** closes it and stops asking (remembered in `proofview/close-terminals` under your configuration folder; delete that file to be asked again).
+
+The list (names, folders, tabs, identifiers and last known states) is stored in `proofview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Proofview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A process lost to a reboot shows as **Interrupted**: you can open a new shell, and no command is run again. One Proofview window manages the list at a time.
+
+Beside the terminal, a panel shows the Git changes of **that terminal's folder**: fixed totals, a list of changed files that scrolls on its own, and below it the colored diffs with a second scroll. Choosing a file scrolls the diffs to it; its header folds it. App data, lockfiles and build output are counted but hidden until **generated (show)**. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width. The panel names the folder it reads, with an amber warning when it is not inside the open project. Right click a file for **Open diff** or **Open file**; both act in the diff's folder, and a file outside the open project opens read only.
+
+The top toolbar and the footer stay visible. **Open…** keeps the terminals, the Rust/Both/Lean buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
+
+## Panes and scrollbars
+
+The code and the terminal take about 70% of the width; the contracts and the diff take the rest until you drag the divider (double click resets it). The editor, the contracts and tests panel, the diff, its file list and the terminal history have scrollbars you can drag or click to jump.
 
 ## Review window
 

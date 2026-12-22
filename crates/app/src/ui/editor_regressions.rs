@@ -1,6 +1,8 @@
 use super::*;
 #[path = "execution/tests.rs"]
 mod execution;
+#[path = "terminals/session_tests.rs"]
+mod terminal_sessions;
 use proofview_core::{
     application::standing::CacheNote,
     domain::{
@@ -3001,9 +3003,11 @@ mod native_lean {
                     v.add_terminal(cx);
                     let second = v.add_terminal(cx);
                     let tab = v.terminals.sessions.open_tab(second).expect("session");
-                    v.terminals.received.insert(tab, "typed".into());
+                    // Closing something that runs takes two presses.
                     v.close_tab(tab, cx);
-                    assert!(v.terminals.received.is_empty());
+                    assert!(v.terminals.sessions.tab(tab).is_some());
+                    v.close_tab(tab, cx);
+                    assert!(v.terminals.sessions.tab(tab).is_none());
                     report
                         .borrow_mut()
                         .push((v.terminals.shown, text(cx) == before));
@@ -3022,6 +3026,47 @@ mod native_lean {
             });
         });
         assert_eq!(*seen.borrow(), [(true, true), (false, true), (true, true)]);
+    }
+
+    #[test]
+    fn coming_back_from_a_terminal_reports_a_changed_file_and_keeps_the_draft() {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        let mut fake = services(Mode::Auto, &[]);
+        fake.load_first = Arc::new(|_| Ok(review_with("t")));
+        // The later reload finds what a program in the terminal wrote.
+        fake.load = Arc::new(|_| {
+            let mut review = review_with("t");
+            review.source = "written by an agent".into();
+            Ok(review)
+        });
+        open(fake, true, move |view, cx| {
+            view.update(cx, |v, cx| v.open_target(0, cx));
+            let view = view.clone();
+            later(cx, 200, move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().expect("open file").editor.clone();
+                    editor.update(cx, |e, cx| e.type_text("draft", cx));
+                    v.add_terminal(cx);
+                });
+                let view = view.clone();
+                // A step of its own: the edit is announced when the previous one ends.
+                later(cx, 100, move |cx| {
+                    view.update(cx, |v, cx| v.leave_terminal(cx));
+                    let view = view.clone();
+                    later(cx, 200, move |cx| {
+                        let v = view.read(cx);
+                        let editor = &v.editor.as_ref().expect("open file").editor;
+                        *report.borrow_mut() = Some((
+                            editor.read(cx).text().contains("draft"),
+                            v.review_outdated,
+                            v.notice.is_some(),
+                        ));
+                    });
+                });
+            });
+        });
+        assert_eq!(*seen.borrow(), Some((true, true, true)));
     }
 
     #[test]

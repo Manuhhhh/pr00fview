@@ -1,0 +1,41 @@
+%YAML 1.2
+---
+# A small TOML grammar: syntect ships none.
+name: TOML
+file_extensions: [toml]
+scope: source.toml
+
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign.toml
+    - match: '^\s*(\[{1,2})([^\]]*)(\]{1,2})'
+      captures:
+        1: punctuation.definition.table.toml
+        2: entity.name.section.toml
+        3: punctuation.definition.table.toml
+    - match: '"""'
+      push: multiline_basic
+    - match: "'''"
+      push: multiline_literal
+    - match: '"(?:\\.|[^"\\])*"(?=\s*=)|''[^'']*''(?=\s*=)|[A-Za-z0-9_.-]+(?=\s*=)'
+      scope: entity.name.tag.toml
+    - match: '"(?:\\.|[^"\\])*"|''[^'']*'''
+      scope: string.quoted.toml
+    - match: '\b(?:true|false)\b'
+      scope: constant.language.toml
+    - match: '\b\d{4}-\d{2}-\d{2}[T0-9:.+Z-]*|[+-]?\b(?:0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?|inf|nan)\b'
+      scope: constant.numeric.toml
+    - match: '='
+      scope: keyword.operator.assignment.toml
+
+  multiline_basic:
+    - meta_scope: string.quoted.triple.toml
+    - match: '\\.'
+    - match: '"""'
+      pop: true
+
+  multiline_literal:
+    - meta_scope: string.quoted.triple.toml
+    - match: "'''"
+      pop: true

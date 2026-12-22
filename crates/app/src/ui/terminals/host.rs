@@ -1,0 +1,128 @@
+//! What passes between the list on screen and the terminal service.
+use super::*;
+use proofview_core::ports::terminal::Update;
+
+impl ReviewView {
+    /// Takes the stored list and its service, and keeps reading it.
+    pub(in crate::ui) fn connect_terminals(
+        &mut self,
+        list: SavedList,
+        host: Box<dyn TerminalHost>,
+        cx: &mut Context<Self>,
+    ) {
+        // Read when the service says so: a timer would hold every echo until its next tick.
+        let (wake, woken) = smol::channel::bounded(1);
+        host.on_update(Box::new(move || {
+            // One pending wake is enough: `poll` takes everything.
+            let _ = wake.try_send(());
+        }));
+        self.adopt_terminals(list, host, cx);
+        cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                if this.update(cx, |view, cx| view.poll_terminals(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The whole list shows at once; the service is asked only when there is something in it.
+    pub(in crate::ui) fn adopt_terminals(
+        &mut self,
+        list: SavedList,
+        host: Box<dyn TerminalHost>,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminals.sessions = list.sessions.clone();
+        self.terminals.restore = list.visible;
+        self.terminals.close_without_asking = list.close_without_asking;
+        self.terminals.selected = list.visible.filter(|id| list.sessions.get(*id).is_some());
+        if !list.sessions.is_empty() {
+            host.send(Command::Connect);
+        }
+        self.terminals.saved = list;
+        self.terminals.host = Some(host);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn poll_terminals(&mut self, cx: &mut Context<Self>) {
+        let updates = self
+            .terminals
+            .host
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.poll());
+        if updates.is_empty() {
+            return;
+        }
+        for update in updates {
+            self.apply_terminal_update(update, cx);
+        }
+        self.sync_terminals();
+        cx.notify();
+    }
+
+    fn apply_terminal_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Link(link) => {
+                if link == Link::Connected {
+                    self.terminals.problem = None;
+                } else {
+                    self.terminals.confirm = None;
+                }
+                self.terminals.link = link;
+            }
+            Update::Snapshot(records) => {
+                self.terminals.sessions.reconcile(&records);
+                // Return to the terminal that was on screen, if it still runs.
+                let visible = self.terminals.restore.take();
+                if !self.terminals.shown
+                    && let Some(id) = self.terminals.sessions.restorable(visible)
+                {
+                    self.show_terminal(id, cx);
+                    self.refocus = true;
+                }
+            }
+            Update::State(tab, state) => {
+                self.terminals.sessions.set_state(tab, state);
+            }
+            Update::Screen(tab, screen) => {
+                if self.terminals.streaming == Some(tab) {
+                    self.terminals.screen = Some((tab, screen));
+                }
+            }
+            Update::Copied(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            Update::Failed(why) => self.terminals.problem = Some(why),
+        }
+    }
+
+    /// Tells the service which tab is on screen and stores the list when it changed.
+    pub(super) fn sync_terminals(&mut self) {
+        let terminals = &mut self.terminals;
+        let visible_tab = terminals
+            .shown
+            .then(|| terminals.current_tab())
+            .flatten()
+            .map(|t| t.id);
+        if visible_tab != terminals.streaming {
+            terminals.streaming = visible_tab;
+            if terminals.screen.as_ref().map(|s| s.0) != visible_tab {
+                terminals.screen = None;
+            }
+            terminals.command(Command::Show(visible_tab));
+        }
+        let list = SavedList {
+            sessions: terminals.sessions.clone(),
+            visible: terminals
+                .restore
+                .or_else(|| terminals.selected.filter(|_| terminals.shown)),
+            close_without_asking: terminals.close_without_asking,
+        };
+        if list != terminals.saved {
+            terminals.command(Command::Save(list.clone()));
+            terminals.saved = list;
+        }
+    }
+}

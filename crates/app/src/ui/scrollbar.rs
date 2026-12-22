@@ -1,0 +1,237 @@
+//! A draggable scrollbar over any scrolled area: press the track to jump, drag the thumb.
+//! It shows only when the content overflows. The wheel keeps working on the area itself.
+use super::*;
+use gpui::{
+    Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, ScrollHandle, canvas, fill, point,
+};
+use std::rc::Rc;
+
+/// Wide enough to hit without aiming.
+pub(super) const WIDTH: f32 = 12.;
+/// A thumb shorter than this is hard to grab.
+const MIN_THUMB: f32 = 40.;
+
+/// Top and length of the thumb in a `track` showing `viewport` of `viewport + max`, scrolled
+/// `offset` from the top. `None` when nothing overflows.
+fn thumb(track: f32, viewport: f32, max: f32, offset: f32) -> Option<(f32, f32)> {
+    if max <= 0.5 || viewport <= 0. || track <= 0. {
+        return None;
+    }
+    let length = (track * viewport / (viewport + max)).clamp(MIN_THUMB.min(track), track);
+    Some(((track - length) * (offset / max).clamp(0., 1.), length))
+}
+
+/// The scroll offset that puts the thumb's top at `top`.
+fn offset_at(top: f32, track: f32, length: f32, max: f32) -> f32 {
+    if track <= length {
+        return 0.;
+    }
+    (top / (track - length)).clamp(0., 1.) * max
+}
+
+/// What a bar scrolls, in whatever unit the area measures itself.
+#[derive(Clone)]
+pub(super) enum Scrolled {
+    /// A scrolled element, in pixels.
+    Area(ScrollHandle),
+    /// A list that measures all its items, so its height in pixels is exact.
+    List(ListState),
+    /// A list that only measures what it shows: counted in rows of about `row` pixels.
+    Rows { list: ListState, row: f32 },
+    /// Positions that only whoever owns them can move.
+    Lines {
+        position: usize,
+        max: usize,
+        visible: usize,
+        jump: Jump,
+    },
+}
+
+/// Moves the owner to a position.
+pub(super) type Jump = Rc<dyn Fn(usize, &mut App)>;
+
+impl Scrolled {
+    /// Viewport, furthest offset and current offset.
+    fn read(&self) -> (f32, f32, f32) {
+        match self {
+            Self::Area(handle) => (
+                handle.bounds().size.height.into(),
+                handle.max_offset().height.into(),
+                -f32::from(handle.offset().y),
+            ),
+            Self::List(list) => (
+                list.viewport_bounds().size.height.into(),
+                list.max_offset_for_scrollbar().height.into(),
+                -f32::from(list.scroll_px_offset_for_scrollbar().y),
+            ),
+            Self::Rows { list, row } => {
+                let viewport = f32::from(list.viewport_bounds().size.height) / row;
+                let top = list.logical_scroll_top();
+                let at = top.item_ix as f32 + f32::from(top.offset_in_item) / row;
+                (viewport, (list.item_count() as f32 - viewport).max(0.), at)
+            }
+            Self::Lines {
+                position,
+                max,
+                visible,
+                ..
+            } => (*visible as f32, *max as f32, *position as f32),
+        }
+    }
+
+    fn scroll_to(&self, offset: f32, cx: &mut App) {
+        match self {
+            Self::Area(handle) => {
+                handle.set_offset(point(handle.offset().x, px(-offset)));
+            }
+            Self::List(list) => list.set_offset_from_scrollbar(point(px(0.), px(offset))),
+            Self::Rows { list, .. } => {
+                let (_, max, _) = self.read();
+                // Past the last row the list fills itself from the bottom.
+                let item_ix = if offset >= max - 0.5 {
+                    list.item_count()
+                } else {
+                    offset as usize
+                };
+                list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            }
+            Self::Lines { jump, .. } => jump(offset.round() as usize, cx),
+        }
+    }
+}
+
+/// The bar, to be placed in a `relative` parent of the scrolled area: it covers its right
+/// edge.
+pub(super) fn scrollbar(id: impl Into<ElementId>, scrolled: Scrolled) -> impl IntoElement {
+    let id = id.into();
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .w(px(WIDTH))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| paint(&id, &scrolled, bounds, window, cx),
+            )
+            .size_full(),
+        )
+}
+
+fn paint(
+    id: &ElementId,
+    scrolled: &Scrolled,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Where in the thumb it was taken; survives the frames drawn while dragging.
+    let held = window.use_keyed_state(id.clone(), cx, |_, _| None::<f32>);
+    let (viewport, max, offset) = scrolled.read();
+    let (top, track) = (f32::from(bounds.origin.y), f32::from(bounds.size.height));
+    let Some((at, length)) = thumb(track, viewport, max, offset) else {
+        return;
+    };
+    let color = if held.read(cx).is_some() {
+        rgba(0xffffff80)
+    } else {
+        rgba(0xffffff48)
+    };
+    let shape = Bounds::from_corners(
+        point(bounds.origin.x + px(2.), px(top + at)),
+        point(bounds.right() - px(2.), px(top + at + length)),
+    );
+    window.paint_quad(fill(shape, color).corner_radii(px(4.)));
+
+    let drag = {
+        let scrolled = scrolled.clone();
+        move |pointer: f32, grab: f32, cx: &mut App| {
+            let (_, max, _) = scrolled.read();
+            scrolled.scroll_to(offset_at(pointer - top - grab, track, length, max), cx);
+        }
+    };
+    window.on_mouse_event({
+        let (drag, held) = (drag.clone(), held.clone());
+        move |e: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture
+                || e.button != MouseButton::Left
+                || !bounds.contains(&e.position)
+            {
+                return;
+            }
+            let pointer = f32::from(e.position.y);
+            let on_thumb = pointer >= top + at && pointer <= top + at + length;
+            // A press on the track brings the thumb's middle there.
+            let grab = if on_thumb {
+                pointer - top - at
+            } else {
+                length / 2.
+            };
+            held.update(cx, |held, _| *held = Some(grab));
+            drag(pointer, grab, cx);
+            // Nothing under the bar is selected or pressed.
+            cx.stop_propagation();
+            window.refresh();
+        }
+    });
+    // The window reports the pointer outside the bar too, so a drag does not let go.
+    window.on_mouse_event({
+        let held = held.clone();
+        move |e: &MouseMoveEvent, phase, window, cx| {
+            let Some(grab) = *held.read(cx) else {
+                return;
+            };
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            if e.pressed_button == Some(MouseButton::Left) {
+                drag(f32::from(e.position.y), grab, cx);
+                cx.stop_propagation();
+            } else {
+                held.update(cx, |held, _| *held = None);
+            }
+            window.refresh();
+        }
+    });
+    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && held.read(cx).is_some() {
+            held.update(cx, |held, _| *held = None);
+            window.refresh();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_thumb_is_proportional_never_tiny_and_absent_without_overflow() {
+        assert_eq!(thumb(400., 400., 0., 0.), None);
+        assert_eq!(thumb(400., 400., 400., 0.), Some((0., 200.)));
+        // A very long content still leaves something to grab.
+        assert_eq!(thumb(400., 400., 1_000_000., 0.), Some((0., MIN_THUMB)));
+        // A track shorter than the minimum is all thumb.
+        assert_eq!(thumb(20., 20., 500., 0.), Some((0., 20.)));
+    }
+
+    #[test]
+    fn both_ends_are_reachable_and_dragging_reverses_the_position() {
+        let (track, viewport, max) = (400., 300., 5000.);
+        let (top, length) = thumb(track, viewport, max, max).unwrap();
+        assert_eq!(top + length, track);
+        assert_eq!(offset_at(top, track, length, max), max);
+        assert_eq!(offset_at(0., track, length, max), 0.);
+        // Past either end stays at that end.
+        assert_eq!(offset_at(-50., track, length, max), 0.);
+        assert_eq!(offset_at(999., track, length, max), max);
+        let (top, _) = thumb(track, viewport, max, 1234.).unwrap();
+        assert!((offset_at(top, track, length, max) - 1234.).abs() < 1.);
+        assert_eq!(offset_at(10., 20., 20., max), 0.);
+    }
+}

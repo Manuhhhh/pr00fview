@@ -1,20 +1,6 @@
 use super::*;
 use gpui::{AnyElement, relative};
 
-struct Hint(&'static str);
-impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .bg(rgb(SELECTED))
-            .text_color(rgb(WHITE))
-            .text_size(px(12.))
-            .rounded(px(4.))
-            .child(self.0)
-    }
-}
-
 fn note(message: &str) -> Div {
     div()
         .px(px(12.))
@@ -709,9 +695,13 @@ impl ReviewView {
                                         .truncate()
                                         .child(p.path.display().to_string()),
                                 )
-                                .child(note(tr("Diff de Git", "Git diff")))
-                                .when(!p.deleted, |el| {
-                                    let path = p.path.clone();
+                                .child(note(if p.patch {
+                                    tr("Diff de Git", "Git diff")
+                                } else {
+                                    tr("Solo lectura", "Read only")
+                                }))
+                                .when(!p.deleted && p.patch, |el| {
+                                    let (root, path) = (p.root.clone(), p.path.clone());
                                     el.child(
                                         small_button(
                                             "edit-diff",
@@ -721,7 +711,7 @@ impl ReviewView {
                                         .on_click(
                                             cx.listener(move |v, _, _, cx| {
                                                 v.nav.preview = None;
-                                                v.browse(path.clone(), None, cx);
+                                                v.open_diff_file(root.clone(), path.clone(), cx);
                                             }),
                                         ),
                                     )
@@ -751,7 +741,7 @@ impl ReviewView {
                                         let Some(line) = p.lines.get(i) else {
                                             return div().into_any_element();
                                         };
-                                        let color = match line.chars().next() {
+                                        let color = match line.chars().next().filter(|_| p.patch) {
                                             Some('+') => GREEN,
                                             Some('-') => RED,
                                             Some('@') => BLUE,

@@ -9,6 +9,8 @@ pub use extensions::{External, Prefs};
 mod navigation;
 mod panel;
 mod panes;
+mod recheck;
+mod scrollbar;
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use proofview_core::ports::navigation::Navigation;
 mod style;
@@ -2174,11 +2176,41 @@ impl ReviewView {
                     .child(tr("Abrir…", "Open…")),
             )
             .when(self.contracts_shown(), |el| {
-                el.child(self.verify_button(cx))
+                // These act on the review on screen: beside a terminal they are not it.
+                let shown = |button: gpui::AnyElement| {
+                    if !self.terminals.shown {
+                        return button;
+                    }
+                    div()
+                        .relative()
+                        .flex_none()
+                        .opacity(0.35)
+                        .child(button)
+                        .child(
+                            div()
+                                .id("needs-code")
+                                .absolute()
+                                .size_full()
+                                .top_0()
+                                .left_0()
+                                .occlude()
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| {
+                                        Hint(tr(
+                                            "Volvé al código para usarlo",
+                                            "Go back to the code to use it",
+                                        ))
+                                    })
+                                    .into()
+                                }),
+                        )
+                        .into_any_element()
+                };
+                el.child(shown(self.verify_button(cx).into_any_element()))
                     .when(!self.using_catalog(), |el| {
-                        el.child(self.accept_button(cx))
-                            .child(self.undo_button(cx))
-                            .child(self.clear_button(cx))
+                        el.child(shown(self.accept_button(cx).into_any_element()))
+                            .child(shown(self.undo_button(cx).into_any_element()))
+                            .child(shown(self.clear_button(cx).into_any_element()))
                     })
             })
             .when(self.panel_offered(), |el| {
@@ -2197,13 +2229,14 @@ impl ReviewView {
                                 .text_size(px(12.))
                                 .text_color(rgb(MUTED))
                                 .cursor_pointer()
-                                .when(view == self.view, |el| {
+                                .when(view == self.view && !self.terminals.shown, |el| {
                                     el.bg(rgb(0x363636)).text_color(rgb(WHITE))
                                 })
-                                .when(view != self.view, |el| {
+                                .when(view != self.view || self.terminals.shown, |el| {
                                     el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.leave_terminal(cx);
                                     this.confirm_clear = false;
                                     this.view = view;
                                     cx.notify();
@@ -2269,69 +2302,17 @@ impl ReviewView {
             .as_ref()
             .map(|d| d.path.display().to_string())
             .unwrap_or_default();
-        let button = |id: &'static str, label: &'static str, strong: bool| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(px(13.))
-                .line_height(px(30.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(rgb(if strong { WHITE } else { LINE }))
-                .when(strong, |el| el.bg(rgb(SELECTED)))
-                .text_size(px(12.))
-                .text_color(rgb(WHITE))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x363636)))
-                .child(label)
-        };
-        div()
-            .id("discard-modal")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x000000b3))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .w(px(440.))
-                    .max_w_full()
-                    .p(px(22.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PANEL))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(WHITE))
-                            .child(pending.title()),
-                    )
-                    .child(div().text_color(rgb(TEXT)).child(pending.body(&file)))
-                    .child(
-                        row()
-                            .justify_end()
-                            .gap(px(10.))
-                            .child(
-                                button("discard-cancel", tr("Cancelar", "Cancel"), false).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.cancel_discard(window, cx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                button("discard-confirm", pending.confirm_label(), true).on_click(
-                                    cx.listener(|this, _, _, cx| this.confirm_discard(cx)),
-                                ),
-                            ),
-                    ),
-            )
+        modal_box(
+            "discard-modal",
+            pending.title(),
+            pending.body(&file),
+            [
+                modal_button("discard-cancel", tr("Cancelar", "Cancel"), false)
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_discard(window, cx))),
+                modal_button("discard-confirm", pending.confirm_label(), true)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_discard(cx))),
+            ],
+        )
     }
 
     fn verify_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2538,6 +2519,8 @@ impl ReviewView {
                                 .when_some(target, |el, i| {
                                     el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
                                         cx.listener(move |this, _, _, cx| {
+                                            // What it selects is in the code view.
+                                            this.leave_terminal(cx);
                                             this.select(i, View::Both, cx)
                                         }),
                                     )
@@ -2682,13 +2665,11 @@ impl Render for ReviewView {
                     }
                 }),
             )
-            .when(!self.terminals.shown, |el| {
-                el.child(
-                    self.toolbar(width >= px(540.), cx)
-                        .id("review-toolbar")
-                        .overflow_x_scroll(),
-                )
-            })
+            .child(
+                self.toolbar(width >= px(540.), cx)
+                    .id("review-toolbar")
+                    .overflow_x_scroll(),
+            )
             .child(
                 div()
                     .flex()
@@ -2701,9 +2682,11 @@ impl Render for ReviewView {
                             .child(self.divider(Divider::Side, cx))
                     })
                     .child(match &self.editor {
-                        _ if self.terminals.shown => {
-                            self.terminal_view(f32::from(width) - layout_left(widths.side), cx)
-                        }
+                        _ if self.terminals.shown => self.terminal_view(
+                            f32::from(width) - layout_left(widths.side),
+                            window,
+                            cx,
+                        ),
                         Some(_) => div()
                             .flex()
                             .flex_1()
@@ -2727,16 +2710,22 @@ impl Render for ReviewView {
                         el.child(self.narrow_sidebar(widths.side, cx))
                     }),
             )
-            .when(!self.terminals.shown, |el| {
-                el.child(self.footer(width >= px(720.), &verdicts, cx))
-            })
+            .child(self.footer(width >= px(720.), &verdicts, cx))
+            .children(self.file_menu(cx))
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
+            .children(self.close_terminal_modal(cx))
     }
 }
 
+/// The stored terminal list and the service that keeps its processes.
+pub type TerminalService = (
+    proofview_core::ports::terminal::SavedList,
+    Box<dyn proofview_core::ports::terminal::TerminalHost>,
+);
+
 /// Opens the review window and blocks until it closes.
-pub fn run(mode: Mode, services: Services) {
+pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
     Application::new().run(move |cx: &mut App| {
         editor::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(760.)), cx);
@@ -2822,7 +2811,8 @@ pub fn run(mode: Mode, services: Services) {
                             discard: None,
                             highlight_epoch: 0,
                             refocus: false,
-                            contracts: ListState::new(0, ListAlignment::Top, px(300.)),
+                            contracts: ListState::new(0, ListAlignment::Top, px(300.))
+                                .measure_all(),
                             function_at: Vec::new(),
                             statements: StatementsView::default(),
                             statements_epoch: 0,
@@ -2835,6 +2825,12 @@ pub fn run(mode: Mode, services: Services) {
                 },
             )
             .expect("failed to open window");
+        window
+            .update(cx, |view, _, cx| {
+                let (list, host) = terminals;
+                view.connect_terminals(list, host, cx);
+            })
+            .ok();
         window
             .update(cx, |view, _, cx| match mode {
                 Mode::Workspace(Some(root)) => view.open_workspace(root, cx),

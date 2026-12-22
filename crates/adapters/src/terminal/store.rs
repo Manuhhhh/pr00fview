@@ -1,0 +1,295 @@
+//! The list on disk, outside any repository: names, folders, tabs, ids and last states.
+//! One window at a time owns it.
+
+use crate::preferences::write_atomic;
+use proofview_core::{
+    domain::terminal::{Session, Sessions, Tab, TabState},
+    ports::terminal::SavedList,
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io,
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const VERSION: u64 = 1;
+const NEVER_ASK: &str = "never-ask";
+
+pub enum OpenError {
+    /// Another window holds the list.
+    Locked,
+    /// The list cannot be read; it is left untouched.
+    Failed(String),
+}
+
+pub struct Store {
+    path: PathBuf,
+    /// Labels the terminals of this list, so no other terminal is ever touched.
+    pub list_id: String,
+    _lock: File,
+}
+
+fn lock(path: &Path) -> Result<File, OpenError> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(failed)?;
+    // SAFETY: `flock` only reads the descriptor, which `file` keeps open.
+    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if taken == 0 {
+        Ok(file)
+    } else {
+        Err(OpenError::Locked)
+    }
+}
+
+fn failed(error: io::Error) -> OpenError {
+    OpenError::Failed(error.to_string())
+}
+
+impl Store {
+    /// Takes the list under `folder`, creating it when it does not exist.
+    pub fn open(folder: &Path) -> Result<(Self, SavedList), OpenError> {
+        fs::create_dir_all(folder).map_err(failed)?;
+        let lock = lock(&folder.join("terminals.lock"))?;
+        let path = folder.join("terminals.json");
+        let mut store = Self {
+            path,
+            list_id: new_list_id(),
+            _lock: lock,
+        };
+        let mut list = match fs::read(&store.path) {
+            Ok(bytes) => {
+                let (list_id, list) = decode(&bytes).ok_or_else(|| {
+                    OpenError::Failed(format!("Unreadable list: {}", store.path.display()))
+                })?;
+                store.list_id = list_id;
+                list
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let list = SavedList::default();
+                store.save(&list).map_err(failed)?;
+                list
+            }
+            Err(e) => return Err(failed(e)),
+        };
+        // A preference beside the language, not part of the list.
+        list.close_without_asking = fs::read_to_string(store.close_preference())
+            .is_ok_and(|choice| choice.trim() == NEVER_ASK);
+        Ok((store, list))
+    }
+
+    fn close_preference(&self) -> PathBuf {
+        self.path.with_file_name("close-terminals")
+    }
+
+    pub fn save(&self, list: &SavedList) -> io::Result<()> {
+        if list.close_without_asking {
+            write_atomic(
+                &self.close_preference(),
+                format!("{NEVER_ASK}\n").as_bytes(),
+            )?;
+        }
+        write_atomic(&self.path, &encode(&self.list_id, list))
+    }
+}
+
+fn new_list_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{:08x}",
+        (nanos as u32) ^ std::process::id().rotate_left(16)
+    )
+}
+
+fn state_name(state: TabState) -> &'static str {
+    match state {
+        TabState::Starting => "starting",
+        TabState::Live => "live",
+        TabState::Ended(_) => "ended",
+        TabState::Interrupted => "interrupted",
+    }
+}
+
+fn encode(list_id: &str, list: &SavedList) -> Vec<u8> {
+    let sessions: Vec<Value> = list
+        .sessions
+        .all()
+        .iter()
+        .map(|session| {
+            let tabs: Vec<Value> = session
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let exit = match tab.state {
+                        TabState::Ended(exit) => exit,
+                        _ => None,
+                    };
+                    json!({
+                        "id": tab.id,
+                        "number": tab.number,
+                        "state": state_name(tab.state),
+                        "exit": exit,
+                    })
+                })
+                .collect();
+            json!({
+                "id": session.id,
+                "name": session.name,
+                "cwd": session.cwd.to_string_lossy(),
+                "active": session.active_tab().id,
+                "last_number": session.last_number(),
+                "tabs": tabs,
+            })
+        })
+        .collect();
+    json!({
+        "version": VERSION,
+        "list": list_id,
+        "last_id": list.sessions.last_id(),
+        "last_tab": list.sessions.last_tab(),
+        "visible": list.visible,
+        "sessions": sessions,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn decode_tab(value: &Value) -> Option<Tab> {
+    let state = match value["state"].as_str()? {
+        "starting" => TabState::Starting,
+        "live" => TabState::Live,
+        "ended" => TabState::Ended(value["exit"].as_i64().and_then(|e| i32::try_from(e).ok())),
+        "interrupted" => TabState::Interrupted,
+        _ => return None,
+    };
+    Some(Tab {
+        id: value["id"].as_u64()?,
+        number: u32::try_from(value["number"].as_u64()?).ok()?,
+        state,
+    })
+}
+
+fn decode_session(value: &Value) -> Option<Session> {
+    let tabs = value["tabs"]
+        .as_array()?
+        .iter()
+        .map(decode_tab)
+        .collect::<Option<Vec<_>>>()?;
+    Session::restore(
+        value["id"].as_u64()?,
+        value["name"].as_str()?.to_string(),
+        value["cwd"].as_str()?.into(),
+        tabs,
+        value["active"].as_u64()?,
+        u32::try_from(value["last_number"].as_u64()?).ok()?,
+    )
+}
+
+fn decode(bytes: &[u8]) -> Option<(String, SavedList)> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    if value["version"].as_u64()? != VERSION {
+        return None;
+    }
+    let sessions = value["sessions"]
+        .as_array()?
+        .iter()
+        .map(decode_session)
+        .collect::<Option<Vec<_>>>()?;
+    let list = SavedList {
+        sessions: Sessions::restore(
+            sessions,
+            value["last_id"].as_u64()?,
+            value["last_tab"].as_u64()?,
+        ),
+        visible: value["visible"].as_u64(),
+        close_without_asking: false,
+    };
+    Some((value["list"].as_str()?.to_string(), list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened(folder: &Path) -> (Store, SavedList) {
+        Store::open(folder).ok().expect("open the list")
+    }
+
+    #[test]
+    fn the_list_round_trips_with_its_ids_and_states_and_holds_nothing_else() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut list) = opened(home.path());
+        let id = list.sessions.create(Path::new("/w/api"));
+        let first = list.sessions.get(id).unwrap().active_tab().id;
+        let second = list.sessions.open_tab(id).unwrap();
+        list.sessions.set_state(first, TabState::Ended(Some(2)));
+        list.sessions.set_state(second, TabState::Live);
+        list.sessions.rename(id, "Review API");
+        list.visible = Some(id);
+        store.save(&list).unwrap();
+        let list_id = store.list_id.clone();
+        drop(store);
+
+        let (store, read) = opened(home.path());
+
+        assert_eq!(read, list);
+        assert_eq!(store.list_id, list_id);
+        let text = fs::read_to_string(home.path().join("terminals.json")).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let mut keys: Vec<&String> = value["sessions"][0].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["active", "cwd", "id", "last_number", "name", "tabs"]);
+    }
+
+    #[test]
+    fn the_choice_not_to_be_asked_survives_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut list) = opened(home.path());
+        assert!(!list.close_without_asking);
+        list.close_without_asking = true;
+        store.save(&list).unwrap();
+        drop(store);
+
+        // Another test's `fork` may hold the lock for an instant.
+        let read = (0..100).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            Store::open(home.path()).ok()
+        });
+        assert!(read.expect("reopen").1.close_without_asking);
+    }
+
+    #[test]
+    fn only_one_window_holds_the_list() {
+        let home = tempfile::tempdir().unwrap();
+        let first = opened(home.path());
+        assert!(matches!(Store::open(home.path()), Err(OpenError::Locked)));
+        drop(first);
+        // Another test may be between `fork` and `exec`, still holding the descriptor.
+        let taken = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            Store::open(home.path()).is_ok()
+        });
+        assert!(taken);
+    }
+
+    #[test]
+    fn an_unreadable_list_is_reported_and_left_as_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("terminals.json");
+        fs::write(&path, "{\"version\":99}").unwrap();
+
+        assert!(matches!(
+            Store::open(home.path()),
+            Err(OpenError::Failed(_))
+        ));
+        assert_eq!(fs::read_to_string(path).unwrap(), "{\"version\":99}");
+    }
+}

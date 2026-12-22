@@ -3,8 +3,8 @@ use super::tr;
 use std::ops::Range;
 
 use gpui::{
-    Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Stateful, canvas, div,
-    point, prelude::*, px, rgb,
+    Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Stateful, Window,
+    canvas, div, point, prelude::*, px, rgb, rgba,
 };
 use proofview_core::domain::{
     highlight::LineSpans,
@@ -128,6 +128,104 @@ pub fn statement_badge(state: StatementState) -> Div {
 }
 
 /// A small bordered button; the caller adds the click handler when `enabled`.
+/// The text of a tooltip.
+pub struct Hint(pub &'static str);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .bg(rgb(SELECTED))
+            .text_color(rgb(WHITE))
+            .text_size(px(12.))
+            .rounded(px(4.))
+            .child(self.0)
+    }
+}
+
+/// The «+» that opens something: a square large enough to read and to hit.
+pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_size(px(20.))
+        .text_color(rgb(WHITE))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0x404040)))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+        .child("+")
+}
+
+pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(13.))
+        .line_height(px(30.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(if strong { WHITE } else { LINE }))
+        .when(strong, |el| el.bg(rgb(SELECTED)))
+        .text_size(px(12.))
+        .text_color(rgb(WHITE))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0x363636)))
+        .child(label)
+}
+
+/// A question over the whole window, which nothing behind it can be clicked through.
+pub fn modal_box(
+    id: &'static str,
+    title: &'static str,
+    body: String,
+    buttons: impl IntoIterator<Item = Stateful<Div>>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x000000b3))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .w(px(440.))
+                .max_w_full()
+                .p(px(22.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(PANEL))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(WHITE))
+                        .child(title),
+                )
+                .child(div().text_color(rgb(TEXT)).child(body))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(10.))
+                        .children(buttons),
+                ),
+        )
+}
+
 pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)

@@ -361,9 +361,15 @@ impl State {
     fn load(dir: Option<&Path>) -> Self {
         let mut problems = Vec::new();
         let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
-        match parse_syntax(include_str!("lean.sublime-syntax")) {
-            Ok(lean) => builder.add(lean),
-            Err(error) => problems.push(format!("Lean: {error}")),
+        for (language, grammar) in [
+            ("Lean", include_str!("lean.sublime-syntax")),
+            ("TOML", include_str!("toml.sublime-syntax")),
+            ("TypeScript", include_str!("typescript.sublime-syntax")),
+        ] {
+            match parse_syntax(grammar) {
+                Ok(definition) => builder.add(definition),
+                Err(error) => problems.push(format!("{language}: {error}")),
+            }
         }
         let mut theme = None;
         for ext in dir.map(extension_folders).unwrap_or_default() {

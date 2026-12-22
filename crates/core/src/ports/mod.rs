@@ -7,3 +7,4 @@ pub mod files;
 pub mod highlight;
 pub mod navigation;
 pub mod statements;
+pub mod terminal;

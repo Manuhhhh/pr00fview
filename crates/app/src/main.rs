@@ -81,6 +81,16 @@ impl Highlighter for TopOnly<'_> {
 type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
 
 fn main() {
+    // The hidden mode that keeps the terminals running; the window starts it.
+    if std::env::args()
+        .skip(1)
+        .eq([verify_core::terminal::SERVICE_ARGUMENT])
+    {
+        process::exit(match verify_core::terminal::serve_for_user() {
+            Ok(()) => 0,
+            Err(_) => 1,
+        });
+    }
     let Some(mut mode) = cli::parse(std::env::args().skip(1)) else {
         eprintln!("{}", cli::USAGE);
         process::exit(2);
@@ -190,7 +200,7 @@ fn main() {
     if let Ok(code) = verify_core::preferences::language() {
         language::Language::from_code(&code).select();
     }
-    ui::run(mode, services);
+    ui::run(mode, services, verify_core::terminal::start_for_user());
 }
 
 /// The stored extension preferences of `root`, with the reasons part of them was ignored.

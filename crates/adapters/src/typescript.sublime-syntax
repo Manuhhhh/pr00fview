@@ -1,0 +1,42 @@
+%YAML 1.2
+---
+# A small TypeScript grammar: syntect ships none. JSX tags are colored as operators and names.
+name: TypeScript
+file_extensions: [ts, tsx, mts, cts]
+scope: source.ts
+
+contexts:
+  main:
+    - match: '//.*$'
+      scope: comment.line.double-slash.ts
+    - match: '/\*'
+      push: block_comment
+    - match: '"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'''
+      scope: string.quoted.ts
+    - match: '`'
+      push: template
+    - match: '\b(?:abstract|as|async|await|break|case|catch|class|const|continue|declare|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|keyof|let|namespace|new|of|private|protected|public|readonly|return|satisfies|set|static|switch|throw|try|type|typeof|var|while|yield)\b'
+      scope: keyword.control.ts
+    - match: '\b(?:any|bigint|boolean|never|number|object|string|symbol|unknown|void)\b'
+      scope: storage.type.ts
+    - match: '\b(?:true|false|null|undefined|this|super)\b'
+      scope: constant.language.ts
+    - match: '\b(?:0x[0-9A-Fa-f_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?n?)\b'
+      scope: constant.numeric.ts
+    - match: '\b[A-Z][A-Za-z0-9_]*\b'
+      scope: entity.name.class.ts
+    - match: '\b[A-Za-z_$][A-Za-z0-9_$]*(?=\s*\()'
+      scope: entity.name.function.ts
+    - match: '=>|[=+*/!<>&|?:-]+'
+      scope: keyword.operator.ts
+
+  block_comment:
+    - meta_scope: comment.block.ts
+    - match: '\*/'
+      pop: true
+
+  template:
+    - meta_scope: string.quoted.template.ts
+    - match: '\\.'
+    - match: '`'
+      pop: true

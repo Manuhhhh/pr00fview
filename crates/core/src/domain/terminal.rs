@@ -1,14 +1,81 @@
-//! The list of terminals: names, folders, filtering and selection. Pure rules.
+//! The list of terminals: names, folders, tabs, states, filtering and selection. Pure rules.
 
 use std::path::{Path, PathBuf};
 
-/// One window of a session.
+/// What is known about the process of a tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabState {
+    /// A shell was asked for and the service has not answered yet.
+    #[default]
+    Starting,
+    Live,
+    /// The shell exited or the user ended it.
+    Ended(Option<i32>),
+    /// The process is gone for any other reason, such as a restart of the machine.
+    Interrupted,
+}
+
+/// True when ending or closing this tab would interrupt something running.
+pub fn needs_confirmation(state: TabState) -> bool {
+    matches!(state, TabState::Starting | TabState::Live)
+}
+
+/// What pressing a close control does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// Only the tab; the terminal keeps the others.
+    Tab,
+    /// Ask before closing the whole terminal.
+    Ask,
+    /// Close the whole terminal at once: the user asked not to be asked.
+    Terminal,
+}
+
+/// The close control of a tab in a session with `tabs` of them.
+pub fn closing_tab(tabs: usize, skip_question: bool) -> Closing {
+    if tabs > 1 {
+        Closing::Tab
+    } else {
+        closing_terminal(skip_question)
+    }
+}
+
+/// The close control of a whole terminal.
+pub fn closing_terminal(skip_question: bool) -> Closing {
+    if skip_question {
+        Closing::Terminal
+    } else {
+        Closing::Ask
+    }
+}
+
+/// The answer to «close this terminal?».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAnswer {
+    Accept,
+    Cancel,
+    /// Accept, and do not ask again.
+    DontAskAgain,
+}
+
+impl CloseAnswer {
+    pub fn closes(self) -> bool {
+        self != Self::Cancel
+    }
+
+    pub fn remembers(self) -> bool {
+        self == Self::DontAskAgain
+    }
+}
+
+/// One window of a session, with its own process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tab {
-    /// Unique among all sessions.
+    /// Unique among all sessions, and never reused.
     pub id: u64,
     /// Position in the session's history of tabs, never reused.
     pub number: u32,
+    pub state: TabState,
 }
 
 /// One row of the list. It keeps the folder it was created in.
@@ -24,6 +91,29 @@ pub struct Session {
 }
 
 impl Session {
+    /// A stored session; `None` without tabs.
+    pub fn restore(
+        id: u64,
+        name: String,
+        cwd: PathBuf,
+        tabs: Vec<Tab>,
+        active: u64,
+        last_number: u32,
+    ) -> Option<Self> {
+        (!tabs.is_empty()).then_some(Self {
+            id,
+            name,
+            cwd,
+            tabs,
+            active,
+            last_number,
+        })
+    }
+
+    pub fn last_number(&self) -> u32 {
+        self.last_number
+    }
+
     /// The tab on show.
     pub fn active_tab(&self) -> Tab {
         *self
@@ -35,7 +125,7 @@ impl Session {
 }
 
 /// The user's terminals in creation order; no change of state reorders them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sessions {
     list: Vec<Session>,
     last_id: u64,
@@ -43,6 +133,101 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// A stored list. The counters never fall behind the ids it holds.
+    pub fn restore(list: Vec<Session>, last_id: u64, last_tab: u64) -> Self {
+        let last_id = list.iter().map(|s| s.id).fold(last_id, u64::max);
+        let last_tab = list
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .map(|t| t.id)
+            .fold(last_tab, u64::max);
+        Self {
+            list,
+            last_id,
+            last_tab,
+        }
+    }
+
+    pub fn all(&self) -> &[Session] {
+        &self.list
+    }
+
+    pub fn last_id(&self) -> u64 {
+        self.last_id
+    }
+
+    pub fn last_tab(&self) -> u64 {
+        self.last_tab
+    }
+
+    pub fn tab(&self, tab: u64) -> Option<Tab> {
+        self.list
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .find(|t| t.id == tab)
+            .copied()
+    }
+
+    /// False for a tab that is not listed.
+    pub fn set_state(&mut self, tab: u64, state: TabState) -> bool {
+        let found = self
+            .list
+            .iter_mut()
+            .flat_map(|s| &mut s.tabs)
+            .find(|t| t.id == tab);
+        match found {
+            Some(found) => {
+                found.state = state;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Adopts what the service holds. A listed tab with no record that was starting or
+    /// running lost its process; records of unlisted tabs are ignored.
+    pub fn reconcile(&mut self, records: &[(u64, TabState)]) {
+        for tab in self.list.iter_mut().flat_map(|s| &mut s.tabs) {
+            let mut own = records.iter().filter(|r| r.0 == tab.id).map(|r| r.1);
+            let first = own.next();
+            let found = if first == Some(TabState::Live) || own.any(|s| s == TabState::Live) {
+                Some(TabState::Live)
+            } else {
+                first
+            };
+            tab.state = match (found, tab.state) {
+                (Some(state), _) => state,
+                (None, TabState::Starting | TabState::Live) => TabState::Interrupted,
+                (None, known) => known,
+            };
+        }
+    }
+
+    /// The row that takes the place of `id` when it goes: the next one, else the previous.
+    pub fn successor(&self, id: u64) -> Option<u64> {
+        let at = self.list.iter().position(|s| s.id == id)?;
+        self.list
+            .get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|before| self.list.get(before)))
+            .map(|s| s.id)
+    }
+
+    /// Removes a row and returns its tabs.
+    pub fn remove(&mut self, id: u64) -> Vec<u64> {
+        let Some(at) = self.list.iter().position(|s| s.id == id) else {
+            return Vec::new();
+        };
+        self.list.remove(at).tabs.iter().map(|t| t.id).collect()
+    }
+
+    /// The session to return to on start: it must still exist and be running.
+    pub fn restorable(&self, visible: Option<u64>) -> Option<u64> {
+        visible.filter(|id| {
+            self.get(*id)
+                .is_some_and(|s| s.active_tab().state == TabState::Live)
+        })
+    }
+
     /// Adds a session named after its folder, as `api`, then `api · 2`.
     pub fn create(&mut self, cwd: &Path) -> u64 {
         let folder = cwd
@@ -65,6 +250,7 @@ impl Sessions {
             tabs: vec![Tab {
                 id: self.last_tab,
                 number: 1,
+                state: TabState::Starting,
             }],
             active: self.last_tab,
             last_number: 1,
@@ -106,7 +292,11 @@ impl Sessions {
         let found = self.session_mut(session)?;
         found.last_number += 1;
         let number = found.last_number;
-        found.tabs.push(Tab { id: tab, number });
+        found.tabs.push(Tab {
+            id: tab,
+            number,
+            state: TabState::Starting,
+        });
         found.active = tab;
         self.last_tab = tab;
         Some(tab)

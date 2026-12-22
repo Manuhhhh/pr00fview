@@ -1,9 +1,24 @@
-//! The terminal block under the sidebar and the terminal view. Sessions are
-//! simulated for now: they keep what is typed and run nothing. The controller
-//! outlives project changes, unlike the `Navigator`.
+//! The terminals: the list the user owns, its keys and its actions. The processes live in
+//! the terminal service; this controller outlives project changes, unlike the `Navigator`.
+mod grid;
+mod host;
+mod list;
+mod screen;
+mod view;
+
 use super::*;
-use gpui::{MouseButton, ScrollHandle};
-use proofview_core::domain::terminal::{Session, Sessions};
+use gpui::ScrollHandle;
+use proofview_core::{
+    domain::{
+        keys::KeyPress,
+        screen::Screen,
+        terminal::{
+            CloseAnswer, Closing, Sessions, TabState, closing_tab, closing_terminal,
+            needs_confirmation,
+        },
+    },
+    ports::terminal::{Command, Link, SavedList, TerminalHost},
+};
 
 const MIN_HEIGHT: f32 = 90.;
 
@@ -42,6 +57,34 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
     }
 }
 
+/// What a press on the terminal does besides typing: the clipboard chords.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TerminalInput {
+    Copy,
+    Paste,
+    Key(KeyPress),
+}
+
+fn terminal_input(stroke: &gpui::Keystroke) -> TerminalInput {
+    let m = &stroke.modifiers;
+    if m.control && m.shift && !m.alt && !m.platform {
+        if stroke.key.eq_ignore_ascii_case("c") {
+            return TerminalInput::Copy;
+        }
+        if stroke.key.eq_ignore_ascii_case("v") {
+            return TerminalInput::Paste;
+        }
+    }
+    TerminalInput::Key(KeyPress {
+        key: stroke.key.clone(),
+        text: stroke.key_char.clone(),
+        control: m.control,
+        alt: m.alt,
+        shift: m.shift,
+        platform: m.platform,
+    })
+}
+
 pub(super) struct Terminals {
     pub(super) sessions: Sessions,
     pub(super) diff: terminal_diff::DiffPanel,
@@ -54,13 +97,30 @@ pub(super) struct Terminals {
     pub(super) filter: Entity<Editor>,
     rename: Entity<Editor>,
     renaming: Option<u64>,
-    /// What each simulated tab has received, by tab id.
-    pub(super) received: HashMap<u64, String>,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
     /// Pointer height and block height when the separator was grabbed.
     pub(super) grabbed: Option<(f32, f32)>,
+    /// The user chose not to be asked before closing a terminal.
+    close_without_asking: bool,
+    /// Absent in tests and until the window connects it.
+    host: Option<Box<dyn TerminalHost>>,
+    pub(super) link: Link,
+    /// The last thing the service refused.
+    problem: Option<proofview_core::ports::terminal::Fault>,
+    /// The screen of the visible tab.
+    screen: Option<(u64, Arc<Screen>)>,
+    /// The tab the service was last told is on screen.
+    streaming: Option<u64>,
+    pub(in crate::ui) saved: SavedList,
+    /// Terminal to return to once the service says it still runs.
+    restore: Option<u64>,
+    /// A running tab whose close waits for its second press.
+    pub(super) confirm: Option<u64>,
+    /// The session whose «close this terminal?» is open.
+    pub(super) closing: Option<u64>,
+    surface: screen::Surface,
 }
 
 impl Terminals {
@@ -81,11 +141,21 @@ impl Terminals {
             filter,
             rename,
             renaming: None,
-            received: HashMap::new(),
             collapsed: false,
             scroll: ScrollHandle::new(),
             height: 220.,
             grabbed: None,
+            close_without_asking: false,
+            host: None,
+            link: Link::Idle,
+            problem: None,
+            screen: None,
+            streaming: None,
+            saved: SavedList::default(),
+            restore: None,
+            confirm: None,
+            closing: None,
+            surface: Default::default(),
         }
     }
 
@@ -115,6 +185,24 @@ impl Terminals {
                 (height + from - y).clamp(MIN_HEIGHT, (window_height - 200.).max(MIN_HEIGHT));
         }
     }
+
+    /// The tab of the selected session.
+    fn current_tab(&self) -> Option<proofview_core::domain::terminal::Tab> {
+        self.selected
+            .and_then(|id| self.sessions.get(id))
+            .map(|s| s.active_tab())
+    }
+
+    /// Input reaches a process only over a live connection to a running tab.
+    pub(in crate::ui) fn writable(&self) -> bool {
+        self.link == Link::Connected && self.current_tab().map(|t| t.state) == Some(TabState::Live)
+    }
+
+    fn command(&self, command: Command) {
+        if let Some(host) = &self.host {
+            host.send(command);
+        }
+    }
 }
 
 impl ReviewView {
@@ -124,6 +212,16 @@ impl ReviewView {
             .clone()
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    /// Asks for the user's shell in the session's folder.
+    fn launch(&mut self, session: u64, tab: u64) {
+        let Some(cwd) = self.terminals.sessions.get(session).map(|s| s.cwd.clone()) else {
+            return;
+        };
+        self.terminals.problem = None;
+        self.terminals.sessions.set_state(tab, TabState::Starting);
+        self.terminals.command(Command::Launch { tab, cwd });
     }
 
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
@@ -140,19 +238,30 @@ impl ReviewView {
                 .update(cx, |input, cx| input.clear_query(cx));
         }
         self.terminals.collapsed = false;
+        if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
+            self.launch(id, tab);
+        }
         self.show_terminal(id, cx);
         self.reveal_terminal(cx);
         id
     }
 
-    /// Shows one session. The editor, its draft and the layout stay as they are.
+    /// Shows one session. The editor, its draft and the layout stay as they are, and
+    /// nothing is launched.
     pub(super) fn show_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.terminals.sessions.get(id).is_none() {
             return;
         }
         self.terminals.selected = Some(id);
         self.terminals.shown = true;
+        self.terminals.restore = None;
+        self.terminals.confirm = None;
+        // Choosing a terminal tries again after a failed connection.
+        if matches!(self.terminals.link, Link::Unavailable(_)) {
+            self.terminals.command(Command::Connect);
+        }
         self.load_terminal_diff(cx);
+        self.sync_terminals();
         cx.notify();
     }
 
@@ -170,8 +279,11 @@ impl ReviewView {
 
     /// Back to the code, for a file opened from the sidebar or the picker.
     pub(super) fn leave_terminal(&mut self, cx: &mut Context<Self>) {
+        self.terminals.restore = None;
         if std::mem::take(&mut self.terminals.shown) {
             self.refocus = true;
+            self.sync_terminals();
+            self.recheck_disk(cx);
             cx.notify();
         }
     }
@@ -182,6 +294,8 @@ impl ReviewView {
             Some(focus) => window.focus(&focus),
             None => window.focus(&self.focus),
         }
+        self.sync_terminals();
+        self.recheck_disk(cx);
         cx.notify();
     }
 
@@ -220,8 +334,12 @@ impl ReviewView {
     }
 
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.terminals.selected {
-            self.terminals.sessions.open_tab(id);
+        if let Some(id) = self.terminals.selected
+            && let Some(tab) = self.terminals.sessions.open_tab(id)
+        {
+            self.launch(id, tab);
+            self.terminals.confirm = None;
+            self.sync_terminals();
             window.focus(&self.terminals.focus);
             cx.notify();
         }
@@ -230,79 +348,110 @@ impl ReviewView {
     fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.terminals.selected {
             self.terminals.sessions.select_tab(id, tab);
+            self.terminals.confirm = None;
+            self.sync_terminals();
             window.focus(&self.terminals.focus);
             cx.notify();
         }
     }
 
+    /// The × of a tab. Closing one of several that runs takes a second press; closing the
+    /// only one closes the terminal.
     pub(super) fn close_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
-        if let Some(id) = self.terminals.selected
-            && self.terminals.sessions.close_tab(id, tab)
-        {
-            self.terminals.received.remove(&tab);
+        let Some(id) = self.terminals.selected else {
+            return;
+        };
+        let Some(state) = self.terminals.sessions.tab(tab).map(|t| t.state) else {
+            return;
+        };
+        let Some(tabs) = self.terminals.sessions.get(id).map(|s| s.tabs.len()) else {
+            return;
+        };
+        let skip = self.terminals.close_without_asking;
+        if closing_tab(tabs, skip) != Closing::Tab {
+            return self.request_close_terminal(id, cx);
+        }
+        if needs_confirmation(state) {
+            if self.cannot_end() {
+                return;
+            }
+            if self.terminals.confirm != Some(tab) {
+                self.terminals.confirm = Some(tab);
+                cx.notify();
+                return;
+            }
+        }
+        self.terminals.confirm = None;
+        if self.terminals.sessions.close_tab(id, tab) {
+            self.terminals.command(Command::Close { tab });
+            self.sync_terminals();
             cx.notify();
         }
     }
 
-    /// The tabs of the visible session, as a browser shows them.
-    fn terminal_tabs(&self, session: &Session, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let active = session.active_tab().id;
-        let closable = session.tabs.len() > 1;
-        let mut strip = row()
-            .id("terminal-tabs")
-            .flex_none()
-            .h(px(32.))
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .overflow_x_scroll();
-        for tab in &session.tabs {
-            let id = tab.id;
-            strip = strip.child(
-                row()
-                    .id(("terminal-tab", id as usize))
-                    .flex_none()
-                    .h_full()
-                    .px(px(12.))
-                    .gap(px(8.))
-                    .border_r_1()
-                    .border_color(rgb(LINE))
-                    .cursor_pointer()
-                    .when(id == active, |el| el.bg(rgb(PAGE)).text_color(rgb(WHITE)))
-                    .when(id != active, |el| {
-                        el.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(SELECTED)))
-                    })
-                    .on_click(cx.listener(move |v, _, w, cx| v.select_tab(id, w, cx)))
-                    .child(localize!("Terminal {}", "Terminal {}", tab.number))
-                    .when(closable, |el| {
-                        el.child(
-                            row()
-                                .id(("close-tab", id as usize))
-                                .size(px(18.))
-                                .justify_center()
-                                .rounded(px(4.))
-                                .hover(|s| s.bg(rgb(0x404040)))
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    cx.stop_propagation();
-                                    v.close_tab(id, cx);
-                                    w.focus(&v.terminals.focus);
-                                }))
-                                .child(icon(Icon::Close, MUTED)),
-                        )
-                    }),
-            );
+    /// Without a connection a process could not be ended.
+    fn cannot_end(&self) -> bool {
+        self.terminals.host.is_some() && self.terminals.link != Link::Connected
+    }
+
+    /// The × of a terminal: asks, unless the user chose not to be asked.
+    pub(super) fn request_close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(session) = self.terminals.sessions.get(id) else {
+            return;
+        };
+        if session.tabs.iter().any(|t| needs_confirmation(t.state)) && self.cannot_end() {
+            return;
         }
-        strip.child(
-            row()
-                .id("new-tab")
-                .flex_none()
-                .h_full()
-                .px(px(12.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(SELECTED)))
-                .on_click(cx.listener(|v, _, w, cx| v.open_tab(w, cx)))
-                .child("+"),
-        )
+        self.terminals.confirm = None;
+        if closing_terminal(self.terminals.close_without_asking) == Closing::Ask {
+            self.terminals.closing = Some(id);
+            cx.notify();
+        } else {
+            self.close_terminal(id, cx);
+        }
+    }
+
+    /// An answer of the modal.
+    pub(super) fn answer_close(&mut self, answer: CloseAnswer, cx: &mut Context<Self>) {
+        let Some(id) = self.terminals.closing.take() else {
+            return;
+        };
+        self.terminals.close_without_asking |= answer.remembers();
+        if answer.closes() {
+            self.close_terminal(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Ends every process of the session and drops its row. A neighbor takes its place on
+    /// screen, or the code when none remains.
+    fn close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+        let successor = self.terminals.sessions.successor(id);
+        for tab in self.terminals.sessions.remove(id) {
+            self.terminals.command(Command::Close { tab });
+        }
+        if self.terminals.selected == Some(id) {
+            self.terminals.selected = successor;
+            if self.terminals.shown {
+                match successor {
+                    Some(next) => self.show_terminal(next, cx),
+                    None => self.leave_terminal(cx),
+                }
+            }
+        }
+        self.sync_terminals();
+        cx.notify();
+    }
+
+    /// A new shell for a tab whose process ended or was lost. No command is repeated.
+    pub(super) fn restart_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminals.selected {
+            self.launch(id, tab);
+            self.terminals.screen = None;
+            self.sync_terminals();
+            window.focus(&self.terminals.focus);
+            cx.notify();
+        }
     }
 
     /// Returns true when the key was the terminals' and nothing else may act on it.
@@ -318,16 +467,21 @@ impl ReviewView {
             TerminalKey::Pass => return None,
             TerminalKey::Type => return Some(false),
             TerminalKey::Send => {
-                if let Some(tab) = self
-                    .terminals
-                    .selected
-                    .and_then(|id| self.terminals.sessions.get(id))
-                    .map(|s| s.active_tab().id)
-                {
-                    let typed = self.terminals.received.entry(tab).or_default();
-                    match &key.key_char {
-                        Some(text) if !key.modifiers.control => typed.push_str(text),
-                        _ => typed.push_str(&format!("‹{key}›")),
+                self.terminals.confirm = None;
+                let writable = self.terminals.writable();
+                match terminal_input(key) {
+                    TerminalInput::Copy => self.terminals.command(Command::Copy),
+                    TerminalInput::Paste => {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+                            && writable
+                        {
+                            self.terminals.command(Command::Paste(text));
+                        }
+                    }
+                    TerminalInput::Key(press) => {
+                        if writable {
+                            self.terminals.command(Command::Key(press));
+                        }
                     }
                 }
             }
@@ -359,6 +513,7 @@ impl ReviewView {
                 let name = self.terminals.rename.read(cx).text().to_string();
                 if let Some(id) = self.terminals.renaming.take() {
                     self.terminals.sessions.rename(id, &name);
+                    self.sync_terminals();
                 }
                 self.focus_after_list_input(window);
             }
@@ -375,341 +530,7 @@ impl ReviewView {
         cx.notify();
         Some(true)
     }
-
-    pub(super) fn terminal_block(&self, cx: &mut Context<Self>) -> Div {
-        let terminals = &self.terminals;
-        let collapsed = terminals.collapsed;
-        let header = row()
-            .flex_none()
-            .h(px(32.))
-            .px(px(12.))
-            .gap(px(6.))
-            .child(
-                row()
-                    .id("toggle-terminals")
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.terminals.collapsed = !v.terminals.collapsed;
-                        cx.notify();
-                    }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if collapsed { "›" } else { "⌄" })
-                    .child(localize!(
-                        "Terminales  {}",
-                        "Terminals  {}",
-                        terminals.sessions.len()
-                    )),
-            )
-            .child(
-                small_button("new-terminal", "+".into(), true).on_click(cx.listener(
-                    |v, _, window, cx| {
-                        if !v.terminals.shown {
-                            v.terminals.return_focus = window.focused(cx);
-                        }
-                        let id = v.add_terminal(cx);
-                        v.open_terminal(id, window, cx);
-                    },
-                )),
-            );
-        let block = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .when(!collapsed, |el| el.h(px(terminals.height)))
-            .child(
-                div()
-                    .id("resize-terminals")
-                    .h(px(5.))
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .cursor(gpui::CursorStyle::ResizeUpDown)
-                    .hover(|s| s.bg(rgb(MUTED)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, e: &gpui::MouseDownEvent, _, cx| {
-                            v.terminals.grabbed = Some((e.position.y.into(), v.terminals.height));
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
-            .child(header);
-        if collapsed {
-            return block;
-        }
-        let query = terminals.query(cx).to_string();
-        let mut rows = Vec::new();
-        for session in terminals.sessions.matching(&query) {
-            rows.push(self.terminal_row(session, cx));
-        }
-        let focus = terminals.filter.focus_handle(cx);
-        block
-            .child(
-                row()
-                    .id("terminal-filter")
-                    .flex_none()
-                    .mx(px(10.))
-                    .mb(px(6.))
-                    .px(px(8.))
-                    .h(px(26.))
-                    .bg(rgb(PAGE))
-                    .rounded(px(4.))
-                    .cursor_text()
-                    .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .child(terminals.filter.clone())
-                            .when(query.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .text_color(rgb(MUTED))
-                                        .child(tr("Buscar por nombre…", "Search by name…")),
-                                )
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .id("terminal-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&terminals.scroll)
-                    .children(rows),
-            )
-    }
-
-    fn terminal_row(&self, session: &Session, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let id = session.id;
-        let selected = self.terminals.selected == Some(id);
-        let folder = session
-            .cwd
-            .file_name()
-            .unwrap_or(session.cwd.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        div()
-            .id(("terminal", id as usize))
-            .px(px(12.))
-            .py(px(3.))
-            .border_l_2()
-            .border_color(rgb(if selected { WHITE } else { PANEL }))
-            .when(selected, |el| el.bg(rgb(SELECTED)))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x303030)))
-            .on_click(cx.listener(move |v, _, window, cx| v.open_terminal(id, window, cx)))
-            .child(if self.terminals.renaming == Some(id) {
-                // A click places the cursor; it must not reach the row and move the focus.
-                div()
-                    .id("rename-input")
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(self.terminals.rename.clone())
-            } else {
-                row()
-                    .id("terminal-name")
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(session.name.clone()),
-                    )
-                    .when(selected, |el| {
-                        el.child(
-                            small_button("rename-terminal", tr("Renombrar", "Rename").into(), true)
-                                .on_click(cx.listener(move |v, _, window, cx| {
-                                    cx.stop_propagation();
-                                    v.rename_terminal(id, window, cx);
-                                })),
-                        )
-                    })
-            })
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(folder),
-            )
-    }
-
-    pub(super) fn terminal_view(&self, available: f32, cx: &mut Context<Self>) -> Div {
-        let session = self
-            .terminals
-            .selected
-            .and_then(|id| self.terminals.sessions.get(id));
-        let (name, cwd) = session.map_or_else(Default::default, |s| {
-            (s.name.clone(), s.cwd.display().to_string())
-        });
-        let received = session
-            .and_then(|s| self.terminals.received.get(&s.active_tab().id))
-            .cloned()
-            .unwrap_or_default();
-        let focus = self.terminals.focus.clone();
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(
-                row()
-                    .flex_none()
-                    .h(px(44.))
-                    .px(px(12.))
-                    .gap(px(10.))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(MUTED))
-                            .child(cwd),
-                    )
-                    .child(
-                        small_button(
-                            "toggle-diff",
-                            if self.terminals.diff.open {
-                                tr("Ocultar diff", "Hide diff")
-                            } else {
-                                tr("Ver diff", "Show diff")
-                            }
-                            .into(),
-                            true,
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.terminals.diff.open = !v.terminals.diff.open;
-                            v.load_terminal_diff(cx);
-                            cx.notify();
-                        })),
-                    )
-                    .when(self.terminals.diff.open, |el| {
-                        el.child(
-                            small_button("refresh-diff", tr("Actualizar", "Refresh").into(), true)
-                                .on_click(cx.listener(|v, _, _, cx| v.load_terminal_diff(cx))),
-                        )
-                    })
-                    .child(
-                        small_button(
-                            "back-to-code",
-                            tr("Volver al código", "Back to code").into(),
-                            true,
-                        )
-                        .on_click(cx.listener(|v, _, w, cx| v.back_to_code(w, cx))),
-                    ),
-            )
-            .child({
-                let stacked = available < 640.;
-                let width = self.layout.diff_width(available);
-                let open = self.terminals.diff.open;
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .when(stacked, |el| el.flex_col())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .children(session.map(|s| self.terminal_tabs(s, cx)))
-                            .child(
-                                div()
-                                    .id("terminal-screen")
-                                    .track_focus(&self.terminals.focus)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .p(px(12.))
-                                    .font_family(self.mono)
-                                    .on_mouse_down(MouseButton::Left, move |_, w, _| {
-                                        w.focus(&focus)
-                                    })
-                                    .child(div().text_color(rgb(MUTED)).child(tr(
-                                        "Sesión simulada: todavía no ejecuta nada.",
-                                        "Simulated session: nothing runs yet.",
-                                    )))
-                                    .child(received),
-                            ),
-                    )
-                    .when(open && !stacked, |el| {
-                        el.child(self.divider(Divider::Diff, cx))
-                            .child(self.terminal_diff_panel(cx).flex_none().w(px(width)))
-                    })
-                    .when(open && stacked, |el| {
-                        el.child(
-                            self.terminal_diff_panel(cx)
-                                .flex_1()
-                                .border_t_1()
-                                .border_color(rgb(LINE)),
-                        )
-                    })
-            })
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_focused_terminal_takes_every_key_and_the_review_takes_none() {
-        for (key, modified) in [
-            ("c", true),
-            ("escape", false),
-            ("tab", false),
-            ("up", false),
-            ("s", true),
-            ("1", false),
-        ] {
-            assert_eq!(
-                route_terminal_key(KeyTarget::Terminal, key, modified),
-                TerminalKey::Send
-            );
-        }
-    }
-
-    #[test]
-    fn the_list_inputs_keep_their_keys_to_themselves() {
-        use KeyTarget::{Elsewhere, Filter, Rename};
-        assert_eq!(route_terminal_key(Filter, "c", false), TerminalKey::Type);
-        assert_eq!(
-            route_terminal_key(Filter, "space", false),
-            TerminalKey::Type
-        );
-        assert_eq!(
-            route_terminal_key(Filter, "down", false),
-            TerminalKey::Move(1)
-        );
-        assert_eq!(
-            route_terminal_key(Filter, "enter", false),
-            TerminalKey::Open
-        );
-        assert_eq!(
-            route_terminal_key(Rename, "enter", false),
-            TerminalKey::Commit
-        );
-        assert_eq!(route_terminal_key(Rename, "up", false), TerminalKey::Type);
-        assert_eq!(
-            route_terminal_key(Rename, "escape", false),
-            TerminalKey::Cancel
-        );
-        assert_eq!(route_terminal_key(Elsewhere, "c", false), TerminalKey::Pass);
-    }
-}
+mod tests;

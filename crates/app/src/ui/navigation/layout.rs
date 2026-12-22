@@ -5,6 +5,8 @@ pub(in crate::ui) struct Layout {
     side: Option<f32>,
     lean: Option<f32>,
     diff: Option<f32>,
+    /// Scroll of the tests panel, kept here for its scrollbar.
+    pub(in crate::ui) panel_scroll: gpui::ScrollHandle,
     pub(in crate::ui) drag: Option<Divider>,
 }
 
@@ -24,6 +26,8 @@ pub(in crate::ui) struct Widths {
 
 pub(super) const RAIL: f32 = 42.;
 const HANDLE: f32 = 5.;
+/// The share of the panel beside the main one, the diff or the contracts, until dragged.
+const SIDE_SHARE: f32 = 0.3;
 
 /// Width taken at the left of the content by the rail and a sidebar `side` wide.
 pub(in crate::ui) fn layout_left(side: f32) -> f32 {
@@ -34,7 +38,7 @@ impl Layout {
     /// Width of the diff beside a terminal when both share `available` points.
     pub(in crate::ui) fn diff_width(&self, available: f32) -> f32 {
         self.diff
-            .unwrap_or(available * 0.3)
+            .unwrap_or(available * SIDE_SHARE)
             .clamp(280., (available - 300. - HANDLE).max(280.))
     }
 
@@ -50,7 +54,7 @@ impl Layout {
         let remaining = available - side - if side > 0. { HANDLE } else { 0. };
         let lean = self
             .lean
-            .unwrap_or(remaining * 0.48)
+            .unwrap_or(remaining * SIDE_SHARE)
             .clamp(315., (remaining - 300. - HANDLE).max(315.));
         Widths {
             side,
@@ -164,6 +168,13 @@ mod tests {
         let layout = Layout::default();
         assert_eq!(layout.diff_width(1600.).round(), 480.);
         assert_eq!(layout.diff_width(700.), 280.);
+    }
+
+    #[test]
+    fn code_takes_seven_tenths_like_the_terminal_and_the_contracts_keep_their_minimum() {
+        let layout = Layout::default();
+        assert_eq!(layout.widths(1642., true, false).lean.round(), 480.);
+        assert_eq!(layout.widths(900., true, false).lean, 315.);
     }
 
     #[test]

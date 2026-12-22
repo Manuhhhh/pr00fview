@@ -395,11 +395,21 @@ impl ReviewView {
             .when(!empty, |el| {
                 el.child(
                     div()
-                        .id("provider-rows")
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .children(items),
+                        .child(
+                            div()
+                                .id("provider-rows")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.layout.panel_scroll)
+                                .children(items),
+                        )
+                        .child(scrollbar::scrollbar(
+                            "tests-bar",
+                            scrollbar::Scrolled::Area(self.layout.panel_scroll.clone()),
+                        )),
                 )
             })
             .when(empty, |el| {

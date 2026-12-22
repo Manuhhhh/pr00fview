@@ -1,7 +1,7 @@
 //! The source and contract panes share the same selected function index.
 use super::{
     EMPTY_FILTERED, Field, ReviewView, StatementFilter, StatementsView, View, editor::Mark,
-    filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke,
+    filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
     source_detail, style::*, tr,
 };
 use gpui::{
@@ -291,20 +291,29 @@ impl ReviewView {
                     tr("No hay teoremas que coincidan.", "No matching theorems.")
                 })
         } else {
-            div().flex_1().min_h_0().child(
-                list(
-                    self.contracts.clone(),
-                    cx.processor(
-                        |this, position: usize, _, cx| match this.visible.get(position) {
-                            Some(&index) if index < this.review.linked.len() => {
-                                this.group(index, cx).into_any_element()
+            let bar = scrollbar::scrollbar(
+                "contracts-bar",
+                scrollbar::Scrolled::List(self.contracts.clone()),
+            );
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    list(
+                        self.contracts.clone(),
+                        cx.processor(|this, position: usize, _, cx| {
+                            match this.visible.get(position) {
+                                Some(&index) if index < this.review.linked.len() => {
+                                    this.group(index, cx).into_any_element()
+                                }
+                                _ => div().into_any_element(),
                             }
-                            _ => div().into_any_element(),
-                        },
-                    ),
+                        }),
+                    )
+                    .size_full(),
                 )
-                .size_full(),
-            )
+                .child(bar)
         };
         let label = self.lean_label();
         let detail = match self.statements.heading_note() {

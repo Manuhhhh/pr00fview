@@ -1,0 +1,298 @@
+//! The window's side of the service: one thread that connects, starting the service when
+//! none answers, forwards requests and collects what comes back. Nothing typed is queued
+//! for later.
+
+use super::{Config, Message, Outbox, endpoint, store::Store, wire};
+use proofview_core::ports::terminal::{Command, Fault, Link, Unavailable, Update};
+use serde_json::Value;
+use std::{
+    io,
+    net::Shutdown,
+    os::unix::{net::UnixStream, process::CommandExt},
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const FIRST_RETRY: Duration = Duration::from_millis(300);
+const LAST_RETRY: Duration = Duration::from_secs(5);
+/// Longer than the service takes to start or answer.
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+enum Connection {
+    Idle,
+    Up { stream: UnixStream, generation: u64 },
+    Retrying { at: Instant, delay: Duration },
+    Unavailable,
+}
+
+pub(super) struct Client {
+    config: Config,
+    store: Option<Store>,
+    sender: Sender<Message>,
+    outbox: Arc<Mutex<Outbox>>,
+    connection: Connection,
+    shown: Option<u64>,
+    size: Option<(u16, u16)>,
+    generation: u64,
+}
+
+/// Starts the service in its own session, so closing the window or its terminal spares it.
+fn start_service(config: &Config) -> io::Result<()> {
+    let (program, arguments) = config
+        .service
+        .split_first()
+        .ok_or_else(|| io::Error::other("No service program"))?;
+    let mut command = std::process::Command::new(program);
+    command
+        .args(arguments)
+        .env_clear()
+        .envs(endpoint::shell_env(&config.env))
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    // Reaped here if it exits first, as a second service does at once.
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn connect_socket(config: &Config, socket: &Path) -> io::Result<UnixStream> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut started: Option<Instant> = None;
+    loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if Instant::now() > deadline => return Err(e),
+            Err(_) => {
+                // Again after a while: a service that was just exiting refuses the new one.
+                if started.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
+                    start_service(config)?;
+                    started = Some(Instant::now());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+impl Client {
+    pub(super) fn new(
+        config: Config,
+        store: Option<Store>,
+        sender: Sender<Message>,
+        outbox: Arc<Mutex<Outbox>>,
+    ) -> Self {
+        Self {
+            config,
+            store,
+            sender,
+            outbox,
+            connection: Connection::Idle,
+            shown: None,
+            size: None,
+            generation: 0,
+        }
+    }
+
+    pub(super) fn run(mut self, received: Receiver<Message>) {
+        loop {
+            let message = match self.connection {
+                Connection::Retrying { at, .. } => {
+                    received.recv_timeout(at.saturating_duration_since(Instant::now()))
+                }
+                _ => received.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match message {
+                Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Message::Command(command)) => self.command(command),
+                Ok(Message::Received(generation, value)) => self.received(generation, &value),
+                Ok(Message::Lost(generation)) => {
+                    if self.current() == Some(generation) {
+                        self.lost();
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.retry();
+        }
+        self.disconnect();
+    }
+
+    fn current(&self) -> Option<u64> {
+        match self.connection {
+            Connection::Up { generation, .. } => Some(generation),
+            _ => None,
+        }
+    }
+
+    fn push(&self, update: Update) {
+        let mut outbox = self.outbox.lock().unwrap_or_else(PoisonError::into_inner);
+        match update {
+            Update::Screen(tab, screen) => outbox.screen = Some((tab, screen)),
+            update => outbox.updates.push(update),
+        }
+        if let Some(wake) = &outbox.wake {
+            wake();
+        }
+    }
+
+    fn disconnect(&mut self) {
+        if let Connection::Up { stream, .. } = &self.connection {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        self.connection = Connection::Idle;
+    }
+
+    fn lost(&mut self) {
+        self.disconnect();
+        self.connection = Connection::Retrying {
+            at: Instant::now() + FIRST_RETRY,
+            delay: FIRST_RETRY,
+        };
+        self.push(Update::Link(Link::Reconnecting));
+    }
+
+    fn retry(&mut self) {
+        let Connection::Retrying { at, delay } = self.connection else {
+            return;
+        };
+        if at <= Instant::now() && !self.connect() {
+            self.connection = Connection::Retrying {
+                at: Instant::now() + delay,
+                delay: (delay * 2).min(LAST_RETRY),
+            };
+        }
+    }
+
+    fn open(&mut self, list: &str) -> Result<UnixStream, Unavailable> {
+        let failed = |e: io::Error| Unavailable::Failed(e.to_string());
+        let folder = endpoint::prepare(&self.config.env).map_err(failed)?;
+        let mut stream =
+            connect_socket(&self.config, &endpoint::socket(&folder)).map_err(failed)?;
+        stream.set_write_timeout(Some(TIMEOUT)).map_err(failed)?;
+        stream.set_read_timeout(Some(TIMEOUT)).map_err(failed)?;
+        wire::write_frame(&mut stream, &wire::hello(list)).map_err(failed)?;
+        let welcome = wire::read_frame(&mut stream).map_err(failed)?;
+        match welcome["welcome"].as_u64() {
+            Some(wire::VERSION) => {}
+            // Its terminals are left alone; they end when their programs do.
+            other => return Err(Unavailable::Incompatible(other.unwrap_or_default())),
+        }
+        stream.set_read_timeout(None).map_err(failed)?;
+        Ok(stream)
+    }
+
+    /// False when the attempt should be repeated.
+    fn connect(&mut self) -> bool {
+        // Without the list nothing can be named; `start` already said why.
+        let Some(list) = self.store.as_ref().map(|s| s.list_id.clone()) else {
+            return true;
+        };
+        let retrying = matches!(self.connection, Connection::Retrying { .. });
+        let opened = self.open(&list).and_then(|stream| {
+            let reader = stream
+                .try_clone()
+                .map_err(|e| Unavailable::Failed(e.to_string()))?;
+            Ok((stream, reader))
+        });
+        match opened {
+            Ok((stream, mut reader)) => {
+                self.generation += 1;
+                let generation = self.generation;
+                let sender = self.sender.clone();
+                thread::spawn(move || {
+                    while let Ok(value) = wire::read_frame(&mut reader) {
+                        if sender.send(Message::Received(generation, value)).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = sender.send(Message::Lost(generation));
+                });
+                self.connection = Connection::Up { stream, generation };
+                self.push(Update::Link(Link::Connected));
+                if let Some((columns, rows)) = self.size {
+                    self.request(&Command::Resize { columns, rows });
+                }
+                self.request(&Command::Connect);
+                if self.shown.is_some() {
+                    self.request(&Command::Show(self.shown));
+                }
+                true
+            }
+            Err(Unavailable::Failed(_)) if retrying => false,
+            Err(why) => {
+                self.connection = Connection::Unavailable;
+                self.push(Update::Link(Link::Unavailable(why)));
+                true
+            }
+        }
+    }
+
+    /// Sends one request; without a connection it is dropped.
+    fn request(&mut self, command: &Command) {
+        let Connection::Up { stream, .. } = &mut self.connection else {
+            return;
+        };
+        let Some(message) = wire::encode_command(command) else {
+            return;
+        };
+        if wire::write_frame(stream, &message).is_err() {
+            self.lost();
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        match &command {
+            Command::Save(list) => {
+                if let Some(Err(e)) = self.store.as_ref().map(|s| s.save(list)) {
+                    self.push(Update::Failed(Fault::Service(e.to_string())));
+                }
+                return;
+            }
+            Command::Connect => {
+                if !matches!(self.connection, Connection::Up { .. }) {
+                    self.connect();
+                }
+                return;
+            }
+            Command::Show(tab) => self.shown = *tab,
+            Command::Resize { columns, rows } => self.size = Some((*columns, *rows)),
+            Command::Launch { tab, .. } => {
+                let tab = *tab;
+                if matches!(self.connection, Connection::Idle | Connection::Unavailable) {
+                    self.connect();
+                }
+                if !matches!(self.connection, Connection::Up { .. }) {
+                    let interrupted = proofview_core::domain::terminal::TabState::Interrupted;
+                    self.push(Update::State(tab, interrupted));
+                }
+            }
+            _ => {}
+        }
+        self.request(&command);
+    }
+
+    fn received(&mut self, generation: u64, value: &Value) {
+        if self.current() == Some(generation)
+            && let Some(update) = wire::decode_update(value)
+        {
+            self.push(update);
+        }
+    }
+}

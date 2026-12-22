@@ -10,6 +10,7 @@ use std::{
     ops::Range,
 };
 
+use super::scrollbar;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, HighlightStyle,
@@ -767,7 +768,10 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        div()
+        let bar = (!self.single_line).then(|| {
+            scrollbar::scrollbar("editor-bar", scrollbar::Scrolled::Area(self.scroll.clone()))
+        });
+        let content = div()
             .id("editor")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -873,7 +877,8 @@ impl Render for Editor {
                             .when(!self.single_line, |el| el.pl(px(TEXT_GAP)))
                             .child(EditorElement { editor: me }),
                     ),
-            )
+            );
+        div().relative().size_full().child(content).children(bar)
     }
 }
 

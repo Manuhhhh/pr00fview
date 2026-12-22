@@ -1,0 +1,622 @@
+//! The terminal service: a background process that owns the pseudoterminals and their
+//! screens, so they survive the window. One thread holds the state and never blocks: every
+//! descriptor has its own thread. Nothing it sees is written to disk or logged.
+
+use super::{
+    emulator::Emulator,
+    endpoint::{self, Env},
+    pty, wire,
+};
+use proofview_core::{
+    domain::{
+        keys::{KeyPress, encode_key, encode_paste},
+        terminal::TabState,
+    },
+    ports::terminal::{Command, Fault, Update},
+};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::{self, File},
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::{
+        fd::AsRawFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+/// At most one screen per frame reaches a window.
+const FRAME: Duration = Duration::from_millis(16);
+/// A program that ignores the hang up is killed after this.
+const HANG_UP: Duration = Duration::from_secs(2);
+/// Longer pastes are refused instead of being half delivered.
+const MAX_PASTE: usize = 1024 * 1024;
+/// Input waiting for a program that does not read it; more is dropped.
+const PENDING_INPUT: usize = 64;
+/// Events waiting for a window that does not read them; more disconnects it.
+const PENDING_EVENTS: usize = 1024;
+/// Work waiting for the state thread; output producers pause when it is full.
+const PENDING_WORK: usize = 64;
+
+enum Work {
+    Connected(u64, UnixStream),
+    Request(u64, Value),
+    Gone(u64),
+    Output(u64, Vec<u8>),
+    Exited(u64, Option<i32>),
+}
+
+/// What waits to be written to one window. Only the newest screen is kept.
+#[derive(Default)]
+struct Outbox {
+    events: VecDeque<Value>,
+    screen: Option<Value>,
+    closed: bool,
+}
+
+type Mailbox = Arc<(Mutex<Outbox>, Condvar)>;
+
+struct Client {
+    list: String,
+    greeted: bool,
+    stream: UnixStream,
+    mail: Mailbox,
+    shown: Option<u64>,
+    size: (u16, u16),
+    /// Its screen changed since the last one sent.
+    stale: bool,
+    published: Instant,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.mail
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
+        self.mail.1.notify_one();
+        let _ = self.stream.shutdown(Shutdown::Read);
+    }
+}
+
+/// A terminal is named by the list it belongs to and its tab.
+type Name = (String, u64);
+
+struct Terminal {
+    /// Tells its process apart from an earlier one of the same tab.
+    serial: u64,
+    leader: u32,
+    state: TabState,
+    emulator: Emulator,
+    master: File,
+    input: SyncSender<Vec<u8>>,
+}
+
+struct Service {
+    env: Env,
+    work: SyncSender<Work>,
+    clients: HashMap<u64, Client>,
+    terminals: HashMap<Name, Terminal>,
+    /// Processes not yet reaped, and when to kill the ones that were hung up.
+    processes: HashMap<u64, (u32, Option<Instant>)>,
+    serial: u64,
+    idle_since: Instant,
+}
+
+/// Writes a window's mail until it is closed.
+fn deliver(mut stream: UnixStream, mail: Mailbox) {
+    loop {
+        let message = {
+            let mut outbox = mail.0.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(event) = outbox.events.pop_front() {
+                    break event;
+                }
+                if let Some(screen) = outbox.screen.take() {
+                    break screen;
+                }
+                if outbox.closed {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return;
+                }
+                outbox = mail.1.wait(outbox).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        if wire::write_frame(&mut stream, &message).is_err() {
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+    }
+}
+
+fn accept(listener: UnixListener, work: SyncSender<Work>) {
+    for (client, stream) in (1..).zip(listener.incoming()) {
+        let Ok(stream) = stream else {
+            continue;
+        };
+        let (Ok(mut reader), work) = (stream.try_clone(), work.clone()) else {
+            continue;
+        };
+        if work.send(Work::Connected(client, stream)).is_err() {
+            return;
+        }
+        thread::spawn(move || {
+            while let Ok(message) = wire::read_frame(&mut reader) {
+                if work.send(Work::Request(client, message)).is_err() {
+                    return;
+                }
+            }
+            let _ = work.send(Work::Gone(client));
+        });
+    }
+}
+
+impl Service {
+    fn connected(&mut self, id: u64, stream: UnixStream) {
+        let mail = Mailbox::default();
+        let Ok(writer) = stream.try_clone() else {
+            return;
+        };
+        let delivering = mail.clone();
+        thread::spawn(move || deliver(writer, delivering));
+        self.clients.insert(
+            id,
+            Client {
+                list: String::new(),
+                greeted: false,
+                stream,
+                mail,
+                shown: None,
+                size: (80, 24),
+                stale: false,
+                published: Instant::now() - FRAME,
+            },
+        );
+    }
+
+    fn post(&mut self, id: u64, event: Value) {
+        let Some(client) = self.clients.get(&id) else {
+            return;
+        };
+        let mut outbox = client.mail.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if outbox.events.len() >= PENDING_EVENTS {
+            drop(outbox);
+            self.clients.remove(&id);
+            return;
+        }
+        outbox.events.push_back(event);
+        drop(outbox);
+        client.mail.1.notify_one();
+    }
+
+    fn send(&mut self, id: u64, update: &Update) {
+        if let Some(event) = wire::encode_update(update) {
+            self.post(id, event);
+        }
+    }
+
+    /// Tells every window of `list`.
+    fn announce(&mut self, list: &str, update: &Update) {
+        let ids: Vec<u64> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| c.greeted && c.list == list)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.send(id, update);
+        }
+    }
+
+    fn redraw(&mut self, name: &Name) {
+        for client in self.clients.values_mut() {
+            if client.list == name.0 && client.shown == Some(name.1) {
+                client.stale = true;
+            }
+        }
+    }
+
+    fn request(&mut self, id: u64, message: &Value) {
+        let Some(client) = self.clients.get_mut(&id) else {
+            return;
+        };
+        if !client.greeted {
+            // A window of another version is told ours and left to decide; nothing ends.
+            match (message["hello"].as_u64(), message["list"].as_str()) {
+                (Some(version), Some(list)) => {
+                    client.greeted = version == wire::VERSION;
+                    client.list = list.to_string();
+                    self.post(id, wire::welcome());
+                }
+                _ => {
+                    self.clients.remove(&id);
+                }
+            }
+            return;
+        }
+        let Some(command) = wire::decode_command(message) else {
+            return;
+        };
+        let list = client.list.clone();
+        let shown = client.shown.map(|tab| (list.clone(), tab));
+        match command {
+            Command::Connect => {
+                let records = self
+                    .terminals
+                    .iter()
+                    .filter(|(name, _)| name.0 == list)
+                    .map(|(name, t)| (name.1, t.state))
+                    .collect();
+                self.send(id, &Update::Snapshot(records));
+            }
+            Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
+            Command::Close { tab } => self.close(&(list, tab)),
+            Command::Show(tab) => {
+                client.shown = tab;
+                client.stale = true;
+                // Another terminal is a new picture, not the next frame of this one.
+                client.published = Instant::now() - FRAME;
+                if let Some(tab) = tab {
+                    self.fit(id, &(list, tab));
+                }
+            }
+            Command::Resize { columns, rows } => {
+                client.size = (columns, rows);
+                if let Some(name) = shown {
+                    self.fit(id, &name);
+                }
+            }
+            Command::Key(press) => self.key(shown, &press),
+            Command::Paste(text) => self.paste(id, shown, &text),
+            Command::Scroll(lines) => self.scroll(shown, lines),
+            Command::Select(selecting) => {
+                if let Some(name) = shown
+                    && let Some(terminal) = self.terminals.get_mut(&name)
+                {
+                    terminal.emulator.select(selecting);
+                    self.redraw(&name);
+                }
+            }
+            Command::Copy => {
+                if let Some(text) = shown
+                    .and_then(|name| self.terminals.get(&name))
+                    .and_then(|t| t.emulator.selected_text())
+                {
+                    self.send(id, &Update::Copied(text));
+                }
+            }
+            Command::Save(_) => {}
+        }
+    }
+
+    /// Gives the terminal the size of the window that shows it.
+    fn fit(&mut self, id: u64, name: &Name) {
+        let Some((columns, rows)) = self.clients.get(&id).map(|c| c.size) else {
+            return;
+        };
+        if let Some(terminal) = self.terminals.get_mut(name) {
+            terminal.emulator.resize(columns, rows);
+            pty::resize(&terminal.master, columns, rows);
+            self.redraw(name);
+        }
+    }
+
+    fn start(&mut self, cwd: &Path, size: (u16, u16)) -> io::Result<Terminal> {
+        let pty::Pty { master, mut child } = pty::spawn(&self.env, cwd, size.0, size.1)?;
+        self.serial += 1;
+        let serial = self.serial;
+        let leader = child.id();
+        self.processes.insert(serial, (leader, None));
+        let work = self.work.clone();
+        thread::spawn(move || {
+            let code = child.wait().ok().and_then(|status| status.code());
+            let _ = work.send(Work::Exited(serial, code));
+        });
+        let mut reader = master.try_clone()?;
+        let work = self.work.clone();
+        thread::spawn(move || {
+            let mut buffer = [0; 16 * 1024];
+            // Ends with an error once the last program closed the other side.
+            while let Ok(read @ 1..) = reader.read(&mut buffer) {
+                if work
+                    .send(Work::Output(serial, buffer[..read].to_vec()))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let mut writer = master.try_clone()?;
+        let (input, typed) = sync_channel::<Vec<u8>>(PENDING_INPUT);
+        thread::spawn(move || {
+            while let Ok(bytes) = typed.recv() {
+                if writer.write_all(&bytes).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Terminal {
+            serial,
+            leader,
+            state: TabState::Live,
+            emulator: Emulator::new(size.0, size.1),
+            master,
+            input,
+        })
+    }
+
+    fn launch(&mut self, id: u64, name: Name, cwd: &Path) {
+        // Already running: never start a second process for a tab.
+        if self
+            .terminals
+            .get(&name)
+            .is_some_and(|t| t.state == TabState::Live)
+        {
+            self.send(id, &Update::State(name.1, TabState::Live));
+            return;
+        }
+        let size = self.clients.get(&id).map_or((80, 24), |c| c.size);
+        let started = if cwd.is_dir() {
+            self.start(cwd, size)
+                .map_err(|e| Fault::Service(e.to_string()))
+        } else {
+            Err(Fault::MissingFolder(cwd.into()))
+        };
+        match started {
+            Ok(terminal) => {
+                self.terminals.insert(name.clone(), terminal);
+                // No screen yet: a blank one would make the prompt wait for the next frame.
+                self.announce(&name.0, &Update::State(name.1, TabState::Live));
+            }
+            Err(fault) => {
+                self.send(id, &Update::Failed(fault));
+                self.send(id, &Update::State(name.1, TabState::Interrupted));
+            }
+        }
+    }
+
+    /// Hangs up the process group and forgets the terminal.
+    fn close(&mut self, name: &Name) {
+        let Some(terminal) = self.terminals.remove(name) else {
+            return;
+        };
+        if let Some((leader, deadline)) = self.processes.get_mut(&terminal.serial) {
+            pty::signal_group(*leader, libc::SIGHUP);
+            *deadline = Some(Instant::now() + HANG_UP);
+        }
+        self.redraw(name);
+    }
+
+    fn input(&mut self, name: Option<Name>, bytes: impl FnOnce(&Emulator) -> Option<Vec<u8>>) {
+        let Some(name) = name else {
+            return;
+        };
+        let Some(terminal) = self.terminals.get_mut(&name) else {
+            return;
+        };
+        if terminal.state != TabState::Live {
+            return;
+        }
+        if let Some(bytes) = bytes(&terminal.emulator)
+            && terminal.input.try_send(bytes).is_ok()
+        {
+            // Sending an unchanged screen now would make the echo wait for the next frame.
+            if terminal.emulator.follow_input() {
+                self.redraw(&name);
+            }
+        }
+    }
+
+    fn key(&mut self, name: Option<Name>, press: &KeyPress) {
+        self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
+    }
+
+    fn paste(&mut self, id: u64, name: Option<Name>, text: &str) {
+        if text.len() > MAX_PASTE {
+            self.send(id, &Update::Failed(Fault::PasteTooLarge));
+            return;
+        }
+        self.input(name, |emulator| {
+            Some(encode_paste(text, emulator.bracketed_paste()))
+        });
+    }
+
+    fn scroll(&mut self, name: Option<Name>, lines: i32) {
+        let Some(name) = name else {
+            return;
+        };
+        let Some(terminal) = self.terminals.get_mut(&name) else {
+            return;
+        };
+        if terminal.state == TabState::Live && terminal.emulator.wheel_sends_arrows() {
+            let press = KeyPress {
+                key: if lines > 0 { "up" } else { "down" }.into(),
+                ..KeyPress::default()
+            };
+            let arrow = encode_key(&press, terminal.emulator.app_cursor()).unwrap_or_default();
+            let repeated = arrow.repeat(lines.unsigned_abs().min(10) as usize);
+            let _ = terminal.input.try_send(repeated);
+        } else {
+            terminal.emulator.scroll(lines);
+            self.redraw(&name);
+        }
+    }
+
+    fn name_of(&self, serial: u64) -> Option<Name> {
+        self.terminals
+            .iter()
+            .find(|(_, t)| t.serial == serial)
+            .map(|(name, _)| name.clone())
+    }
+
+    fn output(&mut self, serial: u64, bytes: &[u8]) {
+        let Some(name) = self.name_of(serial) else {
+            return;
+        };
+        let Some(terminal) = self.terminals.get_mut(&name) else {
+            return;
+        };
+        terminal.emulator.feed(bytes);
+        let replies = terminal.emulator.take_replies();
+        if !replies.is_empty() {
+            let _ = terminal.input.try_send(replies);
+        }
+        self.redraw(&name);
+    }
+
+    fn exited(&mut self, serial: u64, code: Option<i32>) {
+        self.processes.remove(&serial);
+        let Some(name) = self.name_of(serial) else {
+            return;
+        };
+        if let Some(terminal) = self.terminals.get_mut(&name) {
+            terminal.state = TabState::Ended(code);
+            // Nothing is left to signal once the leader is reaped.
+            terminal.leader = 0;
+            self.announce(&name.0, &Update::State(name.1, TabState::Ended(code)));
+        }
+    }
+
+    fn handle(&mut self, work: Work) {
+        match work {
+            Work::Connected(id, stream) => self.connected(id, stream),
+            Work::Request(id, message) => self.request(id, &message),
+            Work::Gone(id) => {
+                self.clients.remove(&id);
+            }
+            Work::Output(serial, bytes) => self.output(serial, &bytes),
+            Work::Exited(serial, code) => self.exited(serial, code),
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        for (leader, deadline) in self.processes.values_mut() {
+            if deadline.is_some_and(|at| at <= now) {
+                pty::signal_group(*leader, libc::SIGKILL);
+                *deadline = None;
+            }
+        }
+        for terminal in self.terminals.values_mut() {
+            if terminal
+                .emulator
+                .sync_deadline()
+                .is_some_and(|at| at <= now)
+            {
+                terminal.emulator.end_sync();
+            }
+        }
+        for client in self.clients.values_mut() {
+            let Some(tab) = client.shown else {
+                continue;
+            };
+            if !client.stale || client.published.elapsed() < FRAME {
+                continue;
+            }
+            let Some(terminal) = self.terminals.get(&(client.list.clone(), tab)) else {
+                // Nothing to draw until it prints; a blank now would delay its prompt.
+                client.stale = false;
+                continue;
+            };
+            let mut outbox = client.mail.0.lock().unwrap_or_else(PoisonError::into_inner);
+            // Drawn only once the previous one left, so a slow window gets no backlog.
+            if outbox.screen.is_none() {
+                let update = Update::Screen(tab, Arc::new(terminal.emulator.screen()));
+                outbox.screen = wire::encode_update(&update);
+                client.stale = false;
+                client.published = Instant::now();
+                drop(outbox);
+                client.mail.1.notify_one();
+            }
+        }
+    }
+
+    fn busy(&self) -> bool {
+        !self.clients.is_empty() || !self.processes.is_empty()
+    }
+
+    fn next_wake(&self, grace: Duration) -> Duration {
+        let now = Instant::now();
+        let kill = self.processes.values().filter_map(|p| p.1).min();
+        let frame = self
+            .clients
+            .values()
+            .filter(|c| c.stale && c.shown.is_some())
+            .map(|c| (c.published + FRAME).max(now + FRAME / 4))
+            .min();
+        let sync = self
+            .terminals
+            .values()
+            .filter_map(|t| t.emulator.sync_deadline())
+            .min();
+        let idle = (!self.busy()).then(|| self.idle_since + grace);
+        [kill, frame, sync, idle]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(Duration::from_secs(60), |at| {
+                at.saturating_duration_since(now)
+            })
+    }
+
+    fn run(mut self, received: Receiver<Work>, grace: Duration) {
+        loop {
+            match received.recv_timeout(self.next_wake(grace)) {
+                Ok(work) => self.handle(work),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            for work in received.try_iter().take(PENDING_WORK) {
+                self.handle(work);
+            }
+            self.tick();
+            if self.busy() {
+                self.idle_since = Instant::now();
+            } else if self.idle_since.elapsed() >= grace {
+                return;
+            }
+        }
+    }
+}
+
+/// Serves until there has been no window and no running process for `grace`. Returns at
+/// once when another service already serves this user.
+pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
+    let folder = endpoint::prepare(&env)?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join("service.lock"))?;
+    // SAFETY: `flock` only reads the descriptor, which `lock` keeps open.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Ok(());
+    }
+    let socket = endpoint::socket(&folder);
+    // Left behind by a service that did not exit cleanly; the lock proves it is gone.
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket)?;
+    let (work, received) = sync_channel(PENDING_WORK);
+    let accepting = work.clone();
+    thread::spawn(move || accept(listener, accepting));
+    let service = Service {
+        env,
+        work,
+        clients: HashMap::new(),
+        terminals: HashMap::new(),
+        processes: HashMap::new(),
+        serial: 0,
+        idle_since: Instant::now(),
+    };
+    service.run(received, grace);
+    fs::remove_file(socket)
+}

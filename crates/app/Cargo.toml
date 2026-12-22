@@ -6,4 +6,5 @@ edition.workspace = true
 [dependencies]
 gpui = "0.2.2"
 proofview-core = { path = "../core" }
+smol = "2.0.2"
 verify-core = { path = "../adapters" }

@@ -320,15 +320,27 @@ impl ReviewView {
                 )
             })
             .child(
-                div().flex_1().min_h_0().child(
-                    list(
-                        cat.list.clone(),
-                        cx.processor(|v, pos: usize, _, cx| {
-                            v.declaration(pos, cx).into_any_element()
-                        }),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        list(
+                            cat.list.clone(),
+                            cx.processor(|v, pos: usize, _, cx| {
+                                v.declaration(pos, cx).into_any_element()
+                            }),
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                ),
+                    // Too many declarations to measure them all: counted in rows.
+                    .child(scrollbar::scrollbar(
+                        "catalog-bar",
+                        scrollbar::Scrolled::Rows {
+                            list: cat.list.clone(),
+                            row: 60.,
+                        },
+                    )),
             )
     }
 
