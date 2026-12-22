@@ -1,4 +1,5 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
+use crate::ui::theme::ink;
 mod aligned;
 mod appearance;
 mod backdrop;
@@ -19,7 +20,6 @@ mod recheck;
 mod scrollbar;
 mod settings;
 mod sounds;
-use crate::ui::theme::{ACTIVE, DISABLED, SEGMENTS};
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use pr00fview_core::ports::navigation::Navigation;
 use settings::{zf, zpx};
@@ -1088,9 +1088,9 @@ fn unavailable(has_root: bool, missing: Option<&str>) -> Option<String> {
 
 fn file_tint(c: &Coverage) -> Option<u32> {
     if c.failed > 0 {
-        Some(RED)
+        Some(ink::red())
     } else if c.sorry > 0 {
-        Some(AMBER)
+        Some(ink::amber())
     } else {
         None
     }
@@ -2249,16 +2249,16 @@ impl ReviewView {
             .py(zpx(3.))
             .px(zpx(10.))
             .gap(zpx(8.))
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(
                 row()
                     .flex_none()
                     .gap(zpx(7.))
-                    .text_color(rgb(WHITE))
+                    .text_color(rgb(ink::white()))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icon(Icon::Logo, WHITE))
+                    .child(icon(Icon::Logo, ink::white()))
                     .child(
                         // The monospace font's slashed zero, so the name is not read as "OO".
                         div()
@@ -2277,7 +2277,7 @@ impl ReviewView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .text_size(zpx(12.))
                     .font_family(self.mono)
                     .child(self.title()),
@@ -2292,7 +2292,7 @@ impl ReviewView {
                             row()
                                 .p(zpx(2.))
                                 .rounded(zpx(6.))
-                                .bg(rgb(SEGMENTS))
+                                .bg(rgb(ink::segments()))
                                 .children(views.into_iter().map(|(view, label)| {
                                     let active = view == self.view
                                         && !self.terminals.shown
@@ -2303,13 +2303,16 @@ impl ReviewView {
                                         .line_height(zpx(22.))
                                         .rounded(zpx(4.))
                                         .text_size(zpx(12.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(ink::muted()))
                                         .cursor_pointer()
                                         .when(active, |el| {
-                                            el.bg(rgb(ACTIVE)).text_color(rgb(WHITE))
+                                            el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
                                         })
                                         .when(!active, |el| {
-                                            el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
+                                            el.hover(|s| {
+                                                s.bg(rgb(ink::selected()))
+                                                    .text_color(rgb(ink::white()))
+                                            })
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.show_view(view, cx)
@@ -2379,13 +2382,17 @@ impl ReviewView {
             .line_height(zpx(30.))
             .rounded(zpx(4.))
             .border_1()
-            .border_color(rgb(if enabled { WHITE } else { LINE }))
-            .bg(rgb(SELECTED))
+            .border_color(rgb(if enabled { ink::white() } else { ink::line() }))
+            .bg(rgb(ink::selected()))
             .text_size(zpx(12.))
-            .text_color(rgb(if enabled { WHITE } else { DISABLED }))
+            .text_color(rgb(if enabled {
+                ink::white()
+            } else {
+                ink::disabled()
+            }))
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(ACTIVE)))
+                    .hover(|s| s.bg(rgb(ink::active())))
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
             })
             .child(label)
@@ -2401,12 +2408,16 @@ impl ReviewView {
             .line_height(zpx(30.))
             .rounded(zpx(4.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .text_size(zpx(12.))
-            .text_color(rgb(if enabled { WHITE } else { DISABLED }))
+            .text_color(rgb(if enabled {
+                ink::white()
+            } else {
+                ink::disabled()
+            }))
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(ink::selected())))
                     .on_click(cx.listener(|this, _, _, cx| this.ask(Pending::Discard, cx)))
             })
             .child(tr("Descartar", "Discard"))
@@ -2446,12 +2457,16 @@ impl ReviewView {
             .line_height(zpx(22.))
             .rounded(zpx(4.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .text_size(zpx(12.))
-            .text_color(rgb(if enabled { WHITE } else { DISABLED }))
+            .text_color(rgb(if enabled {
+                ink::white()
+            } else {
+                ink::disabled()
+            }))
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(ink::selected())))
                     .on_click(cx.listener(|this, _, _, cx| this.start_verify(cx)))
             })
             .child(label)
@@ -2492,8 +2507,8 @@ impl ReviewView {
             .px(zpx(20.))
             .gap(zpx(14.))
             .border_t_1()
-            .border_color(rgb(LINE))
-            .text_color(rgb(MUTED))
+            .border_color(rgb(ink::line()))
+            .text_color(rgb(ink::muted()))
             .text_size(zpx(12.))
             .when(wide && count > 0 && contracts, |el| {
                 el.children(self.function_counts().map(|(state, n, label)| {
@@ -2570,16 +2585,23 @@ impl ReviewView {
                                 .size(zpx(28.))
                                 .rounded(zpx(4.))
                                 .border_1()
-                                .border_color(rgb(LINE))
-                                .child(icon(arrow, if target.is_some() { WHITE } else { DISABLED }))
+                                .border_color(rgb(ink::line()))
+                                .child(icon(
+                                    arrow,
+                                    if target.is_some() {
+                                        ink::white()
+                                    } else {
+                                        ink::disabled()
+                                    },
+                                ))
                                 .when_some(target, |el, i| {
-                                    el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                    el.cursor_pointer()
+                                        .hover(|s| s.bg(rgb(ink::selected())))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             // What it selects is in the code view.
                                             this.leave_terminal(cx);
                                             this.select(i, View::Both, cx)
-                                        }),
-                                    )
+                                        }))
                                 })
                         },
                     )))
@@ -2655,7 +2677,7 @@ impl ReviewView {
             .justify_center()
             .gap(zpx(8.))
             .p(zpx(20.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(ink::muted()))
             .child(message)
             .child(tr(
                 "Convención: código en src/ y contratos Lean en verification/.",
@@ -2702,8 +2724,8 @@ impl Render for ReviewView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(PAGE))
-            .text_color(rgb(TEXT))
+            .bg(rgb(ink::page()))
+            .text_color(rgb(ink::text()))
             .text_size(zpx(13.))
             .line_height(zpx(20.))
             .track_focus(&self.focus)
@@ -3164,9 +3186,9 @@ mod tests {
         };
         assert_eq!(file_tint(&c), None);
         c.sorry = 1;
-        assert_eq!(file_tint(&c), Some(AMBER));
+        assert_eq!(file_tint(&c), Some(ink::amber()));
         c.failed = 1;
-        assert_eq!(file_tint(&c), Some(RED));
+        assert_eq!(file_tint(&c), Some(ink::red()));
     }
 
     #[test]
@@ -3180,7 +3202,16 @@ mod tests {
         };
         assert_eq!(coverage_text(&c), "✓2 !1 ✕0 ?3 ○4");
         let colors = coverage_parts(&c).map(|(_, color)| color);
-        assert_eq!(colors, [GREEN, AMBER, RED, SLATE, MUTED]);
+        assert_eq!(
+            colors,
+            [
+                ink::green(),
+                ink::amber(),
+                ink::red(),
+                ink::slate(),
+                ink::muted()
+            ]
+        );
     }
 
     #[test]

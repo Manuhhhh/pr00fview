@@ -1,7 +1,7 @@
 //! The block of terminals under the sidebar.
 use super::Renaming;
 use super::*;
-use crate::ui::theme::{HOVER, HOVER_STRONG};
+use crate::ui::theme::ink;
 use gpui::MouseButton;
 use pr00fview_core::domain::terminal::Session;
 
@@ -30,11 +30,11 @@ pub(super) fn activity_text(activity: Option<Activity>) -> &'static str {
 
 pub(super) fn activity_color(activity: Option<Activity>) -> u32 {
     match activity {
-        Some(Activity::AwaitingReply) => AMBER,
-        Some(Activity::Error) => RED,
-        Some(Activity::Done) => GREEN,
-        Some(Activity::Working) => WHITE,
-        None => MUTED,
+        Some(Activity::AwaitingReply) => ink::amber(),
+        Some(Activity::Error) => ink::red(),
+        Some(Activity::Done) => ink::green(),
+        Some(Activity::Working) => ink::white(),
+        None => ink::muted(),
     }
 }
 
@@ -84,9 +84,9 @@ impl ReviewView {
                     .h(zpx(5.))
                     .flex_none()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .cursor(gpui::CursorStyle::ResizeUpDown)
-                    .hover(|s| s.bg(rgb(MUTED)))
+                    .hover(|s| s.bg(rgb(ink::muted())))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|v, e: &gpui::MouseDownEvent, _, cx| {
@@ -115,7 +115,7 @@ impl ReviewView {
                     .mb(zpx(6.))
                     .px(zpx(8.))
                     .h(zpx(26.))
-                    .bg(rgb(PAGE))
+                    .bg(rgb(ink::page()))
                     .rounded(zpx(4.))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
@@ -130,7 +130,7 @@ impl ReviewView {
                                     div()
                                         .absolute()
                                         .inset_0()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(ink::muted()))
                                         .child(tr("Buscar por nombre…", "Search by name…")),
                                 )
                             }),
@@ -162,7 +162,7 @@ impl ReviewView {
                 Some(activity_text(agent.activity)),
                 activity_color(agent.activity),
             ),
-            None => (row_state(session), MUTED),
+            None => (row_state(session), ink::muted()),
         };
         // A request from a terminal that is not on screen stands out where it is.
         let attention = !(selected && self.terminals.shown)
@@ -170,9 +170,9 @@ impl ReviewView {
         let edge = if attention {
             color
         } else if selected {
-            WHITE
+            ink::white()
         } else {
-            PANEL
+            ink::panel()
         };
         div()
             .id(("terminal", id as usize))
@@ -180,9 +180,9 @@ impl ReviewView {
             .py(zpx(3.))
             .border_l_2()
             .border_color(rgb(edge))
-            .when(selected, |el| el.bg(rgb(SELECTED)))
+            .when(selected, |el| el.bg(rgb(ink::selected())))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(rgb(ink::hover())))
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
                 v.open_terminal(id, window, cx);
                 if e.click_count() == 2 {
@@ -210,7 +210,7 @@ impl ReviewView {
                         div()
                             .flex_none()
                             .text_size(zpx(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(a.agent.name())
                     }))
                     .when(selected, |el| {
@@ -230,19 +230,19 @@ impl ReviewView {
                             .min_w(zpx(22.))
                             .justify_center()
                             .rounded(zpx(4.))
-                            .hover(|s| s.bg(rgb(HOVER_STRONG)))
+                            .hover(|s| s.bg(rgb(ink::hover_strong())))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
                                 v.request_close_terminal(id, cx);
                             }))
-                            .child(icon(Icon::Close, MUTED)),
+                            .child(icon(Icon::Close, ink::muted())),
                     )
             })
             .child(
                 row()
                     .gap(zpx(4.))
                     .text_size(zpx(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .child(div().min_w_0().truncate().child(folder))
                     .children(state.map(|state| {
                         div()

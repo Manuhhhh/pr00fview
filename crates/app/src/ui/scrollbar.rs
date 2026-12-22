@@ -1,7 +1,7 @@
 //! A draggable scrollbar over any scrolled area: press the track to jump, drag the thumb.
 //! It shows only when the content overflows. The wheel keeps working on the area itself.
 use super::{editor::Pan, *};
-use crate::ui::theme::{THUMB, THUMB_HELD};
+use crate::ui::theme::ink;
 use gpui::{
     Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, canvas, fill, point,
@@ -181,9 +181,9 @@ fn paint(
         return;
     };
     let color = if held.read(cx).is_some() {
-        rgba(THUMB_HELD)
+        rgba(ink::thumb_held())
     } else {
-        rgba(THUMB)
+        rgba(ink::thumb())
     };
     let shape = if across {
         Bounds::from_corners(

@@ -5,8 +5,8 @@ use super::{
     filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
     source_detail, style::*, tr,
 };
+use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
-use crate::ui::theme::{ACTIVE, CARD, DISABLED, HOVER_FAINT, SEGMENTS};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
 };
@@ -45,7 +45,7 @@ impl ReviewView {
     pub(super) fn colored(&self, text: SharedString, styles: Option<&Highlights>) -> StyledText {
         let styles = styles.filter(|_| self.colors).cloned().unwrap_or_default();
         // Judged against the lightest background of a theorem row.
-        StyledText::new(text).with_highlights(theme::recolored_on(styles, SELECTED))
+        StyledText::new(text).with_highlights(theme::recolored_on(styles, ink::selected()))
     }
 
     /// A pane heading with optional actions after the detail, at its right edge.
@@ -62,13 +62,13 @@ impl ReviewView {
             .h(zpx(44.))
             .gap(zpx(8.))
             .px(zpx(12.))
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(if source {
                 file_icon(Path::new(path))
             } else {
-                row().child(icon(glyph, TEXT))
+                row().child(icon(glyph, ink::text()))
             })
             .child(
                 div()
@@ -80,7 +80,7 @@ impl ReviewView {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(WHITE))
+                            .text_color(rgb(ink::white()))
                             .font_family(self.mono)
                             .child(filename(path).to_owned()),
                     )
@@ -88,7 +88,7 @@ impl ReviewView {
                         el.child(
                             div()
                                 .truncate()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(ink::muted()))
                                 .text_size(zpx(11.))
                                 .child(detail.clone()),
                         )
@@ -113,7 +113,7 @@ impl ReviewView {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .text_size(zpx(12.))
                         .child(detail),
                 )
@@ -184,7 +184,7 @@ impl ReviewView {
             ))
             .when(self.find.open, |el| el.child(self.find_bar(cx)))
             .child(
-                self.text_surface(PAGE, div().flex_1().min_h_0())
+                self.text_surface(ink::page(), div().flex_1().min_h_0())
                     .py(zpx(16.))
                     .font_family(theme::family(Face::Text, self.mono))
                     .text_size(zpx(theme::text_size(13.)))
@@ -206,7 +206,7 @@ impl ReviewView {
         div()
             .w_full()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(
                 row()
                     .id(("function", index))
@@ -214,14 +214,14 @@ impl ReviewView {
                     .py(zpx(11.))
                     .gap(zpx(10.))
                     .cursor_pointer()
-                    .bg(rgb(PANEL))
-                    .when(active, |el| el.bg(rgb(SELECTED)))
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(HOVER_FAINT))))
+                    .bg(rgb(ink::panel()))
+                    .when(active, |el| el.bg(rgb(ink::selected())))
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(ink::hover_faint()))))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(index, View::Rust, cx)))
                     .child(
                         div()
                             .font_family(self.mono)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child("fn"),
                     )
                     .child(
@@ -230,7 +230,7 @@ impl ReviewView {
                             .min_w_0()
                             .font_family(self.mono)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(WHITE))
+                            .text_color(rgb(ink::white()))
                             .child(linked.function.name.clone()),
                     )
                     .child(
@@ -276,7 +276,7 @@ impl ReviewView {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(div().p(zpx(20.)).text_color(rgb(MUTED)).child(tr(
+                .child(div().p(zpx(20.)).text_color(rgb(ink::muted())).child(tr(
                     "No se encontraron funciones en Rust.",
                     "No Rust functions found.",
                 )))
@@ -288,7 +288,7 @@ impl ReviewView {
                 .items_center()
                 .justify_center()
                 .p(zpx(20.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(ink::muted()))
                 .child(if self.nav.theorem_query.is_empty() {
                     tr(EMPTY_FILTERED, "Nothing pending acceptance")
                 } else {
@@ -336,8 +336,8 @@ impl ReviewView {
                 el.h(relative(0.50)).border_t_1()
             })
             .when(self.view == View::Lean, |el| el.flex_1())
-            .border_color(rgb(LINE))
-            .bg(rgb(CARD))
+            .border_color(rgb(ink::line()))
+            .bg(rgb(ink::card()))
             .children(self.tab_strip(cx))
             .child(self.heading_with(
                 Icon::Theorem,
@@ -370,9 +370,9 @@ impl ReviewView {
                             .px(zpx(20.))
                             .py(zpx(8.))
                             .border_b_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(ink::line()))
                             .text_size(zpx(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .font_family(self.mono)
                             .child(div().truncate().child(removed))
                             .children(self.statements.removed_offered().into_iter().map(|name| {
@@ -419,14 +419,14 @@ impl ReviewView {
             .gap(zpx(8.))
             .child(self.search_box(Field::Theorems, tr("Buscar teoremas", "Find theorems"), cx))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .when(!self.using_catalog(), |el| {
                 el.child(
                     row()
                         .flex_none()
                         .p(zpx(2.))
                         .rounded(zpx(6.))
-                        .bg(rgb(SEGMENTS))
+                        .bg(rgb(ink::segments()))
                         .children(
                             [StatementFilter::All, StatementFilter::Pending].map(|filter| {
                                 let selected = filter == self.statement_filter;
@@ -440,18 +440,19 @@ impl ReviewView {
                                     .rounded(zpx(4.))
                                     .text_size(zpx(11.))
                                     .text_color(rgb(if !enabled {
-                                        DISABLED
+                                        ink::disabled()
                                     } else if selected {
-                                        WHITE
+                                        ink::white()
                                     } else {
-                                        MUTED
+                                        ink::muted()
                                     }))
-                                    .when(selected, |el| el.bg(rgb(ACTIVE)))
+                                    .when(selected, |el| el.bg(rgb(ink::active())))
                                     .when(enabled, |el| {
                                         el.cursor_pointer()
                                             .when(!selected, |el| {
                                                 el.hover(|s| {
-                                                    s.bg(rgb(SELECTED)).text_color(rgb(WHITE))
+                                                    s.bg(rgb(ink::selected()))
+                                                        .text_color(rgb(ink::white()))
                                                 })
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -523,13 +524,13 @@ impl ReviewView {
                     .min_w_0()
                     .font_family(self.mono)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(WHITE))
+                    .text_color(rgb(ink::white()))
                     .child(contract.name.clone()),
             )
             .child(
                 div()
                     .text_size(zpx(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .child(format!("L{}", contract.line)),
             );
         let label = row()
@@ -577,7 +578,7 @@ impl ReviewView {
                 el.child(
                     div()
                         .text_size(zpx(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .child(state.detail),
                 )
             })
@@ -601,7 +602,7 @@ impl ReviewView {
             .and_then(|row| row.get(index))
             .and_then(Option::as_ref);
         self.theorem_row(key, function, title, body, reading, cx)
-            .when(!first, |el| el.border_t_1().border_color(rgb(LINE)))
+            .when(!first, |el| el.border_t_1().border_color(rgb(ink::line())))
     }
 }
 

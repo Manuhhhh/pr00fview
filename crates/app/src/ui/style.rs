@@ -1,10 +1,7 @@
 //! Shared drawing primitives for the review window.
 use super::settings::zpx;
-pub use super::theme::{
-    ACTIVE, AMBER, BLUE, GREEN, LINE, MUTED, PAGE, PANEL, RED, SELECTED, SLATE, TEXT, WHITE,
-};
-use super::theme::{DISABLED, HOVER_STRONG, SCRIM, VARIABLES};
 use super::tr;
+use crate::ui::theme::ink;
 use std::{
     ops::Range,
     sync::{Arc, OnceLock},
@@ -25,17 +22,17 @@ use pr00fview_core::domain::{
 /// Color of a theorem state. Exhaustive: a new state must pick a color.
 pub fn standing_color(standing: Standing) -> u32 {
     match standing {
-        Standing::Proved => GREEN,
-        Standing::HasSorry => AMBER,
-        Standing::Failed => RED,
-        Standing::Stale => BLUE,
-        Standing::Unverified => SLATE,
+        Standing::Proved => ink::green(),
+        Standing::HasSorry => ink::amber(),
+        Standing::Failed => ink::red(),
+        Standing::Stale => ink::blue(),
+        Standing::Unverified => ink::slate(),
     }
 }
 
 pub fn function_state_color(state: FunctionState) -> u32 {
     match state {
-        FunctionState::NoContract => MUTED,
+        FunctionState::NoContract => ink::muted(),
         FunctionState::Contracts(standing) => standing_color(standing),
     }
 }
@@ -43,11 +40,11 @@ pub fn function_state_color(state: FunctionState) -> u32 {
 /// Accepted statements are green; every other state is grey (told apart by glyph and label).
 pub fn statement_color(state: StatementState) -> u32 {
     match state {
-        StatementState::Unchanged => GREEN,
+        StatementState::Unchanged => ink::green(),
         StatementState::NoBaseline
         | StatementState::Changed
         | StatementState::New
-        | StatementState::Ambiguous => MUTED,
+        | StatementState::Ambiguous => ink::muted(),
     }
 }
 
@@ -56,7 +53,11 @@ pub fn row() -> Div {
 }
 
 pub fn separator() -> Div {
-    div().w(zpx(1.)).h(zpx(16.)).bg(rgb(LINE)).flex_none()
+    div()
+        .w(zpx(1.))
+        .h(zpx(16.))
+        .bg(rgb(ink::line()))
+        .flex_none()
 }
 
 /// Text glyph of a theorem state. Shape, not color, tells the states apart.
@@ -132,8 +133,8 @@ impl Render for Hint {
         div()
             .px(zpx(8.))
             .py(zpx(4.))
-            .bg(rgb(SELECTED))
-            .text_color(rgb(WHITE))
+            .bg(rgb(ink::selected()))
+            .text_color(rgb(ink::white()))
             .text_size(zpx(12.))
             .rounded(zpx(4.))
             .child(self.0)
@@ -151,9 +152,9 @@ pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
         .justify_center()
         .rounded(zpx(4.))
         .text_size(zpx(20.))
-        .text_color(rgb(WHITE))
+        .text_color(rgb(ink::white()))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER_STRONG)))
+        .hover(|s| s.bg(rgb(ink::hover_strong())))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
         .child("+")
 }
@@ -166,12 +167,12 @@ pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stat
         .line_height(zpx(30.))
         .rounded(zpx(4.))
         .border_1()
-        .border_color(rgb(if strong { WHITE } else { LINE }))
-        .when(strong, |el| el.bg(rgb(SELECTED)))
+        .border_color(rgb(if strong { ink::white() } else { ink::line() }))
+        .when(strong, |el| el.bg(rgb(ink::selected())))
         .text_size(zpx(12.))
-        .text_color(rgb(WHITE))
+        .text_color(rgb(ink::white()))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(ACTIVE)))
+        .hover(|s| s.bg(rgb(ink::active())))
         .child(label)
 }
 
@@ -183,9 +184,9 @@ pub fn menu_panel(id: &'static str) -> Stateful<Div> {
         .flex_col()
         .py(zpx(4.))
         .min_w(zpx(180.))
-        .bg(rgb(PANEL))
+        .bg(rgb(ink::panel()))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(ink::line()))
         .rounded(zpx(6.))
         .text_size(zpx(12.))
         .occlude()
@@ -197,8 +198,10 @@ pub fn menu_entry(id: &'static str, label: impl Into<SharedString>, on: bool) ->
         .id(id)
         .px(zpx(14.))
         .py(zpx(5.))
-        .text_color(rgb(if on { WHITE } else { MUTED }))
-        .when(on, |el| el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))))
+        .text_color(rgb(if on { ink::white() } else { ink::muted() }))
+        .when(on, |el| {
+            el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
+        })
         .child(label.into())
 }
 
@@ -231,7 +234,7 @@ pub fn modal_box(
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(SCRIM))
+        .bg(rgba(ink::scrim()))
         .child(
             div()
                 .flex()
@@ -242,16 +245,16 @@ pub fn modal_box(
                 .p(zpx(22.))
                 .rounded(zpx(8.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(PANEL))
+                .border_color(rgb(ink::line()))
+                .bg(rgb(ink::panel()))
                 .child(
                     div()
                         .text_size(zpx(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(WHITE))
+                        .text_color(rgb(ink::white()))
                         .child(title),
                 )
-                .child(div().text_color(rgb(TEXT)).child(body))
+                .child(div().text_color(rgb(ink::text())).child(body))
                 .child(
                     div()
                         .flex()
@@ -271,11 +274,15 @@ pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> S
         .line_height(zpx(20.))
         .rounded(zpx(4.))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(ink::line()))
         .text_size(zpx(11.))
-        .text_color(rgb(if enabled { WHITE } else { DISABLED }))
+        .text_color(rgb(if enabled {
+            ink::white()
+        } else {
+            ink::disabled()
+        }))
         .when(enabled, |el| {
-            el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED)))
+            el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
         })
         .child(label)
 }
@@ -306,7 +313,7 @@ pub fn marker(state: FunctionState) -> Div {
                 .size(zpx(8.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(MUTED)),
+                .border_color(rgb(ink::muted())),
         ),
         FunctionState::Contracts(standing) => standing_marker(standing),
     }
@@ -540,21 +547,21 @@ fn built_in_icon(path: &std::path::Path) -> Div {
     match ext.as_str() {
         "rs" => mark.child(icon(Icon::Rust, 0xf3a17e)),
         "toml" => mark.child(icon(Icon::Toml, 0xf28f79)),
-        "js" | "jsx" | "mjs" | "cjs" => label("JS", 0xf7df1e, PAGE),
-        "ts" | "tsx" | "mts" | "cts" => label("TS", 0x3178c6, WHITE),
-        "c" | "h" => label("C", 0x5886b2, WHITE),
-        "cpp" | "hpp" | "cc" | "cxx" => label("C+", 0x346aac, WHITE),
+        "js" | "jsx" | "mjs" | "cjs" => label("JS", 0xf7df1e, ink::page()),
+        "ts" | "tsx" | "mts" | "cts" => label("TS", 0x3178c6, ink::white()),
+        "c" | "h" => label("C", 0x5886b2, ink::white()),
+        "cpp" | "hpp" | "cc" | "cxx" => label("C+", 0x346aac, ink::white()),
         "lean" => mark.child(icon(Icon::Theorem, 0x91bef9)),
         "json" | "jsonc" => mark.child(icon(Icon::Json, 0xe4c470)),
         "md" | "mdx" => mark.child(icon(Icon::Markdown, 0x80bfff)),
         "py" => label("Py", 0x356a98, 0xffdf68),
-        "go" => label("Go", 0x71d7ee, PAGE),
-        "css" => label("#", 0x7651b0, WHITE),
+        "go" => label("Go", 0x71d7ee, ink::page()),
+        "css" => label("#", 0x7651b0, ink::white()),
         "html" | "htm" => mark.child(icon(Icon::Source, 0xff8259)),
-        "yml" | "yaml" => label("Y", 0xbd405b, WHITE),
-        "sh" | "bash" | "zsh" => label("$", 0x408153, WHITE),
-        "lock" => label("L", 0x565656, WHITE),
-        _ => mark.child(icon(Icon::File, MUTED)),
+        "yml" | "yaml" => label("Y", 0xbd405b, ink::white()),
+        "sh" | "bash" | "zsh" => label("$", 0x408153, ink::white()),
+        "lock" => label("L", 0x565656, ink::white()),
+        _ => mark.child(icon(Icon::File, ink::muted())),
     }
 }
 
@@ -572,7 +579,7 @@ pub fn variable_highlights(
         (
             range.start - offset..range.end - offset,
             HighlightStyle {
-                color: Some(rgb(VARIABLES[id % VARIABLES.len()]).into()),
+                color: Some(rgb(ink::variables()[id % ink::variables().len()]).into()),
                 font_weight: Some(FontWeight::SEMIBOLD),
                 ..Default::default()
             },
@@ -730,8 +737,8 @@ mod tests {
 
     #[test]
     fn variable_colors_are_distinct_and_readable_on_the_theorem_background() {
-        for (i, color) in VARIABLES.iter().enumerate() {
-            assert!(!VARIABLES[..i].contains(color));
+        for (i, color) in ink::variables().iter().enumerate() {
+            assert!(!ink::variables()[..i].contains(color));
             assert!(contrast(*color, 0x0d0d0d) >= 4.5);
         }
     }
@@ -742,7 +749,7 @@ mod tests {
         colors.push(function_state_color(FunctionState::NoContract));
         colors.extend(STATES.map(statement_color));
         for color in colors {
-            for background in [PAGE, PANEL] {
+            for background in [ink::page(), ink::panel()] {
                 let ratio = contrast(color, background);
                 assert!(ratio >= 4.5, "{color:06x} on {background:06x}: {ratio:.2}");
             }
@@ -751,12 +758,15 @@ mod tests {
 
     #[test]
     fn standing_colors_follow_the_agreed_palette() {
-        assert_eq!(standing_color(Standing::Proved), GREEN);
-        assert_eq!(standing_color(Standing::HasSorry), AMBER);
-        assert_eq!(standing_color(Standing::Failed), RED);
-        assert_eq!(standing_color(Standing::Stale), BLUE);
-        assert_eq!(standing_color(Standing::Unverified), SLATE);
-        assert_eq!(function_state_color(FunctionState::NoContract), MUTED);
+        assert_eq!(standing_color(Standing::Proved), ink::green());
+        assert_eq!(standing_color(Standing::HasSorry), ink::amber());
+        assert_eq!(standing_color(Standing::Failed), ink::red());
+        assert_eq!(standing_color(Standing::Stale), ink::blue());
+        assert_eq!(standing_color(Standing::Unverified), ink::slate());
+        assert_eq!(
+            function_state_color(FunctionState::NoContract),
+            ink::muted()
+        );
         for s in STANDINGS {
             assert_eq!(
                 function_state_color(FunctionState::Contracts(s)),
@@ -764,7 +774,7 @@ mod tests {
             );
         }
         let mut distinct: Vec<_> = STANDINGS.map(standing_color).to_vec();
-        distinct.push(MUTED);
+        distinct.push(ink::muted());
         distinct.sort_unstable();
         distinct.dedup();
         assert_eq!(distinct.len(), 6);
@@ -772,7 +782,7 @@ mod tests {
 
     #[test]
     fn only_accepted_statements_are_green_and_the_rest_are_grey() {
-        assert_eq!(statement_color(StatementState::Unchanged), GREEN);
+        assert_eq!(statement_color(StatementState::Unchanged), ink::green());
         assert_eq!(
             statement_color(StatementState::Unchanged),
             standing_color(Standing::Proved)
@@ -783,7 +793,7 @@ mod tests {
             StatementState::New,
             StatementState::Ambiguous,
         ] {
-            assert_eq!(statement_color(s), MUTED, "{s:?}");
+            assert_eq!(statement_color(s), ink::muted(), "{s:?}");
         }
     }
 

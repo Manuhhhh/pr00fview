@@ -10,6 +10,7 @@ use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wr
 use super::super::{scrollbar, settings};
 use super::*;
 use super::{history, pulls};
+use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
@@ -387,10 +388,18 @@ fn counts(entry: &Entry) -> Div {
         .gap(zpx(6.))
         .text_size(zpx(12.))
         .when(added > 0, |el| {
-            el.child(div().text_color(rgb(GREEN)).child(format!("+{added}")))
+            el.child(
+                div()
+                    .text_color(rgb(ink::green()))
+                    .child(format!("+{added}")),
+            )
         })
         .when(removed > 0, |el| {
-            el.child(div().text_color(rgb(RED)).child(format!("−{removed}")))
+            el.child(
+                div()
+                    .text_color(rgb(ink::red()))
+                    .child(format!("−{removed}")),
+            )
         })
 }
 
@@ -1281,7 +1290,7 @@ impl ReviewView {
                         .pb(zpx(3.))
                         .gap(zpx(6.))
                         .text_size(zpx(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .child(group_label(entry.group))
                         .child(total.to_string())
                         .child(div().flex_1())
@@ -1303,8 +1312,8 @@ impl ReviewView {
                     .py(zpx(4.))
                     .gap(zpx(8.))
                     .cursor_pointer()
-                    .when(open, |el| el.bg(rgb(SELECTED)))
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .when(open, |el| el.bg(rgb(ink::selected())))
+                    .hover(|s| s.bg(rgb(ink::selected())))
                     .child(self.stage_box(i, entry, cx))
                     .child(
                         div()
@@ -1312,9 +1321,9 @@ impl ReviewView {
                             .w(zpx(10.))
                             .font_family(self.mono)
                             .text_color(rgb(match entry.status {
-                                'A' | '?' => GREEN,
-                                'D' | 'U' => RED,
-                                _ => AMBER,
+                                'A' | '?' => ink::green(),
+                                'D' | 'U' => ink::red(),
+                                _ => ink::amber(),
                             }))
                             .child(entry.status.to_string()),
                     )
@@ -1356,7 +1365,7 @@ impl ReviewView {
                         .px(zpx(12.))
                         .pb(zpx(6.))
                         .gap(zpx(8.))
-                        .child(icon(Icon::Git, MUTED))
+                        .child(icon(Icon::Git, ink::muted()))
                         .child(div().truncate().font_family(self.mono).child(branch)),
                 )
                 .child(
@@ -1385,7 +1394,7 @@ impl ReviewView {
                             div()
                                 .px(zpx(12.))
                                 .py(zpx(6.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(ink::muted()))
                                 .child(message),
                         )
                     })
@@ -1451,8 +1460,8 @@ impl ReviewView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(PAGE))
-            .text_color(rgb(TEXT));
+            .bg(rgb(ink::page()))
+            .text_color(rgb(ink::text()));
         let Some(view) = &self.nav.git.view else {
             return panel;
         };
@@ -1474,7 +1483,7 @@ impl ReviewView {
             .px(zpx(14.))
             .gap(zpx(8.))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(div().flex_1().truncate().child(what))
             .child(
                 small_button("git-previous", "↑".into(), true)
@@ -1564,7 +1573,7 @@ impl ReviewView {
         }
         // Room below the last file, so any of them can be scrolled to the top.
         let last = view.sections.last().map_or(0., Section::height);
-        self.text_surface(PAGE, div().flex_1().min_h_0())
+        self.text_surface(ink::page(), div().flex_1().min_h_0())
             .child(
                 div()
                     .id("git-sections")
@@ -1625,7 +1634,10 @@ impl ReviewView {
                     .flex_none()
                     .h(px(view.sections[at].rows() as f32 * zf(row_height())))
                     .px(zpx(14.))
-                    .text_color(rgb(theme::legible(MUTED, theme::surface(PAGE))))
+                    .text_color(rgb(theme::legible(
+                        ink::muted(),
+                        theme::surface(ink::page()),
+                    )))
                     .child(tr("Cargando…", "Loading…")),
             ),
             Body::Patch(lines) => {
@@ -1742,7 +1754,7 @@ impl ReviewView {
                     .items_center()
                     // A press on it is not a press on the code below.
                     .occlude()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(ink::panel()))
                     .child(
                         small_button(("git-block", n), label.into(), ready)
                             .on_click(cx.listener(move |v, _, _, cx| v.toggle_block(at, n, cx))),
@@ -1851,7 +1863,7 @@ impl ReviewView {
                     .flex_1()
                     .truncate()
                     .text_size(zpx(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .children(location),
             )
             .child(self.file_history_button(at, entry, cx))
@@ -1879,7 +1891,7 @@ impl ReviewView {
                 div()
                     .flex_1()
                     .truncate()
-                    .text_color(rgb(if modified { AMBER } else { MUTED }))
+                    .text_color(rgb(if modified { ink::amber() } else { ink::muted() }))
                     .child(notes.join(" · ")),
             )
             .when(modified, |el| {
@@ -1895,11 +1907,15 @@ impl ReviewView {
             .h(zpx(HEADER))
             .overflow_hidden()
             .px(zpx(14.))
-            .bg(rgb(if active { SELECTED } else { PANEL }))
+            .bg(rgb(if active {
+                ink::selected()
+            } else {
+                ink::panel()
+            }))
             // Not the text color of the code around it, which is chosen for its background.
-            .text_color(rgb(TEXT))
+            .text_color(rgb(ink::text()))
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(first_line)
             .child(second_line)
     }
@@ -1920,8 +1936,8 @@ pub(super) fn patch_row(line: &PatchLine) -> Div {
     };
     // Added and removed lines keep the chosen text color over their tint.
     let state = match line.kind {
-        PatchKind::Header => Some(MUTED),
-        PatchKind::Hunk => Some(BLUE),
+        PatchKind::Header => Some(ink::muted()),
+        PatchKind::Hunk => Some(ink::blue()),
         _ => None,
     };
     row()
@@ -1932,7 +1948,7 @@ pub(super) fn patch_row(line: &PatchLine) -> Div {
         .whitespace_nowrap()
         .when_some(patch_tint(line.kind), |el, tint| el.bg(rgba(tint)))
         .when_some(state, |el, color| {
-            el.text_color(rgb(theme::legible(color, theme::surface(PAGE))))
+            el.text_color(rgb(theme::legible(color, theme::surface(ink::page()))))
         })
         .child(number(line.old))
         .child(number(line.new))

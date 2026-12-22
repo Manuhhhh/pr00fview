@@ -3,6 +3,7 @@
 use super::super::settings::GitTab;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
+use crate::ui::theme::ink;
 use pr00fview_core::ports::git::{
     Block, Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal,
     Query, Revision, Sides, Status, Upstream, WriteError,
@@ -1328,14 +1329,20 @@ fn the_git_comparison_chrome_keeps_its_colors_on_a_chosen_background() {
             open_panel(),
             step(|v, cx| {
                 white_with_black_text();
-                let designed: gpui::Fill = gpui::rgb(PAGE).into();
+                let designed: gpui::Fill = gpui::rgb(ink::page()).into();
                 let mut panel = v.git_diff(cx);
                 let mut header = v.git_header(0, cx);
                 crate::ui::theme::set(crate::ui::theme::Appearance::DEFAULT);
                 // The toolbar and the commit bar are the panel's own children.
                 assert_eq!(panel.style().background, Some(designed));
-                assert_eq!(panel.style().text.color, Some(gpui::rgb(TEXT).into()));
-                assert_eq!(header.style().text.color, Some(gpui::rgb(TEXT).into()));
+                assert_eq!(
+                    panel.style().text.color,
+                    Some(gpui::rgb(ink::text()).into())
+                );
+                assert_eq!(
+                    header.style().text.color,
+                    Some(gpui::rgb(ink::text()).into())
+                );
             }),
         ],
     );
@@ -1352,10 +1359,17 @@ fn patch_colors_are_seen_on_a_chosen_background() {
         );
     };
     white_with_black_text();
-    for (text, color) in [("+a", GREEN), ("-a", RED), ("@@", BLUE)] {
+    for (text, color) in [
+        ("+a", ink::green()),
+        ("-a", ink::red()),
+        ("@@", ink::blue()),
+    ] {
         seen(super::widgets::patch_line(&text.into(), true), color);
     }
-    for (kind, color) in [(PatchKind::Header, MUTED), (PatchKind::Hunk, BLUE)] {
+    for (kind, color) in [
+        (PatchKind::Header, ink::muted()),
+        (PatchKind::Hunk, ink::blue()),
+    ] {
         let line = PatchLine {
             kind,
             old: None,

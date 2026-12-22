@@ -1,5 +1,6 @@
 //! Draws the emulator's grid and turns the pointer into cells.
 use super::*;
+use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{
     BorderStyle, Bounds, Corners, Edges, Font, FontStyle, MouseButton, Pixels, Point, ScrollEvent,
@@ -409,7 +410,7 @@ impl ReviewView {
             .overflow_hidden()
             .p(zpx(PADDING))
             // The default background is the window's own, which already shows through.
-            .when(theme::terminal().background != PAGE, |el| {
+            .when(theme::terminal().background != ink::page(), |el| {
                 el.bg(rgb(theme::terminal().background))
             })
             .font_family(family)
@@ -538,7 +539,7 @@ mod tests {
 
     #[test]
     fn the_palette_covers_the_cube_and_the_grays() {
-        assert_eq!(indexed(1), RED);
+        assert_eq!(indexed(1), ink::red());
         assert_eq!(indexed(16), 0x000000);
         assert_eq!(indexed(231), 0xffffff);
         assert_eq!(indexed(232), 0x080808);
@@ -546,6 +547,6 @@ mod tests {
             inverse: true,
             ..Style::default()
         };
-        assert_eq!(colors(style), (PAGE, Some(TEXT)));
+        assert_eq!(colors(style), (ink::page(), Some(ink::text())));
     }
 }

@@ -2,7 +2,8 @@
 //! the diffs scroll on their own, under totals that stay put.
 use super::navigation::git_missing_text;
 use super::*;
-use crate::ui::theme::{self, Face, RAISED};
+use crate::ui::theme::ink;
+use crate::ui::theme::{self, Face};
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::domain::highlight::language_name;
@@ -197,10 +198,18 @@ fn counts(added: usize, removed: usize) -> Div {
         .justify_end()
         .gap(zpx(6.))
         .when(added > 0, |el| {
-            el.child(div().text_color(rgb(GREEN)).child(format!("+{added}")))
+            el.child(
+                div()
+                    .text_color(rgb(ink::green()))
+                    .child(format!("+{added}")),
+            )
         })
         .when(removed > 0, |el| {
-            el.child(div().text_color(rgb(RED)).child(format!("-{removed}")))
+            el.child(
+                div()
+                    .text_color(rgb(ink::red()))
+                    .child(format!("-{removed}")),
+            )
         })
 }
 
@@ -306,7 +315,7 @@ impl ReviewView {
             .flex_col()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .font_family(self.mono)
             .text_size(zpx(12.));
         // Above any message: which folder this is matters with no changes too.
@@ -316,7 +325,12 @@ impl ReviewView {
                 .missing
                 .then(|| self.init_git_button(diff.folder.clone(), cx));
             return panel
-                .child(div().p(zpx(12.)).text_color(rgb(MUTED)).child(message))
+                .child(
+                    div()
+                        .p(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .child(message),
+                )
                 .children(init);
         }
         let added = diff.files.iter().map(|f| f.added).sum();
@@ -329,11 +343,11 @@ impl ReviewView {
                     .py(zpx(8.))
                     .gap(zpx(10.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(BLUE))
+                            .text_color(rgb(ink::blue()))
                             .child(localize!(
                                 "{} archivos cambiados",
                                 "{} files changed",
@@ -344,11 +358,11 @@ impl ReviewView {
             )
             .child(self.diff_names(width, height, cx))
             .child(
-                self.text_surface(RAISED, div().flex_1().min_h_0())
+                self.text_surface(ink::raised(), div().flex_1().min_h_0())
                     .m(zpx(6.))
                     .rounded(zpx(6.))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .cursor_text()
                     .on_mouse_up(
                         MouseButton::Left,
@@ -478,8 +492,8 @@ impl ReviewView {
                         div()
                             .px(zpx(12.))
                             .py(zpx(4.))
-                            .bg(rgb(AMBER))
-                            .text_color(rgb(PAGE))
+                            .bg(rgb(ink::amber()))
+                            .text_color(rgb(ink::page()))
                             .font_weight(FontWeight::BOLD)
                             .child(warning),
                     )
@@ -494,7 +508,7 @@ impl ReviewView {
                 .child(
                     div()
                         .px(zpx(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .child(full),
@@ -522,7 +536,7 @@ impl ReviewView {
                 .px(zpx(12.))
                 .gap(zpx(8.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(SELECTED)))
+                .hover(|s| s.bg(rgb(ink::selected())))
                 .on_click(cx.listener(move |v, _, _, cx| v.jump_to_file(f, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -530,7 +544,12 @@ impl ReviewView {
                         v.open_file_menu(f, e.position, cx)
                     }),
                 )
-                .child(path_line(&file.path, width - 120., MUTED, WHITE))
+                .child(path_line(
+                    &file.path,
+                    width - 120.,
+                    ink::muted(),
+                    ink::white(),
+                ))
                 .child(counts(file.added, file.removed).w(zpx(80.)))
         });
         let note = |text: String| {
@@ -538,7 +557,7 @@ impl ReviewView {
                 .flex_none()
                 .h(zpx(NAME_ROW))
                 .px(zpx(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(ink::muted()))
                 .child(text)
         };
         div()
@@ -590,7 +609,7 @@ impl ReviewView {
                     note(text)
                         .id("diff-generated")
                         .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(WHITE)))
+                        .hover(|s| s.text_color(rgb(ink::white())))
                         .on_click(cx.listener(|v, _, _, cx| {
                             let diff = &mut v.terminals.diff;
                             diff.show_generated = !diff.show_generated;
@@ -639,13 +658,13 @@ impl ReviewView {
                     .py(zpx(5.))
                     .border_t_1()
                     .border_b_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PANEL))
+                    .border_color(rgb(ink::line()))
+                    .bg(rgb(ink::panel()))
                     // Not the text color of the code around it.
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(ink::text()))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(ink::selected())))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
@@ -664,26 +683,34 @@ impl ReviewView {
                         div()
                             .flex_none()
                             .w(zpx(10.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(if folded { "›" } else { "⌄" }),
                     )
-                    .child(path_line(&file.path, width - 150., BLUE, BLUE))
+                    .child(path_line(
+                        &file.path,
+                        width - 150.,
+                        ink::blue(),
+                        ink::blue(),
+                    ))
                     .child(counts(file.added, file.removed))
                     .into_any_element()
             }
             DiffRow::Code(f, l) => {
                 let code = &diff.files[f].lines[l];
                 if code.kind == Kind::Gap {
-                    let color = theme::legible(MUTED, theme::surface(RAISED));
+                    let color = theme::legible(ink::muted(), theme::surface(ink::raised()));
                     return line.text_color(rgb(color)).child("⋯").into_any_element();
                 }
                 let (mark, color, background) = match code.kind {
-                    Kind::Added => ("+", GREEN, theme::editor().added),
-                    Kind::Removed => ("-", RED, theme::editor().removed),
-                    _ => (" ", MUTED, 0),
+                    Kind::Added => ("+", ink::green(), theme::editor().added),
+                    Kind::Removed => ("-", ink::red(), theme::editor().removed),
+                    _ => (" ", ink::muted(), 0),
                 };
                 // The signs stay visible on whatever background was chosen.
-                let color = theme::legible(color, theme::blend(background, theme::surface(RAISED)));
+                let color = theme::legible(
+                    color,
+                    theme::blend(background, theme::surface(ink::raised())),
+                );
                 let mut styles = theme::recolored(code.styles.clone());
                 if let Some(range) = diff.selected_in(f, l).filter(|r| !r.is_empty()) {
                     let selected = gpui::HighlightStyle {
@@ -757,12 +784,18 @@ impl ReviewView {
                     .into_any_element()
             }
             DiffRow::Error(f) => line
-                .text_color(rgb(theme::legible(AMBER, theme::surface(RAISED))))
+                .text_color(rgb(theme::legible(
+                    ink::amber(),
+                    theme::surface(ink::raised()),
+                )))
                 .child(diff.files[f].error.clone().unwrap_or_default())
                 .into_any_element(),
             DiffRow::Cut => line
                 .py(zpx(8.))
-                .text_color(rgb(theme::legible(AMBER, theme::surface(RAISED))))
+                .text_color(rgb(theme::legible(
+                    ink::amber(),
+                    theme::surface(ink::raised()),
+                )))
                 .child(tr(
                     "El diff es muy largo: se muestra una parte.",
                     "The diff is too long: only part of it is shown.",

@@ -1,5 +1,6 @@
 //! The workspace selector of the top bar: the open folder and the recent ones.
 use super::settings::zpx;
+use crate::ui::theme::ink;
 use gpui::{
     Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, ScrollHandle, Window, div,
     prelude::*, rgb,
@@ -200,12 +201,12 @@ impl ReviewView {
                     .line_height(zpx(22.))
                     .rounded(zpx(4.))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .text_size(zpx(12.))
-                    .text_color(rgb(if open { WHITE } else { TEXT }))
-                    .when(open, |el| el.bg(rgb(SELECTED)))
+                    .text_color(rgb(if open { ink::white() } else { ink::text() }))
+                    .when(open, |el| el.bg(rgb(ink::selected())))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(ink::selected())))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|v, _, window, cx| {
@@ -253,18 +254,18 @@ impl ReviewView {
                             .px(zpx(14.))
                             .py(zpx(4.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(SELECTED)))
-                            .when(highlight == Some(index), |el| el.bg(rgb(SELECTED)))
+                            .hover(|s| s.bg(rgb(ink::selected())))
+                            .when(highlight == Some(index), |el| el.bg(rgb(ink::selected())))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_color(rgb(WHITE))
+                                    .text_color(rgb(ink::white()))
                                     .child(format!("{mark}{}", entry.name)),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(ink::muted()))
                                     .child(entry.root.display().to_string()),
                             )
                             .on_click(cx.listener(move |v, _, window, cx| {
@@ -277,8 +278,8 @@ impl ReviewView {
                 menu_entry("workspace-open", tr("Abrir carpeta…", "Open folder…"), true)
                     .flex_none()
                     .border_t_1()
-                    .border_color(rgb(LINE))
-                    .when(highlight == Some(count), |el| el.bg(rgb(SELECTED)))
+                    .border_color(rgb(ink::line()))
+                    .when(highlight == Some(count), |el| el.bg(rgb(ink::selected())))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.close_selector(window, cx);
                         v.choose_workspace(count, cx);

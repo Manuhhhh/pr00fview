@@ -2,6 +2,7 @@
 //! tree, drag and drop, and undo. The files themselves are handled by the `Explorer` port,
 //! always off the UI thread.
 use super::*;
+use crate::ui::theme::ink;
 use gpui::{ClipboardItem, MouseMoveEvent, Pixels, Point};
 use pr00fview_core::{
     domain::explorer::{
@@ -430,7 +431,7 @@ impl ReviewView {
             }));
         for (group, entries) in groups.into_iter().enumerate() {
             if group > 0 {
-                panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(LINE)));
+                panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(ink::line())));
             }
             for (action, label, on) in entries {
                 let id = action.id();
@@ -632,13 +633,17 @@ impl ReviewView {
                     .max_w(zpx(420.))
                     .px(zpx(14.))
                     .py(zpx(10.))
-                    .bg(rgb(PANEL))
+                    .bg(rgb(ink::panel()))
                     .border_1()
                     .border_l_4()
-                    .border_color(rgb(if toast.failed { AMBER } else { BLUE }))
+                    .border_color(rgb(if toast.failed {
+                        ink::amber()
+                    } else {
+                        ink::blue()
+                    }))
                     .rounded(zpx(6.))
                     .shadow_lg()
-                    .text_color(rgb(WHITE))
+                    .text_color(rgb(ink::white()))
                     .text_size(zpx(13.))
                     .cursor_pointer()
                     .occlude()
@@ -658,21 +663,21 @@ impl ReviewView {
             .flex_col()
             .px(zpx(10.))
             .py(zpx(6.))
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .border_1()
-            .border_color(rgb(if allowed { BLUE } else { AMBER }))
+            .border_color(rgb(if allowed { ink::blue() } else { ink::amber() }))
             .rounded(zpx(6.))
             .shadow_lg()
             .text_size(zpx(12.))
             .child(
                 div()
-                    .text_color(rgb(WHITE))
+                    .text_color(rgb(ink::white()))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(leaf(&drag.source)),
             )
             .child(
                 div()
-                    .text_color(rgb(if allowed { BLUE } else { AMBER }))
+                    .text_color(rgb(if allowed { ink::blue() } else { ink::amber() }))
                     .child(hint),
             );
         let at = drag.at + Point::new(zpx(14.), zpx(14.));

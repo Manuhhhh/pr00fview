@@ -4,7 +4,7 @@ use super::{
     list::{activity_color, activity_text},
     *,
 };
-use crate::ui::theme::HOVER_STRONG;
+use crate::ui::theme::ink;
 use pr00fview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
@@ -56,7 +56,7 @@ fn banner(text: String, color: u32) -> Div {
         .px(zpx(12.))
         .py(zpx(4.))
         .border_b_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(ink::line()))
         .child(div().min_w_0().text_color(rgb(color)).child(text))
 }
 
@@ -64,8 +64,8 @@ impl ReviewView {
     /// The reason the service is missing or away, shown under the list.
     pub(super) fn terminal_service_notice(&self) -> Option<Div> {
         let (text, color) = match &self.terminals.link {
-            Link::Unavailable(why) => (unavailable(why), RED),
-            Link::Reconnecting => (tr("Reconectando…", "Reconnecting…").into(), AMBER),
+            Link::Unavailable(why) => (unavailable(why), ink::red()),
+            Link::Reconnecting => (tr("Reconectando…", "Reconnecting…").into(), ink::amber()),
             Link::Idle | Link::Connected => return None,
         };
         Some(
@@ -83,19 +83,19 @@ impl ReviewView {
     fn terminal_banners(&self, session: &Session, cx: &mut Context<Self>) -> Vec<Div> {
         let mut banners = Vec::new();
         match &self.terminals.link {
-            Link::Unavailable(why) => banners.push(banner(unavailable(why), RED)),
+            Link::Unavailable(why) => banners.push(banner(unavailable(why), ink::red())),
             Link::Reconnecting => banners.push(banner(
                 tr(
                     "Reconectando… lo que escribas se descarta.",
                     "Reconnecting… what you type is discarded.",
                 )
                 .into(),
-                AMBER,
+                ink::amber(),
             )),
             Link::Idle | Link::Connected => {}
         }
         if let Some(problem) = &self.terminals.problem {
-            banners.push(banner(fault(problem), RED));
+            banners.push(banner(fault(problem), ink::red()));
         }
         let tab = session.active_tab();
         let (text, color) = match tab.state {
@@ -103,7 +103,7 @@ impl ReviewView {
             TabState::Starting => {
                 banners.push(banner(
                     tr("Abriendo la shell…", "Starting the shell…").into(),
-                    MUTED,
+                    ink::muted(),
                 ));
                 return banners;
             }
@@ -113,16 +113,19 @@ impl ReviewView {
                     "The shell ended (code {}).",
                     code
                 ),
-                MUTED,
+                ink::muted(),
             ),
-            TabState::Ended(None) => (tr("La shell terminó.", "The shell ended.").into(), MUTED),
+            TabState::Ended(None) => (
+                tr("La shell terminó.", "The shell ended.").into(),
+                ink::muted(),
+            ),
             TabState::Interrupted => (
                 tr(
                     "Interrumpida: el proceso ya no existe. No se repite ningún comando.",
                     "Interrupted: the process is gone. No command is run again.",
                 )
                 .into(),
-                AMBER,
+                ink::amber(),
             ),
         };
         let id = tab.id;
@@ -200,9 +203,9 @@ impl ReviewView {
             .id("terminal-tabs")
             .flex_none()
             .h(zpx(32.))
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .overflow_x_scroll();
         for tab in &session.tabs {
             let id = tab.id;
@@ -214,11 +217,14 @@ impl ReviewView {
                     .px(zpx(12.))
                     .gap(zpx(8.))
                     .border_r_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .cursor_pointer()
-                    .when(id == active, |el| el.bg(rgb(PAGE)).text_color(rgb(WHITE)))
+                    .when(id == active, |el| {
+                        el.bg(rgb(ink::page())).text_color(rgb(ink::white()))
+                    })
                     .when(id != active, |el| {
-                        el.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(SELECTED)))
+                        el.text_color(rgb(ink::muted()))
+                            .hover(|s| s.bg(rgb(ink::selected())))
                     })
                     // The wheel button closes it, as its × does.
                     .on_mouse_down(
@@ -256,7 +262,7 @@ impl ReviewView {
                         row()
                             .gap(zpx(4.))
                             .text_size(zpx(11.))
-                            .child(div().text_color(rgb(MUTED)).child(a.agent.name()))
+                            .child(div().text_color(rgb(ink::muted())).child(a.agent.name()))
                             .child(
                                 div()
                                     .text_color(rgb(activity_color(a.activity)))
@@ -270,7 +276,7 @@ impl ReviewView {
                             .min_w(zpx(22.))
                             .justify_center()
                             .rounded(zpx(4.))
-                            .hover(|s| s.bg(rgb(HOVER_STRONG)))
+                            .hover(|s| s.bg(rgb(ink::hover_strong())))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 cx.stop_propagation();
                                 v.close_tab(id, cx);
@@ -278,7 +284,7 @@ impl ReviewView {
                                     w.focus(&v.terminals.focus, cx);
                                 }
                             }))
-                            .child(icon(Icon::Close, MUTED)),
+                            .child(icon(Icon::Close, ink::muted())),
                     ),
             );
         }
@@ -316,14 +322,14 @@ impl ReviewView {
                     .px(zpx(12.))
                     .gap(zpx(10.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(cwd),
                     )
                     .children(session.map(|s| self.end_button(s, cx)))
@@ -394,7 +400,7 @@ impl ReviewView {
                             self.terminal_diff_panel(available, height / 2., cx)
                                 .flex_1()
                                 .border_t_1()
-                                .border_color(rgb(LINE)),
+                                .border_color(rgb(ink::line())),
                         )
                     })
             })

@@ -1,6 +1,6 @@
 //! Theorem selection and structured, bilingual contract summaries.
 use super::*;
-use crate::ui::theme::HOVER_ROW;
+use crate::ui::theme::ink;
 use gpui::{StyledText, relative};
 use std::ops::Range;
 
@@ -37,7 +37,7 @@ fn section(label: &'static str, ty: Option<&str>, body: Div) -> Div {
         .flex()
         .items_start()
         .border_t_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(ink::line()))
         .py(zpx(6.))
         .gap(zpx(8.))
         .child(
@@ -47,7 +47,7 @@ fn section(label: &'static str, ty: Option<&str>, body: Div) -> Div {
                 .text_size(zpx(12.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .when_some(ty, |el, ty| {
-                    el.child(div().text_color(rgb(MUTED)).child(ty.to_owned()))
+                    el.child(div().text_color(rgb(ink::muted())).child(ty.to_owned()))
                 }),
         )
         .child(body.flex_1().min_w_0())
@@ -137,21 +137,24 @@ impl ReviewView {
             .id(SharedString::from(format!("theorem-{key:?}")))
             .w_full()
             .border_l_2()
-            .border_color(if selected { rgb(BLUE) } else { rgba(0) })
+            .border_color(if selected { rgb(ink::blue()) } else { rgba(0) })
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER_ROW)))
+            .hover(|s| s.bg(rgb(ink::hover_row())))
             .on_click(cx.listener(move |v, _, w, cx| {
                 w.focus(&v.focus, cx);
                 v.activate_theorem(&key, position, cx);
             }))
-            .child(title.when(selected, |el| el.bg(rgb(SELECTED))))
+            .child(title.when(selected, |el| el.bg(rgb(ink::selected()))))
             .child(body.when(selected, |el| {
                 el.child(match reading {
                     Some(summary) => self.summary(summary),
-                    None => div().text_size(zpx(12.)).text_color(rgb(MUTED)).child(tr(
-                        "Resumen no disponible para esta sintaxis.",
-                        "No summary available for this syntax.",
-                    )),
+                    None => div()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .child(tr(
+                            "Resumen no disponible para esta sintaxis.",
+                            "No summary available for this syntax.",
+                        )),
                 })
             }));
         div().w_full().child(row)
@@ -182,7 +185,7 @@ impl ReviewView {
                         div()
                             .flex_none()
                             .text_size(zpx(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(tr("Resumen", "Summary")),
                     )
                     .when_some(parts.call.as_ref(), |el, call| {
@@ -192,7 +195,7 @@ impl ReviewView {
                                 .min_w_0()
                                 .font_family(self.mono)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(WHITE))
+                                .text_color(rgb(ink::white()))
                                 .child(name.split_whitespace().next().unwrap_or(name).to_owned()),
                         )
                     }),
@@ -246,14 +249,14 @@ impl ReviewView {
                                         div()
                                             .min_w_0()
                                             .text_size(zpx(12.))
-                                            .text_color(rgb(MUTED))
+                                            .text_color(rgb(ink::muted()))
                                             .child(role),
                                     )
                                 })
                                 .when(common_type.is_none(), |el| {
                                     el.child(
                                         div()
-                                            .text_color(rgb(MUTED))
+                                            .text_color(rgb(ink::muted()))
                                             .text_size(zpx(12.))
                                             .child(param.ty.clone()),
                                     )
@@ -278,11 +281,11 @@ impl ReviewView {
                     None,
                     div()
                         .rounded(zpx(4.))
-                        .bg(rgb(SELECTED))
+                        .bg(rgb(ink::selected()))
                         .px(zpx(9.))
                         .py(zpx(5.))
                         .font_family(self.mono)
-                        .text_color(rgb(WHITE))
+                        .text_color(rgb(ink::white()))
                         .child(fragment(range)),
                 ))
             })

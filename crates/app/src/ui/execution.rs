@@ -1,5 +1,6 @@
 //! Explicit, non-proof runs for the provider panel and their session-local evidence.
 use super::*;
+use crate::ui::theme::ink;
 use gpui::Stateful;
 use pr00fview_core::domain::{
     execution::{Outcome, RunReport, RunRequest, Status},
@@ -475,14 +476,14 @@ impl ReviewView {
                 .py(zpx(8.))
                 .text_size(zpx(12.))
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(ink::line()))
                 .child(
                     row()
                         .gap(zpx(8.))
                         .child(div().flex_1().min_w_0().child(title))
                         .child(
                             self.small_button(format!("run-file-{index}").into(), action)
-                                .when(!enabled, |el| el.text_color(rgb(MUTED)))
+                                .when(!enabled, |el| el.text_color(rgb(ink::muted())))
                                 .when(enabled, |el| {
                                     el.on_click(cx.listener(move |v, _, _, cx| {
                                         v.request_execution(category, &file, cx)
@@ -495,7 +496,7 @@ impl ReviewView {
                     let expanded = recorded.expanded;
                     el.child(
                         div()
-                            .text_color(rgb(if current { WHITE } else { AMBER }))
+                            .text_color(rgb(if current { ink::white() } else { ink::amber() }))
                             .child(if current {
                                 tr("Resumen de ejecución", "Run summary")
                             } else {
@@ -506,11 +507,13 @@ impl ReviewView {
                             }),
                     )
                     .child(div().child(report.summary.clone()))
-                    .children(
-                        visible_diagnostics(&report.diagnostics, expanded).map(|diagnostic| {
-                            div().text_color(rgb(MUTED)).child(diagnostic.clone())
-                        }),
-                    )
+                    .children(visible_diagnostics(&report.diagnostics, expanded).map(
+                        |diagnostic| {
+                            div()
+                                .text_color(rgb(ink::muted()))
+                                .child(diagnostic.clone())
+                        },
+                    ))
                     .when(
                         report.diagnostics.iter().any(|s| long_diagnostic(s)),
                         |el| {
@@ -536,7 +539,7 @@ impl ReviewView {
                     )
                 })
                 .when_some(error, |el, error| {
-                    el.child(div().text_color(rgb(AMBER)).child(error.to_owned()))
+                    el.child(div().text_color(rgb(ink::amber())).child(error.to_owned()))
                 }),
         )
     }
@@ -565,7 +568,7 @@ impl ReviewView {
                 .pr(zpx(20.))
                 .pb(zpx(6.))
                 .text_size(zpx(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(ink::muted()))
                 .child(text)
                 .when_some(outcome, |el, outcome| {
                     el.when(!outcome.detail.is_empty(), |el| {

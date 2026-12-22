@@ -1,6 +1,6 @@
 //! Settings → Extensions: one row per integration and the preference behind it.
 use super::*;
-use crate::ui::theme::ACTIVE;
+use crate::ui::theme::ink;
 use gpui::{SharedString, Stateful};
 use pr00fview_core::{
     application::panel::Settings,
@@ -341,7 +341,7 @@ impl ReviewView {
                 div()
                     .flex_1()
                     .text_size(zpx(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .child(state),
             )
             .child(
@@ -416,17 +416,22 @@ impl ReviewView {
             .line_height(zpx(24.))
             .rounded(zpx(4.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .text_size(zpx(12.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(rgb(ink::selected())))
             .child(label)
     }
 
     fn extension_row(&self, row_model: IntegrationRow, cx: &mut Context<Self>) -> Div {
         let open = self.editor.is_some();
         let id = row_model.id.clone();
-        let muted = |text: String| div().text_size(zpx(12.)).text_color(rgb(MUTED)).child(text);
+        let muted = |text: String| {
+            div()
+                .text_size(zpx(12.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+        };
         div()
             .flex()
             .flex_col()
@@ -435,27 +440,33 @@ impl ReviewView {
                 row()
                     .gap(zpx(12.))
                     .child(div().flex_1().child(row_model.name.clone()))
-                    .child(row().p(zpx(3.)).bg(rgb(PAGE)).rounded(zpx(5.)).children(
-                        [Mode::Auto, Mode::On, Mode::Off].map(|mode| {
-                            let selected = row_model.mode == mode;
-                            let id = id.clone();
-                            div()
-                                .id(SharedString::from(format!("ext-{id}-{mode:?}")))
-                                .px(zpx(10.))
-                                .line_height(zpx(26.))
-                                .rounded(zpx(4.))
-                                .text_size(zpx(12.))
-                                .when(selected, |el| el.bg(rgb(ACTIVE)).text_color(rgb(WHITE)))
-                                .when(!selected, |el| {
-                                    el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
-                                        cx.listener(move |v, _, _, cx| {
-                                            v.set_extension_mode(&id, mode, cx)
-                                        }),
-                                    )
-                                })
-                                .child(mode_label(mode))
-                        }),
-                    )),
+                    .child(
+                        row()
+                            .p(zpx(3.))
+                            .bg(rgb(ink::page()))
+                            .rounded(zpx(5.))
+                            .children([Mode::Auto, Mode::On, Mode::Off].map(|mode| {
+                                let selected = row_model.mode == mode;
+                                let id = id.clone();
+                                div()
+                                    .id(SharedString::from(format!("ext-{id}-{mode:?}")))
+                                    .px(zpx(10.))
+                                    .line_height(zpx(26.))
+                                    .rounded(zpx(4.))
+                                    .text_size(zpx(12.))
+                                    .when(selected, |el| {
+                                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                                    })
+                                    .when(!selected, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.bg(rgb(ink::selected())))
+                                            .on_click(cx.listener(move |v, _, _, cx| {
+                                                v.set_extension_mode(&id, mode, cx)
+                                            }))
+                                    })
+                                    .child(mode_label(mode))
+                            })),
+                    ),
             )
             .children(row_model.reason.clone().map(muted))
             .children(row_model.tool_missing.clone().map(muted))
@@ -485,11 +496,11 @@ impl ReviewView {
                                 .size(zpx(22.))
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(SELECTED)))
+                                .hover(|s| s.bg(rgb(ink::selected())))
                                 .on_click(
                                     cx.listener(move |v, _, _, cx| v.drop_manual_file(&id, i, cx)),
                                 )
-                                .child(icon(Icon::Close, MUTED)),
+                                .child(icon(Icon::Close, ink::muted())),
                         )
                 }))
                 .when(open, |el| {

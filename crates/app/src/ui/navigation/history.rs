@@ -3,6 +3,7 @@
 use super::super::settings::{self, GitTab};
 use super::git::{GitView, Section};
 use super::*;
+use crate::ui::theme::ink;
 use gpui::{AnyElement, ClipboardItem, Stateful};
 use pr00fview_core::ports::git::{Commit, Compared, Entry, Group, History, Query};
 
@@ -85,12 +86,12 @@ fn short(sha: &str) -> String {
 /// What is known about the remote having it; `unconfirmed` when a push just failed to tell.
 fn publication(commit: &Commit, unconfirmed: bool) -> (&'static str, u32) {
     match commit.published {
-        true => (tr("Publicado", "Published"), GREEN),
+        true => (tr("Publicado", "Published"), ink::green()),
         false if unconfirmed => (
             tr("Publicación sin confirmar", "Publication not confirmed"),
-            AMBER,
+            ink::amber(),
         ),
-        false => (tr("Solo local", "Local only"), AMBER),
+        false => (tr("Solo local", "Local only"), ink::amber()),
     }
 }
 
@@ -395,7 +396,7 @@ impl ReviewView {
         let shown = self.git_tab();
         let tab = |id: &'static str, label: &str, wanted: GitTab, cx: &mut Context<Self>| {
             small_button(id, label.into(), true)
-                .when(wanted == shown, |el| el.bg(rgb(SELECTED)))
+                .when(wanted == shown, |el| el.bg(rgb(ink::selected())))
                 .on_click(cx.listener(move |v, _, _, cx| v.show_git_tab(wanted, cx)))
         };
         row()
@@ -462,7 +463,7 @@ impl ReviewView {
                         .px(zpx(12.))
                         .pb(zpx(6.))
                         .gap(zpx(8.))
-                        .child(icon(Icon::Git, MUTED))
+                        .child(icon(Icon::Git, ink::muted()))
                         .child(div().truncate().font_family(self.mono).child(branch)),
                 )
             })
@@ -501,7 +502,7 @@ impl ReviewView {
                             div()
                                 .px(zpx(12.))
                                 .py(zpx(6.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(ink::muted()))
                                 .child(message),
                         )
                     })
@@ -546,8 +547,8 @@ impl ReviewView {
             .px(zpx(12.))
             .py(zpx(4.))
             .cursor_pointer()
-            .when(open, |el| el.bg(rgb(SELECTED)))
-            .hover(|s| s.bg(rgb(SELECTED)))
+            .when(open, |el| el.bg(rgb(ink::selected())))
+            .hover(|s| s.bg(rgb(ink::selected())))
             .child(div().truncate().child(commit.subject.clone()))
             .child(
                 row()
@@ -557,7 +558,7 @@ impl ReviewView {
                         div()
                             .flex_1()
                             .truncate()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(detail),
                     )
                     .child(div().flex_none().text_color(rgb(color)).child(state)),
@@ -590,10 +591,10 @@ impl ReviewView {
                     .px(zpx(14.))
                     .py(zpx(6.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .text_size(zpx(12.))
                     .child(div().truncate().child(label.clone()))
-                    .child(div().truncate().text_color(rgb(MUTED)).child(text)),
+                    .child(div().truncate().text_color(rgb(ink::muted())).child(text)),
             );
         }
         let unconfirmed = self.nav.git.unconfirmed
@@ -639,10 +640,10 @@ impl ReviewView {
                 .px(zpx(14.))
                 .py(zpx(6.))
                 .border_b_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(ink::line()))
                 .text_size(zpx(12.))
                 .child(div().truncate().child(commit.subject.clone()))
-                .child(div().truncate().text_color(rgb(MUTED)).child(detail))
+                .child(div().truncate().text_color(rgb(ink::muted())).child(detail))
                 .child(
                     row()
                         .gap(zpx(8.))
@@ -657,7 +658,7 @@ impl ReviewView {
                         .children(link),
                 )
                 .when(view.sections.is_empty(), |el| {
-                    el.child(div().text_color(rgb(MUTED)).child(tr(
+                    el.child(div().text_color(rgb(ink::muted())).child(tr(
                         "No cambia archivos de esta carpeta respecto de ese padre",
                         "No file of this folder differs from that parent",
                     )))

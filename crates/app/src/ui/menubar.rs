@@ -1,5 +1,6 @@
 //! The menu bar: which entries each menu offers, when they act, and its keys.
 use super::settings::zpx;
+use crate::ui::theme::ink;
 use gpui::{
     Action, App, Context, FocusHandle, Focusable, KeystrokeEvent, MouseButton, MouseDownEvent,
     ScrollHandle, Window, div, prelude::*, rgb,
@@ -594,10 +595,10 @@ impl ReviewView {
                             .line_height(zpx(24.))
                             .rounded(zpx(4.))
                             .text_size(zpx(12.))
-                            .text_color(rgb(if open { WHITE } else { TEXT }))
-                            .when(open, |el| el.bg(rgb(SELECTED)))
+                            .text_color(rgb(if open { ink::white() } else { ink::text() }))
+                            .when(open, |el| el.bg(rgb(ink::selected())))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(SELECTED)))
+                            .hover(|s| s.bg(rgb(ink::selected())))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |v, _, window, cx| {
@@ -634,7 +635,7 @@ impl ReviewView {
         let mut index = 0;
         for (group, items) in entries(menu, &self.menu_facts(cx)).into_iter().enumerate() {
             if group > 0 {
-                panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(LINE)));
+                panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(ink::line())));
             }
             for (item, on) in items {
                 let at = index;
@@ -644,8 +645,10 @@ impl ReviewView {
                         .flex()
                         .justify_between()
                         .gap(zpx(24.))
-                        .when(self.menus.highlight == Some(at), |el| el.bg(rgb(SELECTED)))
-                        .child(div().text_color(rgb(MUTED)).child(item.shortcut()))
+                        .when(self.menus.highlight == Some(at), |el| {
+                            el.bg(rgb(ink::selected()))
+                        })
+                        .child(div().text_color(rgb(ink::muted())).child(item.shortcut()))
                         .when(on, |el| {
                             el.on_click(
                                 cx.listener(move |v, _, window, cx| v.run_item(item, window, cx)),

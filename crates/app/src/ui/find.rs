@@ -1,5 +1,6 @@
 //! Find and replace in the open file: a bar over the editor, opened with Ctrl+F.
 use super::*;
+use crate::ui::theme::ink;
 use gpui::{KeystrokeEvent, Modifiers};
 use pr00fview_core::domain::buffer::occurrences;
 use std::ops::Range;
@@ -176,20 +177,20 @@ impl ReviewView {
                 .overflow_hidden()
                 .rounded(zpx(4.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(PAGE))
+                .border_color(rgb(ink::line()))
+                .bg(rgb(ink::page()))
                 .child(input.clone())
         };
-        let label = |text| div().w(zpx(70.)).text_color(rgb(MUTED)).child(text);
+        let label = |text| div().w(zpx(70.)).text_color(rgb(ink::muted())).child(text);
         let bar_row = || row().px(zpx(8.)).py(zpx(3.)).gap(zpx(8.));
         let toggle = if self.find.replacing { "⌄" } else { "›" };
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(
                 bar_row()
                     .child(
@@ -202,7 +203,12 @@ impl ReviewView {
                     )
                     .child(label(tr("Buscar", "Find")))
                     .child(input(&self.find.query))
-                    .child(div().min_w(zpx(90.)).text_color(rgb(MUTED)).child(count))
+                    .child(
+                        div()
+                            .min_w(zpx(90.))
+                            .text_color(rgb(ink::muted()))
+                            .child(count),
+                    )
                     .child(
                         small_button("find-previous", "↑".into(), true)
                             .on_click(cx.listener(|v, _, _, cx| v.find_step(true, cx))),

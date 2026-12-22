@@ -7,7 +7,8 @@
 //! Long lines either scroll sideways under a fixed gutter or wrap. A wrapped line takes
 //! several screen rows and is numbered once; wrapping never changes the text. A *row* below is
 //! a line of the document or a row of a comparison; a *screen row* is one painted line.
-use crate::ui::theme::{self, BLANK_ROW};
+use crate::ui::theme::ink;
+use crate::ui::theme::{self};
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -37,7 +38,7 @@ use pr00fview_core::domain::{
     wrap::{self, Rows},
 };
 
-use super::style::{GREEN, Highlights, MUTED, PAGE, RED, WHITE, line_highlights};
+use super::style::{Highlights, line_highlights};
 
 actions!(
     pr00fview_editor,
@@ -134,7 +135,7 @@ fn tint_rgba(tint: Tint) -> u32 {
     match tint {
         Tint::Added => colors.added,
         Tint::Removed => colors.removed,
-        Tint::Blank => BLANK_ROW,
+        Tint::Blank => ink::blank_row(),
     }
 }
 
@@ -148,7 +149,7 @@ fn on_row(color: u32, tint: Option<Tint>, active: bool) -> u32 {
     let under = if active {
         colors.current_line
     } else {
-        let base = theme::surface(PAGE);
+        let base = theme::surface(ink::page());
         tint.map_or(base, |tint| theme::blend(tint_rgba(tint), base))
     };
     theme::legible(color, under)
@@ -1985,7 +1986,7 @@ impl Element for GutterElement {
                     .and_then(Option::as_ref);
                 let active = mark.is_some_and(|m| m.active);
                 let color = if active {
-                    on_row(WHITE, None, true)
+                    on_row(ink::white(), None, true)
                 } else {
                     theme::editor().line_number
                 };
@@ -2003,8 +2004,8 @@ impl Element for GutterElement {
                     .map(&mut shaped);
                 let tint = diff.as_deref().and_then(|d| d.tint(row));
                 let sign = match tint {
-                    Some(Tint::Added) => Some(("+", GREEN)),
-                    Some(Tint::Removed) => Some(("−", RED)),
+                    Some(Tint::Added) => Some(("+", ink::green())),
+                    Some(Tint::Removed) => Some(("−", ink::red())),
                     _ => None,
                 };
                 let glyph = mark
@@ -2069,7 +2070,7 @@ impl Element for GutterElement {
                 ));
                 window.paint_quad(fill(
                     Bounds::new(point(bounds.left(), top), size(zpx(2.), height)),
-                    gpui::rgb(on_row(WHITE, None, true)),
+                    gpui::rgb(on_row(ink::white(), None, true)),
                 ));
             }
             if let Some(number) = &line.number {
@@ -2144,7 +2145,7 @@ fn old_line(
 
 fn fold_label(len: usize, window: &mut Window) -> ShapedLine {
     let text = crate::language::localize!("⋯ {len} líneas sin cambios", "⋯ {len} unchanged lines");
-    label(text.into(), 12., on_row(MUTED, None, false), window)
+    label(text.into(), 12., on_row(ink::muted(), None, false), window)
 }
 
 /// What the document's column shows on a row without one of its lines.
@@ -2282,7 +2283,7 @@ impl Element for OldColumn {
             let x = bounds.left() + numbers - zpx(6.) - number.width;
             prepaint.numbers.push((point(x, top), number));
             if row.changed {
-                let color = on_row(RED, Some(Tint::Removed), false);
+                let color = on_row(ink::red(), Some(Tint::Removed), false);
                 let sign = label("−".into(), 13., color, window);
                 let x = bounds.left()
                     + numbers

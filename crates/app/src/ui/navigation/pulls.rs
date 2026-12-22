@@ -5,7 +5,7 @@ use super::super::settings::{self, GitTab};
 use super::commit::why;
 use super::history::copy_button;
 use super::*;
-use crate::ui::theme::BORDER;
+use crate::ui::theme::ink;
 use gpui::{AnyElement, Stateful};
 use pr00fview_core::application::pull_request::{
     PrepareError, Preview, Request, SubmitError, Submitted, prepare, submit,
@@ -138,10 +138,10 @@ fn filter_label(filter: PrFilter) -> &'static str {
 
 fn state_label(state: PrState) -> (&'static str, u32) {
     match state {
-        PrState::Open => (tr("Abierto", "Open"), GREEN),
-        PrState::Draft => (tr("Borrador", "Draft"), MUTED),
-        PrState::Merged => (tr("Fusionado", "Merged"), BLUE),
-        PrState::Closed => (tr("Cerrado", "Closed"), RED),
+        PrState::Open => (tr("Abierto", "Open"), ink::green()),
+        PrState::Draft => (tr("Borrador", "Draft"), ink::muted()),
+        PrState::Merged => (tr("Fusionado", "Merged"), ink::blue()),
+        PrState::Closed => (tr("Cerrado", "Closed"), ink::red()),
     }
 }
 
@@ -620,9 +620,9 @@ impl ReviewView {
                 .line_height(zpx(20.))
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(ink::border()))
                 .rounded(zpx(4.))
-                .bg(rgb(PAGE))
+                .bg(rgb(ink::page()))
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
                 .when(empty, |el| {
@@ -630,7 +630,7 @@ impl ReviewView {
                         div()
                             .absolute()
                             .left(zpx(10.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .text_size(zpx(12.))
                             .child(label.to_owned()),
                     )
@@ -666,7 +666,7 @@ impl ReviewView {
         ]
         .map(|(id, filter)| {
             small_button(id, filter_label(filter).into(), true)
-                .when(filter == pulls.filter, |el| el.bg(rgb(SELECTED)))
+                .when(filter == pulls.filter, |el| el.bg(rgb(ink::selected())))
                 .on_click(cx.listener(move |v, _, _, cx| v.choose_pull_filter(filter, cx)))
         });
         out.push(buttons().children(chips).into_any_element());
@@ -687,7 +687,7 @@ impl ReviewView {
                     v.nav.git.pulls.selected = Some(detail.number);
                     cx.notify();
                 }));
-            out.push(line(format!("#{n} {title}"), GREEN).into_any_element());
+            out.push(line(format!("#{n} {title}"), ink::green()).into_any_element());
             let actions = buttons().child(view).children(link_buttons(&pull.url));
             out.push(actions.into_any_element());
         }
@@ -706,15 +706,15 @@ impl ReviewView {
                     "GitHub data is not available: {why}"
                 ),
             };
-            out.push(line(text, AMBER).into_any_element());
+            out.push(line(text, ink::amber()).into_any_element());
         }
         let Some(listed) = &pulls.listed else {
             return out;
         };
-        out.push(line(listed.repository.slug.clone(), MUTED).into_any_element());
+        out.push(line(listed.repository.slug.clone(), ink::muted()).into_any_element());
         if listed.pulls.is_empty() && !listed.more {
             let text = tr("No hay PR en esta lista", "No PR in this list");
-            out.push(line(text, MUTED).into_any_element());
+            out.push(line(text, ink::muted()).into_any_element());
         }
         // The one just created may not be in the list shown.
         let done = pulls.done.as_ref();
@@ -732,7 +732,7 @@ impl ReviewView {
                 !pulls.loading,
             )
             .on_click(cx.listener(|v, _, _, cx| v.load_pulls(true, cx)));
-            out.push(line(text, MUTED).into_any_element());
+            out.push(line(text, ink::muted()).into_any_element());
             out.push(buttons().child(more).into_any_element());
         }
         out
@@ -754,13 +754,13 @@ impl ReviewView {
             .px(zpx(12.))
             .py(zpx(4.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(rgb(ink::selected())))
             .child(div().truncate().child(format!("#{number} {}", pull.title)))
             .child(
                 div()
                     .truncate()
                     .text_size(zpx(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .child(branches),
             )
             .child(
@@ -771,7 +771,7 @@ impl ReviewView {
                         div()
                             .flex_1()
                             .truncate()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(detail),
                     )
                     .child(div().flex_none().text_color(rgb(color)).child(state)),
@@ -784,7 +784,7 @@ impl ReviewView {
             }));
         let mut card = div().flex().flex_col().flex_none().child(head);
         if open {
-            card = card.bg(rgb(SELECTED));
+            card = card.bg(rgb(ink::selected()));
             let revisions = pull.base_sha.is_some() && pull.head_sha.is_some();
             let wanted = pull.clone();
             let files = small_button(
@@ -814,7 +814,7 @@ impl ReviewView {
                     v.update_references(remote, branches.clone(), after, cx);
                 }));
                 card = card
-                    .child(line(why.clone(), AMBER))
+                    .child(line(why.clone(), ink::amber()))
                     .child(buttons().child(update));
             }
         }
@@ -828,7 +828,7 @@ impl ReviewView {
         let title = div().flex_1().child(tr("Nuevo PR", "New PR"));
         out.push(buttons().child(title).child(cancel).into_any_element());
         if let Some(why) = &form.failed {
-            out.push(line(why.clone(), RED).into_any_element());
+            out.push(line(why.clone(), ink::red()).into_any_element());
         }
         let base_box = |v: &Self, label: &str, cx: &mut Context<Self>| {
             v.field_box(Field::PrBase, label, 30., cx)
@@ -837,7 +837,7 @@ impl ReviewView {
         let preview = match &form.preview {
             Some(Ok(preview)) => preview,
             Some(Err(error)) => {
-                out.push(line(prepare_why(error), AMBER).into_any_element());
+                out.push(line(prepare_why(error), ink::amber()).into_any_element());
                 out.push(base_box(self, tr("Rama de destino", "Target branch"), cx));
                 let retry = small_button("pr-retry", tr("Reintentar", "Retry").into(), true)
                     .on_click(cx.listener(|v, _, _, cx| v.prepare_pull(cx)));
@@ -846,7 +846,7 @@ impl ReviewView {
             }
             None => {
                 let text = tr("Preparando…", "Preparing…");
-                out.push(line(text, MUTED).into_any_element());
+                out.push(line(text, ink::muted()).into_any_element());
                 out.push(base_box(self, tr("Rama de destino", "Target branch"), cx));
                 return out;
             }
@@ -857,11 +857,11 @@ impl ReviewView {
             "Repositorio: {slug} ({remote})",
             "Repository: {slug} ({remote})"
         );
-        out.push(line(repository, MUTED).into_any_element());
+        out.push(line(repository, ink::muted()).into_any_element());
         let source = localize!("Origen: {head}", "Source: {head}");
-        out.push(line(source, WHITE).into_any_element());
+        out.push(line(source, ink::white()).into_any_element());
         let target = localize!("Destino: {base}", "Target: {base}");
-        out.push(line(target, WHITE).into_any_element());
+        out.push(line(target, ink::white()).into_any_element());
         let other = tr("Otra rama de destino…", "Another target branch…");
         out.push(base_box(self, other, cx));
         if preview.same_branch() {
@@ -869,7 +869,7 @@ impl ReviewView {
                 "Estás en la rama de destino. Creá una rama para proponer los commits; {base} no se reescribe.",
                 "You are on the target branch. Create a branch to propose the commits; {base} is not rewritten."
             );
-            out.push(line(text, AMBER).into_any_element());
+            out.push(line(text, ink::amber()).into_any_element());
             let name = tr("Nombre de la rama nueva", "Name of the new branch");
             out.push(
                 self.field_box(Field::Branch, name, 30., cx)
@@ -888,7 +888,7 @@ impl ReviewView {
                 "Las referencias de {base} están desactualizadas o faltan",
                 "What is known of {base} is out of date or missing"
             );
-            out.push(line(text, AMBER).into_any_element());
+            out.push(line(text, ink::amber()).into_any_element());
             let update = small_button(
                 "pr-update",
                 tr("Actualizar referencias", "Update references").into(),
@@ -913,7 +913,7 @@ impl ReviewView {
                 "Quedan fuera {n} archivos con cambios sin commit: {paths}",
                 "Left out, {n} files with uncommitted changes: {paths}"
             );
-            out.push(line(text, AMBER).into_any_element());
+            out.push(line(text, ink::amber()).into_any_element());
         }
         if let Some(open) = &preview.existing {
             let (n, title) = (open.number, &open.title);
@@ -921,7 +921,7 @@ impl ReviewView {
                 "Ya hay un PR abierto: #{n} {title}",
                 "A PR is already open: #{n} {title}"
             );
-            out.push(line(text, GREEN).into_any_element());
+            out.push(line(text, ink::green()).into_any_element());
             out.push(
                 buttons()
                     .children(link_buttons(&open.url))
@@ -933,11 +933,11 @@ impl ReviewView {
             let n = proposal.commits.len();
             let plus = if proposal.more { "+" } else { "" };
             let text = localize!("Commits ({n}{plus})", "Commits ({n}{plus})");
-            out.push(line(text, MUTED).into_any_element());
+            out.push(line(text, ink::muted()).into_any_element());
             for commit in &proposal.commits {
                 let short: String = commit.sha.chars().take(8).collect();
                 let text = format!("{short} {}", commit.subject);
-                out.push(line(text, WHITE).truncate().into_any_element());
+                out.push(line(text, ink::white()).truncate().into_any_element());
             }
             let (n, outside) = (preview.files.len(), preview.files_outside);
             let text = match outside {
@@ -947,10 +947,10 @@ impl ReviewView {
                     "Files ({n}, and {outside} outside this folder)"
                 ),
             };
-            out.push(line(text, MUTED).into_any_element());
+            out.push(line(text, ink::muted()).into_any_element());
             for entry in &preview.files {
                 let text = format!("{} {}", entry.status, entry.path.display());
-                out.push(line(text, WHITE).truncate().into_any_element());
+                out.push(line(text, ink::white()).truncate().into_any_element());
             }
             let (commit, merge_base) = (proposal.head.clone(), proposal.merge_base.clone());
             let label = format!("{base} ← {head}");
@@ -998,7 +998,7 @@ impl ReviewView {
                 "No hay commits para proponer",
                 "There are no commits to propose",
             );
-            out.push(line(text, MUTED).into_any_element());
+            out.push(line(text, ink::muted()).into_any_element());
         }
         let label = match (&preview.existing, preview.needs_push) {
             _ if self.nav.git.pulls.submitting => Some(tr("Enviando…", "Sending…")),

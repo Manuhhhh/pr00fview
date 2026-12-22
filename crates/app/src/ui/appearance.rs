@@ -5,10 +5,11 @@ use super::navigation::Field;
 use super::settings::{remeasure, zpx};
 use super::style::*;
 use super::theme::{
-    self, ACTIVE, Appearance, BORDER, Face, MAX_BRIGHTNESS, MAX_LEADING, MAX_OPACITY, MAX_SIZE,
-    MIN_LEADING, MIN_OPACITY, MIN_SIZE, Typeface,
+    self, Appearance, Face, MAX_BRIGHTNESS, MAX_LEADING, MAX_OPACITY, MAX_SIZE, MIN_LEADING,
+    MIN_OPACITY, MIN_SIZE, Typeface,
 };
 use super::{Context, ReviewView, localize, tr};
+use crate::ui::theme::ink;
 use gpui::{
     Div, Focusable, FontWeight, MouseButton, PathPromptOptions, Stateful, TextSystem, Window, div,
     font, prelude::*, px, rgb, rgba,
@@ -267,11 +268,15 @@ impl ReviewView {
                     )),
             )
             .when_some(theme::missing(face), |el, family| {
-                el.child(div().text_color(rgb(AMBER)).child(missing_text(&family)))
+                el.child(
+                    div()
+                        .text_color(rgb(ink::amber()))
+                        .child(missing_text(&family)),
+                )
             })
             .when_some(list, |el, list| {
                 el.when_some(list.refused.as_ref(), |el, family| {
-                    el.child(div().text_color(rgb(AMBER)).child(localize!(
+                    el.child(div().text_color(rgb(ink::amber())).child(localize!(
                         "«{family}» no es monoespaciada.",
                         "“{family}” is not monospace."
                     )))
@@ -372,7 +377,7 @@ impl ReviewView {
             .max_h(zpx(160.))
             .overflow_y_scroll()
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .rounded(zpx(4.))
             .children(entries.enumerate().map(|(at, family)| {
                 let label = family.clone().unwrap_or_else(|| {
@@ -383,9 +388,9 @@ impl ReviewView {
                     .px(zpx(10.))
                     .py(zpx(3.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(ink::selected())))
                     .when(family == chosen, |el| {
-                        el.bg(rgb(ACTIVE)).text_color(rgb(WHITE))
+                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
                     })
                     .child(label)
                     .on_click(
@@ -515,7 +520,7 @@ impl ReviewView {
                             .id(("color-group", at))
                             .gap(zpx(8.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(SELECTED)))
+                            .hover(|s| s.bg(rgb(ink::selected())))
                             .font_weight(FontWeight::SEMIBOLD)
                             .on_click(
                                 cx.listener(move |v, _, w, cx| v.toggle_color_group(group, w, cx)),
@@ -576,7 +581,7 @@ impl ReviewView {
                         div()
                             .size(zpx(14.))
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(ink::border()))
                             .bg(swatch),
                     )
                     .child(value)
@@ -595,7 +600,7 @@ impl ReviewView {
                     ),
             )
             .when(editing && self.nav.look.invalid, |el| {
-                el.child(div().text_color(rgb(AMBER)).child(localize!(
+                el.child(div().text_color(rgb(ink::amber())).child(localize!(
                     "No es un color: escriba {digits} dígitos hexadecimales.",
                     "Not a color: type {digits} hexadecimal digits."
                 )))
@@ -614,7 +619,7 @@ impl ReviewView {
             .line_height(zpx(20.))
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(ink::border()))
             .rounded(zpx(4.))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
@@ -623,7 +628,7 @@ impl ReviewView {
                     div()
                         .absolute()
                         .left(zpx(6.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .child(if digits == 8 { "rrggbbaa" } else { "rrggbb" }),
                 )
             })
@@ -752,7 +757,7 @@ impl ReviewView {
                     ),
             )
             .when_some(self.nav.look.backdrops[at].error.clone(), |el, error| {
-                el.child(div().text_color(rgb(AMBER)).child(error))
+                el.child(div().text_color(rgb(ink::amber())).child(error))
             });
         [image, strength]
     }
@@ -785,12 +790,12 @@ impl ReviewView {
                 .max_w(zpx(420.))
                 .px(zpx(14.))
                 .py(zpx(10.))
-                .bg(rgb(PANEL))
+                .bg(rgb(ink::panel()))
                 .border_1()
                 .border_l_4()
-                .border_color(rgb(AMBER))
+                .border_color(rgb(ink::amber()))
                 .rounded(zpx(6.))
-                .text_color(rgb(WHITE))
+                .text_color(rgb(ink::white()))
                 .cursor_pointer()
                 .occlude()
                 .child(message)

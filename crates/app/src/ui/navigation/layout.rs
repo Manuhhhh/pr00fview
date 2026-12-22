@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::theme::ink;
 
 #[derive(Default)]
 pub(in crate::ui) struct Layout {
@@ -147,8 +148,10 @@ impl ReviewView {
             .flex()
             .justify_center()
             .cursor(gpui::CursorStyle::ResizeLeftRight)
-            .when(self.layout.drag == Some(which), |el| el.bg(rgb(MUTED)))
-            .hover(|s| s.bg(rgb(MUTED)))
+            .when(self.layout.drag == Some(which), |el| {
+                el.bg(rgb(ink::muted()))
+            })
+            .hover(|s| s.bg(rgb(ink::muted())))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
@@ -165,7 +168,7 @@ impl ReviewView {
                     cx.stop_propagation();
                 }),
             )
-            .child(div().w(zpx(1.)).h_full().bg(rgb(LINE)))
+            .child(div().w(zpx(1.)).h_full().bg(rgb(ink::line())))
     }
 }
 

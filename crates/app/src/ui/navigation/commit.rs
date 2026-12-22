@@ -1,7 +1,7 @@
 //! Choosing what goes into a commit and making it. Every write is checked by the `GitWrite`
 //! port against what the list shows, and runs off the UI thread.
 use super::*;
-use crate::ui::theme::BORDER;
+use crate::ui::theme::ink;
 use gpui::{ClipboardItem, Stateful};
 use pr00fview_core::ports::git::{Block, Entry, Group, Upstream, WriteError};
 
@@ -284,15 +284,18 @@ impl ReviewView {
             .size(zpx(14.))
             .rounded(zpx(3.))
             .when(offered, |el| {
-                el.border_1()
-                    .border_color(rgb(if staged || partial { BLUE } else { MUTED }))
+                el.border_1().border_color(rgb(if staged || partial {
+                    ink::blue()
+                } else {
+                    ink::muted()
+                }))
             })
-            .when(staged, |el| el.bg(rgb(BLUE)))
+            .when(staged, |el| el.bg(rgb(ink::blue())))
             .flex()
             .items_center()
             .justify_center()
             .text_size(zpx(11.))
-            .text_color(rgb(WHITE))
+            .text_color(rgb(ink::white()))
             // A dash on both rows of a file that is only partly staged.
             .when(staged || partial, |el| {
                 el.child(if partial { "−" } else { "✓" })
@@ -336,7 +339,7 @@ impl ReviewView {
                 .px(zpx(10.))
                 .py(zpx(8.))
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(ink::line()))
                 .when(!outside.is_empty(), |el| {
                     let paths: Vec<String> =
                         outside.iter().map(|p| p.display().to_string()).collect();
@@ -344,7 +347,7 @@ impl ReviewView {
                     el.child(
                         div()
                             .text_size(zpx(12.))
-                            .text_color(rgb(AMBER))
+                            .text_color(rgb(ink::amber()))
                             .child(localize!(
                                 "También entran, fuera de esta carpeta: {paths}",
                                 "Also committed, outside this folder: {paths}"
@@ -361,9 +364,9 @@ impl ReviewView {
                         .line_height(zpx(20.))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(ink::border()))
                         .rounded(zpx(4.))
-                        .bg(rgb(PAGE))
+                        .bg(rgb(ink::page()))
                         .cursor_text()
                         .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
                         .when(input.read(cx).text().is_empty(), |el| {
@@ -371,7 +374,7 @@ impl ReviewView {
                                 div()
                                     .absolute()
                                     .left(zpx(10.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(ink::muted()))
                                     .text_size(zpx(12.))
                                     .child(tr("Mensaje del commit…", "Commit message…")),
                             )
@@ -407,7 +410,7 @@ impl ReviewView {
                         row()
                             .gap(zpx(8.))
                             .text_size(zpx(12.))
-                            .text_color(rgb(GREEN))
+                            .text_color(rgb(ink::green()))
                             .child(localize!("Commit {short} creado", "Committed {short}"))
                             .child(div().flex_1())
                             .child(
@@ -448,7 +451,7 @@ impl ReviewView {
             return git
                 .committed
                 .is_some()
-                .then(|| column.text_color(rgb(MUTED)).child(text));
+                .then(|| column.text_color(rgb(ink::muted())).child(text));
         };
         let to = destination(upstream);
         if upstream.ahead == Some(0) {
@@ -458,7 +461,7 @@ impl ReviewView {
                 .map(|web| format!("{web}/commit/{head}"));
             return Some(
                 column
-                    .child(div().text_color(rgb(GREEN)).child(localize!(
+                    .child(div().text_color(rgb(ink::green())).child(localize!(
                         "{short} está publicado en {to}",
                         "{short} is published on {to}"
                     )))
@@ -505,7 +508,7 @@ impl ReviewView {
         let button = small_button("publish", label, !git.publishing && !git.writing);
         Some(
             column
-                .child(div().text_color(rgb(AMBER)).child(state))
+                .child(div().text_color(rgb(ink::amber())).child(state))
                 .child(button.on_click(cx.listener(|v, _, _, cx| v.publish(cx)))),
         )
     }

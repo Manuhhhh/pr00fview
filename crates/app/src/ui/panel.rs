@@ -1,7 +1,7 @@
 //! Which panel the right pane offers. Lean and the gathered providers each add a category;
 //! with none, only the editor remains.
 use super::*;
-use crate::ui::theme::{ACTIVE, CARD, SEGMENTS};
+use crate::ui::theme::ink;
 use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rgb};
 use pr00fview_core::ports::extension::Provider;
 use pr00fview_core::{
@@ -227,7 +227,7 @@ impl ReviewView {
                 .px(zpx(12.))
                 .h(zpx(44.))
                 .border_b_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(ink::line()))
                 .children(tabs.into_iter().map(|category| {
                     let active = current == Some(category);
                     let label = tab_label(category, self.tab_count(category));
@@ -241,15 +241,15 @@ impl ReviewView {
                         .text_size(zpx(12.))
                         .rounded(zpx(4.))
                         .cursor_pointer()
-                        .text_color(rgb(if active { WHITE } else { MUTED }))
+                        .text_color(rgb(if active { ink::white() } else { ink::muted() }))
                         // Weight and underline mark the active tab besides its color.
                         .when(active, |el| {
                             el.font_weight(FontWeight::BOLD)
-                                .bg(rgb(ACTIVE))
+                                .bg(rgb(ink::active()))
                                 .border_b_2()
-                                .border_color(rgb(WHITE))
+                                .border_color(rgb(ink::white()))
                         })
-                        .when(!active, |el| el.hover(|s| s.bg(rgb(SELECTED))))
+                        .when(!active, |el| el.hover(|s| s.bg(rgb(ink::selected()))))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose_tab(category, cx)))
                         .child(label)
                 })),
@@ -270,8 +270,8 @@ impl ReviewView {
             .px(zpx(20.))
             .py(zpx(6.))
             .cursor_pointer()
-            .when(selected, |el| el.bg(rgb(SELECTED)))
-            .hover(|s| s.bg(rgb(SELECTED)))
+            .when(selected, |el| el.bg(rgb(ink::selected())))
+            .hover(|s| s.bg(rgb(ink::selected())))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_row(category, index, cx)))
             .child(div().w(zpx(10.)).child(if selected { "›" } else { "" }))
             .child(
@@ -280,14 +280,14 @@ impl ReviewView {
                     .flex_1()
                     .truncate()
                     .font_family(self.mono)
-                    .text_color(rgb(WHITE))
+                    .text_color(rgb(ink::white()))
                     .child(declaration.label.clone()),
             )
             .child(
                 div()
                     .flex_none()
                     .text_size(zpx(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(ink::muted()))
                     .child(declaration.identity.provider.clone()),
             )
             .child(
@@ -296,7 +296,7 @@ impl ReviewView {
                     .px(zpx(6.))
                     .rounded(zpx(4.))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(ink::line()))
                     .text_size(zpx(11.))
                     .child(relation_text(declaration.relation)),
             )
@@ -311,7 +311,7 @@ impl ReviewView {
             .py(zpx(6.))
             .gap(zpx(8.))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
             .child(self.search_box(Field::Theorems, tr("Buscar", "Search"), cx))
             .children(self.execution_cancel_button(cx))
             .child(
@@ -319,7 +319,7 @@ impl ReviewView {
                     .flex_none()
                     .p(zpx(2.))
                     .rounded(zpx(6.))
-                    .bg(rgb(SEGMENTS))
+                    .bg(rgb(ink::segments()))
                     .children(
                         [
                             (Scope::File, tr("Solo este archivo", "This file only")),
@@ -334,9 +334,9 @@ impl ReviewView {
                                 .rounded(zpx(4.))
                                 .text_size(zpx(11.))
                                 .cursor_pointer()
-                                .text_color(rgb(if on { WHITE } else { MUTED }))
-                                .when(on, |el| el.bg(rgb(ACTIVE)))
-                                .when(!on, |el| el.hover(|s| s.bg(rgb(SELECTED))))
+                                .text_color(rgb(if on { ink::white() } else { ink::muted() }))
+                                .when(on, |el| el.bg(rgb(ink::active())))
+                                .when(!on, |el| el.hover(|s| s.bg(rgb(ink::selected()))))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.choose_scope(each, cx)),
                                 )
@@ -383,9 +383,9 @@ impl ReviewView {
                         .py(zpx(6.))
                         .truncate()
                         .text_size(zpx(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .border_b_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(ink::line()))
                         .child(line),
                 )
             })
@@ -413,7 +413,7 @@ impl ReviewView {
                 el.child(
                     div()
                         .p(zpx(20.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .child(failure.unwrap_or_else(|| {
                             if searching {
                                 tr("No hay coincidencias.", "No matches.")
@@ -434,10 +434,10 @@ impl ReviewView {
                                     .line_height(zpx(26.))
                                     .rounded(zpx(4.))
                                     .border_1()
-                                    .border_color(rgb(LINE))
-                                    .text_color(rgb(WHITE))
+                                    .border_color(rgb(ink::line()))
+                                    .text_color(rgb(ink::white()))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(SELECTED)))
+                                    .hover(|s| s.bg(rgb(ink::selected())))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choose_scope(Scope::Project, cx)
                                     }))
@@ -468,8 +468,8 @@ impl ReviewView {
                 el.h(relative(0.50)).border_t_1()
             })
             .when(self.view == View::Lean, |el| el.flex_1())
-            .border_color(rgb(LINE))
-            .bg(rgb(CARD))
+            .border_color(rgb(ink::line()))
+            .bg(rgb(ink::card()))
             .child(match self.tab_strip(cx) {
                 Some(tabs) => tabs,
                 None => {

@@ -1,6 +1,6 @@
 //! Source-order list of actual declarations, independent of Rust links and verification.
 use super::*;
-use crate::ui::theme::SWITCH_OFF;
+use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::list;
 use pr00fview_core::domain::symbols::Theorem;
@@ -317,7 +317,7 @@ impl ReviewView {
                 el.child(
                     div()
                         .p(zpx(16.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(ink::muted()))
                         .child(message.to_owned()),
                 )
             })
@@ -357,7 +357,7 @@ impl ReviewView {
             .px(zpx(14.))
             .py(zpx(8.))
             .gap(zpx(7.))
-            .bg(rgb(PANEL))
+            .bg(rgb(ink::panel()))
             .child(
                 div()
                     .flex_1()
@@ -365,14 +365,14 @@ impl ReviewView {
                     .child(
                         div()
                             .font_family(self.mono)
-                            .text_color(rgb(WHITE))
+                            .text_color(rgb(ink::white()))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t.name.clone()),
                     )
                     .child(
                         div()
                             .text_size(zpx(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ink::muted()))
                             .child(format!("{} · L{}", item.path.display(), t.line)),
                     ),
             )
@@ -402,7 +402,7 @@ impl ReviewView {
             );
         self.theorem_row(key, pos, title, body, item.reading.as_ref(), cx)
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(ink::line()))
     }
 
     pub(super) fn theorem_tools(&self, cx: &mut Context<Self>) -> Div {
@@ -422,12 +422,16 @@ impl ReviewView {
                                 .h(zpx(15.))
                                 .rounded(zpx(8.))
                                 .px(zpx(2.))
-                                .bg(rgb(if only { WHITE } else { SWITCH_OFF }))
+                                .bg(rgb(if only {
+                                    ink::white()
+                                } else {
+                                    ink::switch_off()
+                                }))
                                 .when(only, |el| el.justify_end())
                                 .child(div().size(zpx(11.)).rounded_full().bg(rgb(if only {
-                                    PANEL
+                                    ink::panel()
                                 } else {
-                                    WHITE
+                                    ink::white()
                                 }))),
                         )
                         .child(tr("Solo este archivo", "Current file only"))

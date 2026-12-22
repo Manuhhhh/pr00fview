@@ -3,58 +3,126 @@
 //! Fixed colors are constants. What the user may choose lives in [`Appearance`], read on the
 //! GPUI thread by whatever draws, like the zoom, and stored as `name=value` lines.
 use gpui::{HighlightStyle, Hsla, SharedString, rgb};
-use std::{cell::RefCell, ops::Range};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+};
 
 // Surfaces and lines of the interface.
-pub const PAGE: u32 = 0x090909;
-pub const PANEL: u32 = 0x101010;
-pub const LINE: u32 = 0x2a2a2a;
-pub const SELECTED: u32 = 0x222222;
-pub const TEXT: u32 = 0xd4d4d4;
-pub const WHITE: u32 = 0xf6f6f6;
-pub const MUTED: u32 = 0x999999;
+const PAGE: u32 = 0x090909;
+const PANEL: u32 = 0x101010;
+const LINE: u32 = 0x2a2a2a;
+const SELECTED: u32 = 0x222222;
+const TEXT: u32 = 0xd4d4d4;
+const WHITE: u32 = 0xf6f6f6;
+const MUTED: u32 = 0x999999;
 // State colors. They only reinforce the glyph and label; each reads at >= 4.5:1 on PAGE and PANEL.
-pub const GREEN: u32 = 0x4ade80;
-pub const AMBER: u32 = 0xfbbf24;
-pub const RED: u32 = 0xf87171;
-pub const BLUE: u32 = 0x60a5fa;
-pub const SLATE: u32 = 0x94a3b8;
+const GREEN: u32 = 0x4ade80;
+const AMBER: u32 = 0xfbbf24;
+const RED: u32 = 0xf87171;
+const BLUE: u32 = 0x60a5fa;
+const SLATE: u32 = 0x94a3b8;
 /// Behind a chosen segment, row or toggle.
-pub const ACTIVE: u32 = 0x363636;
-pub const HOVER: u32 = 0x303030;
-pub const HOVER_STRONG: u32 = 0x404040;
-pub const HOVER_SOFT: u32 = 0x292929;
-pub const HOVER_FAINT: u32 = 0x191919;
-pub const HOVER_ROW: u32 = 0x151515;
+const ACTIVE: u32 = 0x363636;
+const HOVER: u32 = 0x303030;
+const HOVER_STRONG: u32 = 0x404040;
+const HOVER_SOFT: u32 = 0x292929;
+const HOVER_FAINT: u32 = 0x191919;
+const HOVER_ROW: u32 = 0x151515;
 /// The track of a group of segments and of a heading.
-pub const SEGMENTS: u32 = 0x171717;
-pub const CARD: u32 = 0x0d0d0d;
+const SEGMENTS: u32 = 0x171717;
+const CARD: u32 = 0x0d0d0d;
 /// A box slightly raised over the panel.
-pub const RAISED: u32 = 0x161616;
-pub const DISABLED: u32 = 0x606060;
-pub const SWITCH_OFF: u32 = 0x505050;
+const RAISED: u32 = 0x161616;
+const DISABLED: u32 = 0x606060;
+const SWITCH_OFF: u32 = 0x505050;
 /// The border of a control and of a window over the window.
-pub const BORDER: u32 = 0x404040;
-pub const SURFACE_EDGE: u32 = 0x414141;
+const BORDER: u32 = 0x404040;
+const SURFACE_EDGE: u32 = 0x414141;
 /// Where a dragged entry may be dropped, and the entry itself.
-pub const DROP_ROOT: u32 = 0x17263a;
-pub const DROP: u32 = 0x1e3a5f;
-pub const DRAGGED: u32 = 0x2b5288;
+const DROP_ROOT: u32 = 0x17263a;
+const DROP: u32 = 0x1e3a5f;
+const DRAGGED: u32 = 0x2b5288;
 /// The letters of a name that match what was typed.
-pub const MATCH: u32 = 0x75caff;
+const MATCH: u32 = 0x75caff;
 // Translucent, as RGBA.
-pub const SCRIM: u32 = 0x000000b3;
-pub const SHADE: u32 = 0x00000099;
-pub const SHADE_LIGHT: u32 = 0x00000088;
-pub const THUMB: u32 = 0xffffff48;
-pub const THUMB_HELD: u32 = 0xffffff80;
+const SCRIM: u32 = 0x000000b3;
+const SHADE: u32 = 0x00000099;
+const SHADE_LIGHT: u32 = 0x00000088;
+const THUMB: u32 = 0xffffff48;
+const THUMB_HELD: u32 = 0xffffff80;
 /// Behind a comparison row that stands for nothing: a blank facing the other side, or a fold.
-pub const BLANK_ROW: u32 = 0x8080800f;
+const BLANK_ROW: u32 = 0x8080800f;
 /// Variables of a statement, apart from the verdict palette so a variable's color cannot be
 /// mistaken for a change in proof status.
-pub const VARIABLES: [u32; 8] = [
+const VARIABLES: [u32; 8] = [
     0x82caff, 0xffbd87, 0xceabff, 0x79e1d2, 0xffda79, 0xff9fc7, 0xa6d693, 0xabbaff,
 ];
+
+/// The colors of the interface by role, as the chosen palette gives them.
+macro_rules! roles {
+    ($($role:ident $key:literal $designed:ident,)*) => {
+        #[allow(non_camel_case_types)]
+        enum Role { $($role,)* }
+
+        /// The name a palette gives each role, and the designed color.
+        const ROLES: [(&str, u32); [$($key),*].len()] = [$(($key, $designed),)*];
+
+        pub mod ink {
+            use super::{Role, VARIABLE_COLORS, ROLE_COLORS};
+            $(pub fn $role() -> u32 {
+                ROLE_COLORS.with_borrow(|c| c[Role::$role as usize])
+            })*
+            pub fn variables() -> [u32; 8] {
+                VARIABLE_COLORS.get()
+            }
+        }
+    };
+}
+
+roles! {
+    page "page" PAGE,
+    panel "panel" PANEL,
+    line "line" LINE,
+    selected "selected" SELECTED,
+    text "text" TEXT,
+    white "white" WHITE,
+    muted "muted" MUTED,
+    green "green" GREEN,
+    amber "amber" AMBER,
+    red "red" RED,
+    blue "blue" BLUE,
+    slate "slate" SLATE,
+    active "active" ACTIVE,
+    hover "hover" HOVER,
+    hover_strong "hover-strong" HOVER_STRONG,
+    hover_soft "hover-soft" HOVER_SOFT,
+    hover_faint "hover-faint" HOVER_FAINT,
+    hover_row "hover-row" HOVER_ROW,
+    segments "segments" SEGMENTS,
+    card "card" CARD,
+    raised "raised" RAISED,
+    disabled "disabled" DISABLED,
+    switch_off "switch-off" SWITCH_OFF,
+    border "border" BORDER,
+    surface_edge "surface-edge" SURFACE_EDGE,
+    drop_root "drop-root" DROP_ROOT,
+    drop_over "drop-over" DROP,
+    dragged "dragged" DRAGGED,
+    matched "matched" MATCH,
+    scrim "scrim" SCRIM,
+    shade "shade" SHADE,
+    shade_light "shade-light" SHADE_LIGHT,
+    thumb "thumb" THUMB,
+    thumb_held "thumb-held" THUMB_HELD,
+    blank_row "blank-row" BLANK_ROW,
+}
+
+thread_local! {
+    /// Read and written on the GPUI thread only, like the appearance.
+    static ROLE_COLORS: RefCell<[u32; ROLES.len()]> = RefCell::new(ROLES.map(|role| role.1));
+    static VARIABLE_COLORS: Cell<[u32; 8]> = const { Cell::new(VARIABLES) };
+}
 
 /// Name under which the appearance is stored.
 pub const APPEARANCE: &str = "appearance";
