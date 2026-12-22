@@ -24,8 +24,9 @@ Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline sa
 - [x] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: 9096401, 6c4de73.
 - [x] T1 (S2, S10): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Commit: 5bee32c.
 - [ ] T2 (S3-S6): preparación y commit local. Route: inline (sin trigger de writer). Commit: 3a0d703 (por archivo). Pendiente: preparar por bloque, ver el commit creado. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
-- [ ] T3 (S6, S7): publicación y enlaces. Route: inline. Commit: 196b9a3. Pendiente: verificación independiente, «Ver commit» (historial, T4). Alto riesgo (ítem 1, efectos externos): commit propio.
-- [ ] T4 (S7, S8): PR e historial de GitHub. Route: pending. Commit: pending.
+- [x] T3 (S6, S7): publicación y enlaces. Route: inline. Commit: 196b9a3, 7fff437. «Ver commit» pasa a T4a. Alto riesgo (ítem 1, efectos externos).
+- [ ] T4a (S8, parte de S6 «Ver commit»): historial local de commits. Route: delegated (respaldo de contexto del parent). Commit: pending.
+- [ ] T4b (S7, S8): PR de GitHub, crear y consultar. Route: delegated (respaldo de contexto del parent). Commit: pending.
 
 ## Diseño
 
@@ -235,3 +236,4 @@ primer alcance resolver conflictos, hacer merge, rebase o push forzado.
 - L12: 2026-12-22, verificador independiente sobre `3a0d703`: seis bloqueantes (preparar un borrado arrastraba la carpeta que lo reemplazó; repositorio anidado movido sin detectar; rutas externas mal listadas con `diff.relative`; un archivo ilegible rompía el panel; etiqueta con nombre de rama bloqueaba escrituras; archivo versionado en carpeta ignorada daba error). Corregidos en d609050 con sus pruebas (RED 6, GREEN 13). Pendiente, no bloqueante: un hook que deja un proceso en segundo plano demora o traba la respuesta; «Preparar todos» incluye lo que oculta el filtro.
 - L13: 2026-12-22, "vamos con la siguiente tarea de git-review: publicar". Entregado en 196b9a3 en `feat/git-publish`: publicar el commit mostrado bajo el nombre de su rama, sin forzar nunca; «Commit y publicar»; publicación sin confirmar y reintento solo del envío; abrir y copiar enlace en GitHub y GitLab. Las pruebas usan un remoto local desechable; no se publicó nada real. La creación de PR (parte de S7) queda en T4. GREEN: 4 del adaptador, 1 de dominio, 1 de UI; `make ci` pasa. Sin probar en la ventana.
 - L14: 2026-12-22, verificación independiente de T3: cuatro fallas (publicación perdida con un commit lento, dos direcciones de envío, rama fuera del fetch, `pushRemote` inexistente), corregidas en 7fff437 con pruebas; `make ci` pasa.
+- L15: 2026-12-22, "vamos con la siguiente tarea de git-review: pull requests e historial". T4 se divide en T4a (historial local) y T4b (PR), en ese orden porque comparten el panel. Rama `feat/git-history`.
