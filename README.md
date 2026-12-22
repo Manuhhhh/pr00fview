@@ -286,6 +286,8 @@ overlap: requests made while the other operation is in progress are ignored, not
 
 ### Long lines
 
+**Changes from other programs.** The open file is compared with the disk every second. If you have not edited it, it is read again with the cursor and scroll where they were. If you have, your draft is kept, and saving asks **Save anyway** or cancel before replacing what the other program wrote. To take their version instead, cancel and choose **Discard**.
+
 Long lines wrap by default: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. **Settings → Long lines** can scroll them sideways instead: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put, and the cursor and any jump that selects text (Find, a search result) are brought into view. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/pr00fview/wrap` or `~/.config/pr00fview/wrap`.
 
 ## TypeScript tests and models

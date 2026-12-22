@@ -264,6 +264,7 @@ fn services_with(
         availability: Arc::new(|_| None),
         verify: Arc::new(|_| unreachable!("verification is not under test")),
         refresh: Arc::new(|_| None),
+        read_disk: Arc::new(|_| Err(io::ErrorKind::NotFound.into())),
         save: Arc::new(|_, _, _, _| Ok(())),
         highlight: Arc::new(|_, _| Vec::new()),
         statements: StatementServices {
@@ -551,6 +552,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 // The original run matches disk bytes A again after saving B then A.
                 move |opened| (opened == root).then(|| vec![cached.clone()])
             }),
+            read_disk: Arc::new(|_| Err(io::ErrorKind::NotFound.into())),
             save: Arc::new(|_, _, _, _| Ok(())),
             highlight: Arc::new(|_, _| Vec::new()),
             statements: no_statements(),
@@ -3599,4 +3601,163 @@ fn a_zoom_or_wrap_choice_is_stored_and_the_last_one_stays() {
             .map(|(_, value)| value.as_str())
     };
     assert_eq!((last("zoom"), last("wrap")), (Some("120"), Some("on")));
+}
+
+/// One thing done to the open file; `false` asks to be called again.
+type FileStep = Box<dyn FnMut(&mut ReviewView, &MemoryProject, &mut Context<ReviewView>) -> bool>;
+
+/// Opens `Proof.lean` of a fake project over `root`, then runs `steps` one per notification.
+fn with_open_file(root: PathBuf, initial: &str, watch: bool, steps: Vec<FileStep>) {
+    let files = Arc::new(MemoryProject::default());
+    *files.0.lock().unwrap() = initial.into();
+    let finished = Rc::new(RefCell::new(false));
+    let report = finished.clone();
+    Application::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.navigation = files.clone();
+        let text = files.clone();
+        services.read_disk = Arc::new(move |_| Ok(text.0.lock().unwrap().clone()));
+        let disk = files.clone();
+        services.save = Arc::new(move |_, _, before, edited| {
+            let mut text = disk.0.lock().unwrap();
+            if *text != before {
+                return Err(SaveError::ChangedOnDisk);
+            }
+            *text = edited.into();
+            Ok(())
+        });
+        let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+        view.update(cx, |v, cx| {
+            if watch {
+                v.watch_disk(cx);
+            }
+            v.open_document(None, root.join("Proof.lean"), None, cx)
+        });
+        let driven = view.clone();
+        cx.spawn(async move |cx| {
+            let mut steps = steps.into_iter();
+            let mut step = steps.next();
+            for _ in 0..500 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                let done = driven
+                    .update(cx, |v, cx| match &mut step {
+                        Some(run) if v.editor.is_some() => run(v, &files, cx),
+                        _ => false,
+                    })
+                    .unwrap();
+                if done {
+                    step = steps.next();
+                }
+                if step.is_none() {
+                    *report.borrow_mut() = true;
+                    break;
+                }
+            }
+            cx.update(|cx| cx.quit()).unwrap();
+        })
+        .detach();
+        stop_after(cx, 8000, move |_| drop(view));
+    });
+    assert!(*finished.borrow(), "a step never became true");
+}
+
+fn draft_text(v: &ReviewView, cx: &Context<ReviewView>) -> String {
+    v.editor.as_ref().unwrap().editor.read(cx).text().to_owned()
+}
+
+#[test]
+fn an_outside_change_reloads_a_clean_file_and_keeps_the_cursor() {
+    with_open_file(
+        PathBuf::from("demo"),
+        "one\ntwo\n",
+        false,
+        vec![
+            Box::new(|v, files, cx| {
+                let editor = v.editor.as_ref().unwrap().editor.clone();
+                editor.update(cx, |e, cx| e.go_to_in(1, 1..1, cx));
+                *files.0.lock().unwrap() = "zero\ntwelve\n".into();
+                v.recheck_disk(cx);
+                true
+            }),
+            Box::new(|v, _, cx| {
+                if draft_text(v, cx) != "zero\ntwelve\n" {
+                    return false;
+                }
+                let editor = v.editor.as_ref().unwrap().editor.clone();
+                editor.update(cx, |e, cx| e.type_text("|", cx));
+                assert_eq!(draft_text(v, cx), "zero\nt|welve\n");
+                true
+            }),
+        ],
+    );
+}
+
+#[test]
+fn saving_over_an_outside_change_asks_and_only_then_overwrites() {
+    let edit = |v: &mut ReviewView, files: &MemoryProject, cx: &mut Context<ReviewView>| {
+        let editor = v.editor.as_ref().unwrap().editor.clone();
+        editor.update(cx, |e, cx| e.type_text("mine ", cx));
+        *files.0.lock().unwrap() = "theirs".into();
+        v.save(cx);
+        true
+    };
+    with_open_file(
+        PathBuf::from("demo"),
+        "text",
+        false,
+        vec![
+            Box::new(edit),
+            Box::new(|v, files, cx| {
+                let Some(Pending::Overwrite(seen)) = v.discard.clone() else {
+                    return false;
+                };
+                assert_eq!(seen, "theirs");
+                assert_eq!(*files.0.lock().unwrap(), "theirs");
+                // Another change while the question is open is asked about again.
+                *files.0.lock().unwrap() = "newer".into();
+                v.confirm_discard(cx);
+                true
+            }),
+            Box::new(|v, files, cx| {
+                let Some(Pending::Overwrite(seen)) = v.discard.clone() else {
+                    return false;
+                };
+                assert_eq!(seen, "newer");
+                assert_eq!(*files.0.lock().unwrap(), "newer");
+                v.confirm_discard(cx);
+                true
+            }),
+            Box::new(|v, files, cx| {
+                if v.notice.as_deref() != Some(SAVED_NOTICE) {
+                    return false;
+                }
+                assert_eq!(*files.0.lock().unwrap(), "mine text");
+                assert!(!v.draft_modified(cx));
+                true
+            }),
+        ],
+    );
+}
+
+#[test]
+fn an_outside_change_is_noticed_without_leaving_the_window() {
+    with_open_file(
+        PathBuf::from("demo"),
+        "before",
+        true,
+        vec![
+            Box::new(|_, files, _| {
+                *files.0.lock().unwrap() = "after".into();
+                true
+            }),
+            Box::new(|v, _, cx| draft_text(v, cx) == "after"),
+        ],
+    );
 }

@@ -94,6 +94,8 @@ pub struct Services {
     /// Writes the edited text over a file if the disk still holds the persisted baseline.
     /// Blocking; never called on the GPUI thread.
     pub save: Save,
+    /// The text of a file as it is on disk now.
+    pub read_disk: ReadDisk,
     /// Syntax spans of `text` for a file `extension`, already fitted to the text. Blocking;
     /// never called on the GPUI thread.
     pub highlight: Highlight,
@@ -167,6 +169,8 @@ pub struct Verification {
 pub type Availability = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 pub type Verify = Arc<dyn Fn(&Path) -> Verification + Send + Sync>;
 pub type Refresh = Arc<dyn Fn(&Path) -> Option<Vec<Verdict>> + Send + Sync>;
+
+pub type ReadDisk = Arc<dyn Fn(&Path) -> io::Result<String> + Send + Sync>;
 
 /// `(open workspace root, path, persisted baseline, edited text)`.
 /// The root is absent only in explicit file mode.
@@ -718,6 +722,8 @@ enum Pending {
     },
     /// Editing this change inside the comparison would drop the draft.
     Compare(navigation::Key),
+    /// Saving would replace what another process wrote; carries what is on disk now.
+    Overwrite(String),
 }
 
 impl Pending {
@@ -726,6 +732,10 @@ impl Pending {
             Self::Discard => tr("¿Descartar los cambios?", "Discard changes?"),
             Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
             Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
+            Self::Overwrite(_) => tr(
+                "El archivo cambió mientras lo editabas",
+                "The file changed while you were editing it",
+            ),
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
@@ -761,6 +771,12 @@ impl Pending {
                 }
                 body
             }
+            Self::Overwrite(_) => localize!(
+                "Otro proceso modificó {file} mientras lo editabas. Si guardás igual, se pierden \
+                 esos cambios.",
+                "Another process changed {file} while you were editing it. Saving anyway loses \
+                 those changes."
+            ),
             Self::Discard => localize!(
                 "Se perderán los cambios sin guardar de {file}.",
                 "Unsaved changes to {file} will be lost."
@@ -783,6 +799,7 @@ impl Pending {
             Self::Discard => tr("Descartar", "Discard"),
             Self::Run(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
+            Self::Overwrite(_) => tr("Guardar igual", "Save anyway"),
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
@@ -1235,6 +1252,7 @@ impl ReviewView {
             Pending::Run(trust) => self.confirm_execution(trust, cx),
             Pending::Delete { path, .. } => self.trash_entry(path, cx),
             Pending::Compare(change) => self.git_replace_draft(change, cx),
+            Pending::Overwrite(seen) => self.save_over(Some(seen), cx),
         }
         cx.notify();
     }
@@ -1831,6 +1849,11 @@ impl ReviewView {
     /// Capture the compare-before-write baseline and the text to write.
     /// A successful write invalidates the last run even if it cannot be read back.
     fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_over(None, cx);
+    }
+
+    /// Writes the draft if the disk still holds `expected`, by default what was opened.
+    fn save_over(&mut self, expected: Option<String>, cx: &mut Context<Self>) {
         let index = self.current;
         let Some(draft) = &self.editor else {
             return;
@@ -1843,10 +1866,11 @@ impl ReviewView {
         }
         let editor = draft.editor.clone();
         let edited = editor.read(cx).text().to_owned();
-        let persisted = editor.read(cx).persisted().to_owned();
+        let persisted = expected.unwrap_or_else(|| editor.read(cx).persisted().to_owned());
         let path = draft.path.clone();
         let destination = path.clone();
         let load = self.document_loader(index, &path, false);
+        let look = self.document_loader(index, &path, false);
         // Invalidate pending opens. New opens wait until write and read-back finish.
         self.epoch += 1;
         self.invalidate_execution();
@@ -1859,10 +1883,14 @@ impl ReviewView {
                     confirmed_reload(Ok(review), &edited).map(|review| (review, readings))
                 })
             });
-            (edited, result)
+            // What the question to overwrite is about.
+            let theirs = matches!(result, Err(SaveError::ChangedOnDisk))
+                .then(|| look().ok().map(|(review, _)| review.source))
+                .flatten();
+            (edited, result, theirs)
         });
         cx.spawn(async move |this, cx| {
-            let (written, result) = task.await;
+            let (written, result, theirs) = task.await;
             this.update(cx, |this, cx| {
                 this.activity = Activity::Idle;
                 this.refresh_execution(cx);
@@ -1872,6 +1900,9 @@ impl ReviewView {
                             this.review_outdated = true;
                         }
                         this.notice = Some(save_failed_notice(&path, &e));
+                        if let Some(theirs) = theirs {
+                            this.ask(Pending::Overwrite(theirs), cx);
+                        }
                     }
                     Ok(reloaded) => {
                         editor.update(cx, |editor, cx| editor.mark_persisted(written, cx));
@@ -2795,6 +2826,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         focus.focus(window);
                         let intercept = cx.listener(ReviewView::intercept);
                         cx.intercept_keystrokes(intercept).detach();
+                        cx.defer_in(window, |v, _, cx| v.watch_disk(cx));
                         cx.observe_window_activation(window, |v, window, cx| {
                             v.release_space(cx);
                             v.layout.drag = None;
