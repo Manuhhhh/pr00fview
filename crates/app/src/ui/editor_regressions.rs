@@ -90,6 +90,7 @@ fn test_view(
         terminals: terminals::Terminals::new(cx),
         find: find::Find::new(cx),
         menus: Default::default(),
+        selector: Default::default(),
         saving_language: false,
         readings: Vec::new(),
         layout: Layout::default(),
@@ -205,6 +206,7 @@ fn services_with(
         functions: |_| vec![],
         explain: |_| None,
         save_language: |_| Ok(()),
+        recent: Arc::new(workspace_selector::FakeRecent::default()),
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
         explorer: Arc::new(FakeExplorer),
@@ -469,6 +471,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             functions: |_| vec![],
             explain: |_| None,
             save_language: |_| Ok(()),
+            recent: Arc::new(workspace_selector::FakeRecent::default()),
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
             explorer: Arc::new(FakeExplorer),
@@ -519,6 +522,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 terminals: terminals::Terminals::new(cx),
                 find: find::Find::new(cx),
                 menus: Default::default(),
+                selector: Default::default(),
                 saving_language: false,
                 readings: Vec::new(),
                 layout: Layout::default(),
@@ -3337,5 +3341,168 @@ mod installed_providers {
             *calls.lock().unwrap(),
             vec![("demo".to_string(), true), ("demo".to_string(), false)]
         );
+    }
+}
+
+mod workspace_selector {
+    use std::sync::Mutex;
+
+    use proofview_core::ports::recent::{Recent, RecentWorkspaces};
+
+    use super::super::menubar::MenuKey;
+    use super::gathered_panel::later;
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct FakeRecent {
+        roots: Vec<PathBuf>,
+        remembered: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl RecentWorkspaces for FakeRecent {
+        fn list(&self, current: Option<&Path>) -> Vec<Recent> {
+            self.roots
+                .iter()
+                .map(|root| Recent {
+                    root: root.clone(),
+                    name: self.name(root),
+                    current: current == Some(root),
+                })
+                .collect()
+        }
+        fn remember(&self, root: &Path) -> io::Result<()> {
+            self.remembered.lock().unwrap().push(root.to_path_buf());
+            Ok(())
+        }
+        fn name(&self, root: &Path) -> String {
+            format!("name of {}", root.display())
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<PathBuf>>>;
+
+    /// A window on `/open` whose recent list is `/open` and `/other`. `script` runs at once
+    /// and `read` after the background work settled.
+    fn run(
+        root: Option<&str>,
+        script: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static,
+        settled: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static,
+    ) -> Log {
+        let log = Log::default();
+        let remembered = log.clone();
+        let root = root.map(PathBuf::from);
+        Application::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| Ok(review_with("t"))),
+                Arc::new(|_, _| Err("not under test".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.recent = Arc::new(FakeRecent {
+                roots: vec!["/open".into(), "/other".into()],
+                remembered,
+            });
+            let view = cx.new(|cx| {
+                let mut view = test_view(services, Path::new("/open"), vec![], cx);
+                view.root = root;
+                view
+            });
+            view.update(cx, script);
+            let after = view.clone();
+            later(cx, 300, move |cx| after.update(cx, settled));
+            stop_after(cx, 700, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        log
+    }
+
+    /// The selector as it is once its list has been read.
+    fn listed(v: &mut ReviewView) {
+        v.selector.open = true;
+        v.selector.entries = v.services.recent.list(v.root.as_deref());
+    }
+
+    #[test]
+    fn start_up_without_a_path_opens_the_last_workspace() {
+        let opened = run(
+            None,
+            |v, cx| v.open_last_workspace(cx),
+            |v, _| {
+                assert_eq!(v.root, Some(PathBuf::from("/open")));
+                assert_eq!(v.selector.name.as_deref(), Some("name of /open"));
+            },
+        );
+        assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/open")]);
+    }
+
+    #[test]
+    fn a_folder_chosen_before_the_list_arrives_is_not_replaced() {
+        run(
+            None,
+            |v, cx| {
+                v.open_last_workspace(cx);
+                v.open_workspace("/chosen".into(), cx);
+            },
+            |v, _| assert_eq!(v.root, Some(PathBuf::from("/chosen"))),
+        );
+    }
+
+    #[test]
+    fn choosing_another_workspace_asks_before_dropping_an_edited_draft() {
+        run(
+            Some("/open"),
+            |v, cx| {
+                v.new_draft(PathBuf::from("/open/a.rs"), cx);
+                let editor = v.editor.as_ref().expect("draft").editor.clone();
+                editor.update(cx, |e, cx| e.type_text("edit", cx));
+                listed(v);
+                // The edit is reported after this update; confirm once it arrived, as a
+                // person would.
+                let view = cx.entity();
+                cx.defer(move |cx| {
+                    view.update(cx, |v, cx| {
+                        v.choose_workspace(1, cx);
+                        assert!(matches!(v.discard, Some(Pending::OpenWorkspace(_))));
+                        assert_eq!(v.root, Some(PathBuf::from("/open")));
+                        v.confirm_discard(cx);
+                    })
+                });
+            },
+            |v, _| assert_eq!(v.root, Some(PathBuf::from("/other"))),
+        );
+    }
+
+    #[test]
+    fn choosing_the_open_workspace_changes_nothing() {
+        let opened = run(
+            Some("/open"),
+            |v, cx| {
+                listed(v);
+                v.choose_workspace(0, cx);
+            },
+            |v, _| assert_eq!(v.root, Some(PathBuf::from("/open"))),
+        );
+        assert!(opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_arrows_and_enter_open_an_entry_and_escape_opens_none() {
+        let opened = run(
+            Some("/open"),
+            |v, cx| {
+                listed(v);
+                assert!(v.selector_key(MenuKey::Close, cx));
+                assert!(!v.selector_key(MenuKey::Step(1), cx));
+                assert!(!v.selector_key(MenuKey::Step(1), cx));
+                assert!(!v.selector_key(MenuKey::Swallow, cx));
+                assert!(v.selector_key(MenuKey::Run, cx));
+            },
+            |v, _| assert_eq!(v.root, Some(PathBuf::from("/other"))),
+        );
+        assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/other")]);
     }
 }

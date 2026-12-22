@@ -1,0 +1,133 @@
+use std::{fs, path::Path};
+
+use proofview_core::ports::recent::RecentWorkspaces;
+use verify_core::recent::UserRecent;
+
+fn folder(base: &Path, name: &str) -> std::path::PathBuf {
+    let path = base.join(name);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn roots(store: &UserRecent) -> Vec<std::path::PathBuf> {
+    store.list(None).into_iter().map(|r| r.root).collect()
+}
+
+#[test]
+fn remembered_workspaces_are_listed_newest_first_across_instances() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));
+    let config = tmp.path().join("config");
+    let store = UserRecent::in_config(&config);
+    store.remember(&a).unwrap();
+    store.remember(&b).unwrap();
+    assert_eq!(roots(&UserRecent::in_config(&config)), [b, a]);
+}
+
+#[test]
+fn a_folder_is_listed_once_however_it_is_spelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));
+    let store = UserRecent::in_config(&tmp.path().join("config"));
+    store.remember(&a).unwrap();
+    store.remember(&b).unwrap();
+    store.remember(&b.join("../a")).unwrap();
+    assert_eq!(roots(&store), [a.canonicalize().unwrap(), b]);
+}
+
+#[test]
+fn a_folder_that_no_longer_exists_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));
+    let store = UserRecent::in_config(&tmp.path().join("config"));
+    store.remember(&a).unwrap();
+    store.remember(&b).unwrap();
+    fs::remove_dir(&b).unwrap();
+    assert_eq!(roots(&store), [a]);
+}
+
+#[test]
+fn a_missing_or_malformed_file_is_an_empty_list_and_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = folder(tmp.path(), "a");
+    let config = tmp.path().join("config");
+    let store = UserRecent::in_config(&config);
+    assert_eq!(roots(&store), Vec::<std::path::PathBuf>::new());
+    folder(&config, "proofview");
+    for bad in ["", "{", "{\"a\":1}", "[1,2]"] {
+        fs::write(config.join("proofview/workspaces.json"), bad).unwrap();
+        assert_eq!(roots(&store), Vec::<std::path::PathBuf>::new(), "{bad}");
+    }
+    store.remember(&a).unwrap();
+    assert_eq!(roots(&store), [a]);
+}
+
+#[test]
+fn only_the_open_folder_is_marked_current() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));
+    let store = UserRecent::in_config(&tmp.path().join("config"));
+    store.remember(&a).unwrap();
+    store.remember(&b).unwrap();
+    let marked: Vec<bool> = store
+        .list(Some(&a.join("../a")))
+        .iter()
+        .map(|r| r.current)
+        .collect();
+    assert_eq!(marked, [false, true]);
+}
+
+fn name_of(files: &[(&str, &str)]) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "folder-name");
+    for (file, text) in files {
+        fs::write(root.join(file), text).unwrap();
+    }
+    UserRecent::in_config(&tmp.path().join("config")).name(&root)
+}
+
+#[test]
+fn the_cargo_package_name_names_the_workspace() {
+    let manifest = "[dependencies]\nname = \"no\"\n\n[package] # the crate\nversion = \"1.0.0\"\nname = \"gridlib\" # shown\n";
+    assert_eq!(name_of(&[("Cargo.toml", manifest)]), "gridlib");
+    assert_eq!(
+        name_of(&[("Cargo.toml", "[package]\nname='single'\n")]),
+        "single"
+    );
+}
+
+#[test]
+fn package_json_names_a_project_without_a_cargo_package() {
+    let json = ("package.json", r#"{"name": "web-app"}"#);
+    assert_eq!(name_of(&[json]), "web-app");
+    let virtual_workspace = ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+    assert_eq!(name_of(&[virtual_workspace, json]), "web-app");
+}
+
+#[test]
+fn an_unrecognized_project_takes_the_folder_name() {
+    assert_eq!(name_of(&[]), "folder-name");
+    assert_eq!(
+        name_of(&[("Cargo.toml", "[workspace]\nmembers = []\n")]),
+        "folder-name"
+    );
+    assert_eq!(
+        name_of(&[("Cargo.toml", "[package]\nname = \n")]),
+        "folder-name"
+    );
+    assert_eq!(name_of(&[("package.json", "{")]), "folder-name");
+    assert_eq!(
+        name_of(&[("package.json", r#"{"name": " "}"#)]),
+        "folder-name"
+    );
+}
+
+#[test]
+fn listed_entries_carry_the_project_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = folder(tmp.path(), "a");
+    fs::write(a.join("Cargo.toml"), "[package]\nname = \"gridlib\"\n").unwrap();
+    let store = UserRecent::in_config(&tmp.path().join("config"));
+    store.remember(&a).unwrap();
+    assert_eq!(store.list(None)[0].name, "gridlib");
+}

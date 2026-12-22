@@ -28,13 +28,25 @@ Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. The 
 
 Open a workspace and let Proofview find the files:
 
-    make                         # asks for a folder
+    make                         # reopens the last workspace, or asks for a folder
     make run ARGS="../bevy"      # opens that folder directly
 
 A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
 in `verification/*.lean`. For each review target the Aeneas module is
 the file name (`mod.rs` uses its directory name) and each file is linked against all the
-Lean specs. Use **Archivo › Abrir…** to switch workspace.
+Lean specs. Use the workspace selector in the top bar or **Archivo › Abrir…** to switch workspace.
+
+### Recent workspaces
+
+The button beside the menus names the open workspace: the `[package]` name in its `Cargo.toml`,
+otherwise the `name` in its `package.json`, otherwise the folder name. Reading it runs nothing
+from the project. It lists up to 10 recently opened workspaces, newest first, with name and
+path, marks the current one and offers **Open folder…**. **↑/↓** choose, **Enter** or **Space**
+open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
+
+Without an argument Proofview reopens the last workspace whose folder still exists; an argument
+always wins. The list is `proofview/workspaces.json` under `$XDG_CONFIG_HOME` (or
+`~/.config`); a missing or unreadable file is an empty list.
 
 Aeneas is optional. A folder with no Rust files in `src/` (for example a Cargo workspace of
 `crates/*/src`) opens as a plain code editor: every `.rs` file below it is listed, except in
@@ -49,7 +61,7 @@ Or review one pair of files against an explicit module:
 
 ## Menu bar
 
-The top bar holds the logo, the menus and, on the right, the **Code / Both / Checks** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Proofview already does, with its shortcut; an entry that does not apply now is dimmed.
+The top bar holds the logo, the menus, the [workspace selector](#recent-workspaces) with the open file and, on the right, the **Code / Both / Checks** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Proofview already does, with its shortcut; an entry that does not apply now is dimmed.
 
 | Menu | Entries |
 | --- | --- |

@@ -8,5 +8,6 @@ pub mod files;
 pub mod git;
 pub mod highlight;
 pub mod navigation;
+pub mod recent;
 pub mod statements;
 pub mod terminal;

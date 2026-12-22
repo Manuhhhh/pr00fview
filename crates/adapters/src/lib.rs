@@ -14,6 +14,7 @@ pub mod navigation;
 pub mod preferences;
 pub mod project_prefs;
 pub mod reading;
+pub mod recent;
 mod runner;
 pub mod rust;
 pub mod sha256;

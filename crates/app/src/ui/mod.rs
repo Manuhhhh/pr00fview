@@ -19,6 +19,7 @@ mod style;
 mod summary;
 mod terminal_diff;
 mod terminals;
+mod workspaces;
 
 use std::{
     borrow::Cow,
@@ -66,6 +67,8 @@ pub struct Services {
     pub declarations: fn(&str) -> Vec<proofview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
     pub save_language: fn(&str) -> io::Result<()>,
+    /// The workspaces opened before. Blocking; never called on the GPUI thread.
+    pub recent: Arc<dyn proofview_core::ports::recent::RecentWorkspaces>,
     pub navigation: Arc<dyn Navigation>,
     /// Blocking; never called on the GPUI thread.
     pub git: Arc<dyn proofview_core::ports::git::GitRead>,
@@ -603,6 +606,7 @@ struct ReviewView {
     nav: Navigator,
     terminals: terminals::Terminals,
     find: find::Find,
+    selector: workspaces::Selector,
     menus: menubar::Bar,
     layout: Layout,
     services: Arc<Services>,
@@ -1119,18 +1123,16 @@ impl ReviewView {
     fn title(&self) -> String {
         match (self.target(), &self.root) {
             (Some(t), _) => t.module.clone(),
-            (None, Some(root)) => self.editor.as_ref().map_or_else(
-                || root.display().to_string(),
-                |draft| {
-                    draft
-                        .path
-                        .strip_prefix(root)
-                        .unwrap_or(&draft.path)
-                        .display()
-                        .to_string()
-                },
-            ),
-            (None, None) => tr("Sin workspace", "No workspace").into(),
+            // The selector beside it already names the workspace.
+            (None, Some(root)) => self.editor.as_ref().map_or_else(String::new, |draft| {
+                draft
+                    .path
+                    .strip_prefix(root)
+                    .unwrap_or(&draft.path)
+                    .display()
+                    .to_string()
+            }),
+            (None, None) => String::new(),
         }
     }
 
@@ -1275,6 +1277,7 @@ impl ReviewView {
                         // Never leave a previous root's draft editable in the new workspace.
                         this.drop_draft(cx);
                         this.open_target(0, cx);
+                        this.remember_workspace(cx);
                         cx.notify();
                     }
                     Err(e) => {
@@ -2197,6 +2200,7 @@ impl ReviewView {
                     .child("Proofview"),
             )
             .child(self.menu_titles(cx))
+            .child(self.workspace_selector(cx))
             .child(
                 div()
                     .min_w_0()
@@ -2762,6 +2766,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                             terminals: terminals::Terminals::new(cx),
                             find: find::Find::new(cx),
                             menus: Default::default(),
+                            selector: Default::default(),
                             saving_language: false,
                             readings: Vec::new(),
                             layout: Layout::default(),
@@ -2816,7 +2821,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
         window
             .update(cx, |view, _, cx| match mode {
                 Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
-                Mode::Workspace(None) => view.pick_workspace(cx),
+                Mode::Workspace(None) => view.open_last_workspace(cx),
                 // `main` runs an install and exits before a window opens.
                 Mode::Install(_) => {}
                 Mode::Files(target) => {
