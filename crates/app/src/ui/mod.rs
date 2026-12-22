@@ -9,10 +9,11 @@ pub use extensions::{External, Prefs};
 mod navigation;
 mod panel;
 mod panes;
-use navigation::{Divider, Field, Layout, Navigator};
+use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use proofview_core::ports::navigation::Navigation;
 mod style;
 mod summary;
+mod terminal_diff;
 mod terminals;
 
 use std::{
@@ -2700,7 +2701,9 @@ impl Render for ReviewView {
                             .child(self.divider(Divider::Side, cx))
                     })
                     .child(match &self.editor {
-                        _ if self.terminals.shown => self.terminal_view(cx),
+                        _ if self.terminals.shown => {
+                            self.terminal_view(f32::from(width) - layout_left(widths.side), cx)
+                        }
                         Some(_) => div()
                             .flex()
                             .flex_1()
@@ -2773,6 +2776,9 @@ pub fn run(mode: Mode, services: Services) {
                             if window.is_window_active() {
                                 v.invalidate_execution();
                                 v.refresh_execution(cx);
+                                if v.terminals.shown {
+                                    v.load_terminal_diff(cx);
+                                }
                                 cx.notify();
                             }
                         })

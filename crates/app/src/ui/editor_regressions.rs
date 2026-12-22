@@ -1255,7 +1255,7 @@ impl Navigation for MemoryProject {
         Ok(self.0.lock().unwrap().clone())
     }
     fn changes(&self, _: &Path) -> io::Result<Vec<proofview_core::ports::navigation::Change>> {
-        unreachable!()
+        Ok(vec![])
     }
     fn diff(&self, _: &Path, _: &proofview_core::ports::navigation::Change) -> io::Result<String> {
         unreachable!()

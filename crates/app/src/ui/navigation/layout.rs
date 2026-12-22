@@ -4,6 +4,7 @@ use super::*;
 pub(in crate::ui) struct Layout {
     side: Option<f32>,
     lean: Option<f32>,
+    diff: Option<f32>,
     pub(in crate::ui) drag: Option<Divider>,
 }
 
@@ -11,6 +12,8 @@ pub(in crate::ui) struct Layout {
 pub(in crate::ui) enum Divider {
     Side,
     Lean,
+    /// Between the terminal and its diff.
+    Diff,
 }
 
 pub(in crate::ui) struct Widths {
@@ -22,7 +25,19 @@ pub(in crate::ui) struct Widths {
 pub(super) const RAIL: f32 = 42.;
 const HANDLE: f32 = 5.;
 
+/// Width taken at the left of the content by the rail and a sidebar `side` wide.
+pub(in crate::ui) fn layout_left(side: f32) -> f32 {
+    RAIL + if side > 0. { side + HANDLE } else { 0. }
+}
+
 impl Layout {
+    /// Width of the diff beside a terminal when both share `available` points.
+    pub(in crate::ui) fn diff_width(&self, available: f32) -> f32 {
+        self.diff
+            .unwrap_or(available * 0.5)
+            .clamp(280., (available - 300. - HANDLE).max(280.))
+    }
+
     pub(in crate::ui) fn widths(&self, width: f32, rail: bool, open: bool) -> Widths {
         let available = width - if rail { RAIL } else { 0. };
         let side = if rail && open {
@@ -84,11 +99,19 @@ impl ReviewView {
             Divider::Lean => {
                 self.layout.lean = Some(f32::from(window.viewport_size().width) - x - HANDLE / 2.)
             }
+            Divider::Diff => {
+                self.layout.diff = Some(f32::from(window.viewport_size().width) - x - HANDLE / 2.)
+            }
         }
         let sizes = self.widths(window);
         match drag {
             Divider::Side => self.layout.side = Some(sizes.side),
             Divider::Lean => self.layout.lean = Some(sizes.lean),
+            Divider::Diff => {
+                let width = f32::from(window.viewport_size().width);
+                let available = width - layout_left(sizes.side);
+                self.layout.diff = Some(self.layout.diff_width(available));
+            }
         }
         self.remeasure_theorems();
         cx.notify();
@@ -100,10 +123,10 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
-            .id(if which == Divider::Side {
-                "resize-side"
-            } else {
-                "resize-lean"
+            .id(match which {
+                Divider::Side => "resize-side",
+                Divider::Lean => "resize-lean",
+                Divider::Diff => "resize-diff",
             })
             .w(px(HANDLE))
             .flex_none()
@@ -120,6 +143,7 @@ impl ReviewView {
                         match which {
                             Divider::Side => v.layout.side = None,
                             Divider::Lean => v.layout.lean = None,
+                            Divider::Diff => v.layout.diff = None,
                         }
                     } else {
                         v.layout.drag = Some(which);
@@ -141,6 +165,7 @@ mod tests {
             side: Some(300.),
             lean: Some(600.),
             drag: None,
+            ..Default::default()
         };
         let narrow = layout.widths(820., true, true);
         assert!(narrow.stacked);

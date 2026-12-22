@@ -106,6 +106,8 @@ The lower part of the sidebar lists terminals. Sessions are **simulated** for no
 
 `+` adds a session in the open project, or in your home folder. Choosing a row replaces the editor and review panel with that terminal; **Back to code** restores them, draft included. The list is kept when you open another project, but not yet after closing Proofview. Filter by name, move with the arrows and press Enter. While a terminal has the keyboard, review shortcuts are inactive.
 
+Beside the terminal, a panel shows the Git changes of **that terminal's folder**: files with added and removed lines, then each diff. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width.
+
 ## Review window
 
 Use `1` for Rust, `2` for both panes or `3` for Lean. The combined view stacks

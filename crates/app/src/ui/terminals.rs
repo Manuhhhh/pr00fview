@@ -44,6 +44,7 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
 
 pub(super) struct Terminals {
     pub(super) sessions: Sessions,
+    pub(super) diff: terminal_diff::DiffPanel,
     pub(super) selected: Option<u64>,
     /// The terminal replaces the editor and the review panel.
     pub(super) shown: bool,
@@ -72,6 +73,7 @@ impl Terminals {
             .detach();
         Self {
             sessions: Sessions::default(),
+            diff: Default::default(),
             selected: None,
             shown: false,
             return_focus: None,
@@ -150,6 +152,7 @@ impl ReviewView {
         }
         self.terminals.selected = Some(id);
         self.terminals.shown = true;
+        self.load_terminal_diff(cx);
         cx.notify();
     }
 
@@ -434,7 +437,7 @@ impl ReviewView {
             )
     }
 
-    pub(super) fn terminal_view(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn terminal_view(&self, available: f32, cx: &mut Context<Self>) -> Div {
         let session = self
             .terminals
             .selected
@@ -472,6 +475,29 @@ impl ReviewView {
                     )
                     .child(
                         small_button(
+                            "toggle-diff",
+                            if self.terminals.diff.open {
+                                tr("Ocultar diff", "Hide diff")
+                            } else {
+                                tr("Ver diff", "Show diff")
+                            }
+                            .into(),
+                            true,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.terminals.diff.open = !v.terminals.diff.open;
+                            v.load_terminal_diff(cx);
+                            cx.notify();
+                        })),
+                    )
+                    .when(self.terminals.diff.open, |el| {
+                        el.child(
+                            small_button("refresh-diff", tr("Actualizar", "Refresh").into(), true)
+                                .on_click(cx.listener(|v, _, _, cx| v.load_terminal_diff(cx))),
+                        )
+                    })
+                    .child(
+                        small_button(
                             "back-to-code",
                             tr("Volver al código", "Back to code").into(),
                             true,
@@ -479,22 +505,46 @@ impl ReviewView {
                         .on_click(cx.listener(|v, _, w, cx| v.back_to_code(w, cx))),
                     ),
             )
-            .child(
+            .child({
+                let stacked = available < 640.;
+                let width = self.layout.diff_width(available);
+                let open = self.terminals.diff.open;
                 div()
-                    .id("terminal-screen")
-                    .track_focus(&self.terminals.focus)
+                    .flex()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(12.))
-                    .font_family(self.mono)
-                    .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
-                    .child(div().text_color(rgb(MUTED)).child(tr(
-                        "Sesión simulada: todavía no ejecuta nada.",
-                        "Simulated session: nothing runs yet.",
-                    )))
-                    .child(received),
-            )
+                    .when(stacked, |el| el.flex_col())
+                    .child(
+                        div()
+                            .id("terminal-screen")
+                            .track_focus(&self.terminals.focus)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(12.))
+                            .font_family(self.mono)
+                            .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
+                            .child(div().text_color(rgb(MUTED)).child(tr(
+                                "Sesión simulada: todavía no ejecuta nada.",
+                                "Simulated session: nothing runs yet.",
+                            )))
+                            .child(received),
+                    )
+                    .when(open && !stacked, |el| {
+                        el.child(self.divider(Divider::Diff, cx))
+                            .child(self.terminal_diff_panel(cx).flex_none().w(px(width)))
+                    })
+                    .when(open && stacked, |el| {
+                        el.child(
+                            self.terminal_diff_panel(cx)
+                                .flex_1()
+                                .border_t_1()
+                                .border_color(rgb(LINE)),
+                        )
+                    })
+            })
     }
 }
 

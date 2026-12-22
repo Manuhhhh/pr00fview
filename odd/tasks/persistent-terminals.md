@@ -17,11 +17,13 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 - S7: "Evitar guardar entradas, argumentos completos, variables de entorno o transcripciones en las preferencias o registros de Proofview."
 - S8: "Objetivo inicial con cinco perfiles" de agentes: Codex, Claude Code, OpenCode, Antigravity CLI y Pi; "Nunca responder ni aprobar acciones automáticamente."
 - S9: "Si falta el servicio, mantener usable el editor y explicar el error."
+- S10: "Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé." Reemplaza el ancho completo de S3. La imagen muestra resumen con archivos y líneas sumadas y quitadas, y debajo cada archivo con líneas numeradas, marcadas y coloreadas. Supuesto: el diff es el de la carpeta de la terminal. Sus botones `ask`, `source` y `/diff` no se copian.
 
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S6, S8): prototipo descartable del motor y del servicio. Route: inline, entorno de prueba propio. Evidencia: L3-L5.
 - [x] T1 (S1-S4, S9): barra y navegación con sesiones simuladas. Route: inline. Evidencia: L6.
+- [x] T1b (S10): diff a la derecha de la terminal. Route: inline. Evidencia: L7.
 - [ ] T2 (S2, S5-S7, S9): terminal interactiva y persistencia. Route: pending. Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
 - [ ] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
 
@@ -59,7 +61,8 @@ altura. El encabezado y el filtro quedan fijos al desplazar la lista.
   vuelve a conectarla sin lanzar otra shell.
 - **Una terminal visible por vez.** Cada fila representa una ventana de trabajo
   independiente dentro de Proofview. Al elegirla, ocultar editor y panel de
-  revisión. La terminal ocupa todo el ancho a la derecha de la barra lateral.
+  revisión. A la derecha de la barra lateral van la terminal y, junto a ella, los
+  cambios Git de su carpeta, con el ancho ajustable y la opción de ocultarlos.
   Mostrar su nombre y carpeta real para evitar confundirla con el proyecto abierto.
 - **Volver al código** restaura el documento, borrador, deshacer, cursor,
   desplazamiento y disposición anterior, incluidas la pestaña, búsqueda y
@@ -197,3 +200,4 @@ sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el eq
 - L4: señales por agente (arranque sin iniciar sesión, sin enviar prompts). OpenCode y Pi: proceso y OSC 7501 `idle`. Claude Code: proceso `claude`, sin estado en la pantalla de arranque. Codex: `hc` no informa proceso porque `/proc/<pid>/cwd` está denegado (`comm` y `cmdline` sí se leen): T3 necesita lectura propia del proceso en primer plano. `node script codex` se informa como `node`. Antigravity CLI no está instalado. No observados: `working`, `blocked` y `done` reales.
 - L5: propuesta para T2. Servicio `hc` detrás del puerto, con `HC_SESSION=proofview`, etiquetas propias y `keep` desactivado (`keep` abre una shell solo y puede reanudar programas; S6 pide ofrecerlo y no repetir comandos). Emulador `alacritty_terminal` 0.26.0 (Apache-2.0, Rust puro): reconstruyó pantalla e historial de una pintura real de `hc`. Abierto para T2: distribuir `hc` o exigirlo instalado; un evento `size` transitorio 200×120 al reconectar.
 - L6: 2026-12-21, T1. Reglas de la lista en `proofview-core` (RED observado en `tests/terminals.rs`), controlador global `ui/terminals.rs` independiente del `Navigator`, barra dividida, vista de terminal y destino único de teclas. 4 pruebas de núcleo, 2 de rutas de teclado y 1 GPUI (borrador intacto y lista conservada al cambiar de proyecto); `make ci` verde. El riel se muestra también sin carpeta abierta. No probado a la vista: arrastre del separador, ventana estrecha, foco real y 50 filas en pantalla. La comprobación de cambios externos queda para T2, cuando algo pueda modificar archivos.
+- L7: 2026-12-21, «Quiero que se pueda ver el diff a la derecha de la terminal, como la imagen que te pasé.» Reglas del patch en `proofview-core` (RED observado en `tests/diff.rs`), panel `ui/terminal_diff.rs` sobre el puerto `Navigation` existente (solo lectura, sin hooks ni filtros). Se lee al elegir la terminal, al volver a la ventana y con «Actualizar»; no se refresca solo mientras corre un proceso. Corte en 4000 líneas. Sin comprobar a la vista.

@@ -6,7 +6,7 @@ mod widgets;
 use super::*;
 use files::{Row, Tree, ranked};
 use gpui::{KeystrokeEvent, MouseButton, list};
-pub(super) use layout::{Divider, Layout};
+pub(super) use layout::{Divider, Layout, layout_left};
 use proofview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
