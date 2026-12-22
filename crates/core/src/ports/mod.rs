@@ -5,6 +5,7 @@ pub mod execution;
 pub mod explorer;
 pub mod extension;
 pub mod files;
+pub mod git;
 pub mod highlight;
 pub mod navigation;
 pub mod statements;

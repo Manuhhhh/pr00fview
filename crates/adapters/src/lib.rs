@@ -6,6 +6,7 @@ pub mod execution;
 pub mod explorer;
 pub mod external;
 pub mod files;
+pub mod git;
 pub mod highlight;
 pub mod lean;
 pub mod link;

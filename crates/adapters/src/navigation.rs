@@ -8,7 +8,7 @@ use std::{
 
 pub struct Project;
 
-const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
 
 fn checked(root: &Path, path: &Path) -> io::Result<PathBuf> {
     let mut full = root.to_owned();
@@ -44,7 +44,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn git(root: &Path) -> Command {
+pub(crate) fn git(root: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .stdin(Stdio::null())
@@ -61,7 +61,7 @@ fn git(root: &Path) -> Command {
     cmd
 }
 
-fn output(cmd: &mut Command) -> io::Result<String> {
+pub(crate) fn output(cmd: &mut Command) -> io::Result<String> {
     let out = cmd.output()?;
     if !out.status.success() {
         return Err(io::Error::other(
@@ -71,8 +71,8 @@ fn output(cmd: &mut Command) -> io::Result<String> {
     String::from_utf8(out.stdout).map_err(io::Error::other)
 }
 
-fn diff_command(root: &Path) -> io::Result<Command> {
-    // A configured clean/process filter could otherwise run a program on a working-tree file.
+/// A configured clean/process filter could otherwise run a program on a working-tree file.
+pub(crate) fn refuse_filters(root: &Path) -> io::Result<()> {
     let filters = git(root)
         .args(["config", "--get-regexp", r"^filter\..*\.(clean|process)$"])
         .output()?;
@@ -81,6 +81,26 @@ fn diff_command(root: &Path) -> io::Result<Command> {
             "No se puede comparar sin ejecutar filtros de Git",
         ));
     }
+    Ok(())
+}
+
+/// Outside a repository `git diff` answers with its whole usage text.
+pub(crate) fn ensure_repository(root: &Path) -> io::Result<()> {
+    let inside = git(root)
+        .env("LC_ALL", "C")
+        .args(["rev-parse", "--git-dir"])
+        .output()?;
+    if String::from_utf8_lossy(&inside.stderr).contains("not a git repository") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Not a Git repository",
+        ));
+    }
+    Ok(())
+}
+
+fn diff_command(root: &Path) -> io::Result<Command> {
+    refuse_filters(root)?;
     let mut cmd = git(root);
     cmd.args([
         "diff",
@@ -181,17 +201,7 @@ impl Navigation for Project {
     }
 
     fn changes(&self, root: &Path) -> io::Result<Vec<Change>> {
-        // Outside a repository `git diff` answers with its whole usage text.
-        let inside = git(root)
-            .env("LC_ALL", "C")
-            .args(["rev-parse", "--git-dir"])
-            .output()?;
-        if String::from_utf8_lossy(&inside.stderr).contains("not a git repository") {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Not a Git repository",
-            ));
-        }
+        ensure_repository(root)?;
         let list = output(diff_command(root)?.args(["--name-status", "-z", "--", "."]))?;
         let mut fields = list.split_terminator('\0');
         let mut changes = vec![];
