@@ -187,3 +187,17 @@ fn the_most_urgent_tab_speaks_for_the_session_and_ties_keep_the_first() {
     assert!(Activity::AwaitingReply.needs_attention() && Activity::Error.needs_attention());
     assert!(!Activity::Working.needs_attention() && !Activity::Done.needs_attention());
 }
+
+#[test]
+fn option_values_and_standard_input_are_not_the_entry_point() {
+    for argv in [
+        &["node", "--title", "pi", "server.js"][..],
+        &["node", "--conditions", "codex", "server.js"],
+        &["node", "-", "pi"],
+        &["sh", "-s", "codex"],
+    ] {
+        assert_eq!(recognize(&facts("node", argv, None)), None, "{argv:?}");
+    }
+    let shell = facts("bash", &["bash", "-o", "errexit", "./codex"], None);
+    assert_eq!(recognize(&shell), Some(Agent::Codex));
+}

@@ -9,7 +9,7 @@ use super::{
 };
 use proofview_core::{
     domain::{
-        agent::{Presence, Records, recognize},
+        agent::{Presence, Records, recognize, script_of},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
@@ -119,7 +119,13 @@ impl Terminal {
             self.reporter = group;
             self.records.clear();
         }
-        let agent = recognize(&pty::process_facts(group?))?;
+        let agent = pty::group_members(self.leader, group?)
+            .into_iter()
+            .find_map(|pid| {
+                let facts = pty::process_facts(pid);
+                let folder = script_of(&facts).is_some_and(|s| pty::is_folder(pid, s));
+                (!folder).then(|| recognize(&facts)).flatten()
+            })?;
         Some(Presence {
             agent,
             activity: self.records.activity(),

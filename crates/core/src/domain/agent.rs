@@ -84,7 +84,7 @@ impl Agent {
     }
 }
 
-/// What the system says about the leader of a terminal's foreground process group. It is
+/// What the system says about a process of a terminal's foreground group. It is
 /// looked at and dropped: nothing of it is kept.
 #[derive(Clone, Debug, Default)]
 pub struct ProcessFacts {
@@ -105,8 +105,25 @@ fn by_command(name: &str) -> Option<Agent> {
     PROFILES.iter().find(|p| p.command == name).map(|p| p.agent)
 }
 
-/// The script an interpreter was given: the first argument that is neither an option nor the
-/// value of one. `None` when the code comes from the command line.
+/// Options of `node`, `bun` and `deno` that take no separate value.
+fn stands_alone(flag: &str) -> bool {
+    const FLAGS: [&str; 9] = [
+        "-A",
+        "--bun",
+        "--enable-source-maps",
+        "--expose-gc",
+        "--preserve-symlinks",
+        "--preserve-symlinks-main",
+        "--trace-warnings",
+        "--unstable",
+        "--use-system-ca",
+    ];
+    const PREFIXES: [&str; 3] = ["--allow-", "--experimental-", "--no-"];
+    FLAGS.contains(&flag) || flag.contains('=') || PREFIXES.iter().any(|p| flag.starts_with(p))
+}
+
+/// The script an interpreter was given. `None` when the code comes from the command line or
+/// standard input, or when an unknown option makes it unclear which argument is the script.
 fn entry<'a>(interpreter: &str, arguments: &'a [String]) -> Option<&'a str> {
     let shell = interpreter.ends_with("sh");
     let mut arguments = arguments.iter().map(String::as_str);
@@ -114,14 +131,22 @@ fn entry<'a>(interpreter: &str, arguments: &'a [String]) -> Option<&'a str> {
     while let Some(argument) = arguments.next() {
         match argument {
             "--" => return arguments.next(),
-            "-e" | "--eval" | "-p" | "--print" if !shell => return None,
-            "-r" | "--require" | "--import" | "--loader" if !shell => {
+            "-" => return None,
+            "-o" | "-O" | "+o" | "+O" if shell => {
+                arguments.next();
+            }
+            flags if shell && flags.starts_with(['-', '+']) => {
+                // `-c` takes the code and `-s` reads it; both may be grouped, as in `-lc`.
+                if !flags.starts_with("--") && flags.contains(['c', 's']) {
+                    return None;
+                }
+            }
+            "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" if !shell => {
                 arguments.next();
             }
             "run" if subcommand => subcommand = false,
-            flags if flags.starts_with('-') => {
-                // `sh -c` takes the code, not a script; it may be grouped, as in `-lc`.
-                if shell && !flags.starts_with("--") && flags.contains('c') {
+            flag if flag.starts_with('-') => {
+                if !stands_alone(flag) {
                     return None;
                 }
             }
@@ -131,16 +156,29 @@ fn entry<'a>(interpreter: &str, arguments: &'a [String]) -> Option<&'a str> {
     None
 }
 
-/// The agent a process is. A folder name, a loose argument or printed text never counts.
-pub fn recognize(facts: &ProcessFacts) -> Option<Agent> {
-    // A login shell calls itself `-bash`.
-    let called = facts
+/// The name a process was called by; a login shell calls itself `-bash`.
+fn called(facts: &ProcessFacts) -> &str {
+    facts
         .argv
         .first()
         .map(|a| file_name(a).trim_start_matches('-'))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The path an interpreter is running, for the caller to check that it is not a folder.
+pub fn script_of(facts: &ProcessFacts) -> Option<&str> {
+    let called = called(facts);
+    INTERPRETERS
+        .contains(&called)
+        .then(|| entry(called, &facts.argv[1..]))
+        .flatten()
+}
+
+/// The agent a process is. A folder name, a loose argument or printed text never counts.
+pub fn recognize(facts: &ProcessFacts) -> Option<Agent> {
+    let called = called(facts);
     if INTERPRETERS.contains(&called) {
-        let script = entry(called, &facts.argv[1..])?;
+        let script = script_of(facts)?;
         return by_command(file_name(script)).or_else(|| {
             PROFILES
                 .iter()

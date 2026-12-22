@@ -37,7 +37,7 @@ Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline sa
 - [x] T1b (S10): diff a la derecha de la terminal. Route: inline. Evidencia: L7.
 - [x] T1c (S11): proporción y pestañas por terminal. Route: inline. Evidencia: L9.
 - [x] T2 (S2, S5-S7, S9, S13-S21): terminal interactiva y persistencia. Route: delegada (contexto del principal). Commit: pending. Alto riesgo (ítem 4, concurrencia y procesos): commit propio.
-- [ ] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
+- [x] T3 (S8): cinco perfiles de agentes. Route: pending. Commit: pending.
 
 ## Diseño
 
@@ -232,3 +232,4 @@ sistema, máquinas remotas y reanudación de conversaciones tras reiniciar el eq
 - L-verificación: 2026-12-21, verificación independiente de T2: un bloqueante (un programa que ignora SIGHUP sobrevivía al cierre), corregido señalando toda la sesión (RED y GREEN con la prueba del verificador), y Ctrl+S ya no guarda el borrador oculto (sin prueba: requiere ventana). `make ci` verde. Pendiente: aspecto visual a mano, salida sin ventana que luego se lee como «Interrumpida», tamaño de redimensionado sin límite, hilo de escritura bloqueado y cargas de diff sin cancelar.
 - L-prueba: 2026-12-21, «Funciona bien», tras probar a mano la versión con T2.
 - L-T3: 2026-12-21, T3 (S8): perfiles por proceso en primer plano y estados solo por OSC 7501, protocolo 2 (RED en `tests/agents.rs`, `make ci` verde, 691 pruebas y 7 ignoradas); Claude Code, Codex, OpenCode y Pi reconocidos con el binario real, Antigravity sin verificar, `working`/`blocked`/`done`/`error` solo con scripts de prueba; sin comprobar a la vista.
+- L-verificación-T3: 2026-12-21, verificación independiente: dos bloqueantes (agente alimentado por pipe no reconocido; argumentos sueltos y carpetas tomados como agente), corregidos con RED observado; `make ci` verde (693). Sin bloquear: estado perdido tras Ctrl+Z y `fg`; Error heredado si un script hace `exec` de otro agente; una pestaña oculta de la sesión visible no resalta su borde.

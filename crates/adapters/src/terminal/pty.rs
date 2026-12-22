@@ -41,7 +41,25 @@ pub fn foreground(master: &File) -> Option<libc::pid_t> {
     (group > 1).then_some(group)
 }
 
-/// The leader of a group, read from `/proc`. Looked at to name the agent and dropped:
+/// The processes of the foreground group that may be the agent: its leader, then the other
+/// parts of a pipeline, which are children of the shell.
+pub fn group_members(shell: u32, group: libc::pid_t) -> Vec<libc::pid_t> {
+    let children =
+        std::fs::read_to_string(format!("/proc/{shell}/task/{shell}/children")).unwrap_or_default();
+    let piped = children
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        // SAFETY: `getpgid` has no memory preconditions.
+        .filter(|pid| *pid != group && unsafe { libc::getpgid(*pid) } == group);
+    std::iter::once(group).chain(piped).collect()
+}
+
+/// Whether the script a process was given is a folder, seen from its working directory.
+pub fn is_folder(pid: libc::pid_t, script: &str) -> bool {
+    Path::new(&format!("/proc/{pid}/cwd")).join(script).is_dir()
+}
+
+/// One process, read from `/proc`. Looked at to name the agent and dropped:
 /// arguments are never kept or written anywhere. A program may deny its `exe`.
 pub fn process_facts(pid: libc::pid_t) -> ProcessFacts {
     /// Enough for a program and its script.

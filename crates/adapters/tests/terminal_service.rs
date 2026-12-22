@@ -656,3 +656,33 @@ fn closing_ends_a_foreground_program_that_ignores_the_hang_up() {
     host.send(Command::Close { tab: 1 });
     until("the program to end", || !alive(job));
 }
+
+#[test]
+fn a_piped_agent_is_recognized_and_a_folder_named_like_one_is_not() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    fake_agent(&work, "claude");
+    fs::create_dir_all(work.join("pi")).unwrap();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+
+    // A folder run by an interpreter is not the agent of the same name. `yes` stands in for
+    // `node`: it stays alive with the folder as its first argument.
+    run(&host, "bash -c 'exec -a node yes ./pi' >/dev/null");
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline {
+        for update in host.poll() {
+            assert!(!matches!(update, Update::Agent(_, Some(_))), "{update:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    press(&host, "c", true);
+
+    run(&host, "sleep 20 | ./claude");
+    until("the piped agent", || {
+        host.poll()
+            .iter()
+            .any(|u| matches!(u, Update::Agent(_, Some(p)) if p.agent == Agent::ClaudeCode))
+    });
+}
