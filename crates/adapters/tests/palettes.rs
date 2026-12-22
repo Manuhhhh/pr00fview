@@ -1,0 +1,57 @@
+//! Palette extensions loaded through the public adapter API, on disposable folders.
+use std::{fs, path::Path};
+
+use tempfile::TempDir;
+use verify_core::{highlight::install, palettes::load};
+
+fn put(dir: &Path, text: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("palettes.json"), text).unwrap();
+}
+
+#[test]
+fn declared_palettes_load_sorted_and_the_later_folder_wins() {
+    let tmp = TempDir::new().unwrap();
+    put(
+        &tmp.path().join("a"),
+        r##"{"palettes":{"Zen":{"ui.page":"#000000"},"Day":{"ui.page":"ffffff"}}}"##,
+    );
+    put(
+        &tmp.path().join("b"),
+        r#"{"palettes":{"Zen":{"ui.page":"111111"}}}"#,
+    );
+    let (palettes, problems) = load(Some(tmp.path()));
+    assert!(problems.is_empty(), "{problems:?}");
+    let names: Vec<&str> = palettes.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Day", "Zen"]);
+    assert_eq!(
+        palettes[1].colors,
+        [("ui.page".to_string(), "111111".to_string())]
+    );
+}
+
+#[test]
+fn bad_palettes_are_reported_and_the_rest_still_load() {
+    let tmp = TempDir::new().unwrap();
+    put(&tmp.path().join("broken"), "{");
+    put(&tmp.path().join("empty"), "{}");
+    put(
+        &tmp.path().join("mixed"),
+        r#"{"palettes":{"Ok":{"ui.page":"000000","ui.text":7},"":{},"List":[]}}"#,
+    );
+    let (palettes, problems) = load(Some(tmp.path()));
+    assert_eq!(palettes.len(), 1);
+    assert_eq!(palettes[0].colors.len(), 1);
+    assert_eq!(problems.len(), 5, "{problems:#?}");
+    assert!(load(None).0.is_empty() && load(None).1.is_empty());
+}
+
+#[test]
+fn a_folder_with_only_palettes_can_be_installed() {
+    let tmp = TempDir::new().unwrap();
+    let source = tmp.path().join("colors");
+    put(&source, r#"{"palettes":{"One":{}}}"#);
+    let ext = tmp.path().join("ext");
+    install(&source, &ext).unwrap();
+    assert_eq!(load(Some(&ext)).0.len(), 1);
+}

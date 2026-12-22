@@ -427,6 +427,24 @@ over an earlier one. Files without a declared icon, or whose icon cannot be draw
 the built-in mark. Each icon is at most 64 KiB and a PNG at most 512 pixels a side. Icons
 are read when the app starts.
 
+A `palettes.json` at the top of an extension folder declares color palettes, chosen in
+Settings under «Palette»; the monochrome one stays the default:
+
+    { "palettes": { "Ocean": { "ui.page": "0b1e2d", "ui.text": "d6e4f0",
+                               "editor.syntax.keyword": "7fdbca" } } }
+
+Keys are `ui.<role>` for the interface, `ui.variable1` to `ui.variable8` for the variables
+of a statement, and the editor, syntax and terminal colors by their stored names
+(`editor.background`, `editor.syntax.string`, `terminal.ansi4`). The roles are `page`,
+`panel`, `line`, `selected`, `text`, `white`, `muted`, `green`, `amber`, `red`, `blue`,
+`slate`, `active`, `hover`, `hover-strong`, `hover-soft`, `hover-faint`, `hover-row`,
+`segments`, `card`, `raised`, `disabled`, `switch-off`, `border`, `surface-edge`,
+`drop-root`, `drop-over`, `dragged`, `matched`, and, with transparency (eight digits),
+`scrim`, `shade`, `shade-light`, `thumb`, `thumb-held`, `blank-row`. What a palette does not
+name keeps its monochrome color, so a light palette has to name the surfaces and hovers too.
+State colors are adjusted when they would not be seen on the page. Colors chosen by hand in
+Settings stay on top of the palette.
+
 Extensions color any language whose grammar is installed: files in the editor, in diffs
 and in the Lean theorem statements. The format is a
 folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
@@ -437,7 +455,7 @@ backend: it is about 4x faster than the pure-Rust one and needs a C compiler to 
 
 copies the folder into the extensions directory, prints where it went and exits with 0.
 It exits with 1 and an error on stderr when the folder has no `.sublime-syntax`,
-`.tmTheme` or `icons.json` file, when the destination already exists, when the folder is a symlink or
+`.tmTheme`, `icons.json` or `palettes.json` file, when the destination already exists, when the folder is a symlink or
 when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
 copied. To remove or update an extension, delete its folder.
 

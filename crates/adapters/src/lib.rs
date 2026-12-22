@@ -14,6 +14,7 @@ pub mod icons;
 pub mod lean;
 pub mod link;
 pub mod navigation;
+pub mod palettes;
 pub mod picture;
 pub mod preferences;
 pub mod project_prefs;

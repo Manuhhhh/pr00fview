@@ -13,6 +13,7 @@ mod find;
 mod menubar;
 pub use extensions::{External, Prefs};
 pub use style::set_file_icons;
+pub use theme::set_palettes;
 mod navigation;
 mod panel;
 mod panes;
@@ -2818,6 +2819,10 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         settings::set_zoom(settings::zoom_from(&code));
     }
     settings::set_wrapped(settings::wrap_from(stored(settings::WRAP).ok().as_deref()));
+    // Before the appearance, which is stored as what differs from the palette.
+    if let Ok(name) = stored(theme::PALETTE) {
+        theme::choose_palette(Some(name.trim()));
+    }
     if let Ok(appearance) = stored(theme::APPEARANCE) {
         theme::set(theme::Appearance::from_stored(&appearance));
     }

@@ -209,6 +209,11 @@ fn main() {
     if let Ok(code) = verify_core::preferences::language() {
         language::Language::from_code(&code).select();
     }
+    let (palettes, mut problems) = verify_core::palettes::load(extensions_dir().as_deref());
+    problems.extend(ui::set_palettes(palettes));
+    for problem in problems {
+        eprintln!("pr00fview: extension ignored: {problem}");
+    }
     ui::load_preferences(verify_core::preferences::preference);
     let (icons, problems) = verify_core::icons::load(extensions_dir().as_deref());
     for problem in problems {

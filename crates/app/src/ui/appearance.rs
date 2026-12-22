@@ -488,6 +488,57 @@ impl ReviewView {
         self.refresh_backdrops(cx);
     }
 
+    /// Draws with another palette, keeping the colors chosen by hand on top of it.
+    fn choose_palette(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let stored = theme::current().to_stored();
+        theme::choose_palette(name.as_deref());
+        theme::set(Appearance::from_stored(&stored));
+        self.persist(theme::PALETTE, name.unwrap_or_default(), cx);
+        cx.refresh_windows();
+    }
+
+    /// The designed palette and the installed ones; nothing while there are none.
+    pub(super) fn palette_settings(&self, cx: &mut Context<Self>) -> Div {
+        let (names, chosen) = theme::palettes();
+        if names.is_empty() && chosen.is_none() {
+            return div();
+        }
+        let gone = chosen.clone().filter(|chosen| !names.contains(chosen));
+        let designed = tr("Monocroma (predeterminada)", "Monochrome (default)");
+        let entries = std::iter::once(None).chain(names.into_iter().map(Some));
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(8.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Paleta", "Palette")),
+            )
+            .when_some(gone, |el, name| {
+                el.child(div().text_color(rgb(ink::amber())).child(localize!(
+                    "La paleta «{name}» no está instalada; se usa la predeterminada.",
+                    "The palette “{name}” is not installed; the default is used."
+                )))
+            })
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(zpx(8.))
+                    .children(entries.enumerate().map(|(at, name)| {
+                        let label = name.clone().unwrap_or_else(|| designed.into());
+                        let on = name == chosen;
+                        small_button(("palette", at), label, true)
+                            .when(on, |el| {
+                                el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                            })
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| v.choose_palette(name.clone(), cx)),
+                            )
+                    })),
+            )
+    }
+
     pub(super) fn color_settings(&self, cx: &mut Context<Self>) -> Div {
         let groups = [
             (Group::Editor, tr("Colores del editor", "Editor colors")),

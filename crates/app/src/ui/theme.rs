@@ -3,6 +3,7 @@
 //! Fixed colors are constants. What the user may choose lives in [`Appearance`], read on the
 //! GPUI thread by whatever draws, like the zoom, and stored as `name=value` lines.
 use gpui::{HighlightStyle, Hsla, SharedString, rgb};
+use pr00fview_core::domain::palette::Palette;
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -122,6 +123,155 @@ thread_local! {
     /// Read and written on the GPUI thread only, like the appearance.
     static ROLE_COLORS: RefCell<[u32; ROLES.len()]> = RefCell::new(ROLES.map(|role| role.1));
     static VARIABLE_COLORS: Cell<[u32; 8]> = const { Cell::new(VARIABLES) };
+}
+
+/// Name under which the chosen palette is stored; empty is the designed one.
+pub const PALETTE: &str = "palette";
+/// Roles drawn over others, so their colors carry transparency.
+const TRANSLUCENT: [&str; 6] = [
+    "scrim",
+    "shade",
+    "shade-light",
+    "thumb",
+    "thumb-held",
+    "blank-row",
+];
+/// Roles that report evidence: kept visible on the page whatever a palette says.
+const STATES: [&str; 5] = ["green", "amber", "red", "blue", "slate"];
+
+/// The installed palettes, and the one that was chosen.
+#[derive(Default)]
+struct Palettes {
+    installed: Vec<Palette>,
+    chosen: Option<String>,
+}
+
+thread_local! {
+    static PALETTES: RefCell<Palettes> = RefCell::default();
+    /// The look with nothing chosen by hand: the designed one as the palette recolors it.
+    static BASE: RefCell<Appearance> = const { RefCell::new(Appearance::DEFAULT) };
+}
+
+pub fn base() -> Appearance {
+    BASE.with_borrow(Appearance::clone)
+}
+
+/// Sets the installed palettes and returns what in them means nothing.
+pub fn set_palettes(palettes: Vec<Palette>) -> Vec<String> {
+    let mut problems = Vec::new();
+    for palette in &palettes {
+        for (key, value) in &palette.colors {
+            let (mut roles, mut variables) = (ROLES.map(|r| r.1), VARIABLES);
+            let mut look = Appearance::DEFAULT;
+            if !recolor(&mut roles, &mut variables, &mut look, key, value) {
+                problems.push(format!(
+                    "palette {}: {key}={value} is not a color of the interface",
+                    palette.name
+                ));
+            }
+        }
+    }
+    PALETTES.with_borrow_mut(|p| p.installed = palettes);
+    problems
+}
+
+/// The names of the installed palettes, and the chosen one, installed or not.
+pub fn palettes() -> (Vec<String>, Option<String>) {
+    PALETTES.with_borrow(|p| {
+        let names = p.installed.iter().map(|p| p.name.clone()).collect();
+        (names, p.chosen.clone())
+    })
+}
+
+/// Draws with the palette `name`; the designed one when there is none or it is gone. The
+/// colors chosen by hand stay on top: set the appearance again from what is stored.
+pub fn choose_palette(name: Option<&str>) {
+    let chosen = name.filter(|n| !n.is_empty()).map(str::to_owned);
+    let found = PALETTES.with_borrow_mut(|p| {
+        p.chosen = chosen.clone();
+        p.installed
+            .iter()
+            .find(|p| Some(&p.name) == chosen.as_ref())
+            .cloned()
+    });
+    let colors = found.map(|p| p.colors).unwrap_or_default();
+    let mut roles = ROLES.map(|r| r.1);
+    let mut variables = VARIABLES;
+    let mut ignored = Appearance::DEFAULT;
+    // Roles first: the editor and the terminal start from them.
+    for (key, value) in &colors {
+        recolor(&mut roles, &mut variables, &mut ignored, key, value);
+    }
+    let role = |role: Role| roles[role as usize];
+    let page = role(Role::page);
+    let mut base = Appearance::DEFAULT;
+    base.editor.background = page;
+    base.editor.text = role(Role::text);
+    base.editor.cursor = role(Role::white);
+    base.editor.line_number = role(Role::muted);
+    base.editor.current_line = role(Role::selected);
+    base.terminal.background = page;
+    base.terminal.text = role(Role::text);
+    for (key, value) in &colors {
+        recolor(
+            &mut roles.clone(),
+            &mut variables.clone(),
+            &mut base,
+            key,
+            value,
+        );
+    }
+    for (name, color) in ROLES.iter().zip(roles.iter_mut()) {
+        if STATES.contains(&name.0) {
+            *color = legible(*color, page);
+        }
+    }
+    ROLE_COLORS.set(roles);
+    VARIABLE_COLORS.set(variables);
+    BASE.set(base);
+}
+
+/// Applies one color of a palette: `ui.<role>`, `ui.variable1` to `ui.variable8`, or a key of
+/// [`Appearance::color_keys`]. False when the key or the color means nothing.
+fn recolor(
+    roles: &mut [u32; ROLES.len()],
+    variables: &mut [u32; 8],
+    look: &mut Appearance,
+    key: &str,
+    value: &str,
+) -> bool {
+    let Some(role) = key.strip_prefix("ui.") else {
+        return look.set_color(key, value);
+    };
+    if let Some(n) = role.strip_prefix("variable") {
+        let slot = n.parse::<usize>().ok().filter(|n| (1..=8).contains(n));
+        return slot.is_some_and(|n| set_hex(&mut variables[n - 1], 6, value));
+    }
+    let digits = if TRANSLUCENT.contains(&role) { 8 } else { 6 };
+    ROLES
+        .iter()
+        .position(|r| r.0 == role)
+        .is_some_and(|at| set_hex(&mut roles[at], digits, value))
+}
+
+/// Sets a color from `digits` hex digits, with or without `#`. A translucent color also takes
+/// six and keeps its transparency.
+fn set_hex(color: &mut u32, digits: usize, input: &str) -> bool {
+    let input = input.trim();
+    let input = input.strip_prefix('#').unwrap_or(input);
+    let alpha_kept = digits == 8 && input.len() == 6;
+    if !(input.len() == digits || alpha_kept) || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Ok(parsed) = u32::from_str_radix(input, 16) else {
+        return false;
+    };
+    *color = if alpha_kept {
+        parsed << 8 | *color & 0xff
+    } else {
+        parsed
+    };
+    true
 }
 
 /// Name under which the appearance is stored.
@@ -407,34 +557,20 @@ impl Appearance {
     }
 
     pub fn is_default_color(&self, key: &str) -> bool {
-        self.raw_color(key) == Self::DEFAULT.raw_color(key)
+        self.raw_color(key) == base().raw_color(key)
     }
 
     /// Sets a color from hex digits, with or without `#`. A translucent color also takes six
     /// digits and keeps its transparency. Anything else changes nothing and returns false.
     pub fn set_color(&mut self, key: &str, input: &str) -> bool {
-        let input = input.trim();
-        let input = input.strip_prefix('#').unwrap_or(input);
-        let Some((_, digits, color)) = self.colors().into_iter().find(|c| c.0 == key) else {
-            return false;
-        };
-        let alpha_kept = digits == 8 && input.len() == 6;
-        if !(input.len() == digits || alpha_kept) || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
-        }
-        let Ok(parsed) = u32::from_str_radix(input, 16) else {
-            return false;
-        };
-        *color = if alpha_kept {
-            parsed << 8 | *color & 0xff
-        } else {
-            parsed
-        };
-        true
+        self.colors()
+            .into_iter()
+            .find(|c| c.0 == key)
+            .is_some_and(|(_, digits, color)| set_hex(color, digits, input))
     }
 
     pub fn reset_color(&mut self, key: &str) {
-        let Some(default) = Self::DEFAULT.raw_color(key) else {
+        let Some(default) = base().raw_color(key) else {
             return;
         };
         if let Some(color) = self.colors().into_iter().find(|c| c.0 == key) {
@@ -444,7 +580,7 @@ impl Appearance {
 
     /// Reads stored lines; a missing, unknown or unreadable one leaves the default.
     pub fn from_stored(stored: &str) -> Self {
-        let mut read = Self::DEFAULT;
+        let mut read = base();
         for (name, value) in stored.lines().filter_map(|line| line.split_once('=')) {
             let (name, value) = (name.trim(), value.trim());
             read.read_face(name, value);
@@ -520,7 +656,7 @@ impl Appearance {
                 lines.push(format!("{name}.color-opacity={}", backdrop.color_opacity));
             }
         }
-        let (mut chosen, mut default) = (self.clone(), Self::DEFAULT);
+        let (mut chosen, mut default) = (self.clone(), base());
         lines.extend(
             chosen
                 .colors()
@@ -551,7 +687,9 @@ pub fn set(appearance: Appearance) {
 /// The editor's colors as drawn: the background carries its brightness and opacity.
 pub fn editor() -> EditorColors {
     CURRENT.with_borrow(|a| EditorColors {
-        background: a.text_backdrop.shade(a.editor.background, PAGE),
+        background: a
+            .text_backdrop
+            .shade(a.editor.background, base().editor.background),
         ..a.editor
     })
 }
@@ -559,7 +697,9 @@ pub fn editor() -> EditorColors {
 /// The terminal's colors as drawn, like [`editor`].
 pub fn terminal() -> TerminalColors {
     CURRENT.with_borrow(|a| TerminalColors {
-        background: a.terminal_backdrop.shade(a.terminal.background, PAGE),
+        background: a
+            .terminal_backdrop
+            .shade(a.terminal.background, base().terminal.background),
         ..a.terminal
     })
 }
@@ -567,7 +707,11 @@ pub fn terminal() -> TerminalColors {
 /// The background of a file text view designed as `designed`: that, until one is chosen.
 pub fn surface(designed: u32) -> u32 {
     let chosen = editor().background;
-    if chosen == PAGE { designed } else { chosen }
+    if chosen == base().editor.background {
+        designed
+    } else {
+        chosen
+    }
 }
 
 /// `color` as a syntax highlight draws it: the chosen one for a color of the built-in theme.
@@ -785,6 +929,63 @@ mod tests {
         }
         assert_eq!(Appearance::from_stored(&chosen.to_stored()), chosen);
         assert_eq!(Appearance::color_keys().len(), 38);
+    }
+
+    #[test]
+    fn a_palette_recolors_the_interface_and_hand_chosen_colors_stay_on_top() {
+        let palette = |colors: &[(&str, &str)]| Palette {
+            name: "Day".into(),
+            colors: colors
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let problems = set_palettes(vec![palette(&[
+            ("ui.page", "#ffffff"),
+            ("ui.text", "101010"),
+            ("ui.scrim", "112233"),
+            ("ui.variable8", "010203"),
+            ("ui.green", "ffffff"),
+            ("editor.syntax.keyword", "ff0000"),
+            ("ui.nothing", "000000"),
+            ("ui.panel", "zz"),
+        ])]);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        // Installing changes nothing until it is chosen.
+        assert_eq!(ink::page(), PAGE);
+
+        let mut mine = Appearance::DEFAULT;
+        assert!(mine.set_color("editor.cursor", "00ff00"));
+        let stored = mine.to_stored();
+        choose_palette(Some("Day"));
+        set(Appearance::from_stored(&stored));
+        assert_eq!((ink::page(), ink::text()), (0xffffff, 0x101010));
+        assert_eq!(ink::scrim(), 0x112233b3);
+        assert_eq!(ink::variables()[7], 0x010203);
+        assert_eq!(ink::panel(), PANEL);
+        assert!(contrast(ink::green(), ink::page()) >= 3.);
+        let look = current();
+        assert_eq!(look.editor.background, 0xffffff);
+        assert_eq!(look.terminal.text, 0x101010);
+        assert_eq!(look.editor.syntax[1], 0xff0000);
+        assert_eq!(look.editor.cursor, 0x00ff00);
+        assert_eq!(look.to_stored(), stored);
+        assert!(look.is_default_color("editor.text"));
+        assert_eq!(editor().background, 0xffffff);
+        assert_eq!(surface(PANEL), PANEL);
+        assert_eq!(
+            syntax_color(rgb(0xcc99cc).into()),
+            Hsla::from(rgb(0xff0000))
+        );
+
+        // A palette that is gone leaves the designed colors, and is still remembered.
+        choose_palette(Some("Gone"));
+        assert_eq!(ink::page(), PAGE);
+        assert_eq!(base(), Appearance::DEFAULT);
+        assert_eq!(palettes(), (vec!["Day".to_string()], Some("Gone".into())));
+        choose_palette(None);
+        set_palettes(Vec::new());
+        set(Appearance::DEFAULT);
     }
 
     #[test]

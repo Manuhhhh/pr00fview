@@ -474,7 +474,7 @@ fn files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Copies the extension folder `source` into `extensions` and returns the new folder.
-/// Refuses a folder without a grammar, theme or icon manifest at its top level, an existing destination, a
+/// Refuses a folder without a grammar, theme, icon or palette manifest at its top level, an existing destination, a
 /// file above [`MAX_FILE_BYTES`] and a symlink as `source`. Symlinks and other non-regular
 /// files inside it are not copied. Nothing is left behind when it fails.
 pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
@@ -494,13 +494,15 @@ pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
     let has_extension = files.iter().any(|f| {
         f.parent() == Some(Path::new(""))
             && (f.extension().is_some_and(|e| e == SYNTAX || e == THEME)
-                || f == Path::new(crate::icons::MANIFEST))
+                || f == Path::new(crate::icons::MANIFEST)
+                || f == Path::new(crate::palettes::MANIFEST))
     });
     if !has_extension {
         return refuse(format!(
-            "{} has no .{SYNTAX}, .{THEME} or {} file",
+            "{} has no .{SYNTAX}, .{THEME}, {} or {} file",
             source.display(),
-            crate::icons::MANIFEST
+            crate::icons::MANIFEST,
+            crate::palettes::MANIFEST
         ));
     }
     for file in &files {
