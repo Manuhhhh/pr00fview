@@ -2,6 +2,7 @@
 pub mod analysis;
 pub mod check;
 pub mod execution;
+pub mod explorer;
 pub mod extension;
 pub mod files;
 pub mod highlight;

@@ -1,9 +1,11 @@
 //! Workspace tree, quick open, project search and Git diff.
+mod explorer;
 mod files;
 mod layout;
 mod widgets;
 
 use super::*;
+pub(super) use explorer::ExplorerState;
 use files::{Row, Tree, ranked};
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
@@ -72,6 +74,7 @@ pub(super) struct Navigator {
     pub(super) theorem_query: String,
     /// What Lean's search showed, untrimmed, while a provider tab borrows the input.
     pub(super) theorem_text: String,
+    pub(super) explorer: ExplorerState,
 }
 
 fn list_state() -> ListState {
@@ -134,6 +137,7 @@ impl Navigator {
             preview_epoch: 0,
             theorem_query: String::new(),
             theorem_text: String::new(),
+            explorer: ExplorerState::new(cx),
         }
     }
 
@@ -167,6 +171,7 @@ impl Navigator {
                 })
                 .collect();
         }
+        self.insert_naming_row();
         if reset {
             self.tree_list.reset(self.rows.len());
         } else {
@@ -203,23 +208,35 @@ impl Navigator {
             || self.quick.is_some()
             || self.preview.is_some()
             || self.focused(window, cx).is_some()
+            || self
+                .explorer
+                .name_input()
+                .focus_handle(cx)
+                .is_focused(window)
     }
 }
 
 impl ReviewView {
     pub(super) fn setup_navigation(&mut self, cx: &mut Context<Self>) {
         self.nav = Navigator::new(cx);
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() {
+            return;
+        }
+        self.index_targets();
+        self.nav.files_note = tr("Leyendo archivos…", "Reading files…").into();
+        self.index_files(cx);
+    }
+
+    fn index_targets(&mut self) {
+        let Some(root) = &self.root else {
             return;
         };
         self.nav.targets = self
             .targets
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| Some((t.rust.strip_prefix(&root).ok()?.to_owned(), i)))
+            .filter_map(|(i, t)| Some((t.rust.strip_prefix(root).ok()?.to_owned(), i)))
             .collect();
-        self.nav.files_note = tr("Leyendo archivos…", "Reading files…").into();
-        self.index_files(cx);
     }
 
     fn index_files(&mut self, cx: &mut Context<Self>) {
@@ -228,51 +245,20 @@ impl ReviewView {
         };
         let ws = self.workspace;
         let service = self.services.navigation.clone();
+        let explorer = self.services.explorer.clone();
         let job = cx
             .background_executor()
-            .spawn(async move { service.files(&root) });
+            .spawn(async move { (service.files(&root), explorer.empty_folders(&root)) });
         cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let (result, empty) = job.await;
             this.update(cx, |v, cx| {
                 if v.workspace != ws {
                     return;
                 }
-                let mut paths = match result {
-                    Ok(paths) => {
-                        v.nav.files_note.clear();
-                        paths
-                    }
-                    Err(e) => {
-                        v.nav.files_note = localize!(
-                            "No se pudo listar el proyecto: {e}",
-                            "Could not list project files: {e}"
-                        );
-                        vec![]
-                    }
-                };
-                paths.extend(v.nav.targets.keys().cloned());
-                // Discovered review inputs remain navigable even when ignored by Git.
-                if let (Some(root), Some(target)) = (&v.root, v.targets.first()) {
-                    paths.extend(
-                        target
-                            .lean
-                            .iter()
-                            .filter_map(|path| path.strip_prefix(root).ok().map(Path::to_owned)),
-                    );
-                }
-                paths.sort();
-                paths.dedup();
-                v.nav.tree = Tree::new(&paths);
-                v.nav.has_lean = paths
-                    .iter()
-                    .any(|p| p.extension().is_some_and(|e| e == "lean"));
-                v.nav.files = Arc::new(paths);
+                v.nav.explorer.empty = empty;
+                v.apply_index(result, cx);
                 if v.nav.has_lean && v.using_catalog() {
                     v.load_catalog(cx);
-                }
-                v.nav.rebuild(v.nav.query(Field::Files, cx), true);
-                if v.nav.quick.is_some() {
-                    v.nav.rank(v.nav.query(Field::Picker, cx));
                 }
                 if !v.nav.query(Field::Code, cx).is_empty() {
                     v.search_code(v.nav.query(Field::Code, cx).to_owned(), cx);
@@ -284,6 +270,47 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows a new file inventory, keeping the scroll position of the tree.
+    fn apply_index(&mut self, result: io::Result<Vec<PathBuf>>, cx: &mut Context<Self>) {
+        let mut paths = match result {
+            Ok(paths) => {
+                self.nav.files_note.clear();
+                paths
+            }
+            Err(e) => {
+                self.nav.files_note = localize!(
+                    "No se pudo listar el proyecto: {e}",
+                    "Could not list project files: {e}"
+                );
+                vec![]
+            }
+        };
+        paths.extend(self.nav.targets.keys().cloned());
+        // Discovered review inputs remain navigable even when ignored by Git.
+        if let (Some(root), Some(target)) = (&self.root, self.targets.first()) {
+            paths.extend(
+                target
+                    .lean
+                    .iter()
+                    .filter_map(|path| path.strip_prefix(root).ok().map(Path::to_owned)),
+            );
+        }
+        paths.sort();
+        paths.dedup();
+        self.nav.tree = Tree::new(&paths);
+        for folder in &self.nav.explorer.empty {
+            self.nav.tree.add_folder(folder);
+        }
+        self.nav.has_lean = paths
+            .iter()
+            .any(|p| p.extension().is_some_and(|e| e == "lean"));
+        self.nav.files = Arc::new(paths);
+        self.nav.rebuild(self.nav.query(Field::Files, cx), false);
+        if self.nav.quick.is_some() {
+            self.nav.rank(self.nav.query(Field::Picker, cx));
+        }
     }
 
     fn search_code(&mut self, query: String, cx: &mut Context<Self>) {
@@ -519,9 +546,10 @@ impl ReviewView {
         }
         // A menu or a preview over a terminal: nothing typed goes to what is behind it.
         let covering = self.terminals.shown && self.nav.preview.is_some();
-        if self.has_file_menu() || covering {
+        if self.has_file_menu() || self.explorer_menu_open() || covering {
             if key == "escape" {
                 self.close_file_menu();
+                self.close_explorer_menu();
                 if self.nav.preview.take().is_some() {
                     self.refocus = true;
                 }
@@ -542,6 +570,15 @@ impl ReviewView {
         }
         // The picker and settings lie over everything, the terminals included.
         if self.nav.quick.is_none() && !self.nav.settings {
+            match self.explorer_key(event, window, cx) {
+                Some(true) => {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => return,
+                None => {}
+            }
             match self.terminal_key(event, window, cx) {
                 Some(true) => {
                     window.prevent_default();

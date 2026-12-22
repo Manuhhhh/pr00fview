@@ -241,7 +241,11 @@ impl ReviewView {
     }
 
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
-        let id = self.terminals.sessions.create(&self.new_session_folder());
+        self.add_terminal_in(&self.new_session_folder(), cx)
+    }
+
+    pub(super) fn add_terminal_in(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
+        let id = self.terminals.sessions.create(folder);
         // A filter that hides the new row is dropped.
         if !self
             .terminals

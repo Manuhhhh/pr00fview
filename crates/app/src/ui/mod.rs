@@ -65,6 +65,8 @@ pub struct Services {
     pub explain: fn(&str) -> Option<Summary>,
     pub save_language: fn(&str) -> io::Result<()>,
     pub navigation: Arc<dyn Navigation>,
+    /// The file operations of the explorer. Blocking; never called on the GPUI thread.
+    pub explorer: Arc<dyn proofview_core::ports::explorer::Explorer>,
     pub discover: Discover,
     pub load: Load,
     /// Like `load`, but may color only the first screenful of the Rust source so a file
@@ -689,6 +691,12 @@ enum Pending {
     OpenWorkspace(PathBuf),
     /// Trust is granted to a single run, never persisted.
     Run(execution::Trust),
+    /// Sending an entry of the explorer to the trash. `unsaved`: the draft is under it.
+    Delete {
+        path: PathBuf,
+        folder: bool,
+        unsaved: bool,
+    },
 }
 
 impl Pending {
@@ -696,6 +704,7 @@ impl Pending {
         match self {
             Self::Discard => tr("¿Descartar los cambios?", "Discard changes?"),
             Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
+            Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
@@ -706,6 +715,30 @@ impl Pending {
     fn body(&self, file: &str) -> String {
         match self {
             Self::Run(trust) => trust.prompt(),
+            Self::Delete {
+                path,
+                folder,
+                unsaved,
+            } => {
+                let path = path.display();
+                let kind = if *folder {
+                    tr("La carpeta", "The folder")
+                } else {
+                    tr("El archivo", "The file")
+                };
+                let mut body = localize!(
+                    "{kind} {path} irá a la papelera del sistema.",
+                    "{kind} {path} will be moved to the system trash."
+                );
+                if *unsaved {
+                    body.push(' ');
+                    body.push_str(&localize!(
+                        "Se perderán los cambios sin guardar de {file}.",
+                        "Unsaved changes to {file} will be lost."
+                    ));
+                }
+                body
+            }
             Self::Discard => localize!(
                 "Se perderán los cambios sin guardar de {file}.",
                 "Unsaved changes to {file} will be lost."
@@ -726,6 +759,7 @@ impl Pending {
         match self {
             Self::Discard => tr("Descartar", "Discard"),
             Self::Run(_) => tr("Confiar y ejecutar", "Trust and run"),
+            Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
             Self::OpenTarget(_)
             | Self::GoTo(_, _)
             | Self::OpenText(_, _)
@@ -1177,6 +1211,7 @@ impl ReviewView {
             Pending::GoTo(index, jump) => self.open_at(index, Some(jump), cx),
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
             Pending::Run(trust) => self.confirm_execution(trust, cx),
+            Pending::Delete { path, .. } => self.trash_entry(path, cx),
         }
         cx.notify();
     }
@@ -2618,6 +2653,8 @@ impl Render for ReviewView {
         if std::mem::take(&mut self.refocus) {
             window.focus(if self.terminals.shown {
                 &self.terminals.focus
+            } else if self.nav.explorer.keep {
+                &self.nav.explorer.focus
             } else {
                 &self.focus
             });
@@ -2654,9 +2691,11 @@ impl Render for ReviewView {
                 }
             }))
             .on_mouse_move(cx.listener(Self::resize))
+            .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|v, _, _, cx| {
+                cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
+                    v.release_drag(e.position, cx);
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
@@ -2665,6 +2704,7 @@ impl Render for ReviewView {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 cx.listener(|v, _, _, cx| {
+                    v.cancel_drag(cx);
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
@@ -2717,6 +2757,7 @@ impl Render for ReviewView {
             )
             .child(self.footer(width >= px(720.), &verdicts, cx))
             .children(self.file_menu(cx))
+            .children(self.explorer_menu(cx))
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
             .children(self.close_terminal_modal(cx))

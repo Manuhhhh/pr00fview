@@ -3,6 +3,7 @@
 pub mod baseline;
 mod cache;
 pub mod execution;
+pub mod explorer;
 pub mod external;
 pub mod files;
 pub mod highlight;

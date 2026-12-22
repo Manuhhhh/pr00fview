@@ -100,6 +100,21 @@ a divider to restore its default width. The panes stack when space is tight.
   The original Lean stays visible. This partial syntax reader does no elaboration
   and has no effect on linking, acceptance or proof status.
 
+### Working with files in the explorer
+
+Right click a file, a folder or the empty area (the project root) for **New file**, **New folder** · **Reveal in file manager**, **Open in terminal** · **Cut**, **Copy**, **Paste** · **Copy path**, **Copy relative path** · **Rename**, **Delete** · **Undo**. The menu closes with Escape or a press outside; while it is open no key reaches the editor or a terminal.
+
+- New names are typed in the tree: **Enter** accepts, **Escape** cancels. An empty name, `/`, `.`, `..` or a taken name is refused with its reason.
+- Nothing is overwritten. Paste takes a free name (`name copy`, `name copy 2`; a file keeps its extension). Rename and drag and drop refuse a taken name.
+- Drag an entry onto a folder (or a file in it) to move it there, or onto the empty area to move it to the root. The receiving folder is highlighted, resting near the top or bottom edge scrolls the tree, and Escape or releasing outside the tree cancels.
+- **Delete** asks first, warns about unsaved changes and moves the entry to the system trash (freedesktop trash). It never deletes permanently: without a usable trash, nothing happens.
+- The editor follows a renamed or moved file and keeps the draft. Any of these operations marks the last verification as out of date; none starts one.
+- Operations stay inside the open project. Symbolic links are never followed: an operation on a link acts on the link.
+
+**Ctrl+Z**, while the explorer has the keyboard (after a press or an action in the tree), undoes the last file operation; in the editor it stays the text undo and in a terminal it goes to the program. The history keeps 50 steps for the open project, in memory. Undo never overwrites; undoing a creation or a copy sends it to the trash only if its content is unchanged; undoing a deletion restores that exact trash entry. A step that cannot be undone safely says why and is dropped.
+
+Folders that hold no file are listed unless they are hidden, `target`, `node_modules` or ignored by Git. Linux is the only platform checked.
+
 ## Terminals
 
 The lower part of the sidebar lists terminals. They run your shell and keep running after you close Proofview.

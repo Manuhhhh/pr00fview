@@ -1,7 +1,7 @@
 //! The changes of the visible terminal's folder, beside it. Read only. The list of files and
 //! the diffs scroll on their own, under totals that stay put.
 use super::*;
-use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, anchored, deferred, list};
+use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use proofview_core::domain::diff::{FileOpen, open_file};
 use proofview_core::ports::navigation::Change;
 
@@ -382,15 +382,6 @@ impl ReviewView {
             menu.change.status == 'D',
             self.root.as_deref(),
         );
-        let entry = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .px(px(14.))
-                .py(px(6.))
-                .text_color(rgb(if on { WHITE } else { MUTED }))
-                .when(on, |el| el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))))
-                .child(label)
-        };
         let file = match open {
             FileOpen::Editor(_) => tr("Abrir archivo", "Open file"),
             FileOpen::ReadOnly => tr("Abrir archivo (solo lectura)", "Open file (read only)"),
@@ -398,24 +389,13 @@ impl ReviewView {
         };
         let openable = open != FileOpen::Deleted;
         let (folder, change) = (menu.folder.clone(), menu.change.clone());
-        let panel = div()
-            .id("file-menu")
-            .flex()
-            .flex_col()
-            .py(px(4.))
-            .min_w(px(180.))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded(px(6.))
-            .text_size(px(12.))
-            .occlude()
+        let panel = menu_panel("file-menu")
             .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                 v.terminals.diff.menu = None;
                 cx.notify();
             }))
             .child(
-                entry("menu-open-file", file, openable).when(openable, |el| {
+                menu_entry("menu-open-file", file, openable).when(openable, |el| {
                     let (folder, path) = (folder.clone(), change.path.clone());
                     el.on_click(cx.listener(move |v, _, _, cx| {
                         v.terminals.diff.menu = None;
@@ -424,16 +404,14 @@ impl ReviewView {
                 }),
             )
             .child(
-                entry("menu-open-diff", tr("Abrir diff", "Open diff"), true).on_click(cx.listener(
-                    move |v, _, _, cx| {
+                menu_entry("menu-open-diff", tr("Abrir diff", "Open diff"), true).on_click(
+                    cx.listener(move |v, _, _, cx| {
                         v.terminals.diff.menu = None;
                         v.show_diff_in(folder.clone(), change.clone(), cx);
-                    },
-                )),
+                    }),
+                ),
             );
-        Some(deferred(
-            anchored().position(menu.at).snap_to_window().child(panel),
-        ))
+        Some(context_menu(menu.at, panel))
     }
 
     /// The folder whose changes are shown, with a warning when it is not the open project.

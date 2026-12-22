@@ -3,6 +3,8 @@ use super::*;
 mod execution;
 #[path = "terminals/session_tests.rs"]
 mod terminal_sessions;
+use proofview_core::domain::explorer::Done;
+use proofview_core::ports::explorer::{Explorer, Failure};
 use proofview_core::{
     application::standing::CacheNote,
     domain::{
@@ -128,6 +130,50 @@ fn test_view(
     }
 }
 
+/// A folder without review targets, whose only file reads `content`.
+pub(super) fn plain_view(root: &Path, content: &str, cx: &mut Context<ReviewView>) -> ReviewView {
+    let mut services = services_with(
+        Arc::new(|_| unreachable!()),
+        Arc::new(|_, _| Err("not under test".into())),
+        Arc::new(|_, _, _| Ok(())),
+        Arc::new(|_, _| Ok(())),
+    );
+    services.navigation = Arc::new(MemoryProject(std::sync::Mutex::new(content.into())));
+    test_view(services, root, vec![], cx)
+}
+
+/// Says every move happened; nothing exists to create, copy or delete.
+struct FakeExplorer;
+impl Explorer for FakeExplorer {
+    fn empty_folders(&self, _: &Path) -> Vec<PathBuf> {
+        vec![]
+    }
+    fn folder(&self, _: &Path, _: &Path) -> Result<PathBuf, Failure> {
+        Err(Failure::Missing)
+    }
+    fn create(&self, _: &Path, _: &Path, _: bool) -> Result<Done, Failure> {
+        Err(Failure::Missing)
+    }
+    fn relocate(&self, _: &Path, from: &Path, to: &Path) -> Result<Done, Failure> {
+        Ok(Done::Moved {
+            from: from.into(),
+            to: to.into(),
+        })
+    }
+    fn move_into(&self, _: &Path, _: &Path, _: &Path) -> Result<Done, Failure> {
+        Err(Failure::Missing)
+    }
+    fn copy(&self, _: &Path, _: &Path, _: &Path) -> Result<Done, Failure> {
+        Err(Failure::Missing)
+    }
+    fn trash(&self, _: &Path, _: &Path) -> Result<Done, Failure> {
+        Err(Failure::Missing)
+    }
+    fn undo(&self, _: &Path, _: &Done) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
 fn services_with(
     load: Load,
     check: CheckStatements,
@@ -147,6 +193,7 @@ fn services_with(
         explain: |_| None,
         save_language: |_| Ok(()),
         navigation: Arc::new(MemoryProject::default()),
+        explorer: Arc::new(FakeExplorer),
         discover: Arc::new(|_| Ok(vec![])),
         load_first: load.clone(),
         load,
@@ -409,6 +456,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             explain: |_| None,
             save_language: |_| Ok(()),
             navigation: Arc::new(MemoryProject::default()),
+            explorer: Arc::new(FakeExplorer),
             discover: Arc::new(|root| {
                 Ok(vec![Target {
                     rust: root.join("src/a.rs"),

@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod diff;
 pub mod drift;
 pub mod execution;
+pub mod explorer;
 pub mod freshness;
 pub mod highlight;
 pub mod keys;

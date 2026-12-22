@@ -367,11 +367,41 @@ impl ReviewView {
             .visible(self.activity, self.draft_modified(cx), self.review_outdated)
             .into_owned();
         let filtered = !self.nav.query(Field::Files, cx).trim().is_empty();
+        // Read on every frame, so it follows the content while the tree scrolls.
+        let receiver = self
+            .nav
+            .explorer
+            .drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|_| self.nav.drop_folder_at(self.nav.explorer.drag_at()?));
+        let into_root = receiver.as_ref().is_some_and(|f| f.as_os_str().is_empty());
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .track_focus(&self.nav.explorer.focus)
+            .border_1()
+            .border_color(rgb(if into_root { BLUE } else { PANEL }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, _, _| v.nav.explorer.keep = true),
+            )
+            .on_mouse_down_out(cx.listener(|v, _, _, _| v.nav.explorer.keep = false))
+            // A narrow sidebar hides these events from the window.
+            .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| v.release_drag(e.position, cx)),
+            )
+            // Rows stop the press, so this is the empty area: the project root.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &gpui::MouseDownEvent, w, cx| {
+                    v.open_explorer_menu(None, e.position, w, cx)
+                }),
+            )
             .when(!self.nav.files_note.is_empty(), |el| {
                 el.child(note(&self.nav.files_note))
             })
@@ -388,7 +418,20 @@ impl ReviewView {
                             };
                             let path = item.path.clone();
                             let folder = item.folder;
+                            let depth = item.depth;
+                            if v.nav
+                                .explorer
+                                .naming
+                                .as_ref()
+                                .is_some_and(|n| n.row() == path)
+                            {
+                                return v.naming_row(depth, folder, cx).into_any_element();
+                            }
                             let open = v.nav.expanded.contains(&path);
+                            let receives = receiver
+                                .as_ref()
+                                .is_some_and(|r| !r.as_os_str().is_empty() && path.starts_with(r));
+                            let (menu_path, pressed) = (path.clone(), path.clone());
                             let index = v.nav.targets.get(&path).copied();
                             let active = v.editor.as_ref().zip(v.root.as_ref()).is_some_and(
                                 |(draft, root)| {
@@ -401,7 +444,7 @@ impl ReviewView {
                             let action = path.clone();
                             div()
                                 .id(("tree", i))
-                                .pl(px(8. + 13. * item.depth.min(8) as f32))
+                                .pl(px(8. + 13. * depth.min(8) as f32))
                                 .pr(px(6.))
                                 .py(px(3.))
                                 .when(active, |el| {
@@ -411,17 +454,38 @@ impl ReviewView {
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(0x292929)))
+                                .when(receives, |el| el.bg(rgb(0x1e3a5f)))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {
+                                        cx.stop_propagation();
+                                        let target = Some((menu_path.clone(), folder));
+                                        v.open_explorer_menu(target, e.position, w, cx)
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, e: &gpui::MouseDownEvent, _, _| {
+                                        v.press_row(pressed.clone(), e.position)
+                                    }),
+                                )
                                 .on_click(cx.listener(move |v, _, w, cx| {
+                                    // The end of a drag is not a click.
+                                    if v.dragging() {
+                                        return;
+                                    }
                                     if folder {
                                         if !v.nav.expanded.remove(&action) {
                                             v.nav.expanded.insert(action.clone());
                                         }
                                         v.nav.rebuild("", false);
-                                        w.focus(&v.focus);
+                                        w.focus(&v.nav.explorer.focus);
                                         cx.notify();
                                     } else {
                                         if w.viewport_size().width < px(620.) {
                                             v.nav.panel = None;
+                                            // A hidden tree cannot hold the keyboard.
+                                            v.nav.explorer.keep = false;
                                         }
                                         v.browse(action.clone(), None, cx);
                                     }
@@ -462,6 +526,42 @@ impl ReviewView {
                     .size_full(),
                 ),
             )
+    }
+
+    /// The row where a name is typed, with why it was refused below it.
+    fn naming_row(&self, depth: usize, folder: bool, cx: &mut Context<Self>) -> Div {
+        let error = self
+            .nav
+            .explorer
+            .naming
+            .as_ref()
+            .and_then(|n| n.error.clone());
+        let input = self.nav.explorer.name_input().clone();
+        div()
+            .w_full()
+            .pl(px(8. + 13. * depth.min(8) as f32))
+            .pr(px(6.))
+            .child(
+                row()
+                    .gap(px(5.))
+                    .child(icon(if folder { Icon::Folder } else { Icon::File }, MUTED))
+                    .child(
+                        div()
+                            .id("explorer-name")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(22.))
+                            .line_height(px(20.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(rgb(if error.is_some() { RED } else { BLUE }))
+                            .on_mouse_down_out(cx.listener(|v, _, _, cx| v.cancel_naming(cx)))
+                            .child(input),
+                    ),
+            )
+            .when_some(error, |el, error| {
+                el.child(div().text_size(px(11.)).text_color(rgb(RED)).child(error))
+            })
     }
 
     fn changes(&self, cx: &mut Context<Self>) -> Div {

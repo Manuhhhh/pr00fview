@@ -34,6 +34,16 @@ impl Tree {
         tree
     }
 
+    /// A folder that holds no file.
+    pub fn add_folder(&mut self, folder: &std::path::Path) {
+        let mut node = self;
+        let mut prefix = PathBuf::new();
+        for name in folder {
+            prefix.push(name);
+            node = node.dirs.entry(prefix.clone()).or_default();
+        }
+    }
+
     pub fn rows(&self, expanded: &HashSet<PathBuf>, depth: usize, rows: &mut Vec<Row>) {
         for (dir, subtree) in &self.dirs {
             rows.push(Row {

@@ -3,8 +3,9 @@ use super::tr;
 use std::ops::Range;
 
 use gpui::{
-    Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Stateful, Window,
-    canvas, div, point, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Pixels, Point,
+    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, rgb,
+    rgba,
 };
 use proofview_core::domain::{
     highlight::LineSpans,
@@ -177,6 +178,38 @@ pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stat
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0x363636)))
         .child(label)
+}
+
+/// The box of a right-click menu. Its owner closes it on a press outside.
+pub fn menu_panel(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .py(px(4.))
+        .min_w(px(180.))
+        .bg(rgb(PANEL))
+        .border_1()
+        .border_color(rgb(LINE))
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .occlude()
+}
+
+/// One entry of a right-click menu; a disabled one is only dimmed text.
+pub fn menu_entry(id: &'static str, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(14.))
+        .py(px(5.))
+        .text_color(rgb(if on { WHITE } else { MUTED }))
+        .when(on, |el| el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))))
+        .child(label.into())
+}
+
+/// Puts a menu where the pointer was, moved as needed to stay inside the window.
+pub fn context_menu(at: Point<Pixels>, panel: impl IntoElement) -> impl IntoElement {
+    deferred(anchored().position(at).snap_to_window().child(panel))
 }
 
 /// A question over the whole window, which nothing behind it can be clicked through.
