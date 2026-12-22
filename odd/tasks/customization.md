@@ -17,8 +17,8 @@ Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limit
 ## Tasks
 - [x] T1 (S1, S3, S4): centralizar colores y medidas en un solo lugar y persistir las preferencias. Sin cambio visible. Route: delegated. Commit: a8c0a91.
 - [x] T2 (S2): fuente, tamaño e interlineado. Route: delegated. Commit: f3c51ad.
-- [ ] T3 (S3, S4, S7): colores del editor y de la terminal en Configuración. Route: pending. Commit: —
-- [ ] T4 (S5, S6): fondos de la terminal y de las vistas de texto. Route: pending. Commit: —
+- [x] T3 (S3, S4, S7): colores del editor y de la terminal en Configuración. Route: delegated. Commit: 6359877, 0355cd2.
+- [x] T4 (S5, S6): fondos de la terminal y de las vistas de texto. Route: delegated. Commit: 1fa776b, 0355cd2.
 
 ## Notas técnicas
 - Los colores de la interfaz son constantes en `crates/app/src/ui/style.rs`, con literales sueltos (por ejemplo `SELECTION` en `terminal_diff.rs`).
@@ -31,3 +31,4 @@ Aceptación común: el texto sigue siendo legible sobre un fondo (opacidad limit
 - L2: 2026-12-22, "podria ser una imagen o un color." Respuesta sobre qué es «fondo» en S5 y S6.
 - L3: 2026-12-22, "necesito que sigas con todo lo de git review e implementes customization.md": autoriza implementar; los Supuestos se toman como válidos. Rama `feat/customization`, apilada sobre `feat/git-history`.
 - L4: 2026-12-22, T1 y T2 entregadas; `make ci` pasa. Solo se aceptan familias monoespaciadas. Las pruebas de tipografía se vieron fallar; las del tema no. Los colores de íconos por tipo de archivo quedan en `style.rs`. Sin probar en la ventana. En el mismo tramo, 1b72ef9 corrige el bloqueante CRLF de git-review (preparar un bloque), con RED observado.
+- L5: 2026-12-22, T3 y T4 entregadas; `make ci` pasa (912). `image` pasa a ser dependencia directa. Opacidad de imagen 5–40 % (20 % por defecto); límites 32 MiB y 8192 px. Límite conocido: sobre una imagen muy clara al 40 % el texto gris pierde contraste. Sin probar en la ventana.
