@@ -40,6 +40,8 @@ pub(super) fn outside(root: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
         "--cached",
         "--name-only",
         "--no-renames",
+        // Whatever `diff.relative` says: the ones outside are the point.
+        "--no-relative",
         "--ignore-submodules=dirty",
         "-z",
     ]))?;
@@ -94,14 +96,25 @@ fn fingerprints(root: &Path, paths: &[&Path]) -> io::Result<BTreeMap<PathBuf, St
                 let target = std::fs::read_link(root.join(path))?;
                 all.insert(path.to_owned(), format!("link {}", target.display()));
             }
-            // Hashing a huge file on every read would stall: its size and time stand for it.
-            Ok(m) if m.is_file() && m.len() > MAX_SEARCH_BYTES => {
+            // Its size and time stand for it.
+            // Neither a huge file nor one that cannot be opened is hashed.
+            Ok(m)
+                if m.is_file()
+                    && (m.len() > MAX_SEARCH_BYTES
+                        || std::fs::File::open(root.join(path)).is_err()) =>
+            {
                 let stamp = format!("{} {:?} {:o}", m.len(), m.modified()?, mode(&m));
                 all.insert(path.to_owned(), stamp);
             }
             Ok(m) if m.is_file() => files.push((path, mode(&m))),
-            // A submodule or a nested repository.
-            Ok(_) => {}
+            // A submodule or a nested repository is staged as the commit it is on.
+            Ok(_) if root.join(path).join(".git").exists() => {
+                let commit = head(&root.join(path))?.unwrap_or_default();
+                all.insert(path.to_owned(), format!("repository {commit}"));
+            }
+            Ok(_) => {
+                all.insert(path.to_owned(), "folder".to_owned());
+            }
         }
     }
     for batch in files.chunks(BATCH) {
@@ -136,13 +149,15 @@ fn failed(error: io::Error) -> WriteError {
 /// Branch, HEAD and index are still the ones shown.
 fn unchanged(root: &Path, seen: &Status) -> Result<(), WriteError> {
     let branch = git(root)
-        .args(["symbolic-ref", "-q", "--short", "HEAD"])
+        // The full name: a tag named like the branch makes the short one ambiguous.
+        .args(["symbolic-ref", "-q", "HEAD"])
         .output()
         .map_err(failed)?;
-    let branch = branch
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&branch.stdout).trim().to_owned());
+    let branch = branch.status.success().then(|| {
+        let full = String::from_utf8_lossy(&branch.stdout);
+        let full = full.trim();
+        full.strip_prefix("refs/heads/").unwrap_or(full).to_owned()
+    });
     let same = branch == seen.branch
         && head(root).map_err(failed)? == seen.revision.head
         && index(root).map_err(failed)? == seen.revision.index;
@@ -154,10 +169,53 @@ fn run(cmd: &mut Command) -> Result<(), WriteError> {
 }
 
 fn paths_of(entries: &[Entry]) -> impl Iterator<Item = &PathBuf> {
-    // Both sides of a rename.
-    entries
-        .iter()
-        .flat_map(|e| e.old_path.iter().chain([&e.path]))
+    // Both sides of a rename; the source of a copy is a change of its own.
+    entries.iter().flat_map(|e| {
+        let from = e.old_path.iter().filter(|_| e.status == 'R');
+        from.chain([&e.path])
+    })
+}
+
+/// Updates the index at exactly `paths`. Unlike `add`, it takes no folder's contents and
+/// does not refuse a tracked file that is also ignored.
+fn update_index(root: &Path, how: &[&str], paths: &[&Path]) -> Result<(), WriteError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut input = Vec::new();
+    for path in paths {
+        // A nested repository is listed with a trailing separator, which is not accepted.
+        let path: PathBuf = path.components().collect();
+        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        input.push(0);
+    }
+    let mut cmd = writer(root);
+    cmd.args(["-c", "core.hooksPath=/dev/null", "update-index"]);
+    cmd.args(how).args(["-z", "--stdin"]);
+    feed(&mut cmd, &input)
+}
+
+/// Runs `cmd` with `input`, reporting everything it said when it fails.
+fn feed(cmd: &mut Command, input: &[u8]) -> Result<(), WriteError> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    // Dropped after writing, so Git sees the end of the input.
+    let sent = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut pipe| pipe.write_all(input));
+    let out = child.wait_with_output().map_err(failed)?;
+    if !out.status.success() {
+        let said = [out.stderr, out.stdout].concat();
+        return Err(WriteError::Git(
+            String::from_utf8_lossy(&said).trim().to_owned(),
+        ));
+    }
+    sent.map_err(failed)
 }
 
 fn unfinished(root: &Path) -> io::Result<bool> {
@@ -192,13 +250,19 @@ impl GitWrite for Project {
         {
             return Err(WriteError::Changed);
         }
-        if entries.is_empty() {
-            return Ok(());
+        let mut removed = Vec::new();
+        let mut present = Vec::new();
+        for entry in entries {
+            let from = entry.old_path.iter().filter(|_| entry.status == 'R');
+            removed.extend(from.map(PathBuf::as_path));
+            match entry.status {
+                // Also when a folder took its place.
+                'D' => removed.push(&entry.path),
+                _ => present.push(entry.path.as_path()),
+            }
         }
-        let mut cmd = writer(root);
-        cmd.args(["-c", "core.hooksPath=/dev/null", "add", "-A", "--"]);
-        cmd.args(paths_of(entries));
-        run(&mut cmd)
+        update_index(root, &["--force-remove"], &removed)?;
+        update_index(root, &["--add", "--remove"], &present)
     }
 
     fn unstage(&self, root: &Path, seen: &Status, entries: &[Entry]) -> Result<(), WriteError> {
@@ -228,26 +292,9 @@ impl GitWrite for Project {
         if seen.outside.is_empty() && !seen.entries.iter().any(|e| e.group == Group::Staged) {
             return Err(WriteError::NothingStaged);
         }
-        let mut child = writer(root)
-            .args(["commit", "-q", "-F", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(failed)?;
-        // Dropped after writing, so Git sees the end of the message.
-        let sent = child
-            .stdin
-            .take()
-            .map_or(Ok(()), |mut input| input.write_all(message.as_bytes()));
-        let out = child.wait_with_output().map_err(failed)?;
-        sent.map_err(failed)?;
-        if !out.status.success() {
-            let said = [out.stderr, out.stdout].concat();
-            return Err(WriteError::Git(
-                String::from_utf8_lossy(&said).trim().to_owned(),
-            ));
-        }
+        let mut cmd = writer(root);
+        cmd.args(["commit", "-q", "-F", "-"]);
+        feed(&mut cmd, message.as_bytes())?;
         head(root)
             .map_err(failed)?
             .ok_or_else(|| WriteError::Git("the commit was not created".into()))

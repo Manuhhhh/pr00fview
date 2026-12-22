@@ -199,3 +199,134 @@ fn staged_files_outside_the_open_folder_are_named() {
     assert_eq!(seen.outside, [Path::new("out.txt")]);
     assert_eq!(seen.entries.len(), 1);
 }
+
+#[test]
+fn staging_a_deleted_file_does_not_take_the_folder_that_replaced_it() {
+    let dir = repository();
+    let root = dir.path();
+    write(root, "a", "1\n");
+    commit_all(root);
+    fs::remove_file(root.join("a")).unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    write(root, "a/secret", "k\n");
+    let seen = status(root);
+    Project
+        .stage(root, &seen, &entries(&seen, Group::Unstaged))
+        .unwrap();
+    assert_eq!(git(root, &["ls-files"]), "");
+}
+
+/// A commit of one file in the repository at `root`.
+fn commit_in(root: &Path, text: &str) {
+    write(root, "f", text);
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            text,
+        ],
+    );
+}
+
+#[test]
+fn a_nested_repository_is_staged_only_at_the_commit_that_was_shown() {
+    let dir = repository();
+    let root = dir.path();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]);
+    commit_in(&nested, "1");
+    let seen = status(root);
+    Project
+        .stage(root, &seen, &entries(&seen, Group::Untracked))
+        .unwrap();
+    git(root, &["commit", "-qm", "link"]);
+    commit_in(&nested, "2");
+    let seen = status(root);
+    let before = git(root, &["ls-files", "--stage"]);
+    commit_in(&nested, "3");
+    let stale = Project.stage(root, &seen, &entries(&seen, Group::Unstaged));
+    assert_eq!(stale, Err(WriteError::Changed));
+    assert_eq!(git(root, &["ls-files", "--stage"]), before);
+}
+
+#[test]
+fn outside_paths_are_named_with_relative_diffs_configured() {
+    let dir = repository();
+    let root = dir.path();
+    fs::create_dir(root.join("app")).unwrap();
+    write(root, "app/in.txt", "1\n");
+    write(root, "out.txt", "1\n");
+    git(root, &["add", "-A"]);
+    git(root, &["config", "diff.relative", "true"]);
+    assert_eq!(status(&root.join("app")).outside, [Path::new("out.txt")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_does_not_hide_the_other_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = repository();
+    let root = dir.path();
+    write(root, "locked", "x\n");
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(listed(root), [(Group::Untracked, "locked".into())]);
+}
+
+#[test]
+fn a_tag_named_like_the_branch_does_not_block_writes() {
+    let dir = repository();
+    let root = dir.path();
+    write(root, "a.txt", "1\n");
+    commit_all(root);
+    git(root, &["tag", "main"]);
+    write(root, "a.txt", "2\n");
+    let seen = status(root);
+    let staged = Project.stage(root, &seen, &entries(&seen, Group::Unstaged));
+    assert_eq!(staged, Ok(()));
+}
+
+#[test]
+fn a_tracked_file_in_an_ignored_folder_is_staged_without_an_error() {
+    let dir = repository();
+    let root = dir.path();
+    fs::create_dir(root.join("build")).unwrap();
+    write(root, "build/x", "1\n");
+    write(root, ".gitignore", "build/\n");
+    git(root, &["add", "-f", "build/x", ".gitignore"]);
+    git(root, &["commit", "-qm", "step"]);
+    write(root, "build/x", "2\n");
+    let seen = status(root);
+    let staged = Project.stage(root, &seen, &entries(&seen, Group::Unstaged));
+    assert_eq!(staged, Ok(()));
+}
+
+#[test]
+fn unstaging_a_copy_leaves_its_source_staged() {
+    let dir = repository();
+    let root = dir.path();
+    git(root, &["config", "status.renames", "copies"]);
+    write(root, "a", "one\ntwo\nthree\nfour\n");
+    commit_all(root);
+    fs::copy(root.join("a"), root.join("b")).unwrap();
+    write(root, "a", "one\ntwo\nthree\nfour\nfive\n");
+    git(root, &["add", "-A"]);
+    let seen = status(root);
+    let copy: Vec<Entry> = entries(&seen, Group::Staged)
+        .into_iter()
+        .filter(|e| e.path == Path::new("b"))
+        .collect();
+    Project.unstage(root, &seen, &copy).unwrap();
+    assert_eq!(
+        listed(root),
+        [(Group::Staged, "a".into()), (Group::Untracked, "b".into())]
+    );
+}
