@@ -1,6 +1,6 @@
 # Pr00fview · Extensiones de editor
 Objetivo: soportar por extensiones iconos de archivo, paletas de colores, coloreado, LSP de lenguajes y linters.
-Rama: `feat/editor-extensions`. Estado: T1 a T3 hechas. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
+Rama: `feat/editor-extensions`. Estado: T1 a T3 y T5 hechas. Entrega: `ask-on-risk`. Pruebas: `make test`, cierre con `make ci`.
 
 Relacionado y no repetido aquí:
 - Tests, propiedades y teoremas: [workflow-extensions](workflow-extensions.md) (T0 a T4 hechas; T5 pendiente de verificación y revisión).
@@ -20,7 +20,7 @@ Peticiones citadas de L1. Los puntos marcados como «Supuesto» no los pidió el
 - [x] T2 (S1): iconos por formato de archivo. Ruta: inline. Commit: 43893f8
 - [x] T3 (S2): paletas de colores y selector. Ruta: inline. Commit: 90b68a7, b1f7209
 - [ ] T4 (S4): cliente LSP y declaración de servidores. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítems 2 y 4): commit propio.
-- [ ] T5 (S5): declaración de linters, ejecución y diagnósticos en el editor. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 2): commit propio.
+- [x] T5 (S5): declaración de linters, ejecución y diagnósticos en el editor. Ruta: inline + verificación independiente. Commit: c99cc56, 2aed62c. Alto riesgo (ítem 2): commit propio.
 - [ ] T6 (S6): migrar el soporte existente a extensiones nativas, sin cambio de comportamiento. Ruta: inline + verificación independiente. Commit: — Alto riesgo (ítem 3: rutas, preferencias y formato ya en uso).
 
 ## Diseño
@@ -74,3 +74,5 @@ T1 es la más chica porque el cargador de gramáticas ya existe. T2 y T3 son ind
 - L6: 2026-12-22, revisión nativa de T1 aprobada (lente reliability, consentida). Tres avisos no bloqueantes corregidos en 0af49d3: sesiones por gramática y no por nombre visible (RED observado), orden nombre/sufijo fijado con test, sufijo conservado en nombres no UTF-8. `make ci` pasa.
 - L7: 2026-12-22, «Dale». T2 en 43893f8: `icons.json` mapea nombre completo o sufijo a un SVG o PNG (64 KiB, PNG hasta 512 px); dominio `icons`, adaptador `icons`, `file_icon` usa el icono con la marca integrada como respaldo. `make ci` pasa. No visto en la ventana.
 - L8: 2026-12-22, «dale, probé los iconos y se ven bien, seguí con T3». T2 verificado por el usuario. T3: 90b68a7 (roles, sin cambio visible) y b1f7209 (`palettes.json`, selector en Configuración, preferencia `palette`; lo elegido a mano queda encima; los colores de estado se ajustan si no se ven). `make ci` pasa. No visto en la ventana.
+- L9: 2026-12-22, «se ve bien, seguí con T5». Un linter es un proveedor instalable con `"category": "linter"` (misma instalación, huella y permiso; el programa está en la carpeta y puede llamar herramientas del sistema). Dominio `diagnostic`, puerto `lint` para reutilizar en T4. c99cc56 (ejecución) y 2aed62c (interfaz). `make ci` pasa en un worktree limpio con solo estos cambios; Flint no está disponible en ese worktree. Verificación independiente: S5 pasa, sin bloqueantes. Notas pendientes: al abrir otro workspace la pasada se cancela antes del cambio; el permiso mostrado no se actualiza sin un archivo abierto (igual que los proveedores); un archivo cambiado en disco bajo un borrador intacto puede desfasar líneas; sin test de UI para revocar o cambiar de workspace durante una pasada. No visto en la ventana.
+- L10: 2026-12-22, «las extensiones van a poder instalar un LSP, cierto?»: sí, es T4, pendiente.

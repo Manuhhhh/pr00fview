@@ -422,7 +422,8 @@ macros): the permission covers only the files of the folder.
 
 `severity` is `error`, `warning` or `info`, `line` counts from 1 and the findings are about
 `file`. A run has 60 seconds, 4 MiB of source and 1,000 findings; any malformed entry
-rejects the whole answer. A finding is never verification evidence.
+rejects the whole answer, as does an answer over 1 MiB. A finding is never verification
+evidence.
 
 ## Native Lean theorems
 
