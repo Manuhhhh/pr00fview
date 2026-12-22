@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="256" height="256">
+  <rect width="24" height="24" rx="5" fill="#181818"/>
+  <!-- The in-app logo (`Icon::Logo`, 16 px grid): two facing pages. -->
+  <g transform="translate(4 4)" fill="#ffffff">
+    <path d="M1 2H6V14H1Z"/>
+    <path d="M10 2H15V10H10Z"/>
+  </g>
+</svg>
