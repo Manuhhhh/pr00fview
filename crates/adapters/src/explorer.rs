@@ -1,8 +1,10 @@
 //! The explorer's file operations on the local filesystem, with the freedesktop trash.
 use std::{
+    ffi::CString,
     ffi::OsString,
     fs, io,
     io::Read,
+    os::unix::fs::MetadataExt,
     os::unix::{
         ffi::OsStrExt,
         fs::{OpenOptionsExt, symlink},
@@ -201,6 +203,40 @@ fn apply_permissions(at: &Path, folders: &[(PathBuf, fs::Permissions)]) -> io::R
     })
 }
 
+/// Whether `full` is, or holds, a folder whose entries cannot be removed.
+fn holds_locked_folder(full: &Path) -> bool {
+    if !fs::symlink_metadata(full).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let Ok(path) = CString::new(full.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: `path` is a valid C string for the whole call.
+    if unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0 {
+        return true;
+    }
+    names(full).is_ok_and(|all| all.iter().any(|name| holds_locked_folder(&full.join(name))))
+}
+
+/// The filesystem the home trash is, or will be, on.
+fn home_trash() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
+}
+
+/// On another filesystem the trash may copy and then remove. A locked folder stops the
+/// removal half way, leaving files neither in place nor restorable.
+fn would_half_delete(full: &Path, trash: &Path) -> bool {
+    let device = |path: &Path| {
+        path.ancestors()
+            .find_map(|a| fs::symlink_metadata(a).ok())
+            .map(|meta| meta.dev())
+    };
+    device(full) != device(trash) && holds_locked_folder(full)
+}
+
 /// Sends the entry to the trash and returns the name of the entry it made there.
 fn send_to_trash(full: &Path) -> Result<String, Failure> {
     let ids = || -> Option<Vec<(OsString, PathBuf)>> {
@@ -212,6 +248,11 @@ fn send_to_trash(full: &Path) -> Result<String, Failure> {
                 .collect(),
         )
     };
+    if home_trash().is_none_or(|trash| would_half_delete(full, &trash)) {
+        return Err(Failure::NoTrash(
+            "it holds a read-only folder on another disk, which cannot be moved safely".into(),
+        ));
+    }
     let before = ids();
     trash::delete(full).map_err(|e| Failure::NoTrash(e.to_string()))?;
     let (Some(before), Some(after)) = (before, ids()) else {
@@ -471,5 +512,29 @@ impl Explorer for LocalExplorer {
                 restore(&entry(root, path)?, content, ticket)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_locked_folder_is_never_trashed_across_filesystems() {
+        let folder = tempfile::tempdir().unwrap();
+        let tree = folder.path().join("tree");
+        fs::create_dir_all(tree.join("ro")).unwrap();
+        fs::write(tree.join("ro/f"), "x").unwrap();
+        // `/proc` is always another filesystem.
+        let elsewhere = Path::new("/proc");
+        assert!(!would_half_delete(&tree, elsewhere));
+        let mode = |m| fs::set_permissions(tree.join("ro"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let across = would_half_delete(&tree, elsewhere);
+        let within = would_half_delete(&tree, folder.path());
+        mode(0o755).unwrap();
+        assert!(across);
+        assert!(!within);
     }
 }
