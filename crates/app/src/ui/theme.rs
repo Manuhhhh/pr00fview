@@ -133,19 +133,38 @@ const INVERTED: u32 = u32::MAX;
 pub const MIN_OPACITY: u16 = 5;
 pub const MAX_OPACITY: u16 = 40;
 const DEFAULT_OPACITY: u16 = 20;
+/// How far the background color can be darkened or lightened, in percent.
+pub const MAX_BRIGHTNESS: i16 = 50;
 
-/// An image behind the views of one face, over their background color.
+/// What is behind the views of one face: its background color, shaded, and an image over it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backdrop {
     pub image: Option<String>,
     pub opacity: u16,
+    /// Negative darkens the background color and positive lightens it.
+    pub brightness: i16,
+    /// How much of the chosen background color covers the designed one, in percent.
+    pub color_opacity: u16,
 }
 
 impl Backdrop {
     pub const NONE: Self = Self {
         image: None,
         opacity: DEFAULT_OPACITY,
+        brightness: 0,
+        color_opacity: 100,
     };
+
+    /// `color` as drawn over the `designed` background.
+    fn shade(&self, color: u32, designed: u32) -> u32 {
+        let covering = percent(designed, color, self.color_opacity);
+        let end = if self.brightness < 0 {
+            0x000000
+        } else {
+            0xffffff
+        };
+        percent(covering, end, self.brightness.unsigned_abs())
+    }
 }
 
 /// Colors of the editor and of the other views of file text. `selection`, `added` and
@@ -381,7 +400,13 @@ impl Appearance {
             "terminal" => (&mut self.terminal_face, &mut self.terminal_backdrop),
             _ => return,
         };
+        if what == "brightness"
+            && let Ok(brightness) = value.parse::<i16>()
+        {
+            backdrop.brightness = brightness.clamp(-MAX_BRIGHTNESS, MAX_BRIGHTNESS);
+        }
         match (what, value.parse::<u16>()) {
+            ("color-opacity", Ok(opacity)) => backdrop.color_opacity = opacity.min(100),
             ("family", _) if !value.is_empty() => face.family = Some(value.into()),
             ("size", Ok(size)) => face.size = size.clamp(MIN_SIZE, MAX_SIZE),
             ("leading", Ok(leading)) => face.leading = leading.clamp(MIN_LEADING, MAX_LEADING),
@@ -420,6 +445,12 @@ impl Appearance {
             if backdrop.opacity != DEFAULT_OPACITY {
                 lines.push(format!("{name}.image-opacity={}", backdrop.opacity));
             }
+            if backdrop.brightness != 0 {
+                lines.push(format!("{name}.brightness={}", backdrop.brightness));
+            }
+            if backdrop.color_opacity != 100 {
+                lines.push(format!("{name}.color-opacity={}", backdrop.color_opacity));
+            }
         }
         let (mut chosen, mut default) = (self.clone(), Self::DEFAULT);
         lines.extend(
@@ -449,12 +480,20 @@ pub fn set(appearance: Appearance) {
     CURRENT.set(appearance);
 }
 
+/// The editor's colors as drawn: the background carries its brightness and opacity.
 pub fn editor() -> EditorColors {
-    CURRENT.with_borrow(|a| a.editor)
+    CURRENT.with_borrow(|a| EditorColors {
+        background: a.text_backdrop.shade(a.editor.background, PAGE),
+        ..a.editor
+    })
 }
 
+/// The terminal's colors as drawn, like [`editor`].
 pub fn terminal() -> TerminalColors {
-    CURRENT.with_borrow(|a| a.terminal)
+    CURRENT.with_borrow(|a| TerminalColors {
+        background: a.terminal_backdrop.shade(a.terminal.background, PAGE),
+        ..a.terminal
+    })
 }
 
 /// The background of a file text view designed as `designed`: that, until one is chosen.
@@ -535,6 +574,15 @@ fn mix(from: u32, to: u32, eighths: u32) -> u32 {
     [16, 8, 0].into_iter().fold(0, |out, shift| {
         let (a, b) = ((from >> shift) & 0xff, (to >> shift) & 0xff);
         out | ((a * (8 - eighths) + b * eighths) / 8) << shift
+    })
+}
+
+/// `from` moved `percent` of the way to `to`.
+fn percent(from: u32, to: u32, percent: u16) -> u32 {
+    let percent = u32::from(percent);
+    [16, 8, 0].into_iter().fold(0, |out, shift| {
+        let (a, b) = ((from >> shift) & 0xff, (to >> shift) & 0xff);
+        out | ((a * (100 - percent) + b * percent) / 100) << shift
     })
 }
 
@@ -743,6 +791,35 @@ mod tests {
         // A tint is judged by what it looks like over the background.
         assert_eq!(blend(0xff000080, 0x000000), 0x800000);
         assert_eq!(blend(0x00000000, 0x123456), 0x123456);
+    }
+
+    #[test]
+    fn the_background_color_takes_a_brightness_and_an_opacity() {
+        let mut chosen = Appearance::DEFAULT;
+        chosen.editor.background = 0xffffff;
+        chosen.backdrop_mut(Face::Text).color_opacity = 0;
+        set(chosen.clone());
+        assert_eq!(editor().background, PAGE);
+        assert_eq!(surface(PANEL), PANEL);
+        chosen.backdrop_mut(Face::Text).color_opacity = 50;
+        set(chosen.clone());
+        assert_eq!(editor().background, 0x848484);
+        chosen.backdrop_mut(Face::Text).color_opacity = 100;
+        chosen.backdrop_mut(Face::Text).brightness = -50;
+        chosen.backdrop_mut(Face::Terminal).brightness = 50;
+        set(chosen.clone());
+        assert_eq!(editor().background, 0x7f7f7f);
+        assert_eq!(terminal().background, 0x848484);
+        let stored = chosen.to_stored();
+        assert_eq!(
+            stored,
+            "text.brightness=-50\nterminal.brightness=50\neditor.background=ffffff"
+        );
+        assert_eq!(Appearance::from_stored(&stored), chosen);
+        let read = Appearance::from_stored("text.brightness=-99\ntext.color-opacity=200");
+        assert_eq!(read.backdrop(Face::Text).brightness, -MAX_BRIGHTNESS);
+        assert_eq!(read.backdrop(Face::Text).color_opacity, 100);
+        set(Appearance::DEFAULT);
     }
 
     #[test]

@@ -5,8 +5,8 @@ use super::navigation::Field;
 use super::settings::{remeasure, zpx};
 use super::style::*;
 use super::theme::{
-    self, ACTIVE, Appearance, BORDER, Face, MAX_LEADING, MAX_OPACITY, MAX_SIZE, MIN_LEADING,
-    MIN_OPACITY, MIN_SIZE, Typeface,
+    self, ACTIVE, Appearance, BORDER, Face, MAX_BRIGHTNESS, MAX_LEADING, MAX_OPACITY, MAX_SIZE,
+    MIN_LEADING, MIN_OPACITY, MIN_SIZE, Typeface,
 };
 use super::{Context, ReviewView, localize, tr};
 use gpui::{
@@ -534,7 +534,10 @@ impl ReviewView {
                                 Group::Background(face) => Some(face),
                                 _ => None,
                             },
-                            |el, face| el.children(self.image_rows(face, cx)),
+                            |el, face| {
+                                el.children(self.shade_rows(face, cx))
+                                    .children(self.image_rows(face, cx))
+                            },
                         )
                     })
             }))
@@ -625,6 +628,68 @@ impl ReviewView {
                 )
             })
             .child(input.clone())
+    }
+
+    fn shade_rows(&self, face: Face, cx: &mut Context<Self>) -> [Div; 2] {
+        let backdrop = theme::current().backdrop(face).clone();
+        let at = face as usize;
+        let brightness = backdrop.brightness;
+        let opacity = backdrop.color_opacity;
+        let light = |id: &'static str, label: &'static str, enabled: bool, to: i16| {
+            small_button((id, at), label.into(), enabled).when(enabled, |el| {
+                el.on_click(cx.listener(move |v, _, _, cx| {
+                    v.change_appearance(|a| a.backdrop_mut(face).brightness = to, cx)
+                }))
+            })
+        };
+        let brightness_row = setting(tr("Brillo del color", "Color brightness"))
+            .child(light(
+                "brightness-less",
+                "−",
+                brightness > -MAX_BRIGHTNESS,
+                (brightness - 5).max(-MAX_BRIGHTNESS),
+            ))
+            .child(format!("{brightness:+} %"))
+            .child(light(
+                "brightness-more",
+                "+",
+                brightness < MAX_BRIGHTNESS,
+                (brightness + 5).min(MAX_BRIGHTNESS),
+            ))
+            .child(light(
+                "brightness-reset",
+                tr("Restablecer", "Reset"),
+                brightness != 0,
+                0,
+            ));
+        let cover = |id: &'static str, label: &'static str, enabled: bool, to: u16| {
+            small_button((id, at), label.into(), enabled).when(enabled, |el| {
+                el.on_click(cx.listener(move |v, _, _, cx| {
+                    v.change_appearance(|a| a.backdrop_mut(face).color_opacity = to, cx)
+                }))
+            })
+        };
+        let opacity_row = setting(tr("Opacidad del color", "Color opacity"))
+            .child(cover(
+                "color-opacity-less",
+                "−",
+                opacity > 0,
+                opacity.saturating_sub(10),
+            ))
+            .child(format!("{opacity} %"))
+            .child(cover(
+                "color-opacity-more",
+                "+",
+                opacity < 100,
+                (opacity + 10).min(100),
+            ))
+            .child(cover(
+                "color-opacity-reset",
+                tr("Restablecer", "Reset"),
+                opacity != 100,
+                100,
+            ));
+        [brightness_row, opacity_row]
     }
 
     fn image_rows(&self, face: Face, cx: &mut Context<Self>) -> [Div; 2] {
