@@ -1,4 +1,5 @@
 //! Workspace tree, quick open, project search and Git diff.
+mod commit;
 mod explorer;
 mod files;
 mod git;
@@ -39,6 +40,7 @@ pub(super) enum Field {
     Theorems,
     Picker,
     Changes,
+    Commit,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -58,12 +60,13 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
         Self::Picker,
         Self::Changes,
+        Self::Commit,
     ];
 }
 
@@ -81,7 +84,7 @@ struct Preview {
 pub(super) struct Navigator {
     settings: bool,
     panel: Option<Panel>,
-    inputs: [Entity<Editor>; 5],
+    inputs: [Entity<Editor>; 6],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -144,7 +147,7 @@ impl Navigator {
                 let query = input.read(cx).text().to_string();
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
-                    Field::Changes => cx.notify(),
+                    Field::Changes | Field::Commit => cx.notify(),
                     Field::Code => view.search_code(query, cx),
                     Field::Theorems => match view.provider_tab() {
                         // The input belongs to the provider tab on show; Lean's filter stays.
@@ -819,6 +822,7 @@ impl ReviewView {
                             self.select(i, View::Both, cx);
                         }
                     }
+                    Field::Commit => self.commit_staged(cx),
                     Field::Picker | Field::Changes => {}
                 },
                 _ => return,

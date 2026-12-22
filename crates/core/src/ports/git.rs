@@ -1,5 +1,7 @@
-//! Read-only view of a Git working tree. Paths are relative to the workspace.
+//! A Git working tree: reading it, and the writes the user asks for. Paths are relative to
+//! the workspace.
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
@@ -34,6 +36,31 @@ pub struct Status {
     pub branch: Option<String>,
     /// Sorted by group, then path.
     pub entries: Vec<Entry>,
+    /// Staged paths outside the workspace, from the repository root: a commit takes them too.
+    pub outside: Vec<PathBuf>,
+    pub revision: Revision,
+}
+
+/// What the repository held when it was shown, so a write never acts on something else.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Revision {
+    pub head: Option<String>,
+    /// Fingerprint of the whole index.
+    pub index: u64,
+    /// Fingerprint of each working file that can be staged.
+    pub files: BTreeMap<PathBuf, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// The repository or the file is not what was shown.
+    Changed,
+    /// A merge, rebase or cherry-pick is in progress, or there are conflicts.
+    Unfinished,
+    NothingStaged,
+    EmptyMessage,
+    /// What Git or a hook answered.
+    Git(String),
 }
 
 /// The two texts a change compares.
@@ -56,4 +83,14 @@ pub trait GitRead: Send + Sync {
     /// `None` when the change is not two texts to compare line by line: a conflict, a binary,
     /// a link, a submodule or a file too large. `patch` still describes it.
     fn sides(&self, root: &Path, entry: &Entry) -> io::Result<Option<Sides>>;
+}
+
+/// Each write first checks that the repository still is what `seen` showed.
+pub trait GitWrite: Send + Sync {
+    /// Puts the saved working files of `entries` in the index.
+    fn stage(&self, root: &Path, seen: &Status, entries: &[Entry]) -> Result<(), WriteError>;
+    /// Takes `entries` out of the index; working files are not touched.
+    fn unstage(&self, root: &Path, seen: &Status, entries: &[Entry]) -> Result<(), WriteError>;
+    /// Commits the index, running the user's hooks and signing, and returns the new commit.
+    fn commit(&self, root: &Path, seen: &Status, message: &str) -> Result<String, WriteError>;
 }

@@ -585,12 +585,12 @@ impl ReviewView {
     }
 
     /// A problem stays in the footer and is also announced.
-    fn fail(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn fail(&mut self, text: String, cx: &mut Context<Self>) {
         self.notice = Some(text.clone());
         self.announce(text, true, cx);
     }
 
-    fn announce(&mut self, text: String, failed: bool, cx: &mut Context<Self>) {
+    pub(super) fn announce(&mut self, text: String, failed: bool, cx: &mut Context<Self>) {
         let explorer = &mut self.nav.explorer;
         explorer.announced += 1;
         let id = explorer.announced;

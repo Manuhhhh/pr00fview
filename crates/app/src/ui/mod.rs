@@ -77,6 +77,7 @@ pub struct Services {
     pub navigation: Arc<dyn Navigation>,
     /// Blocking; never called on the GPUI thread.
     pub git: Arc<dyn proofview_core::ports::git::GitRead>,
+    pub git_write: Arc<dyn proofview_core::ports::git::GitWrite>,
     /// The file operations of the explorer. Blocking; never called on the GPUI thread.
     pub explorer: Arc<dyn proofview_core::ports::explorer::Explorer>,
     pub discover: Discover,

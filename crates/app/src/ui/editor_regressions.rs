@@ -149,6 +149,35 @@ pub(super) fn plain_view(root: &Path, content: &str, cx: &mut Context<ReviewView
 
 /// A folder without a repository.
 struct NoGit;
+impl proofview_core::ports::git::GitWrite for NoGit {
+    fn stage(
+        &self,
+        _: &Path,
+        _: &proofview_core::ports::git::Status,
+        _: &[proofview_core::ports::git::Entry],
+    ) -> Result<(), proofview_core::ports::git::WriteError> {
+        Ok(())
+    }
+
+    fn unstage(
+        &self,
+        _: &Path,
+        _: &proofview_core::ports::git::Status,
+        _: &[proofview_core::ports::git::Entry],
+    ) -> Result<(), proofview_core::ports::git::WriteError> {
+        Ok(())
+    }
+
+    fn commit(
+        &self,
+        _: &Path,
+        _: &proofview_core::ports::git::Status,
+        _: &str,
+    ) -> Result<String, proofview_core::ports::git::WriteError> {
+        Ok(String::new())
+    }
+}
+
 impl proofview_core::ports::git::GitRead for NoGit {
     fn status(&self, _: &Path) -> io::Result<proofview_core::ports::git::Status> {
         Err(io::ErrorKind::Unsupported.into())
@@ -219,6 +248,7 @@ fn services_with(
         recent: Arc::new(workspace_selector::FakeRecent::default()),
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
+        git_write: Arc::new(NoGit),
         explorer: Arc::new(FakeExplorer),
         discover: Arc::new(|_| Ok(vec![])),
         load_first: load.clone(),
@@ -485,6 +515,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             recent: Arc::new(workspace_selector::FakeRecent::default()),
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
+            git_write: Arc::new(NoGit),
             explorer: Arc::new(FakeExplorer),
             discover: Arc::new(|root| {
                 Ok(vec![Target {

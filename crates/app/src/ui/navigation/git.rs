@@ -66,6 +66,10 @@ pub(super) struct GitState {
     list: ScrollHandle,
     /// The marked row must be scrolled into the list.
     reveal: Cell<bool>,
+    /// A write and the read after it are running: the list does not take another.
+    pub(super) writing: bool,
+    /// The commit just made, offered to be copied.
+    pub(super) committed: Option<String>,
 }
 
 pub(super) struct GitView {
@@ -415,10 +419,15 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let status = job.await;
             this.update(cx, |v, cx| {
-                if v.workspace != ws || v.nav.git.epoch != epoch {
+                if v.workspace != ws {
+                    v.nav.git.writing = false;
+                    return;
+                }
+                if v.nav.git.epoch != epoch {
                     return;
                 }
                 let git = &mut v.nav.git;
+                git.writing = false;
                 git.missing = status
                     .as_ref()
                     .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
@@ -1211,6 +1220,8 @@ impl ReviewView {
                         .text_color(rgb(MUTED))
                         .child(group_label(entry.group))
                         .child(total.to_string())
+                        .child(div().flex_1())
+                        .children(self.stage_all(entry.group, cx))
                         .into_any_element(),
                 );
             }
@@ -1230,6 +1241,7 @@ impl ReviewView {
                     .cursor_pointer()
                     .when(open, |el| el.bg(rgb(SELECTED)))
                     .hover(|s| s.bg(rgb(SELECTED)))
+                    .child(self.stage_box(i, entry, cx))
                     .child(
                         div()
                             .flex_none()
@@ -1302,6 +1314,7 @@ impl ReviewView {
                     })
                     .children(rows),
             )
+            .children(self.commit_form(cx))
     }
 
     /// Brings the comparison up to date before it is rendered in `width`.

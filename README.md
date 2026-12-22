@@ -130,7 +130,14 @@ compares all of it in one scroll. A partially staged file appears once per group
 - **Find changes** filters the list; **↑/↓** in the toolbar jump between changes and
   **Esc** closes the comparison.
 
-It only reads and edits: staging, committing, pushing and pull requests are not done yet.
+**Staging and committing.** The box on each row stages or unstages that file without opening
+it, and each group has **Stage all** / **Unstage all**. Below the list, write a message and
+press **Commit staged (N)** (or Enter). The commit takes the whole index, so staged files
+outside the open folder are named first. Your hooks and signing apply. Before writing,
+Proofview checks that the branch, HEAD, index and files still are what the list showed; a
+file with an unsaved draft is not staged. Staging parts of a file, pushing and pull requests
+are not done yet.
+
 Git must be installed. External diff commands and text conversion are disabled, and the
 view is unavailable when Git has clean or process filters configured, to avoid running them.
 

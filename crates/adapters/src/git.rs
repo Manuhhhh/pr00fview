@@ -1,4 +1,7 @@
-//! Git status with the index and the working tree kept apart. Never writes to either.
+//! Git status with the index and the working tree kept apart. Reading writes to neither;
+//! the writes are in `write`.
+#[path = "git_write.rs"]
+mod write;
 use crate::navigation::{
     MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
 };
@@ -223,7 +226,14 @@ impl GitRead for Project {
             };
         }
         entries.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
-        Ok(Status { branch, entries })
+        let outside = write::outside(root, prefix)?;
+        let revision = write::revision(root, &entries)?;
+        Ok(Status {
+            branch,
+            entries,
+            outside,
+            revision,
+        })
     }
 
     fn patch(&self, root: &Path, entry: &Entry) -> io::Result<String> {

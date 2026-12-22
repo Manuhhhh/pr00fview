@@ -1,0 +1,290 @@
+//! Choosing what goes into a commit and making it. Every write is checked by the `GitWrite`
+//! port against what the list shows, and runs off the UI thread.
+use super::*;
+use gpui::{ClipboardItem, Stateful};
+use proofview_core::ports::git::{Entry, Group, WriteError};
+
+enum Write {
+    Stage(Vec<Entry>),
+    Unstage(Vec<Entry>),
+    Commit(String),
+}
+
+fn why(error: WriteError) -> String {
+    match error {
+        WriteError::Changed => tr(
+            "el repositorio cambió; revisá la selección de nuevo",
+            "the repository changed; review the selection again",
+        )
+        .into(),
+        WriteError::Unfinished => tr(
+            "hay un merge, rebase o conflicto sin terminar",
+            "a merge, rebase or conflict is not finished",
+        )
+        .into(),
+        WriteError::NothingStaged => tr("no hay nada preparado", "nothing is staged").into(),
+        WriteError::EmptyMessage => {
+            tr("falta el mensaje del commit", "the commit needs a message").into()
+        }
+        WriteError::Git(said) => said,
+    }
+}
+
+impl ReviewView {
+    /// The checkbox of a row: staged files are taken out, the others put in.
+    pub(super) fn toggle_staged(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.nav.git.status.entries.get(at).cloned() else {
+            return;
+        };
+        match entry.group {
+            Group::Staged => self.write_git(Write::Unstage(vec![entry]), cx),
+            Group::Unstaged | Group::Untracked => self.write_git(Write::Stage(vec![entry]), cx),
+            Group::Conflict => {}
+        }
+    }
+
+    fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        let of_group = |e: &&Entry| e.group == group;
+        let entries = self.nav.git.status.entries.iter().filter(of_group);
+        let entries: Vec<Entry> = entries.cloned().collect();
+        match group {
+            Group::Staged => self.write_git(Write::Unstage(entries), cx),
+            _ => self.write_git(Write::Stage(entries), cx),
+        }
+    }
+
+    /// Everything the index takes, also what is outside the open folder.
+    fn staged_count(&self) -> usize {
+        let status = &self.nav.git.status;
+        let listed = status.entries.iter().filter(|e| e.group == Group::Staged);
+        listed.count() + status.outside.len()
+    }
+
+    pub(super) fn commit_staged(&mut self, cx: &mut Context<Self>) {
+        let message = self.nav.query(Field::Commit, cx).trim().to_string();
+        if !message.is_empty() && self.staged_count() > 0 {
+            self.write_git(Write::Commit(message), cx);
+        }
+    }
+
+    /// The path, among those being staged, whose draft is not saved.
+    fn unsaved_among(&self, entries: &[Entry], cx: &App) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        let draft = self.editor.as_ref().filter(|_| self.draft_modified(cx))?;
+        let path = draft.path.strip_prefix(root).ok()?;
+        entries
+            .iter()
+            .any(|e| e.path == path)
+            .then(|| path.to_owned())
+    }
+
+    fn write_git(&mut self, write: Write, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.nav.git.writing || self.discard.is_some() {
+            return;
+        }
+        if let Write::Stage(entries) = &write
+            && let Some(path) = self.unsaved_among(entries, cx)
+        {
+            let path = path.display().to_string();
+            let text = localize!(
+                "Guardá {path} antes de prepararlo",
+                "Save {path} before staging it"
+            );
+            return self.fail(text, cx);
+        }
+        // Like a save: nothing else writes, opens or verifies meanwhile.
+        if !self.activity.start(Activity::Saving) {
+            let text = tr(
+                "Esperá a que termine el guardado o la verificación",
+                "Wait for the save or verification to finish",
+            );
+            return self.fail(text.into(), cx);
+        }
+        self.nav.git.writing = true;
+        self.nav.git.committed = None;
+        // A read still on its way must not replace what is being written from.
+        self.nav.git.epoch += 1;
+        let seen = self.nav.git.status.clone();
+        let service = self.services.git_write.clone();
+        let ws = self.workspace;
+        let commits = matches!(write, Write::Commit(_));
+        let job = cx.background_executor().spawn(async move {
+            match write {
+                Write::Stage(entries) => service.stage(&root, &seen, &entries).map(|()| None),
+                Write::Unstage(entries) => service.unstage(&root, &seen, &entries).map(|()| None),
+                Write::Commit(message) => service.commit(&root, &seen, &message).map(Some),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let done = job.await;
+            this.update(cx, |v, cx| {
+                v.activity = Activity::Idle;
+                if v.workspace != ws {
+                    v.nav.git.writing = false;
+                    return;
+                }
+                match done {
+                    Ok(Some(sha)) => {
+                        v.nav.clear(Field::Commit, cx);
+                        let short: String = sha.chars().take(8).collect();
+                        v.nav.git.committed = Some(sha);
+                        let text = localize!("Commit {short} creado", "Committed {short}");
+                        v.announce(text, false, cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let why = why(error);
+                        let text = localize!("Git no lo hizo: {why}", "Git did not do it: {why}");
+                        v.fail(text, cx);
+                    }
+                }
+                // Hooks may rewrite files.
+                if commits {
+                    v.recheck_disk(cx);
+                }
+                v.load_changes(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn stage_box(
+        &self,
+        at: usize,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let staged = entry.group == Group::Staged;
+        let offered = entry.group != Group::Conflict;
+        div()
+            .id(("stage", at))
+            .flex_none()
+            .size(zpx(14.))
+            .rounded(zpx(3.))
+            .when(offered, |el| {
+                el.border_1()
+                    .border_color(rgb(if staged { BLUE } else { MUTED }))
+            })
+            .when(staged, |el| el.bg(rgb(BLUE)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(zpx(11.))
+            .text_color(rgb(WHITE))
+            .when(staged, |el| el.child("✓"))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                // Choosing does not open the comparison.
+                cx.stop_propagation();
+                v.toggle_staged(at, cx);
+            }))
+    }
+
+    pub(super) fn stage_all(&self, group: Group, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (id, label) = match group {
+            Group::Staged => ("unstage-all", tr("Quitar todos", "Unstage all")),
+            Group::Unstaged => ("stage-unstaged", tr("Preparar todos", "Stage all")),
+            Group::Untracked => ("stage-new", tr("Preparar todos", "Stage all")),
+            Group::Conflict => return None,
+        };
+        let button = small_button(id, label.into(), !self.nav.git.writing);
+        Some(button.on_click(cx.listener(move |v, _, _, cx| v.toggle_group(group, cx))))
+    }
+
+    /// The message and the button below the list.
+    pub(super) fn commit_form(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let git = &self.nav.git;
+        if !matches!(git.read, Some(Ok(()))) {
+            return None;
+        }
+        let input = self.nav.field(Field::Commit);
+        let empty = input.read(cx).text().trim().is_empty();
+        let focus = input.focus_handle(cx);
+        let count = self.staged_count();
+        let ready = count > 0 && !empty && !git.writing;
+        let outside = &git.status.outside;
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(zpx(6.))
+                .px(zpx(10.))
+                .py(zpx(8.))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .when(!outside.is_empty(), |el| {
+                    let paths: Vec<String> =
+                        outside.iter().map(|p| p.display().to_string()).collect();
+                    let paths = paths.join(", ");
+                    el.child(
+                        div()
+                            .text_size(zpx(12.))
+                            .text_color(rgb(AMBER))
+                            .child(localize!(
+                                "También entran, fuera de esta carpeta: {paths}",
+                                "Also committed, outside this folder: {paths}"
+                            )),
+                    )
+                })
+                .child(
+                    div()
+                        .id("commit-message")
+                        .relative()
+                        .h(zpx(30.))
+                        .px(zpx(8.))
+                        .py(zpx(4.))
+                        .line_height(zpx(20.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(0x404040))
+                        .rounded(zpx(4.))
+                        .bg(rgb(PAGE))
+                        .cursor_text()
+                        .on_mouse_down(MouseButton::Left, move |_, w, _| w.focus(&focus))
+                        .when(input.read(cx).text().is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left(zpx(10.))
+                                    .text_color(rgb(MUTED))
+                                    .text_size(zpx(12.))
+                                    .child(tr("Mensaje del commit…", "Commit message…")),
+                            )
+                        })
+                        .child(input.clone()),
+                )
+                .child(
+                    small_button(
+                        "commit",
+                        localize!("Commit de preparados ({count})", "Commit staged ({count})"),
+                        ready,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| v.commit_staged(cx))),
+                )
+                .when_some(git.committed.clone(), |el, sha| {
+                    let short: String = sha.chars().take(8).collect();
+                    el.child(
+                        row()
+                            .gap(zpx(8.))
+                            .text_size(zpx(12.))
+                            .text_color(rgb(GREEN))
+                            .child(localize!("Commit {short} creado", "Committed {short}"))
+                            .child(div().flex_1())
+                            .child(
+                                small_button("copy-sha", tr("Copiar SHA", "Copy SHA").into(), true)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let item = ClipboardItem::new_string(sha.clone());
+                                        cx.write_to_clipboard(item);
+                                    })),
+                            ),
+                    )
+                }),
+        )
+    }
+}

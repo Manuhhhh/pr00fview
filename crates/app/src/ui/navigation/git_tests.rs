@@ -2,7 +2,7 @@
 //! the working side shares the draft of the editor. Repository and disk are faked.
 use super::*;
 use crate::ui::editor_regressions::plain_view;
-use proofview_core::ports::git::{Entry, GitRead, Group, Sides, Status};
+use proofview_core::ports::git::{Entry, GitRead, GitWrite, Group, Sides, Status, WriteError};
 use proofview_core::ports::navigation::{Change, Hit, Navigation};
 use std::{
     cell::RefCell,
@@ -23,6 +23,41 @@ struct Fake {
     changes: Mutex<Vec<(Group, &'static str, char)>>,
     sides: Mutex<SideTexts>,
     disk: Mutex<HashMap<PathBuf, String>>,
+    /// The writes asked for, and whether the next commit is refused.
+    writes: Mutex<Vec<String>>,
+    refuse: Mutex<bool>,
+}
+
+impl GitWrite for Fake {
+    fn stage(&self, _: &Path, _: &Status, entries: &[Entry]) -> Result<(), WriteError> {
+        for entry in entries {
+            let path = entry.path.display();
+            self.writes.lock().unwrap().push(format!("stage {path}"));
+        }
+        let mut changes = self.changes.lock().unwrap();
+        for change in changes.iter_mut() {
+            if entries.iter().any(|e| e.path == Path::new(change.1)) {
+                change.0 = Group::Staged;
+            }
+        }
+        Ok(())
+    }
+
+    fn unstage(&self, _: &Path, _: &Status, _: &[Entry]) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    fn commit(&self, _: &Path, _: &Status, message: &str) -> Result<String, WriteError> {
+        if *self.refuse.lock().unwrap() {
+            return Err(WriteError::Changed);
+        }
+        self.writes
+            .lock()
+            .unwrap()
+            .push(format!("commit {message}"));
+        self.changes.lock().unwrap().clear();
+        Ok("0123456789abcdef".into())
+    }
 }
 
 impl Fake {
@@ -55,6 +90,7 @@ impl GitRead for Fake {
                     lines: Some((1, 1)),
                 })
                 .collect(),
+            ..Status::default()
         })
     }
 
@@ -116,6 +152,7 @@ fn run<T: 'static>(fake: Arc<Fake>, read: fn(&ReviewView, &App) -> T, steps: Vec
             let mut v = plain_view(&PathBuf::from(ROOT), "", cx);
             let services = Arc::get_mut(&mut v.services).unwrap();
             services.git = fake.clone();
+            services.git_write = fake.clone();
             services.navigation = fake.clone();
             let disk = fake.clone();
             services.save = Arc::new(move |root, path, before, edited| {
@@ -657,4 +694,73 @@ fn wrapped_facing_lines_grow_their_section_and_the_row_at_the_top_stays() {
     );
     // The new side is as tall as the old one, and the sideways scrollbar is gone.
     assert_eq!(wrapped.0 - unwrapped.0, extra - 12.);
+}
+
+#[test]
+fn a_file_is_staged_and_committed_and_a_refused_commit_keeps_its_message() {
+    let fake = two_working_files();
+    let read = |v: &ReviewView, cx: &App| {
+        format!(
+            "{}|{}|{}",
+            v.nav.git.status.entries.len(),
+            v.nav.query(Field::Commit, cx),
+            v.nav.git.committed.clone().unwrap_or_default(),
+        )
+    };
+    let refuse = fake.clone();
+    let seen = run(
+        fake.clone(),
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| {
+                v.nav
+                    .field(Field::Commit)
+                    .clone()
+                    .update(cx, |input, cx| input.type_text("fix", cx));
+                // Nothing staged yet: the button does nothing.
+                v.commit_staged(cx);
+            }),
+            step(|v, cx| v.toggle_staged(0, cx)),
+            step(move |v, cx| {
+                *refuse.refuse.lock().unwrap() = true;
+                v.commit_staged(cx);
+            }),
+            step({
+                let accept = fake.clone();
+                move |v, cx| {
+                    *accept.refuse.lock().unwrap() = false;
+                    v.commit_staged(cx);
+                }
+            }),
+        ],
+    );
+    assert_eq!(
+        seen[1..],
+        ["2|fix|", "2|fix|", "2|fix|", "0||0123456789abcdef"]
+    );
+    assert_eq!(*fake.writes.lock().unwrap(), ["stage a.rs", "commit fix"]);
+}
+
+#[test]
+fn a_file_with_an_unsaved_draft_is_not_staged() {
+    let fake = two_working_files();
+    let seen = run(
+        fake.clone(),
+        |v, _| v.notice.clone().unwrap_or_default(),
+        vec![
+            open_panel(),
+            step(|v, cx| v.open_change(0, cx)),
+            step(|v, cx| {
+                let root = v.root.clone().unwrap();
+                v.open_document(None, root.join("a.rs"), None, cx);
+            }),
+            step(|v, cx| {
+                edit(v, cx, |e, cx| e.type_text("draft ", cx));
+                v.toggle_staged(0, cx);
+            }),
+        ],
+    );
+    assert!(seen[3].contains("a.rs"), "{seen:?}");
+    assert!(fake.writes.lock().unwrap().is_empty());
 }
