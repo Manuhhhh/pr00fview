@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 gpui = "0.3.0"
+image = { version = "0.25.10", default-features = false }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 pr00fview-core = { path = "../core" }
 smol = "2.0.2"

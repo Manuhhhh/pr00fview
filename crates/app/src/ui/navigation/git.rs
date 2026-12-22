@@ -1445,6 +1445,7 @@ impl ReviewView {
     /// Every comparison in one scroll, in place of the code.
     pub(in crate::ui) fn git_diff(&self, cx: &mut Context<Self>) -> Div {
         let panel = div().flex().flex_col().flex_1().min_w_0().min_h_0();
+        let panel = self.text_surface(PAGE, panel);
         let Some(view) = &self.nav.git.view else {
             return panel;
         };
@@ -1906,7 +1907,7 @@ fn patch_row(line: &PatchLine) -> Div {
             .w(zpx(theme::text_size(48.)))
             .pr(zpx(6.))
             .text_size(zpx(theme::text_size(12.)))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(theme::editor().line_number))
             .flex()
             .justify_end()
             .children(n.map(|n| n.to_string()))

@@ -44,7 +44,7 @@ impl ReviewView {
     /// `text` with its precomputed highlights, or plain when color is off.
     pub(super) fn colored(&self, text: SharedString, styles: Option<&Highlights>) -> StyledText {
         let styles = styles.filter(|_| self.colors).cloned().unwrap_or_default();
-        StyledText::new(text).with_highlights(styles)
+        StyledText::new(text).with_highlights(theme::recolored(styles))
     }
 
     /// A pane heading with optional actions after the detail, at its right edge.
@@ -183,10 +183,7 @@ impl ReviewView {
             ))
             .when(self.find.open, |el| el.child(self.find_bar(cx)))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
+                self.text_surface(PAGE, div().flex_1().min_h_0())
                     .py(zpx(16.))
                     .font_family(theme::family(Face::Text, self.mono))
                     .text_size(zpx(theme::text_size(13.)))

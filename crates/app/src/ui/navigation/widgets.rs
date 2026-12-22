@@ -12,7 +12,7 @@ pub(super) fn patch_line(line: &SharedString, patch: bool) -> Div {
         Some('+') => GREEN,
         Some('-') => RED,
         Some('@') => BLUE,
-        _ => TEXT,
+        _ => theme::editor().text,
     };
     row()
         .min_h(zpx(theme::text_line(21.)))
@@ -155,6 +155,7 @@ impl ReviewView {
         window.focus(&self.focus, cx);
         self.nav.settings = true;
         self.nav.font_list = None;
+        self.nav.look.close();
         self.confirm_clear = false;
         cx.notify();
     }
@@ -236,9 +237,9 @@ impl ReviewView {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(SELECTED)))
-                            .on_click(cx.listener(|v, _, _, cx| {
+                            .on_click(cx.listener(|v, _, w, cx| {
                                 v.nav.settings = false;
-                                cx.notify();
+                                v.close_color_input(w, cx);
                             }))
                             .child(icon(Icon::Close, MUTED)),
                     ),
@@ -302,6 +303,7 @@ impl ReviewView {
                     ),
             )
             .child(self.font_settings(cx))
+            .child(self.color_settings(cx))
             .children(self.extensions_section(cx))
     }
 
@@ -985,9 +987,7 @@ impl ReviewView {
                                 ),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
+                            self.text_surface(PANEL, div().flex_1().min_h_0())
                                 .font_family(theme::family(Face::Text, self.mono))
                                 .text_size(zpx(theme::text_size(13.)))
                                 .line_height(zpx(theme::text_line(20.)))

@@ -282,7 +282,17 @@ The code and the terminal take about 70% of the width; the contracts and the dif
 
 If a chosen font is no longer installed, the default one is used and a notice says so; the choice is kept.
 
-The appearance is saved as `name=value` lines in `$XDG_CONFIG_HOME/pr00fview/appearance` or `~/.config/pr00fview/appearance`; only what differs from the default is written, and an unreadable line is ignored. The same file takes colors as hex digits (`editor.selection`, `editor.added` and `editor.removed` as `rrggbbaa`; `editor.cursor`, `editor.line-number`, `editor.current-line`, `editor.diff-selection`, `terminal.text`, `terminal.background`, `terminal.selection`, `terminal.ansi0` … `terminal.ansi15` as `rrggbb`); Settings does not offer them yet.
+## Colors and backgrounds
+
+**Settings** also has one section each for editor colors, syntax colors, terminal colors, the text background and the terminal background. Press a color to type it as `rrggbb` (`rrggbbaa` for the editor selection and the added and removed lines; six digits keep their transparency) and press **Enter**; **Esc** cancels. Anything else is refused and nothing changes. Each color has its own **Reset**, and changes apply at once.
+
+- **Editor:** text, selection, diff selection, cursor, line numbers, current line, added and removed lines. The syntax section replaces the colors of the built-in theme (comments, keywords, strings, numbers, types, functions, variables, operators); other colors of an installed theme are kept.
+- **Terminal:** text, cursor (inverts the cell until a color is chosen; a terminal service started by an earlier version does not mark the cursor, so the color applies once that service has been replaced), selection and the 16 ANSI colors. RGB and 256-color values a program asks for are drawn as asked.
+- **Verification states** keep their symbol and label. In the editor's margin, a state or diff sign that would not be seen on the chosen background is lightened or darkened until it is.
+
+Each background takes a color and, over it, a local image (PNG, JPEG, WebP, GIF first frame or BMP) with an opacity from 5 % to 40 % (20 % by default), which keeps text readable. The text background covers the editor, the Git comparison and patches, the diff beside a terminal and the file preview; added and removed line colors stay on top. The terminal background covers the terminal; cells with their own background color are painted over the image. Images are read off the UI thread, limited to 32 MiB and 8192 px per side and scaled down to 2560 px. A missing or invalid file leaves a plain background and a warning that stays until pressed; the choice is kept.
+
+The appearance is saved as `name=value` lines in `$XDG_CONFIG_HOME/pr00fview/appearance` or `~/.config/pr00fview/appearance`; only what differs from the default is written, and an unreadable line is ignored.
 
 ## Review window
 

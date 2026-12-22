@@ -37,7 +37,7 @@ use pr00fview_core::domain::{
     wrap::{self, Rows},
 };
 
-use super::style::{GREEN, Highlights, MUTED, RED, WHITE, line_highlights};
+use super::style::{GREEN, Highlights, MUTED, PAGE, RED, WHITE, line_highlights};
 
 actions!(
     pr00fview_editor,
@@ -129,13 +129,29 @@ const MARKER_COLUMN: f32 = 24.;
 /// Space between the gutter and the text.
 const TEXT_GAP: f32 = 8.;
 
-fn tint_color(tint: Tint) -> gpui::Rgba {
+fn tint_rgba(tint: Tint) -> u32 {
     let colors = theme::editor();
-    rgba(match tint {
+    match tint {
         Tint::Added => colors.added,
         Tint::Removed => colors.removed,
         Tint::Blank => BLANK_ROW,
-    })
+    }
+}
+
+fn tint_color(tint: Tint) -> gpui::Rgba {
+    rgba(tint_rgba(tint))
+}
+
+/// A gutter mark's color on its row, so no chosen background can hide a state or a sign.
+fn on_row(color: u32, tint: Option<Tint>, active: bool) -> u32 {
+    let colors = theme::editor();
+    let under = if active {
+        colors.current_line
+    } else {
+        let base = theme::surface(PAGE);
+        tint.map_or(base, |tint| theme::blend(tint_rgba(tint), base))
+    };
+    theme::legible(color, under)
 }
 
 /// A comparison this editor is one column of, and where it sits in the scroll around it.
@@ -360,7 +376,7 @@ fn styled_runs(line: &str, highlights: &Highlights, base: &TextRun) -> Vec<TextR
         };
         if let Some(style) = style {
             if let Some(color) = style.color {
-                run.color = color;
+                run.color = theme::syntax_color(color);
             }
             if let Some(weight) = style.font_weight {
                 run.font.weight = weight;
@@ -1995,7 +2011,9 @@ impl Element for GutterElement {
                     .map(|m| (m.glyph, m.color))
                     .or(sign)
                     .filter(|_| numbered)
-                    .map(|(glyph, color)| label(glyph.into(), 13., color, window));
+                    .map(|(glyph, color)| {
+                        label(glyph.into(), 13., on_row(color, tint, active), window)
+                    });
                 GutterRow {
                     row: screen,
                     number,
@@ -2264,7 +2282,8 @@ impl Element for OldColumn {
             let x = bounds.left() + numbers - zpx(6.) - number.width;
             prepaint.numbers.push((point(x, top), number));
             if row.changed {
-                let sign = label("−".into(), 13., RED, window);
+                let color = on_row(RED, Some(Tint::Removed), false);
+                let sign = label("−".into(), 13., color, window);
                 let x = bounds.left()
                     + numbers
                     + (zpx(theme::text_size(MARKER_COLUMN)) - sign.width) / 2.;

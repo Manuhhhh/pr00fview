@@ -137,6 +137,7 @@ fn main() {
         read_text: Arc::new(|root, rel| ProjectFiles::new(root).read(rel)),
         save_language: verify_core::preferences::save_language,
         save_preference: verify_core::preferences::save_preference,
+        pictures: Arc::new(verify_core::picture::LocalPictures),
         recent: Arc::new(verify_core::recent::UserRecent::for_user()),
         navigation: Arc::new(verify_core::navigation::Project),
         git: Arc::new(verify_core::navigation::Project),
@@ -395,6 +396,26 @@ mod tests {
                 ".aeneas"
             ]
         );
+    }
+
+    /// The colors Settings offers to replace are the ones the built-in theme really emits.
+    #[test]
+    fn every_built_in_syntax_color_can_be_chosen() {
+        use ui::{SYNTAX, SYNTAX_PLAIN};
+        let code = "#[derive(Debug)]\n/// Doc\nfn f<'a, T: Clone>(x: &'a T) -> u8 {\n\
+                    let s = \"a\\n\"; let c = 'x'; self.y = 1 + 2.5; // end\n\
+                    match x { Some(v) if !v => true, _ => panic!(\"{}\", MAX) }\n}\n";
+        let spans = SyntectHighlighter::new(None).highlight("rs", code);
+        let offered = |c: u32| c == SYNTAX_PLAIN || SYNTAX.iter().any(|(_, o)| *o == c);
+        let colors: Vec<u32> = spans
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.color)
+            .collect();
+        assert!(colors.len() > 10);
+        for color in colors {
+            assert!(offered(color), "{color:06x}");
+        }
     }
 
     fn statement_target(root: &Path) -> Target {

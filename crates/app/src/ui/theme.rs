@@ -2,8 +2,8 @@
 //!
 //! Fixed colors are constants. What the user may choose lives in [`Appearance`], read on the
 //! GPUI thread by whatever draws, like the zoom, and stored as `name=value` lines.
-use gpui::SharedString;
-use std::cell::RefCell;
+use gpui::{HighlightStyle, Hsla, SharedString, rgb};
+use std::{cell::RefCell, ops::Range};
 
 // Surfaces and lines of the interface.
 pub const PAGE: u32 = 0x090909;
@@ -102,10 +102,59 @@ impl Typeface {
     }
 }
 
+/// The text color of the syntax theme; drawn as the chosen text color.
+pub const SYNTAX_PLAIN: u32 = 0xd3d0c8;
+/// The colors of the built-in syntax theme (base16-eighties) and what each one marks. The
+/// user's choice replaces them when drawing; an installed theme's other colors are kept.
+pub const SYNTAX: [(&str, u32); 9] = [
+    ("comment", 0x747369),
+    ("keyword", 0xcc99cc),
+    ("string", 0x99cc99),
+    ("constant", 0xf99157),
+    ("type", 0xffcc66),
+    ("function", 0x6699cc),
+    ("variable", 0xf2777a),
+    ("operator", 0x66cccc),
+    ("other", 0xd27b53),
+];
+const fn designed_syntax() -> [u32; 9] {
+    let mut colors = [0; 9];
+    let mut i = 0;
+    while i < SYNTAX.len() {
+        colors[i] = SYNTAX[i].1;
+        i += 1;
+    }
+    colors
+}
+/// A terminal cursor color left alone: the cell under the cursor is inverted.
+const INVERTED: u32 = u32::MAX;
+
+// Strength of a background image, in percent. The top keeps text readable over any image.
+pub const MIN_OPACITY: u16 = 5;
+pub const MAX_OPACITY: u16 = 40;
+const DEFAULT_OPACITY: u16 = 20;
+
+/// An image behind the views of one face, over their background color.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backdrop {
+    pub image: Option<String>,
+    pub opacity: u16,
+}
+
+impl Backdrop {
+    pub const NONE: Self = Self {
+        image: None,
+        opacity: DEFAULT_OPACITY,
+    };
+}
+
 /// Colors of the editor and of the other views of file text. `selection`, `added` and
 /// `removed` are RGBA, the rest RGB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditorColors {
+    pub background: u32,
+    pub text: u32,
+    pub syntax: [u32; 9],
     pub selection: u32,
     pub cursor: u32,
     pub line_number: u32,
@@ -123,8 +172,17 @@ pub struct TerminalColors {
     pub text: u32,
     pub background: u32,
     pub selection: u32,
+    /// Read it with [`TerminalColors::cursor`].
+    cursor: u32,
     /// The 16 ANSI colors.
     pub ansi: [u32; 16],
+}
+
+impl TerminalColors {
+    /// The chosen cursor color; `None` inverts the cell under the cursor.
+    pub fn cursor(&self) -> Option<u32> {
+        (self.cursor != INVERTED).then_some(self.cursor)
+    }
 }
 
 /// Everything the user can change about how the window looks. The default is the designed look.
@@ -134,6 +192,8 @@ pub struct Appearance {
     pub terminal_face: Typeface,
     pub editor: EditorColors,
     pub terminal: TerminalColors,
+    pub text_backdrop: Backdrop,
+    pub terminal_backdrop: Backdrop,
 }
 
 impl Appearance {
@@ -141,6 +201,9 @@ impl Appearance {
         text: Typeface::TEXT,
         terminal_face: Typeface::TERMINAL,
         editor: EditorColors {
+            background: PAGE,
+            text: TEXT,
+            syntax: designed_syntax(),
             selection: 0x3b82f640,
             cursor: WHITE,
             line_number: MUTED,
@@ -153,12 +216,29 @@ impl Appearance {
             text: TEXT,
             background: PAGE,
             selection: 0x264f78,
+            cursor: INVERTED,
             ansi: [
                 0x1d1f21, 0xf87171, 0x86efac, 0xfbbf24, 0x7aa2f7, 0xc792ea, 0x67d4e0, 0xd4d4d4,
                 0x666666, 0xff9e9e, 0xb4f8c8, 0xfde68a, 0xa6c1ff, 0xddb6f2, 0xa0eaf2, 0xffffff,
             ],
         },
+        text_backdrop: Backdrop::NONE,
+        terminal_backdrop: Backdrop::NONE,
     };
+
+    pub fn backdrop(&self, face: Face) -> &Backdrop {
+        match face {
+            Face::Text => &self.text_backdrop,
+            Face::Terminal => &self.terminal_backdrop,
+        }
+    }
+
+    pub fn backdrop_mut(&mut self, face: Face) -> &mut Backdrop {
+        match face {
+            Face::Text => &mut self.text_backdrop,
+            Face::Terminal => &mut self.terminal_backdrop,
+        }
+    }
 
     pub fn face(&self, face: Face) -> &Typeface {
         match face {
@@ -179,6 +259,8 @@ impl Appearance {
         let e = &mut self.editor;
         let t = &mut self.terminal;
         let mut all = vec![
+            ("editor.background".into(), 6, &mut e.background),
+            ("editor.text".into(), 6, &mut e.text),
             ("editor.selection".into(), 8, &mut e.selection),
             ("editor.cursor".into(), 6, &mut e.cursor),
             ("editor.line-number".into(), 6, &mut e.line_number),
@@ -188,8 +270,15 @@ impl Appearance {
             ("editor.diff-selection".into(), 6, &mut e.diff_selection),
             ("terminal.text".into(), 6, &mut t.text),
             ("terminal.background".into(), 6, &mut t.background),
+            ("terminal.cursor".into(), 6, &mut t.cursor),
             ("terminal.selection".into(), 6, &mut t.selection),
         ];
+        all.extend(
+            SYNTAX
+                .iter()
+                .zip(e.syntax.iter_mut())
+                .map(|((name, _), color)| (format!("editor.syntax.{name}"), 6, color)),
+        );
         all.extend(
             t.ansi
                 .iter_mut()
@@ -197,6 +286,73 @@ impl Appearance {
                 .map(|(i, color)| (format!("terminal.ansi{i}"), 6, color)),
         );
         all
+    }
+
+    /// The names of every color that can be chosen.
+    pub fn color_keys() -> Vec<String> {
+        Self::DEFAULT
+            .clone()
+            .colors()
+            .into_iter()
+            .map(|c| c.0)
+            .collect()
+    }
+
+    /// The value of a color and how many hex digits it takes.
+    pub fn color(&self, key: &str) -> Option<(u32, usize)> {
+        let mut all = self.clone();
+        let found = all.colors().into_iter().find(|c| c.0 == key);
+        let (value, digits) = found.map(|c| (*c.2, c.1))?;
+        Some((
+            if value == INVERTED {
+                self.terminal.text
+            } else {
+                value
+            },
+            digits,
+        ))
+    }
+
+    fn raw_color(&self, key: &str) -> Option<u32> {
+        let mut all = self.clone();
+        let found = all.colors().into_iter().find(|c| c.0 == key);
+        found.map(|c| *c.2)
+    }
+
+    pub fn is_default_color(&self, key: &str) -> bool {
+        self.raw_color(key) == Self::DEFAULT.raw_color(key)
+    }
+
+    /// Sets a color from hex digits, with or without `#`. A translucent color also takes six
+    /// digits and keeps its transparency. Anything else changes nothing and returns false.
+    pub fn set_color(&mut self, key: &str, input: &str) -> bool {
+        let input = input.trim();
+        let input = input.strip_prefix('#').unwrap_or(input);
+        let Some((_, digits, color)) = self.colors().into_iter().find(|c| c.0 == key) else {
+            return false;
+        };
+        let alpha_kept = digits == 8 && input.len() == 6;
+        if !(input.len() == digits || alpha_kept) || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let Ok(parsed) = u32::from_str_radix(input, 16) else {
+            return false;
+        };
+        *color = if alpha_kept {
+            parsed << 8 | *color & 0xff
+        } else {
+            parsed
+        };
+        true
+    }
+
+    pub fn reset_color(&mut self, key: &str) {
+        let Some(default) = Self::DEFAULT.raw_color(key) else {
+            return;
+        };
+        if let Some(color) = self.colors().into_iter().find(|c| c.0 == key) {
+            *color.2 = default;
+        }
     }
 
     /// Reads stored lines; a missing, unknown or unreadable one leaves the default.
@@ -220,15 +376,19 @@ impl Appearance {
         let Some((face, what)) = name.split_once('.') else {
             return;
         };
-        let face = match face {
-            "text" => &mut self.text,
-            "terminal" => &mut self.terminal_face,
+        let (face, backdrop) = match face {
+            "text" => (&mut self.text, &mut self.text_backdrop),
+            "terminal" => (&mut self.terminal_face, &mut self.terminal_backdrop),
             _ => return,
         };
         match (what, value.parse::<u16>()) {
             ("family", _) if !value.is_empty() => face.family = Some(value.into()),
             ("size", Ok(size)) => face.size = size.clamp(MIN_SIZE, MAX_SIZE),
             ("leading", Ok(leading)) => face.leading = leading.clamp(MIN_LEADING, MAX_LEADING),
+            ("image", _) if !value.is_empty() => backdrop.image = Some(value.into()),
+            ("image-opacity", Ok(opacity)) => {
+                backdrop.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY)
+            }
             _ => {}
         }
     }
@@ -248,6 +408,17 @@ impl Appearance {
             }
             if face.leading != default.leading {
                 lines.push(format!("{name}.leading={}", face.leading));
+            }
+        }
+        for (name, backdrop) in [
+            ("text", &self.text_backdrop),
+            ("terminal", &self.terminal_backdrop),
+        ] {
+            if let Some(image) = &backdrop.image {
+                lines.push(format!("{name}.image={image}"));
+            }
+            if backdrop.opacity != DEFAULT_OPACITY {
+                lines.push(format!("{name}.image-opacity={}", backdrop.opacity));
             }
         }
         let (mut chosen, mut default) = (self.clone(), Self::DEFAULT);
@@ -284,6 +455,86 @@ pub fn editor() -> EditorColors {
 
 pub fn terminal() -> TerminalColors {
     CURRENT.with_borrow(|a| a.terminal)
+}
+
+/// The background of a file text view designed as `designed`: that, until one is chosen.
+pub fn surface(designed: u32) -> u32 {
+    let chosen = editor().background;
+    if chosen == PAGE { designed } else { chosen }
+}
+
+/// `color` as a syntax highlight draws it: the chosen one for a color of the built-in theme.
+pub fn syntax_color(color: Hsla) -> Hsla {
+    let chosen = editor();
+    if chosen.text != TEXT && color == rgb(SYNTAX_PLAIN).into() {
+        return rgb(chosen.text).into();
+    }
+    SYNTAX
+        .iter()
+        .zip(chosen.syntax)
+        .find(|((_, designed), _)| color == rgb(*designed).into())
+        .map_or(color, |(_, chosen)| rgb(chosen).into())
+}
+
+/// Highlights with the colors the syntax theme's are replaced by.
+pub fn recolored(
+    highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlights
+        .into_iter()
+        .map(|(range, mut style)| {
+            style.color = style.color.map(syntax_color);
+            (range, style)
+        })
+        .collect()
+}
+
+fn luminance(color: u32) -> f32 {
+    let channel = |shift: u32| {
+        let c = ((color >> shift) & 0xff) as f32 / 255.;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `from` moved `eighths` of the way to `to`.
+fn mix(from: u32, to: u32, eighths: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |out, shift| {
+        let (a, b) = ((from >> shift) & 0xff, (to >> shift) & 0xff);
+        out | ((a * (8 - eighths) + b * eighths) / 8) << shift
+    })
+}
+
+/// What an RGBA tint over an RGB background looks like.
+pub fn blend(tint: u32, under: u32) -> u32 {
+    let alpha = tint & 0xff;
+    [16, 8, 0].into_iter().fold(0, |out, shift| {
+        let (a, b) = ((tint >> (shift + 8)) & 0xff, (under >> shift) & 0xff);
+        out | ((a * alpha + b * (255 - alpha)) / 255) << shift
+    })
+}
+
+/// A state color as drawn on `background`: itself while it can be seen there (3:1), else
+/// moved towards white or black only as far as needed, keeping its hue where possible.
+pub fn legible(color: u32, background: u32) -> u32 {
+    let end = if contrast(0xffffff, background) >= contrast(0x000000, background) {
+        0xffffff
+    } else {
+        0x000000
+    };
+    (0..=8)
+        .map(|eighths| mix(color, end, eighths))
+        .find(|shown| contrast(*shown, background) >= 3.)
+        .unwrap_or(end)
 }
 
 pub fn terminal_face() -> Typeface {
@@ -327,6 +578,7 @@ pub fn text_line(designed: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Hsla, rgb};
 
     #[test]
     fn the_default_look_stores_nothing_and_is_what_nothing_stored_means() {
@@ -351,6 +603,118 @@ mod tests {
         let mut expected = Appearance::DEFAULT;
         expected.terminal.selection = 0x010203;
         assert_eq!(Appearance::from_stored(stored), expected);
+    }
+
+    #[test]
+    fn a_color_is_set_only_from_valid_hex_and_can_be_reset() {
+        let mut chosen = Appearance::DEFAULT;
+        for bad in [
+            "",
+            "#",
+            "12345",
+            "1234567",
+            "red",
+            "+12345",
+            "#12345g",
+            "123456789",
+        ] {
+            assert!(!chosen.set_color("terminal.ansi1", bad), "{bad:?}");
+        }
+        assert!(!chosen.set_color("terminal.nothing", "000000"));
+        assert_eq!(chosen, Appearance::DEFAULT);
+        assert!(chosen.set_color("terminal.ansi1", " #0000FF "));
+        assert_eq!(chosen.terminal.ansi[1], 0x0000ff);
+        // Six digits keep the transparency a translucent color already has.
+        assert!(chosen.set_color("editor.added", "102030"));
+        assert_eq!(chosen.editor.added, 0x1020301c);
+        assert!(chosen.set_color("editor.added", "10203040"));
+        assert_eq!(chosen.editor.added, 0x10203040);
+        assert!(!chosen.set_color("editor.text", "10203040"));
+        chosen.reset_color("editor.added");
+        chosen.reset_color("terminal.ansi1");
+        assert_eq!(chosen, Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn every_offered_color_has_a_key_and_is_stored_and_read_back() {
+        let mut chosen = Appearance::DEFAULT;
+        for (i, key) in Appearance::color_keys().iter().enumerate() {
+            assert!(chosen.is_default_color(key), "{key}");
+            assert!(chosen.set_color(key, &format!("{:06x}", i + 1)), "{key}");
+            assert!(!chosen.is_default_color(key), "{key}");
+        }
+        assert_eq!(Appearance::from_stored(&chosen.to_stored()), chosen);
+        assert_eq!(Appearance::color_keys().len(), 38);
+    }
+
+    #[test]
+    fn the_terminal_cursor_inverts_the_cell_until_a_color_is_chosen() {
+        let mut chosen = Appearance::DEFAULT;
+        assert_eq!(chosen.terminal.cursor(), None);
+        assert!(chosen.set_color("terminal.cursor", "ff0000"));
+        assert_eq!(chosen.terminal.cursor(), Some(0xff0000));
+    }
+
+    #[test]
+    fn syntax_colors_of_the_theme_are_replaced_by_the_chosen_ones() {
+        let keyword: Hsla = rgb(0xcc99cc).into();
+        let plain: Hsla = rgb(SYNTAX_PLAIN).into();
+        let other: Hsla = rgb(0x123456).into();
+        set(Appearance::DEFAULT);
+        assert_eq!(syntax_color(keyword), keyword);
+        assert_eq!(syntax_color(plain), plain);
+        let mut chosen = Appearance::DEFAULT;
+        assert!(chosen.set_color("editor.syntax.keyword", "ff0000"));
+        assert!(chosen.set_color("editor.text", "00ff00"));
+        set(chosen);
+        assert_eq!(syntax_color(keyword), rgb(0xff0000).into());
+        assert_eq!(syntax_color(plain), rgb(0x00ff00).into());
+        assert_eq!(syntax_color(other), other);
+        set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn a_views_background_is_its_own_until_one_is_chosen() {
+        set(Appearance::DEFAULT);
+        assert_eq!(surface(PANEL), PANEL);
+        let mut chosen = Appearance::DEFAULT;
+        chosen.editor.background = 0xffffff;
+        set(chosen);
+        assert_eq!(surface(PANEL), 0xffffff);
+        set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn a_state_color_stays_visible_on_any_background() {
+        for background in [PAGE, 0xffffff, AMBER, GREEN, RED, BLUE, SLATE, 0x808080] {
+            for color in [GREEN, AMBER, RED, BLUE, SLATE, MUTED, WHITE] {
+                let shown = legible(color, background);
+                assert!(
+                    contrast(shown, background) >= 3.,
+                    "{color:06x} on {background:06x}"
+                );
+            }
+        }
+        assert_eq!(legible(GREEN, PAGE), GREEN);
+        // A tint is judged by what it looks like over the background.
+        assert_eq!(blend(0xff000080, 0x000000), 0x800000);
+        assert_eq!(blend(0x00000000, 0x123456), 0x123456);
+    }
+
+    #[test]
+    fn backgrounds_are_stored_with_a_bounded_opacity() {
+        let mut chosen = Appearance::DEFAULT;
+        chosen.backdrop_mut(Face::Text).image = Some("/tmp/a b=c.png".into());
+        chosen.backdrop_mut(Face::Terminal).opacity = 30;
+        let stored = chosen.to_stored();
+        assert_eq!(
+            stored,
+            "text.image=/tmp/a b=c.png\nterminal.image-opacity=30"
+        );
+        assert_eq!(Appearance::from_stored(&stored), chosen);
+        let read = Appearance::from_stored("text.image-opacity=100\nterminal.image-opacity=0");
+        assert_eq!(read.backdrop(Face::Text).opacity, MAX_OPACITY);
+        assert_eq!(read.backdrop(Face::Terminal).opacity, MIN_OPACITY);
     }
 
     #[test]

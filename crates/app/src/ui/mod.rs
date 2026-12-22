@@ -1,6 +1,7 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
 mod aligned;
 mod appearance;
+mod backdrop;
 mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
@@ -25,6 +26,8 @@ mod summary;
 mod terminal_diff;
 mod terminals;
 mod theme;
+#[cfg(test)]
+pub use theme::{SYNTAX, SYNTAX_PLAIN};
 mod workspaces;
 
 use std::{
@@ -75,6 +78,8 @@ pub struct Services {
     pub save_language: fn(&str) -> io::Result<()>,
     /// Stores one interface preference by name. Blocking.
     pub save_preference: fn(&str, &str) -> io::Result<()>,
+    /// Decodes the background images. Blocking; never called on the GPUI thread.
+    pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
     pub recent: Arc<dyn pr00fview_core::ports::recent::RecentWorkspaces>,
     pub navigation: Arc<dyn Navigation>,
@@ -2931,6 +2936,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     .update(cx, |view, _, cx| {
                         let (list, host) = terminals;
                         view.connect_terminals(list, host, cx);
+                        view.refresh_backdrops(cx);
                     })
                     .ok();
                 window

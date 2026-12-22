@@ -347,16 +347,11 @@ impl ReviewView {
             )
             .child(self.diff_names(width, height, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
+                self.text_surface(RAISED, div().flex_1().min_h_0())
                     .m(zpx(6.))
                     .rounded(zpx(6.))
                     .border_1()
                     .border_color(rgb(LINE))
-                    .bg(rgb(RAISED))
-                    .relative()
-                    .overflow_hidden()
                     .cursor_text()
                     .on_mouse_up(
                         MouseButton::Left,
@@ -687,7 +682,9 @@ impl ReviewView {
                     Kind::Removed => ("-", RED, theme::editor().removed),
                     _ => (" ", MUTED, 0),
                 };
-                let mut styles = code.styles.clone();
+                // The signs stay visible on whatever background was chosen.
+                let color = theme::legible(color, theme::blend(background, theme::surface(RAISED)));
+                let mut styles = theme::recolored(code.styles.clone());
                 if let Some(range) = diff.selected_in(f, l).filter(|r| !r.is_empty()) {
                     let selected = gpui::HighlightStyle {
                         background_color: Some(rgb(theme::editor().diff_selection).into()),
@@ -750,7 +747,13 @@ impl ReviewView {
                             .child(mark),
                     )
                     // Its own column: wrapped text stays under the code.
-                    .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(theme::editor().text))
+                            .child(text),
+                    )
                     .into_any_element()
             }
             DiffRow::Error(f) => line

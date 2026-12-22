@@ -93,6 +93,10 @@ fn colors(style: Style) -> (u32, Option<u32>) {
     }
     if style.selected {
         bg = Some(theme.selection);
+    } else if style.cursor
+        && let Some(cursor) = theme.cursor()
+    {
+        (fg, bg) = (theme.background, Some(cursor));
     }
     (fg, bg)
 }
@@ -395,6 +399,7 @@ impl ReviewView {
         });
         div()
             .id("terminal-screen")
+            .relative()
             .track_focus(&self.terminals.focus)
             .flex()
             .flex_col()
@@ -437,6 +442,8 @@ impl ReviewView {
                 cx.listener(|v, _, _, _| v.terminals.surface.selecting = false),
             )
             .on_scroll(cx.listener(|v, e, _, _| v.wheel_terminal(e)))
+            // Under the grid; cells with their own background are painted over it.
+            .children(self.terminal_backdrop())
             .child(
                 div()
                     .relative()
@@ -482,6 +489,51 @@ mod tests {
         let cell = cell_at(21., 37., 8.);
         assert_eq!((cell.column, cell.row, cell.right_half), (2, 2, true));
         assert_eq!(cell_at(-5., -5., 8.).column, 0);
+    }
+
+    #[test]
+    fn chosen_colors_apply_and_a_programs_rgb_is_kept() {
+        let mut chosen = theme::Appearance::DEFAULT;
+        for (key, value) in [
+            ("terminal.text", "010101"),
+            ("terminal.background", "020202"),
+            ("terminal.selection", "030303"),
+            ("terminal.ansi2", "040404"),
+            ("terminal.ansi12", "050505"),
+        ] {
+            assert!(chosen.set_color(key, value));
+        }
+        theme::set(chosen.clone());
+        let style = |fg, bg| Style {
+            fg,
+            bg,
+            ..Style::default()
+        };
+        assert_eq!(colors(Style::default()), (0x010101, None));
+        assert_eq!(
+            colors(style(Color::Indexed(2), Color::Indexed(12))),
+            (0x040404, Some(0x050505))
+        );
+        assert_eq!(
+            colors(style(Color::Rgb(9, 8, 7), Color::Rgb(1, 2, 3))),
+            (0x090807, Some(0x010203))
+        );
+        let selected = Style {
+            selected: true,
+            ..Style::default()
+        };
+        assert_eq!(colors(selected), (0x010101, Some(0x030303)));
+        // The cursor inverts until it has its own color.
+        let cursor = Style {
+            cursor: true,
+            inverse: true,
+            ..Style::default()
+        };
+        assert_eq!(colors(cursor), (0x020202, Some(0x010101)));
+        assert!(chosen.set_color("terminal.cursor", "060606"));
+        theme::set(chosen);
+        assert_eq!(colors(cursor), (0x020202, Some(0x060606)));
+        theme::set(theme::Appearance::DEFAULT);
     }
 
     #[test]

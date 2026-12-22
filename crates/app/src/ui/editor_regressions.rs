@@ -21,6 +21,14 @@ use std::{
 };
 
 /// Statement services for tests that do not look at statements.
+struct NoPictures;
+
+impl pr00fview_core::ports::picture::Pictures for NoPictures {
+    fn load(&self, _: &Path) -> io::Result<pr00fview_core::ports::picture::Picture> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
 fn no_statements() -> StatementServices {
     StatementServices {
         check: Arc::new(|_, _| Err("not under test".into())),
@@ -395,6 +403,7 @@ fn services_with(
         explain: |_| None,
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
+        pictures: Arc::new(NoPictures),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
@@ -664,6 +673,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             explain: |_| None,
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
+            pictures: Arc::new(NoPictures),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
@@ -4040,5 +4050,83 @@ mod typefaces {
             *STORED.lock().unwrap(),
             [(theme::APPEARANCE.to_string(), "text.size=20".to_string())]
         );
+    }
+}
+
+mod backdrops {
+    use super::super::theme::{self, Face};
+    use super::*;
+    use pr00fview_core::ports::picture::{Picture, Pictures};
+    use std::{cell::RefCell, rc::Rc, thread::ThreadId};
+
+    /// Answers any path ending in `.png` with one pixel and records the reading thread.
+    #[derive(Default)]
+    struct FakePictures(std::sync::Mutex<Vec<ThreadId>>);
+
+    impl Pictures for FakePictures {
+        fn load(&self, path: &Path) -> io::Result<Picture> {
+            self.0.lock().unwrap().push(std::thread::current().id());
+            if path.extension().is_some_and(|e| e == "png") {
+                Ok(Picture {
+                    width: 1,
+                    height: 1,
+                    bgra: vec![0, 0, 0, 255],
+                })
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+    }
+
+    /// The warning on screen and each face's error after choosing `path` for the text views.
+    fn chosen(path: &'static str) -> (Option<String>, Option<String>, Vec<bool>) {
+        let pictures = Arc::new(FakePictures::default());
+        let seen = Rc::new(RefCell::new(None));
+        let (reader, out) = (pictures.clone(), seen.clone());
+        gpui_platform::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| unreachable!()),
+                Arc::new(|_, _| Err("not under test".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.pictures = reader;
+            let root = PathBuf::from("backdrop-workspace");
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, cx| v.choose_image(Face::Text, Path::new(path), cx));
+            let timer = cx.background_executor().timer(Duration::from_millis(300));
+            cx.spawn(async move |cx| {
+                timer.await;
+                cx.update(|cx| {
+                    let v = view.read(cx);
+                    let error = v.nav.look.backdrops[0].error.clone();
+                    *out.borrow_mut() = Some((v.warning_text(), error));
+                    cx.quit()
+                });
+            })
+            .detach();
+        });
+        assert_eq!(
+            theme::current().backdrop(Face::Text).image.as_deref(),
+            Some(path)
+        );
+        theme::set(theme::Appearance::DEFAULT);
+        let ui = std::thread::current().id();
+        let reads = pictures.0.lock().unwrap();
+        let (warning, error) = seen.borrow_mut().take().unwrap();
+        (warning, error, reads.iter().map(|t| *t == ui).collect())
+    }
+
+    #[test]
+    fn an_image_is_read_off_the_ui_thread() {
+        assert_eq!(chosen("/pictures/a.png"), (None, None, vec![false]));
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_read_leaves_a_warning() {
+        let (warning, error, reads) = chosen("/pictures/gone.jpg");
+        assert_eq!(warning, error);
+        assert!(warning.unwrap().contains("/pictures/gone.jpg"));
+        assert_eq!(reads, [false]);
     }
 }

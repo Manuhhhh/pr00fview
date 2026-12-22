@@ -49,6 +49,8 @@ pub(super) enum Field {
     PrBase,
     PrTitle,
     PrBody,
+    /// The hex digits of a color being chosen in Settings.
+    Color,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -68,7 +70,7 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -81,6 +83,7 @@ impl Field {
         Self::PrBase,
         Self::PrTitle,
         Self::PrBody,
+        Self::Color,
     ];
 }
 
@@ -98,7 +101,7 @@ struct Preview {
 pub(super) struct Navigator {
     settings: bool,
     panel: Option<Panel>,
-    inputs: [Entity<Editor>; 12],
+    inputs: [Entity<Editor>; 13],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -129,6 +132,8 @@ pub(super) struct Navigator {
     preview_epoch: u64,
     /// The face whose font list is open in Settings.
     pub(super) font_list: Option<crate::ui::appearance::FontList>,
+    /// The colors and backgrounds of Settings, and the images read for them.
+    pub(super) look: crate::ui::appearance::Look,
     pub(super) theorem_query: String,
     /// What Lean's search showed, untrimmed, while a provider tab borrows the input.
     pub(super) theorem_text: String,
@@ -219,6 +224,7 @@ impl Navigator {
             search_epoch: 0,
             preview_epoch: 0,
             font_list: None,
+            look: Default::default(),
             theorem_query: String::new(),
             theorem_text: String::new(),
             explorer: ExplorerState::new(cx),
@@ -787,10 +793,17 @@ impl ReviewView {
         }
         let field = self.nav.focused(window, cx);
         if self.nav.settings {
-            if key != "escape" {
+            if field == Some(Field::Color) && matches!(key, "enter" | "escape") {
+                if key == "enter" {
+                    self.apply_color_input(window, cx);
+                } else {
+                    self.close_color_input(window, cx);
+                }
+            } else if key != "escape" {
                 return;
+            } else {
+                self.nav.settings = false;
             }
-            self.nav.settings = false;
         } else if self.nav.quick.is_some() && matches!(key, "up" | "down" | "enter" | "escape") {
             let files = self.nav.quick.as_ref().unwrap();
             match key {
@@ -859,7 +872,8 @@ impl ReviewView {
                     | Field::History
                     | Field::HistoryFile
                     | Field::PrTitle
-                    | Field::PrBody => {}
+                    | Field::PrBody
+                    | Field::Color => {}
                 },
                 _ => return,
             }
