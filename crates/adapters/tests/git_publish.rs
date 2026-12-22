@@ -149,3 +149,52 @@ fn only_the_shown_commit_goes_to_the_shown_place() {
         Err(WriteError::NoRemote)
     );
 }
+
+#[test]
+fn a_remote_with_a_second_push_address_is_not_published_from_here() {
+    let f = fixture();
+    commit(&f.root, "one");
+    git(
+        f.root.parent().unwrap(),
+        &["init", "-q", "--bare", "second.git"],
+    );
+    let second = f.root.with_file_name("second.git");
+    for url in [&f.remote, &second] {
+        let url = url.to_str().unwrap();
+        git(&f.root, &["config", "--add", "remote.origin.pushurl", url]);
+    }
+
+    let done = Project.publish(&f.root, &status(&f.root));
+
+    assert_eq!(done, Err(WriteError::SeveralAddresses));
+    assert_eq!(git(&f.remote, &["for-each-ref"]), "");
+    assert_eq!(git(&second, &["for-each-ref"]), "");
+}
+
+#[test]
+fn a_published_branch_outside_the_fetch_refspec_is_not_shown_as_local_only() {
+    let f = fixture();
+    commit(&f.root, "one");
+    Project.publish(&f.root, &status(&f.root)).unwrap();
+    let only_main = "+refs/heads/main:refs/remotes/origin/main";
+    git(&f.root, &["config", "remote.origin.fetch", only_main]);
+    git(&f.root, &["switch", "-qc", "feature"]);
+    commit(&f.root, "feat");
+
+    assert_eq!(Project.publish(&f.root, &status(&f.root)), Ok(()));
+
+    assert_eq!(upstream(&f.root).ahead, Some(0));
+    assert_eq!(git(&f.root, &["config", "branch.feature.remote"]), "origin");
+}
+
+#[test]
+fn a_push_remote_that_does_not_exist_does_not_fall_back_to_origin() {
+    let f = fixture();
+    commit(&f.root, "one");
+    git(&f.root, &["config", "branch.main.pushRemote", "no_push"]);
+
+    let done = Project.publish(&f.root, &status(&f.root));
+
+    assert_eq!(done, Err(WriteError::NoRemote));
+    assert_eq!(git(&f.remote, &["for-each-ref"]), "");
+}

@@ -26,24 +26,23 @@ fn setting(root: &Path, key: &str) -> Option<String> {
 fn remote_of(root: &Path, branch: &str) -> Option<String> {
     let listed = output(git(root).arg("remote")).ok()?;
     let listed: Vec<&str> = listed.lines().collect();
-    let configured = [
-        format!("branch.{branch}.pushRemote"),
-        "remote.pushDefault".to_owned(),
-        format!("branch.{branch}.remote"),
-    ]
-    .iter()
-    .find_map(|key| setting(root, key));
-    match configured {
-        Some(name) if listed.contains(&name.as_str()) => Some(name),
-        _ if listed.contains(&"origin") => Some("origin".into()),
-        _ => (listed.len() == 1).then(|| listed[0].to_owned()),
+    let chosen = setting(root, &format!("branch.{branch}.pushRemote"))
+        .or_else(|| setting(root, "remote.pushDefault"))
+        .or_else(|| setting(root, &format!("branch.{branch}.remote")).filter(|r| r != "."));
+    match chosen {
+        // Naming a remote that does not exist is how pushing is turned off: no fallback.
+        Some(name) => listed.contains(&name.as_str()).then_some(name),
+        None if listed.contains(&"origin") => Some("origin".into()),
+        None => (listed.len() == 1).then(|| listed[0].to_owned()),
     }
 }
 
-/// The address a push uses.
-fn address(root: &Path, remote: &str) -> Option<String> {
-    let url = output(git(root).args(["remote", "get-url", "--push", remote])).ok()?;
-    Some(url.trim_end_matches(['\n', '\r']).to_owned())
+/// The addresses a push goes to.
+fn addresses(root: &Path, remote: &str) -> Vec<String> {
+    let listed = output(git(root).args(["remote", "get-url", "--push", "--all", remote]));
+    listed
+        .map(|urls| urls.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 /// Where `branch` would be published: always under its own name, so a branch that follows
@@ -56,7 +55,10 @@ pub(super) fn upstream(root: &Path, branch: &str) -> Option<Upstream> {
     let ahead = output(git(root).args(["rev-list", "--count", &range, "--"]))
         .ok()
         .and_then(|n| n.trim().parse().ok());
-    let web = address(root, &remote).and_then(|url| web_address(&url));
+    let web = match addresses(root, &remote).as_slice() {
+        [url] => web_address(url),
+        _ => None,
+    };
     Some(Upstream {
         remote,
         branch: branch.to_owned(),
@@ -153,9 +155,12 @@ pub(super) fn publish(root: &Path, seen: &Status) -> Result<(), WriteError> {
         return Err(WriteError::NoRemote);
     };
     let shown = seen.upstream.as_ref().map(|u| &u.remote);
-    let url = address(root, &now.remote);
-    let Some(url) = url.filter(|_| shown == Some(&now.remote)) else {
+    if shown != Some(&now.remote) {
         return Err(WriteError::Changed);
+    }
+    // With several, one could refuse unnoticed, and only one destination is shown.
+    let [url] = &addresses(root, &now.remote)[..] else {
+        return Err(WriteError::SeveralAddresses);
     };
     let refspec = format!("{sha}:refs/heads/{branch}");
     let mut cmd = write::writer(root);
@@ -174,16 +179,22 @@ pub(super) fn publish(root: &Path, seen: &Status) -> Result<(), WriteError> {
     };
     if let Some(said) = said {
         // The answer may be all that was lost.
-        match holds(root, &url, branch, sha) {
+        match holds(root, url, branch, sha) {
             Some(true) => {}
             Some(false) => return Err(WriteError::Rejected(said)),
             None => return Err(WriteError::Unconfirmed(said)),
         }
     }
+    // Published either way; remembering it here is what follows. Git itself records nothing
+    // for a branch its fetch rules leave out.
+    let tracking = format!("refs/remotes/{}/{branch}", now.remote);
+    let _ = output(write::writer(root).args(["update-ref", &tracking, sha]));
     if setting(root, &format!("branch.{branch}.remote")).is_none() {
-        let to = format!("--set-upstream-to={}/{branch}", now.remote);
-        // Published either way; following it is a convenience.
-        let _ = output(write::writer(root).args(["branch", &to]));
+        let merge = format!("refs/heads/{branch}");
+        for (key, value) in [("remote", &now.remote), ("merge", &merge)] {
+            let key = format!("branch.{branch}.{key}");
+            let _ = output(write::writer(root).args(["config", &key, value]));
+        }
     }
     Ok(())
 }

@@ -137,7 +137,7 @@ outside the open folder are named first. Your hooks and signing apply. Before wr
 Pr00fview checks that the branch, HEAD, index and files still are what the list showed; a
 file with an unsaved draft is not staged. **Publishing.** Below the commit button, **Publish to origin/branch** sends the last commit to
 the remote Git would push to, always under the branch's own name, and **Commit and publish**
-does both. It never forces: if the remote moved ahead the push is refused and the commit is
+does both. A remote with several push addresses is left to the terminal. It never forces: if the remote moved ahead the push is refused and the commit is
 kept. Without a connection it says **Publication not confirmed** and you can retry the push
 alone. Once published, GitHub and GitLab repositories offer **Open in browser** and **Copy
 link**. Git cannot prompt for a password here: use an SSH agent or a credential helper.

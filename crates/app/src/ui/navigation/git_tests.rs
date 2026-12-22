@@ -31,6 +31,8 @@ struct Fake {
     /// Commits of the branch the remote lacks, and the answer of the next push.
     ahead: Mutex<u32>,
     offline: Mutex<bool>,
+    /// How long a commit takes, as with a slow hook or a signing prompt.
+    slow: Mutex<u64>,
 }
 
 impl GitWrite for Fake {
@@ -63,6 +65,7 @@ impl GitWrite for Fake {
     }
 
     fn commit(&self, _: &Path, _: &Status, message: &str) -> Result<String, WriteError> {
+        std::thread::sleep(std::time::Duration::from_millis(*self.slow.lock().unwrap()));
         if *self.refuse.lock().unwrap() {
             return Err(WriteError::Changed);
         }
@@ -822,6 +825,37 @@ fn commit_and_publish_sends_the_new_commit_and_a_lost_push_is_retried_alone() {
         ],
     );
     assert_eq!(seen[2..], ["Some(1) true", "Some(0) false"]);
+    assert_eq!(
+        *fake.writes.lock().unwrap(),
+        ["stage a.rs", "commit fix", "publish 0123456789abcdef"]
+    );
+}
+
+#[test]
+fn a_read_during_a_slow_commit_does_not_drop_the_publication() {
+    let fake = two_working_files();
+    *fake.slow.lock().unwrap() = 800;
+    let read = |v: &ReviewView, _: &App| v.nav.git.publish_next;
+    run(
+        fake.clone(),
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| v.toggle_staged(0, cx)),
+            step(|v, cx| {
+                v.nav
+                    .field(Field::Commit)
+                    .clone()
+                    .update(cx, |input, cx| input.type_text("fix", cx));
+                v.commit_and_publish(cx);
+                // What coming back to the window does.
+                v.reload_git(cx);
+            }),
+            step(|_, _| {}),
+            step(|_, _| {}),
+            step(|_, _| {}),
+        ],
+    );
     assert_eq!(
         *fake.writes.lock().unwrap(),
         ["stage a.rs", "commit fix", "publish 0123456789abcdef"]

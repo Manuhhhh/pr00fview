@@ -27,6 +27,11 @@ fn why(error: WriteError) -> String {
             tr("falta el mensaje del commit", "the commit needs a message").into()
         }
         WriteError::Git(said) => said,
+        WriteError::SeveralAddresses => tr(
+            "el remoto tiene varias direcciones de envío; publicá desde una terminal",
+            "the remote has several push addresses; publish from a terminal",
+        )
+        .into(),
         WriteError::NoRemote => tr("no hay un remoto", "there is no remote").into(),
         WriteError::Detached => tr("no hay una rama activa", "no branch is checked out").into(),
         WriteError::Rejected(said) => localize!(
@@ -79,7 +84,11 @@ impl ReviewView {
     /// The second half of «commit and publish», once the list shows the new commit.
     pub(super) fn publish_pending(&mut self, cx: &mut Context<Self>) {
         let git = &mut self.nav.git;
-        if std::mem::take(&mut git.publish_next) && git.committed == git.status.revision.head {
+        // A read that lands while the commit is still running decides nothing.
+        if git.committed.is_none() || !std::mem::take(&mut git.publish_next) {
+            return;
+        }
+        if git.committed == git.status.revision.head {
             self.publish(cx);
         }
     }

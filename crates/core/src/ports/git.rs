@@ -75,6 +75,8 @@ pub enum WriteError {
     /// What Git or a hook answered.
     Git(String),
     NoRemote,
+    /// The remote pushes to more than one address.
+    SeveralAddresses,
     /// No branch is checked out to publish.
     Detached,
     /// The remote answered and does not have the commit.
