@@ -22,7 +22,7 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
 - [x] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: 9096401, 6c4de73.
-- [ ] T1 (S2, S10): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Status: en curso. Commit: pending.
+- [x] T1 (S2, S10): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Commit: 5bee32c.
 - [ ] T2 (S3-S6): preparación y commit local. Route: pending. Commit: pending. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
 - [ ] T3 (S6, S7): publicación y enlaces. Route: pending. Commit: pending. Alto riesgo (ítem 1, efectos externos): commit propio.
 - [ ] T4 (S7, S8): PR e historial de GitHub. Route: pending. Commit: pending.
@@ -228,3 +228,4 @@ primer alcance resolver conflictos, hacer merge, rebase o push forzado.
 - L5: 2026-12-22, T0 cerrada. RED: `./flint test -p verify-core --test git` no compilaba sin el puerto. GREEN: 4 pruebas del adaptador, la de la UI (`git_tests.rs`) y la del menú; `make ci` pasa. La prueba de UI se escribió antes del código pero no se ejecutó en rojo. Cubre S1 y la parte de comparación de S3; el commit de S3 queda para T2. Riesgo: ninguno (solo lectura). Sin revisar a ojo en la ventana. Sin revisión nativa: pendiente de evaluar. Siguiente: T1.
 - L6: 2026-12-22, evaluación nativa desde `master`: riesgo medio, `review_due: false` (`under_budget`). Queda pendiente junto con T1.
 - L7: 2026-12-22, el usuario, durante T1: "lo que necesito es que la linea en si tenga color"; "y que se vea la numeracion por linea, asi se en que parte del archivo queda eso" (ambas ya en S2); y el pedido citado en S10.
+- L8: 2026-12-22, T1 entregada por el writer y `make ci` repetido por el parent. Cubre S2 y S10. Límites: la columna vieja no se puede seleccionar, sin scroll horizontal, el filtro lateral no filtra las secciones, archivos de más de 2 MB muestran el parche; unas 3.100 líneas, muy por encima de la previsión. Sin prueba visual. Riesgo: ítems 4 y 6; verificador independiente y revisión nativa en curso. Siguiente: T2.
