@@ -9,4 +9,5 @@ pub mod panel;
 pub mod standing;
 pub mod statement;
 pub mod symbols;
+pub mod terminal;
 pub mod verdict;

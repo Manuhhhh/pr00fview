@@ -49,7 +49,7 @@ impl ReviewView {
     pub(in crate::ui) fn widths(&self, window: &Window) -> Widths {
         self.layout.widths(
             window.viewport_size().width.into(),
-            self.root.is_some(),
+            true,
             self.nav.panel.is_some(),
         )
     }
@@ -60,6 +60,18 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.terminals.grabbed.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.terminals.drag_to(
+                    event.position.y.into(),
+                    window.viewport_size().height.into(),
+                );
+            } else {
+                self.terminals.grabbed = None;
+            }
+            cx.notify();
+            return;
+        }
         let Some(drag) = self.layout.drag else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             self.layout.drag = None;

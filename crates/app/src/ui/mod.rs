@@ -13,6 +13,7 @@ use navigation::{Divider, Field, Layout, Navigator};
 use proofview_core::ports::navigation::Navigation;
 mod style;
 mod summary;
+mod terminals;
 
 use std::{
     borrow::Cow,
@@ -591,6 +592,7 @@ struct ReviewView {
     saving_language: bool,
     readings: Readings,
     nav: Navigator,
+    terminals: terminals::Terminals,
     layout: Layout,
     services: Arc<Services>,
     root: Option<PathBuf>,
@@ -1124,6 +1126,7 @@ impl ReviewView {
 
     /// A press in the file list.
     fn request_open_target(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.leave_terminal(cx);
         if self.draft_modified(cx) {
             self.ask(Pending::OpenTarget(index), cx);
         } else {
@@ -2039,7 +2042,9 @@ impl ReviewView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.discard.is_none() && self.nav.captures(window, cx) {
+        if self.discard.is_none()
+            && (self.nav.captures(window, cx) || self.terminals.captures(window, cx))
+        {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -2067,6 +2072,10 @@ impl ReviewView {
             }
             KeyRoute::Ignore => return,
             KeyRoute::Shortcut => {}
+        }
+        // The review is hidden: its shortcuts must not act on it.
+        if self.terminals.shown {
+            return;
         }
         let step = match event.keystroke.key.as_str() {
             "up" => -1,
@@ -2618,7 +2627,11 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
-            window.focus(&self.focus);
+            window.focus(if self.terminals.shown {
+                &self.terminals.focus
+            } else {
+                &self.focus
+            });
         }
         let view = if self.panel_offered() {
             self.view
@@ -2655,7 +2668,7 @@ impl Render for ReviewView {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|v, _, _, cx| {
-                    if v.layout.drag.take().is_some() {
+                    if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
                 }),
@@ -2663,28 +2676,31 @@ impl Render for ReviewView {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 cx.listener(|v, _, _, cx| {
-                    if v.layout.drag.take().is_some() {
+                    if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
                 }),
             )
-            .child(
-                self.toolbar(width >= px(540.), cx)
-                    .id("review-toolbar")
-                    .overflow_x_scroll(),
-            )
+            .when(!self.terminals.shown, |el| {
+                el.child(
+                    self.toolbar(width >= px(540.), cx)
+                        .id("review-toolbar")
+                        .overflow_x_scroll(),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .when(self.root.is_some(), |el| el.child(self.rail(cx)))
+                    .child(self.rail(cx))
                     .when(widths.side > 0. && width >= px(620.), |el| {
                         el.child(self.sidebar(widths.side, cx))
                             .child(self.divider(Divider::Side, cx))
                     })
                     .child(match &self.editor {
+                        _ if self.terminals.shown => self.terminal_view(cx),
                         Some(_) => div()
                             .flex()
                             .flex_1()
@@ -2708,7 +2724,9 @@ impl Render for ReviewView {
                         el.child(self.narrow_sidebar(widths.side, cx))
                     }),
             )
-            .child(self.footer(width >= px(720.), &verdicts, cx))
+            .when(!self.terminals.shown, |el| {
+                el.child(self.footer(width >= px(720.), &verdicts, cx))
+            })
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
     }
@@ -2766,6 +2784,7 @@ pub fn run(mode: Mode, services: Services) {
                             ext: Default::default(),
                             execution: Default::default(),
                             nav: Navigator::new(cx),
+                            terminals: terminals::Terminals::new(cx),
                             saving_language: false,
                             readings: Vec::new(),
                             layout: Layout::default(),

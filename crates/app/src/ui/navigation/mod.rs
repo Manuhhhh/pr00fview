@@ -188,6 +188,10 @@ impl Navigator {
         self.quick = Some(paths);
     }
 
+    pub(super) fn close_panel(&mut self) {
+        self.panel = None;
+    }
+
     pub fn captures(&self, window: &Window, cx: &App) -> bool {
         self.settings
             || self.quick.is_some()
@@ -362,6 +366,7 @@ impl ReviewView {
     }
 
     fn show_diff(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.leave_terminal(cx);
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -406,6 +411,7 @@ impl ReviewView {
 
     pub(super) fn browse(&mut self, path: PathBuf, line: Option<usize>, cx: &mut Context<Self>) {
         self.nav.quick = None;
+        self.leave_terminal(cx);
         self.refocus = true;
         cx.notify();
         let Some(&index) = self.nav.targets.get(&path) else {
@@ -480,6 +486,18 @@ impl ReviewView {
         let plain = event.keystroke.modifiers == Modifiers::default();
         if self.discard.is_some() {
             return;
+        }
+        // The picker and settings lie over everything, the terminals included.
+        if self.nav.quick.is_none() && !self.nav.settings {
+            match self.terminal_key(event, window, cx) {
+                Some(true) => {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => return,
+                None => {}
+            }
         }
         let field = self.nav.focused(window, cx);
         if self.nav.settings {

@@ -83,6 +83,7 @@ fn test_view(
         ext: Default::default(),
         execution: Default::default(),
         nav: Navigator::new(cx),
+        terminals: terminals::Terminals::new(cx),
         saving_language: false,
         readings: Vec::new(),
         layout: Layout::default(),
@@ -450,6 +451,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 ext: Default::default(),
                 execution: Default::default(),
                 nav: Navigator::new(cx),
+                terminals: terminals::Terminals::new(cx),
                 saving_language: false,
                 readings: Vec::new(),
                 layout: Layout::default(),
@@ -2978,6 +2980,44 @@ mod native_lean {
             observe(services(Mode::Auto, &[]), false, state),
             (PanelLayout::List(Category::Theorems), true, 1)
         );
+    }
+
+    #[test]
+    fn terminals_leave_the_draft_alone_and_outlive_a_project_change() {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let report = seen.clone();
+        let mut fake = services(Mode::Auto, &[]);
+        fake.load_first = Arc::new(|_| Ok(review_with("t")));
+        open(fake, true, move |view, cx| {
+            view.update(cx, |v, cx| v.open_target(0, cx));
+            let view = view.clone();
+            later(cx, 200, move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().expect("open file").editor.clone();
+                    editor.update(cx, |e, cx| e.type_text("draft", cx));
+                    let text = |cx: &App| editor.read(cx).text().to_string();
+                    let before = text(cx);
+
+                    v.add_terminal(cx);
+                    v.add_terminal(cx);
+                    report
+                        .borrow_mut()
+                        .push((v.terminals.shown, text(cx) == before));
+
+                    // Asking for a file goes back to the code and still protects the draft.
+                    v.request_open_target(0, cx);
+                    report
+                        .borrow_mut()
+                        .push((v.terminals.shown, v.discard.is_some()));
+
+                    v.open_workspace(PathBuf::from("another-project"), cx);
+                    report
+                        .borrow_mut()
+                        .push((v.terminals.sessions.len() == 2, text(cx) == before));
+                });
+            });
+        });
+        assert_eq!(*seen.borrow(), [(true, true), (false, true), (true, true)]);
     }
 
     #[test]

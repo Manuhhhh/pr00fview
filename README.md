@@ -100,6 +100,12 @@ a divider to restore its default width. The panes stack when space is tight.
   The original Lean stays visible. This partial syntax reader does no elaboration
   and has no effect on linking, acceptance or proof status.
 
+## Terminals
+
+The lower part of the sidebar lists terminals. Sessions are **simulated** for now: they record what you type and run nothing.
+
+`+` adds a session in the open project, or in your home folder. Choosing a row replaces the editor and review panel with that terminal; **Back to code** restores them, draft included. The list is kept when you open another project, but not yet after closing Proofview. Filter by name, move with the arrows and press Enter. While a terminal has the keyboard, review shortcuts are inactive.
+
 ## Review window
 
 Use `1` for Rust, `2` for both panes or `3` for Lean. The combined view stacks

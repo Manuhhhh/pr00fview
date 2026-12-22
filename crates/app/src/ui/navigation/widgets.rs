@@ -372,6 +372,7 @@ impl ReviewView {
                 Panel::Git => self.changes(cx),
                 Panel::Search => self.hits(cx),
             })
+            .child(self.terminal_block(cx))
     }
 
     fn file_tree(&self, cx: &mut Context<Self>) -> Div {
