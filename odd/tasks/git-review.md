@@ -25,7 +25,7 @@ Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline sa
 - [x] T1 (S2, S10): visor editable. Route: delegated (un writer; respaldo de contexto del parent). Commit: 5bee32c.
 - [ ] T2 (S3-S6): preparación y commit local. Route: inline (sin trigger de writer). Commit: 3a0d703 (por archivo). Pendiente: preparar por bloque, ver el commit creado. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
 - [x] T3 (S6, S7): publicación y enlaces. Route: inline. Commit: 196b9a3, 7fff437. «Ver commit» pasa a T4a. Alto riesgo (ítem 1, efectos externos).
-- [ ] T4a (S8, parte de S6 «Ver commit»): historial local de commits. Route: delegated (respaldo de contexto del parent). Commit: pending.
+- [x] T4a (S8, parte de S6 «Ver commit»): historial local de commits. Route: delegated. Commit: c31b3fb, 99920c9. Alto riesgo (ítem 2, leer repositorios ajenos sin ejecutar programas): verificación independiente.
 - [ ] T4b (S7, S8): PR de GitHub, crear y consultar. Route: delegated (respaldo de contexto del parent). Commit: pending.
 
 ## Diseño
@@ -237,3 +237,5 @@ primer alcance resolver conflictos, hacer merge, rebase o push forzado.
 - L13: 2026-12-22, "vamos con la siguiente tarea de git-review: publicar". Entregado en 196b9a3 en `feat/git-publish`: publicar el commit mostrado bajo el nombre de su rama, sin forzar nunca; «Commit y publicar»; publicación sin confirmar y reintento solo del envío; abrir y copiar enlace en GitHub y GitLab. Las pruebas usan un remoto local desechable; no se publicó nada real. La creación de PR (parte de S7) queda en T4. GREEN: 4 del adaptador, 1 de dominio, 1 de UI; `make ci` pasa. Sin probar en la ventana.
 - L14: 2026-12-22, verificación independiente de T3: cuatro fallas (publicación perdida con un commit lento, dos direcciones de envío, rama fuera del fetch, `pushRemote` inexistente), corregidas en 7fff437 con pruebas; `make ci` pasa.
 - L15: 2026-12-22, "vamos con la siguiente tarea de git-review: pull requests e historial". T4 se divide en T4a (historial local) y T4b (PR), en ese orden porque comparten el panel. Rama `feat/git-history`.
+- L16: 2026-12-22, T4a entregada por el writer; `make ci` pasa. RED en el adaptador (fallo de compilación y un error real con `--numstat`); las pruebas de UI no se vieron en rojo. Límites: «publicado» según las referencias del último envío o descarga; el filtro por archivo no sigue renombres; SHA desde 4 caracteres; solo se recuerda la vista Cambios/Historial. Sin probar en la ventana.
+- L17: 2026-12-22, "Me voy a ir a dormir, necesito que sigas con todo lo de git review e implementes customization.md intenta no usar comandos que me pidan autorizacoin (rm en tmp)".
