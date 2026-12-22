@@ -2797,6 +2797,10 @@ pub type TerminalService = (
 /// Opens the review window and blocks until it closes.
 pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
     gpui_platform::application().run(move |cx: &mut App| {
+        // Without a display server GPUI opens windows nobody sees instead of failing.
+        if cx.compositor_name() == "headless" {
+            panic!("failed to open window: neither DISPLAY nor WAYLAND_DISPLAY is set");
+        }
         editor::bind_keys(cx);
         // GPUI would otherwise hide the pointer on typing and shortcuts.
         cx.set_cursor_hide_mode(CursorHideMode::Never);
