@@ -158,7 +158,9 @@ impl ReviewView {
             let editor = draft.editor.read(cx);
             (editor.line_count(), editor.modified())
         };
-        let marks = self.marks(modified);
+        let mut marks = self.marks(modified);
+        self.lint_marks(draft, cx, &mut marks);
+        let lintable = !modified && self.lintable(&draft.path);
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
         draft.editor.update(cx, |editor, _| {
@@ -175,11 +177,19 @@ impl ReviewView {
                 Icon::Source,
                 &draft.path.display().to_string(),
                 source_detail(count, modified),
-                modified.then(|| {
+                (modified || lintable).then(|| {
                     row()
                         .gap(zpx(8.))
-                        .child(self.save_button(cx))
-                        .child(self.discard_button(cx))
+                        .when(modified, |el| {
+                            el.child(self.save_button(cx))
+                                .child(self.discard_button(cx))
+                        })
+                        .when(lintable, |el| {
+                            el.child(
+                                small_button("lint", "Lint".into(), true)
+                                    .on_click(cx.listener(|v, _, _, cx| v.lint_open(cx))),
+                            )
+                        })
                 }),
             ))
             .when(self.find.open, |el| el.child(self.find_bar(cx)))
@@ -191,6 +201,7 @@ impl ReviewView {
                     .line_height(zpx(theme::text_line(23.)))
                     .child(draft.editor.clone()),
             )
+            .children(self.lint_panel(draft, cx))
     }
 
     /// One function with its contracts, read at render time.

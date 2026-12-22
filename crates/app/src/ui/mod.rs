@@ -10,8 +10,10 @@ mod editor_regressions;
 mod execution;
 mod extensions;
 mod find;
+mod lint;
 mod menubar;
 pub use extensions::{External, Prefs};
+pub use lint::LinterInfo;
 pub use style::set_file_icons;
 pub use theme::set_palettes;
 mod navigation;
@@ -625,6 +627,7 @@ struct ReviewView {
     gathered: pr00fview_core::application::panel::Gathered,
     gather_epoch: u64,
     ext: extensions::Extensions,
+    lint: lint::Lint,
     execution: execution::State,
     saving_language: bool,
     /// Preferences waiting to be written, and whether a write is running.
@@ -1277,6 +1280,7 @@ impl ReviewView {
             return;
         }
         self.confirm_clear = false;
+        self.cancel_lint();
         self.epoch += 1;
         self.execution_opening(cx);
         let epoch = self.epoch;
@@ -2907,6 +2911,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         gathered: Default::default(),
                         gather_epoch: 0,
                         ext: Default::default(),
+                        lint: Default::default(),
                         execution: Default::default(),
                         nav: Navigator::new(cx),
                         terminals: terminals::Terminals::new(cx),

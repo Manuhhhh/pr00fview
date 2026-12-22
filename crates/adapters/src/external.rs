@@ -59,6 +59,13 @@ pub struct Installed {
     command: Vec<String>,
 }
 
+impl Installed {
+    /// The file name endings it works on.
+    pub fn suffixes(&self) -> &[String] {
+        &self.suffixes
+    }
+}
+
 /// Where providers are installed, under the user configuration.
 pub fn directory() -> io::Result<PathBuf> {
     Ok(preferences::config_dir()?.join("pr00fview/providers"))

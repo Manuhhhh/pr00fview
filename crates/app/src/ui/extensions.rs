@@ -5,7 +5,10 @@ use gpui::{SharedString, Stateful};
 use pr00fview_core::{
     application::panel::Settings,
     domain::panel::Mode,
-    ports::extension::{Detection, Provider},
+    ports::{
+        extension::{Detection, Provider},
+        lint::Linter,
+    },
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -22,6 +25,8 @@ pub type Bind = Arc<dyn Fn(&Path, Arc<AtomicBool>) -> Vec<Box<dyn Provider>> + S
 pub type Allowed = Arc<dyn Fn(&Path) -> HashSet<String> + Send + Sync>;
 pub type Allow = Arc<dyn Fn(&Path, &str, bool) -> std::io::Result<()> + Send + Sync>;
 
+pub type BindLinters = Arc<dyn Fn(&Path) -> Vec<Box<dyn Linter>> + Send + Sync>;
+
 /// Installed providers and their per-project permission to run.
 #[derive(Clone)]
 pub struct External {
@@ -32,6 +37,10 @@ pub struct External {
     /// Ids allowed to run their current files in a workspace.
     pub allowed: Allowed,
     pub allow: Allow,
+    /// Installed linters; they are not providers and have no panel.
+    pub linters: Vec<LinterInfo>,
+    /// The linters for a workspace.
+    pub lint: BindLinters,
 }
 
 impl Default for External {
@@ -41,6 +50,8 @@ impl Default for External {
             bind: Arc::new(|_, _| Vec::new()),
             allowed: Arc::new(|_| HashSet::new()),
             allow: Arc::new(|_, _, _| Ok(())),
+            linters: Vec::new(),
+            lint: Arc::new(|_| Vec::new()),
         }
     }
 }
@@ -282,6 +293,7 @@ impl ReviewView {
         };
         // Stop what is running before the permission changes.
         self.ext.cancel.store(true, Ordering::Relaxed);
+        self.cancel_lint();
         self.gathered = Default::default();
         let (store, id) = (self.services.external.allow.clone(), id.to_owned());
         let job = cx
@@ -309,7 +321,13 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn permission_line(&self, id: &str, allowed: bool, cx: &mut Context<Self>) -> Div {
+    fn permission_line(
+        &self,
+        id: &str,
+        allowed: bool,
+        linter: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let confirming = self.ext.confirming.as_deref() == Some(id);
         let (state, action) = match (allowed, confirming) {
             (true, _) => (
@@ -327,10 +345,17 @@ impl ReviewView {
                 tr("Permitir…", "Allow…"),
             ),
             (false, true) => (
-                tr(
-                    "Correrá con tus permisos al abrir archivos; no es un sandbox",
-                    "It will run with your permissions when files open; it is not a sandbox",
-                ),
+                if linter {
+                    tr(
+                        "Correrá con tus permisos al pedir «Lint» y puede ejecutar código del proyecto; no es un sandbox",
+                        "It will run with your permissions when you press Lint and may run code of the project; it is not a sandbox",
+                    )
+                } else {
+                    tr(
+                        "Correrá con tus permisos al abrir archivos; no es un sandbox",
+                        "It will run with your permissions when files open; it is not a sandbox",
+                    )
+                },
                 tr("Confirmar", "Confirm"),
             ),
         };
@@ -474,7 +499,7 @@ impl ReviewView {
                 row_model
                     .permission
                     .filter(|_| row_model.mode != Mode::Off)
-                    .map(|allowed| self.permission_line(&row_model.id, allowed, cx)),
+                    .map(|allowed| self.permission_line(&row_model.id, allowed, false, cx)),
             )
             .when(row_model.mode == Mode::On, |el| {
                 el.children(row_model.manual.iter().enumerate().map(|(i, file)| {
@@ -516,9 +541,24 @@ impl ReviewView {
             })
     }
 
+    fn linter_row(&self, linter: &LinterInfo, cx: &mut Context<Self>) -> Div {
+        let allowed = self.ext.allowed.contains(&linter.id);
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .child(div().child(format!(
+                "{} · linter {}",
+                linter.name,
+                linter.suffixes.join(", ")
+            )))
+            .child(self.permission_line(&linter.id, allowed, true, cx))
+    }
+
     /// The «Extensiones» block of the settings overlay; empty without providers.
     pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.provider_ids().is_empty() {
+        let linters = &self.services.external.linters;
+        if self.provider_ids().is_empty() && linters.is_empty() {
             return None;
         }
         let rows = self.extension_rows();
@@ -532,7 +572,8 @@ impl ReviewView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(tr("Extensiones", "Extensions")),
                 )
-                .children(rows.into_iter().map(|r| self.extension_row(r, cx))),
+                .children(rows.into_iter().map(|r| self.extension_row(r, cx)))
+                .children(linters.iter().map(|l| self.linter_row(l, cx))),
         )
     }
 }

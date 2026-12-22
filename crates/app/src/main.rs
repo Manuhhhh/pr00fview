@@ -327,11 +327,33 @@ fn external_services() -> ui::External {
     let installed = Arc::new(installed);
     let names = installed
         .iter()
+        .filter(|i| i.category.is_some())
         .map(|i| (i.id.clone(), i.name.clone()))
         .collect();
+    let linters = installed
+        .iter()
+        .filter(|i| i.category.is_none())
+        .map(|i| ui::LinterInfo {
+            id: i.id.clone(),
+            name: i.name.clone(),
+            suffixes: i.suffixes().to_vec(),
+        })
+        .collect();
+    let linting = installed.clone();
     let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);
     ui::External {
         names,
+        linters,
+        lint: Arc::new(move |root| {
+            let grants = external::grants(root);
+            linting
+                .iter()
+                .filter_map(|i| {
+                    let grant = grants.get(&i.id).map(String::as_str);
+                    external::bind_linter(i, root, grant)
+                })
+                .collect()
+        }),
         bind: Arc::new(move |root, cancel| {
             let grants = external::grants(root);
             bound

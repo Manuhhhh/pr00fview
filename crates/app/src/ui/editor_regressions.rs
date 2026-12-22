@@ -1,6 +1,8 @@
 use super::*;
 #[path = "execution/tests.rs"]
 mod execution;
+#[path = "lint/tests.rs"]
+mod lint_runs;
 #[path = "terminals/session_tests.rs"]
 mod terminal_sessions;
 use pr00fview_core::domain::explorer::Done;
@@ -101,6 +103,7 @@ fn test_view(
         gathered: Default::default(),
         gather_epoch: 0,
         ext: Default::default(),
+        lint: Default::default(),
         execution: Default::default(),
         nav: Navigator::new(cx),
         terminals: terminals::Terminals::new(cx),
@@ -733,6 +736,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 gathered: Default::default(),
                 gather_epoch: 0,
                 ext: Default::default(),
+                lint: Default::default(),
                 execution: Default::default(),
                 nav: Navigator::new(cx),
                 terminals: terminals::Terminals::new(cx),
@@ -3480,6 +3484,8 @@ mod installed_providers {
         let (bound, allowed) = (log.clone(), log.clone());
         let granted = |log: &Log| log.lock().unwrap().last().is_some_and(|l| l.1);
         services.external = External {
+            linters: Vec::new(),
+            lint: Arc::new(|_| Vec::new()),
             names: vec![("demo".into(), "Demo tests".into())],
             bind: Arc::new(move |_, _| {
                 let rows = usize::from(granted(&bound));
