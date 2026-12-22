@@ -231,7 +231,9 @@ A dirty draft makes run verdicts stale (`~`); a run checks disk, not the draft. 
 press `v` or **Verificar** to check again. Saving never starts a run. A save and a run cannot
 overlap: requests made while the other operation is in progress are ignored, not queued.
 
-The editor does not wrap long lines.
+### Long lines
+
+A long line scrolls sideways by default: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put. The cursor and any jump that selects text (Find, a project search result) are brought into view. **Settings → Long lines → Wrap** wraps them instead: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/proofview/wrap` or `~/.config/proofview/wrap`.
 
 ## TypeScript tests and models
 

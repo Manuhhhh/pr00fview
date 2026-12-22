@@ -1,5 +1,5 @@
 //! The interface preferences the GPUI thread owns, like the language: the zoom of the whole
-//! interface.
+//! interface and whether long lines wrap.
 //!
 //! GPUI takes the window's scale from the platform and offers no way to change it. The zoom
 //! is therefore applied where sizes are written: [`zpx`] for every fixed size and the
@@ -17,9 +17,11 @@ pub const DEFAULT_ZOOM: u16 = 100;
 
 /// Names under which the preferences are stored.
 pub const ZOOM: &str = "zoom";
+pub const WRAP: &str = "wrap";
 
 thread_local! {
     static PERCENT: Cell<u16> = const { Cell::new(DEFAULT_ZOOM) };
+    static WRAPPED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,18 @@ pub fn zoom_from(code: &str) -> u16 {
         .map_or(DEFAULT_ZOOM, |p: u16| p.clamp(MIN_ZOOM, MAX_ZOOM))
 }
 
+pub fn wrapped() -> bool {
+    WRAPPED.get()
+}
+
+pub fn set_wrapped(on: bool) {
+    WRAPPED.set(on);
+}
+
+pub fn wrap_code(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
 /// What a list measured at another size is measured again, without losing its place.
 fn remeasure(list: &ListState) {
     let top = list.logical_scroll_top();
@@ -110,6 +124,11 @@ impl ReviewView {
             remeasure(list);
         }
         self.persist(ZOOM, after.to_string(), cx);
+    }
+
+    pub(super) fn choose_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        set_wrapped(on);
+        self.persist(WRAP, wrap_code(on).into(), cx);
     }
 
     /// Stores a preference off the UI thread. One write runs at a time, so the last value

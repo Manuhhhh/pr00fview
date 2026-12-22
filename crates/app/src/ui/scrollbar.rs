@@ -1,11 +1,11 @@
 //! A draggable scrollbar over any scrolled area: press the track to jump, drag the thumb.
 //! It shows only when the content overflows. The wheel keeps working on the area itself.
-use super::*;
+use super::{editor::Pan, *};
 use gpui::{
     Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, canvas, fill, point,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 /// Wide enough to hit without aiming.
 pub(super) const WIDTH: f32 = 12.;
@@ -39,6 +39,8 @@ pub(super) enum Scrolled {
     List(ListState),
     /// A list that only measures what it shows: counted in rows of about `row` pixels.
     Rows { list: ListState, row: f32 },
+    /// The sideways scroll of an editor, read when painted.
+    Pan(Rc<Cell<Pan>>, Jump),
     /// Positions that only whoever owns them can move.
     Lines {
         position: usize,
@@ -71,6 +73,10 @@ impl Scrolled {
                 let at = top.item_ix as f32 + f32::from(top.offset_in_item) / row;
                 (viewport, (list.item_count() as f32 - viewport).max(0.), at)
             }
+            Self::Pan(pan, _) => {
+                let pan = pan.get();
+                (pan.view, pan.max, pan.offset)
+            }
             Self::Lines {
                 position,
                 max,
@@ -99,7 +105,7 @@ impl Scrolled {
                     offset_in_item: px(0.),
                 });
             }
-            Self::Lines { jump, .. } => jump(offset.round() as usize, cx),
+            Self::Lines { jump, .. } | Self::Pan(_, jump) => jump(offset.round() as usize, cx),
         }
     }
 }
@@ -117,7 +123,33 @@ pub(super) fn scrollbar(id: impl Into<ElementId>, scrolled: Scrolled) -> impl In
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, cx| paint(&id, &scrolled, bounds, window, cx),
+                move |bounds, _, window, cx| paint(&id, &scrolled, bounds, false, window, cx),
+            )
+            .size_full(),
+        )
+}
+
+/// A horizontal bar over the bottom of its `relative` parent, or over the bottom of what of
+/// it is on screen, so it stays at hand under a long file.
+pub(super) fn sideways(id: impl Into<ElementId>, scrolled: Scrolled) -> impl IntoElement {
+    let id = id.into();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let bottom = bounds.bottom().min(window.content_mask().bounds.bottom());
+                    let bar = Bounds::from_corners(
+                        point(bounds.left(), bottom - zpx(WIDTH)),
+                        point(bounds.right() - zpx(WIDTH), bottom),
+                    );
+                    paint(&id, &scrolled, bar, true, window, cx)
+                },
             )
             .size_full(),
         )
@@ -127,13 +159,23 @@ fn paint(
     id: &ElementId,
     scrolled: &Scrolled,
     bounds: Bounds<Pixels>,
+    across: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     // Where in the thumb it was taken; survives the frames drawn while dragging.
     let held = window.use_keyed_state(id.clone(), cx, |_, _| None::<f32>);
     let (viewport, max, offset) = scrolled.read();
-    let (top, track) = (f32::from(bounds.origin.y), f32::from(bounds.size.height));
+    // The coordinate the bar runs along.
+    let along = move |position: gpui::Point<Pixels>| {
+        f32::from(if across { position.x } else { position.y })
+    };
+    let top = along(bounds.origin);
+    let track = f32::from(if across {
+        bounds.size.width
+    } else {
+        bounds.size.height
+    });
     let Some((at, length)) = thumb(track, viewport, max, offset) else {
         return;
     };
@@ -142,10 +184,17 @@ fn paint(
     } else {
         rgba(0xffffff48)
     };
-    let shape = Bounds::from_corners(
-        point(bounds.origin.x + zpx(2.), px(top + at)),
-        point(bounds.right() - zpx(2.), px(top + at + length)),
-    );
+    let shape = if across {
+        Bounds::from_corners(
+            point(px(top + at), bounds.origin.y + zpx(2.)),
+            point(px(top + at + length), bounds.bottom() - zpx(2.)),
+        )
+    } else {
+        Bounds::from_corners(
+            point(bounds.origin.x + zpx(2.), px(top + at)),
+            point(bounds.right() - zpx(2.), px(top + at + length)),
+        )
+    };
     window.paint_quad(fill(shape, color).corner_radii(zpx(4.)));
 
     let drag = {
@@ -164,7 +213,7 @@ fn paint(
             {
                 return;
             }
-            let pointer = f32::from(e.position.y);
+            let pointer = along(e.position);
             let on_thumb = pointer >= top + at && pointer <= top + at + length;
             // A press on the track brings the thumb's middle there.
             let grab = if on_thumb {
@@ -190,7 +239,7 @@ fn paint(
                 return;
             }
             if e.pressed_button == Some(MouseButton::Left) {
-                drag(f32::from(e.position.y), grab, cx);
+                drag(along(e.position), grab, cx);
                 cx.stop_propagation();
             } else {
                 held.update(cx, |held, _| *held = None);

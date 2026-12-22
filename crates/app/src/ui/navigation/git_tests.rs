@@ -619,3 +619,42 @@ fn open_file_keeps_the_change_at_the_top_of_the_screen() {
     );
     assert_eq!(seen[1].2, 10);
 }
+
+#[test]
+fn wrapped_facing_lines_grow_their_section_and_the_row_at_the_top_stays() {
+    fn read(v: &ReviewView, _: &App) -> (f32, f32) {
+        let view = v.nav.git.view.as_ref().unwrap();
+        (view.sections[0].height(), view.offset())
+    }
+    let fake = Arc::new(Fake::default());
+    let long = format!("{}\nkept\n", "x".repeat(200));
+    fake.change(Group::Unstaged, "a.rs", &long, None);
+    fake.write("a.rs", "short\nkept\n");
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            // The second row, under the changed one, at the top of the viewport.
+            step(|v, cx| {
+                let view = v.nav.git.view.as_ref().unwrap();
+                view.scroll
+                    .set_offset(gpui::point(px(0.), px(-(58. + 23.))));
+                cx.notify();
+            }),
+            // Two columns of 400 with characters 8 wide: 40 cells each.
+            step(|v, _| {
+                let view = v.nav.git.view.as_mut().unwrap();
+                view.lay_all(true, Some((800., 8.)));
+            }),
+        ],
+    );
+    let (unwrapped, wrapped) = (seen[1], seen[2]);
+    let extra = wrapped.1 - unwrapped.1;
+    assert!(
+        extra >= 4. * 23.,
+        "the old line takes several rows: {extra}"
+    );
+    // The new side is as tall as the old one, and the sideways scrollbar is gone.
+    assert_eq!(wrapped.0 - unwrapped.0, extra - 12.);
+}

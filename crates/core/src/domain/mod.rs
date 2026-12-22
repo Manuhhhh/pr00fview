@@ -18,3 +18,4 @@ pub mod statement;
 pub mod symbols;
 pub mod terminal;
 pub mod verdict;
+pub mod wrap;

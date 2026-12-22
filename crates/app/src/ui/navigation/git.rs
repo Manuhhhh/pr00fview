@@ -6,7 +6,8 @@
 //! normal editor instead, so both are one text with one cursor and one undo history; every
 //! other side is read-only. Only the rows near the viewport are read, laid out and painted.
 use super::super::aligned::{Aligned, Side};
-use super::super::editor::{Colors, FoldClicked, Placed, Pressed};
+use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wrap_columns};
+use super::super::{scrollbar, settings};
 use super::*;
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use proofview_core::domain::compare::{
@@ -14,6 +15,7 @@ use proofview_core::domain::compare::{
     unified,
 };
 use proofview_core::domain::diff::{PatchKind, PatchLine, patch_view};
+use proofview_core::domain::wrap::{Rows, comparison_rows};
 use proofview_core::ports::git::{Entry, Group, Sides, Status};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
@@ -29,6 +31,9 @@ const COMPARE_DEBOUNCE: Duration = Duration::from_millis(150);
 const VIEWPORT: f32 = 800.;
 /// Narrower than this, one column unless two are asked for.
 const NARROW: f32 = 900.;
+
+/// What lines wrap to: the width of the scroll and of one character; `None` does not wrap.
+type Wrap = Option<(f32, f32)>;
 
 /// A change: a partially staged file has one per group.
 pub(in crate::ui) type Key = (Group, PathBuf);
@@ -76,6 +81,7 @@ pub(super) struct GitView {
     pressed: Option<(Key, usize)>,
     focus_draft: bool,
     split: bool,
+    wrap: Wrap,
     /// Tells answers for this view from those for an earlier one.
     id: u64,
     tickets: u64,
@@ -111,11 +117,14 @@ pub(super) struct Text {
     /// New lines whose fold was opened.
     expanded: BTreeSet<usize>,
     pub(super) aligned: Rc<Aligned>,
+    /// Cells a line wraps at, 0 when it does not, and the screen rows each row then takes.
+    columns: usize,
+    screen: Option<Rows>,
     cursor: usize,
 }
 
 impl Text {
-    fn lay(&mut self, split: bool) {
+    fn lay(&mut self, split: bool, wrap: Wrap) {
         self.mode_rows = if split {
             self.rows.clone()
         } else {
@@ -128,6 +137,37 @@ impl Text {
             split,
             self.side.clone(),
         ));
+        let new: Vec<&str> = self.new.split('\n').collect();
+        let old = &self.side.lines;
+        self.columns = wrap.map_or(0, |(width, advance)| {
+            let numbered = new.len().max(old.len());
+            wrap_columns(column_room(width, split, numbered), advance)
+        });
+        self.screen = (self.columns > 0).then(|| {
+            comparison_rows(
+                &self.aligned.shown,
+                split,
+                |n| old.get(n).map_or("", |l| l.as_ref()),
+                |n| new.get(n).copied().unwrap_or(""),
+                self.columns,
+            )
+        });
+    }
+
+    fn screen_rows(&self) -> usize {
+        self.screen
+            .as_ref()
+            .map_or(self.aligned.shown.len(), Rows::total)
+    }
+
+    /// The first screen row of visual row `visual`.
+    fn first_screen(&self, visual: usize) -> usize {
+        self.screen.as_ref().map_or(visual, |r| r.first(visual))
+    }
+
+    /// The visual row on screen row `screen`.
+    fn visual_at(&self, screen: usize) -> usize {
+        self.screen.as_ref().map_or(screen, |r| r.at(screen).0)
     }
 
     /// The index in the laid out rows of visual row `visual`.
@@ -155,12 +195,20 @@ impl Section {
                     .min(40)
             }
             Body::Patch(lines) => lines.len(),
-            Body::Text(text) => text.aligned.shown.len(),
+            Body::Text(text) => text.screen_rows(),
         }
     }
 
-    fn height(&self) -> f32 {
-        zf(HEADER) + self.rows() as f32 * zf(ROW)
+    /// Room under the rows for the sideways scrollbar.
+    fn bar(&self) -> f32 {
+        match &self.body {
+            Body::Text(text) if text.columns == 0 => zf(scrollbar::WIDTH),
+            _ => 0.,
+        }
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        zf(HEADER) + self.rows() as f32 * zf(ROW) + self.bar()
     }
 }
 
@@ -218,26 +266,42 @@ impl GitView {
     fn anchored(&mut self, change: impl FnOnce(&mut Self)) {
         let (at, within) = section_at(&self.heights(), self.offset());
         let anchor = self.sections.get(at).map(|s| key(&s.entry));
+        // Inside the rows, the same row stays at the top however many screen rows the
+        // ones above it now take.
+        let below = within - zf(HEADER);
+        let row = match self.sections.get(at).map(|s| &s.body) {
+            Some(Body::Text(text)) if below >= 0. => {
+                let visual = text.visual_at((below / zf(ROW)) as usize);
+                Some((visual, below - text.first_screen(visual) as f32 * zf(ROW)))
+            }
+            _ => None,
+        };
         change(self);
         if let Some(at) = anchor.and_then(|k| self.position(&k)) {
+            let within = match (&self.sections[at].body, row) {
+                (Body::Text(text), Some((visual, rest))) => {
+                    zf(HEADER) + text.first_screen(visual) as f32 * zf(ROW) + rest
+                }
+                _ => within,
+            };
             self.set_offset(self.top(at) + within);
         }
+    }
+
+    pub(super) fn lay_all(&mut self, split: bool, wrap: Wrap) {
+        self.anchored(|view| {
+            (view.split, view.wrap) = (split, wrap);
+            for section in &mut view.sections {
+                if let Body::Text(text) = &mut section.body {
+                    text.lay(split, wrap);
+                }
+            }
+        });
     }
 
     /// Keeps the same rows in view when everything is drawn `ratio` times as big.
     pub(super) fn rescale(&self, ratio: f32) {
         self.set_offset(self.offset() * ratio);
-    }
-
-    fn lay_all(&mut self, split: bool) {
-        self.split = split;
-        self.anchored(|view| {
-            for section in &mut view.sections {
-                if let Body::Text(text) = &mut section.body {
-                    text.lay(split);
-                }
-            }
-        });
     }
 }
 
@@ -404,6 +468,7 @@ impl ReviewView {
             pressed: None,
             focus_draft: false,
             split,
+            wrap: None,
             id,
             tickets: 0,
             compare: 0,
@@ -667,7 +732,7 @@ impl ReviewView {
         let Some(view) = &mut self.nav.git.view else {
             return;
         };
-        let split = view.split;
+        let (split, wrap) = (view.split, view.wrap);
         let Body::Text(text) = &view.sections[at].body else {
             return;
         };
@@ -678,7 +743,7 @@ impl ReviewView {
             if let Body::Text(text) = &mut view.sections[at].body {
                 text.rows = follow(&text.rows, &text.new, &now);
                 text.new = now;
-                text.lay(split);
+                text.lay(split, wrap);
             }
         });
         self.git_compare(cx);
@@ -728,14 +793,14 @@ impl ReviewView {
                 let Some(view) = &mut v.nav.git.view else {
                     return;
                 };
-                let split = view.split;
+                let (split, wrap) = (view.split, view.wrap);
                 view.anchored(|view| {
                     let at = view.position(&wanted);
                     if let Some(Body::Text(text)) = at.map(|at| &mut view.sections[at].body)
                         && text.new == new
                     {
                         text.rows = rows;
-                        text.lay(split);
+                        text.lay(split, wrap);
                     }
                 });
                 cx.notify();
@@ -861,6 +926,8 @@ impl ReviewView {
                     new,
                     expanded: BTreeSet::new(),
                     aligned: Rc::new(Aligned::new(&[], Vec::new(), true, Rc::default())),
+                    columns: 0,
+                    screen: None,
                     cursor: 0,
                 }))
             }
@@ -889,7 +956,7 @@ impl ReviewView {
         let Some(view) = &mut self.nav.git.view else {
             return;
         };
-        let split = view.split;
+        let (split, wrap) = (view.split, view.wrap);
         view.anchored(|view| {
             let Some(at) = view.position(&wanted) else {
                 return;
@@ -904,7 +971,7 @@ impl ReviewView {
                 if let Some(editor) = kept {
                     text.editor = editor;
                 }
-                text.lay(split);
+                text.lay(split, wrap);
             }
             section.body = body;
         });
@@ -940,7 +1007,7 @@ impl ReviewView {
         let Some(view) = &mut self.nav.git.view else {
             return;
         };
-        let split = view.split;
+        let (split, wrap) = (view.split, view.wrap);
         let near = view.near(0.);
         view.anchored(|view| {
             for (at, section) in view.sections.iter_mut().enumerate() {
@@ -951,7 +1018,7 @@ impl ReviewView {
                         .any(|visual| text.aligned.fold_at(visual) == Some(line));
                     if folded {
                         text.expanded.insert(line);
-                        text.lay(split);
+                        text.lay(split, wrap);
                     }
                 }
             }
@@ -975,7 +1042,7 @@ impl ReviewView {
             let blocks = (0..text.aligned.shown.len())
                 .filter(|&v| changed(v) && (v == 0 || !changed(v - 1)))
                 // The header and a little context stay above the block.
-                .map(|v| top + v.saturating_sub(CONTEXT) as f32 * zf(ROW));
+                .map(|v| top + text.first_screen(v.saturating_sub(CONTEXT)) as f32 * zf(ROW));
             let before = stops.len();
             stops.extend(blocks);
             if stops.len() == before {
@@ -1014,7 +1081,10 @@ impl ReviewView {
                     .flatten()
                     .map(|n| n - 1)
             }),
-            Body::Text(text) => Some(change_line(&text.mode_rows, text.row_at(visual))),
+            Body::Text(text) => {
+                let at = text.row_at(text.visual_at(visual));
+                Some(change_line(&text.mode_rows, at))
+            }
         };
         // The new side of a staged change is the index: find that line in the working file.
         let index = match &section.body {
@@ -1245,10 +1315,18 @@ impl ReviewView {
             return;
         }
         let split = !self.nav.git.one_column.unwrap_or(width < zf(NARROW));
-        if let Some(view) = &mut self.nav.git.view
-            && view.split != split
-        {
-            view.lay_all(split);
+        let text = window.text_system();
+        let size = zpx(13.);
+        let advance = text
+            .advance(text.resolve_font(&gpui::font(self.mono)), size, 'm')
+            .map_or(f32::from(size) * 0.6, |a| f32::from(a.width));
+        if let Some(view) = &mut self.nav.git.view {
+            let painted = f32::from(view.scroll.bounds().size.width);
+            let room = if painted > 0. { painted } else { width };
+            let wrap = settings::wrapped().then_some((room, advance));
+            if view.split != split || view.wrap != wrap {
+                view.lay_all(split, wrap);
+            }
         }
         self.git_follow_cursor(cx);
         self.git_load_near(cx);
@@ -1335,7 +1413,7 @@ impl ReviewView {
         let Some(view) = &mut self.nav.git.view else {
             return;
         };
-        let split = view.split;
+        let (split, wrap) = (view.split, view.wrap);
         let Body::Text(text) = &mut view.sections[at].body else {
             return;
         };
@@ -1348,8 +1426,8 @@ impl ReviewView {
         );
         if hidden {
             text.expanded.insert(line);
-            text.lay(split);
-            let aligned = text.aligned.clone();
+            text.lay(split, wrap);
+            let (aligned, columns) = (text.aligned.clone(), text.columns);
             let scroll = view.scroll.clone();
             let top = px(view.top(at) + zf(HEADER));
             draft.update(cx, |e, cx| {
@@ -1357,6 +1435,7 @@ impl ReviewView {
                     aligned,
                     scroll,
                     top,
+                    columns,
                 }));
                 e.show_cursor(cx);
             });
@@ -1455,8 +1534,10 @@ impl ReviewView {
                     aligned: text.aligned.clone(),
                     scroll: view.scroll.clone(),
                     top: px(body_top),
+                    columns: text.columns,
                 };
-                let height = text.aligned.shown.len() as f32 * zf(ROW);
+                let section_at = &view.sections[at];
+                let height = text.screen_rows() as f32 * zf(ROW) + section_at.bar();
                 let colored = self.colors;
                 editor.update(cx, |e, _| {
                     e.set_view(Vec::new(), colored);

@@ -2,6 +2,7 @@
 //!
 //! Offsets are byte offsets that always sit on a `char` boundary. Lines and columns are
 //! zero-based and counted in `char`s.
+use super::wrap;
 use std::ops::Range;
 
 /// One reversible edit: `removed` replaced by `inserted` at `at`, with the selection around it.
@@ -290,6 +291,41 @@ impl Buffer {
         self.goal_column = Some(column);
     }
 
+    /// Up or down one screen row of lines wrapped to `columns` cells.
+    pub fn move_row(&mut self, down: bool, extend: bool, columns: usize) {
+        let line = self.line_of(self.head);
+        let range = self.line_range(line);
+        let rows = wrap::segments(&self.text[range.clone()], columns);
+        let at = wrap::segment_of(&rows, self.head - range.start);
+        let column = self
+            .goal_column
+            .unwrap_or_else(|| wrap::width(&self.text[range.start + rows[at].start..self.head]));
+        let row_of = |line: usize, row: Option<usize>| {
+            let range = self.line_range(line);
+            let text = &self.text[range.clone()];
+            let rows = wrap::segments(text, columns);
+            let row = row.unwrap_or(rows.len() - 1).min(rows.len() - 1);
+            range.start + wrap::offset_in(text, &rows[row], column)
+        };
+        let target = if down {
+            if at + 1 < rows.len() {
+                row_of(line, Some(at + 1))
+            } else if line + 1 < self.line_count() {
+                row_of(line + 1, Some(0))
+            } else {
+                self.text.len()
+            }
+        } else if at > 0 {
+            row_of(line, Some(at - 1))
+        } else if line > 0 {
+            row_of(line - 1, None)
+        } else {
+            0
+        };
+        self.move_to(target, extend, false);
+        self.goal_column = Some(column);
+    }
+
     pub fn move_home(&mut self, extend: bool) {
         let start = self.text[..self.head].rfind('\n').map_or(0, |i| i + 1);
         self.move_to(start, extend, true);
@@ -512,5 +548,30 @@ fn word_kind(c: char) -> WordKind {
         WordKind::Word
     } else {
         WordKind::Symbol
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrapped_line_is_walked_row_by_row_keeping_the_column() {
+        let mut buffer = Buffer::new("abcdefgh\nij");
+        buffer.set_cursor(2);
+        let walk = |b: &mut Buffer, down| {
+            b.move_row(down, false, 3);
+            b.cursor()
+        };
+        // Rows: "abc" "def" "gh" "ij".
+        assert_eq!(walk(&mut buffer, true), 5);
+        assert_eq!(walk(&mut buffer, true), 8);
+        assert_eq!(walk(&mut buffer, true), 11);
+        assert_eq!(walk(&mut buffer, false), 8);
+        assert_eq!(walk(&mut buffer, false), 5);
+        assert_eq!(walk(&mut buffer, false), 2);
+        assert_eq!(walk(&mut buffer, false), 0);
+        buffer.move_row(true, true, 3);
+        assert_eq!(buffer.selection(), 0..5);
     }
 }

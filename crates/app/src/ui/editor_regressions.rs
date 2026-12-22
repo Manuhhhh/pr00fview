@@ -3521,7 +3521,7 @@ mod workspace_selector {
 }
 
 #[test]
-fn a_zoom_choice_is_stored_and_the_last_one_stays() {
+fn a_zoom_or_wrap_choice_is_stored_and_the_last_one_stays() {
     static STORED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
     Application::headless().run(|cx| {
         let view = cx.new(|cx| {
@@ -3536,9 +3536,11 @@ fn a_zoom_choice_is_stored_and_the_last_one_stays() {
         view.update(cx, |v, cx| {
             v.apply_zoom(settings::Zoom::In, cx);
             v.apply_zoom(settings::Zoom::In, cx);
+            v.choose_wrap(true, cx);
         });
         stop_after(cx, 500, |_| {
             settings::set_zoom(settings::DEFAULT_ZOOM);
+            settings::set_wrapped(false);
         });
         cx.on_app_quit(move |_| {
             let _ = &view;
@@ -3554,5 +3556,5 @@ fn a_zoom_choice_is_stored_and_the_last_one_stays() {
             .find(|(stored, _)| stored == name)
             .map(|(_, value)| value.as_str())
     };
-    assert_eq!(last("zoom"), Some("120"));
+    assert_eq!((last("zoom"), last("wrap")), (Some("120"), Some("on")));
 }

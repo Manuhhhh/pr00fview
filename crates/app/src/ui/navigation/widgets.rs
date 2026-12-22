@@ -269,6 +269,36 @@ impl ReviewView {
                         ),
                     ),
             )
+            .child(
+                row()
+                    .gap(zpx(12.))
+                    .child(div().flex_1().child(tr("Líneas largas", "Long lines")))
+                    .child(
+                        row().p(zpx(3.)).bg(rgb(PAGE)).rounded(zpx(5.)).children(
+                            [
+                                (false, "lines-scroll", tr("Desplazar", "Scroll")),
+                                (true, "lines-wrap", tr("Ajustar", "Wrap")),
+                            ]
+                            .map(|(wrap, id, name)| {
+                                let selected = settings::wrapped() == wrap;
+                                div()
+                                    .id(id)
+                                    .px(zpx(12.))
+                                    .line_height(zpx(28.))
+                                    .rounded(zpx(4.))
+                                    .when(selected, |el| {
+                                        el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                    })
+                                    .when(!selected, |el| {
+                                        el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
+                                            cx.listener(move |v, _, _, cx| v.choose_wrap(wrap, cx)),
+                                        )
+                                    })
+                                    .child(name)
+                            }),
+                        ),
+                    ),
+            )
             .children(self.extensions_section(cx))
     }
 

@@ -2736,6 +2736,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     if let Ok(code) = stored(settings::ZOOM) {
         settings::set_zoom(settings::zoom_from(&code));
     }
+    settings::set_wrapped(
+        stored(settings::WRAP).is_ok_and(|code| code == settings::wrap_code(true)),
+    );
 }
 
 /// The stored terminal list and the service that keeps its processes.
