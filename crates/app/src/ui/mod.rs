@@ -5,6 +5,7 @@ mod editor;
 mod editor_regressions;
 mod execution;
 mod extensions;
+mod menubar;
 pub use extensions::{External, Prefs};
 mod navigation;
 mod panel;
@@ -598,6 +599,7 @@ struct ReviewView {
     readings: Readings,
     nav: Navigator,
     terminals: terminals::Terminals,
+    menus: menubar::Bar,
     layout: Layout,
     services: Arc<Services>,
     root: Option<PathBuf>,
@@ -681,7 +683,7 @@ enum Jump {
 /// What the confirmation modal is asking about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Pending {
-    /// «Descartar» in the toolbar.
+    /// «Descartar», from the editor header or the File menu.
     Discard,
     /// Opening this file of the list would drop the draft.
     OpenTarget(usize),
@@ -1096,7 +1098,7 @@ impl ReviewView {
         self.current.and_then(|i| self.targets.get(i))
     }
 
-    /// Whether the contract pane, its toolbar controls and its footer info are offered.
+    /// Whether the contract pane, its Verify and statement controls and its footer info are offered.
     fn contracts_shown(&self) -> bool {
         self.current.is_some() && has_contracts(&self.targets)
     }
@@ -1583,7 +1585,7 @@ impl ReviewView {
         .detach();
     }
 
-    /// Key `a` and the toolbar button: writes the baseline at once, with no confirmation, and
+    /// Key `a` and its menu entry: writes the baseline at once, with no confirmation, and
     /// replaces any earlier one. Accepts exactly the statements the last check showed.
     fn start_accept(&mut self, cx: &mut Context<Self>) {
         if !may_accept(self.root.is_some(), &self.statements, self.activity) {
@@ -1762,7 +1764,7 @@ impl ReviewView {
         }
     }
 
-    /// Key `z` and the toolbar button: puts back the statements the last acceptance replaced.
+    /// Key `z` and its menu entry: puts back the statements the last acceptance replaced.
     /// Same stale-answer guard as accepting; afterwards the file is checked again.
     fn start_undo(&mut self, cx: &mut Context<Self>) {
         if !may_undo(self.root.is_some(), &self.statements, self.activity) {
@@ -1895,7 +1897,7 @@ impl ReviewView {
         }
     }
 
-    /// Key `v` and the toolbar button. Never automatic, and never overlaps a save.
+    /// Key `v`, the menu entry and the bar button. Never automatic, and never overlaps a save.
     fn start_verify(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -2160,7 +2162,8 @@ impl ReviewView {
         }
     }
 
-    fn toolbar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    /// The menu bar, and at its right the view selector and Verify.
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let views = [
             (
                 View::Rust,
@@ -2173,118 +2176,106 @@ impl ReviewView {
             (View::Both, tr("Ambos", "Both")),
             (View::Lean, "Lean"),
         ];
+        // A narrow window wraps the bar instead of hiding any of it.
         row()
             .flex_none()
-            .h(px(56.))
-            .px(px(20.))
-            .gap(px(16.))
+            .flex_wrap()
+            .min_h(px(36.))
+            .py(px(3.))
+            .px(px(10.))
+            .gap(px(8.))
+            .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(
                 row()
-                    .gap(px(9.))
+                    .flex_none()
+                    .gap(px(7.))
                     .text_color(rgb(WHITE))
-                    .font_family(self.mono)
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(Icon::Logo, WHITE))
-                    .when(wide, |el| el.child("PROOFVIEW")),
+                    .child("Proofview"),
             )
-            .when(self.root.is_none(), |el| el.child(self.settings_button(cx)))
-            .child(separator())
+            .child(self.menu_titles(cx))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
                     .font_family(self.mono)
                     .child(self.title()),
             )
             .child(
-                div()
-                    .id("open-workspace")
+                row()
                     .flex_none()
-                    .px(px(13.))
-                    .line_height(px(30.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .text_size(px(12.))
-                    .text_color(rgb(WHITE))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_workspace(cx)))
-                    .child(tr("Abrir…", "Open…")),
-            )
-            .when(self.contracts_shown(), |el| {
-                // These act on the review on screen: beside a terminal they are not it.
-                let shown = |button: gpui::AnyElement| {
-                    if !self.terminals.shown {
-                        return button;
-                    }
-                    div()
-                        .relative()
-                        .flex_none()
-                        .opacity(0.35)
-                        .child(button)
-                        .child(
-                            div()
-                                .id("needs-code")
-                                .absolute()
-                                .size_full()
-                                .top_0()
-                                .left_0()
-                                .occlude()
-                                .tooltip(|_, cx| {
-                                    cx.new(|_| {
-                                        Hint(tr(
-                                            "Volvé al código para usarlo",
-                                            "Go back to the code to use it",
-                                        ))
+                    .ml_auto()
+                    .gap(px(8.))
+                    .when(self.panel_offered(), |el| {
+                        el.child(row().p(px(2.)).rounded(px(6.)).bg(rgb(0x171717)).children(
+                            views.into_iter().map(|(view, label)| {
+                                let active = view == self.view && !self.terminals.shown;
+                                div()
+                                    .id(label)
+                                    .px(px(10.))
+                                    .line_height(px(22.))
+                                    .rounded(px(4.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .cursor_pointer()
+                                    .when(active, |el| el.bg(rgb(0x363636)).text_color(rgb(WHITE)))
+                                    .when(!active, |el| {
+                                        el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
                                     })
-                                    .into()
-                                }),
-                        )
-                        .into_any_element()
-                };
-                el.child(shown(self.verify_button(cx).into_any_element()))
-                    .when(!self.using_catalog(), |el| {
-                        el.child(shown(self.accept_button(cx).into_any_element()))
-                            .child(shown(self.undo_button(cx).into_any_element()))
-                            .child(shown(self.clear_button(cx).into_any_element()))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.show_view(view, cx)),
+                                    )
+                                    .child(label)
+                            }),
+                        ))
                     })
-            })
-            .when(self.panel_offered(), |el| {
-                el.child(
-                    row()
-                        .flex_none()
-                        .p(px(3.))
-                        .rounded(px(6.))
-                        .bg(rgb(0x171717))
-                        .children(views.into_iter().map(|(view, label)| {
+                    .when(self.contracts_shown(), |el| {
+                        let button = self.verify_button(cx);
+                        if !self.terminals.shown {
+                            return el.child(button);
+                        }
+                        // It acts on the review on screen: beside a terminal it is not it.
+                        el.child(
                             div()
-                                .id(label)
-                                .px(px(13.))
-                                .line_height(px(26.))
-                                .rounded(px(4.))
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .cursor_pointer()
-                                .when(view == self.view && !self.terminals.shown, |el| {
-                                    el.bg(rgb(0x363636)).text_color(rgb(WHITE))
-                                })
-                                .when(view != self.view || self.terminals.shown, |el| {
-                                    el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.leave_terminal(cx);
-                                    this.confirm_clear = false;
-                                    this.view = view;
-                                    cx.notify();
-                                }))
-                                .child(label)
-                        })),
-                )
-            })
+                                .relative()
+                                .flex_none()
+                                .opacity(0.35)
+                                .child(button)
+                                .child(
+                                    div()
+                                        .id("needs-code")
+                                        .absolute()
+                                        .size_full()
+                                        .top_0()
+                                        .left_0()
+                                        .occlude()
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| {
+                                                Hint(tr(
+                                                    "Volvé al código para usarlo",
+                                                    "Go back to the code to use it",
+                                                ))
+                                            })
+                                            .into()
+                                        }),
+                                ),
+                        )
+                    }),
+            )
+    }
+
+    /// The Rust / Both / Lean choice; it goes back to the code.
+    fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.leave_terminal(cx);
+        self.confirm_clear = false;
+        self.view = view;
+        cx.notify();
     }
 
     /// «Guardar»: shown only while the draft is modified.
@@ -2366,7 +2357,7 @@ impl ReviewView {
             .id("verify")
             .flex_none()
             .px(px(13.))
-            .line_height(px(30.))
+            .line_height(px(22.))
             .rounded(px(4.))
             .border_1()
             .border_color(rgb(LINE))
@@ -2378,67 +2369,6 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, _, cx| this.start_verify(cx)))
             })
             .child(label)
-    }
-
-    fn accept_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = may_accept(self.root.is_some(), &self.statements, self.activity);
-        div()
-            .id("accept-statements")
-            .flex_none()
-            .px(px(13.))
-            .line_height(px(30.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(LINE))
-            .text_size(px(12.))
-            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_accept(cx)))
-            })
-            .child(tr("Aceptar enunciados (a)", "Accept statements (a)"))
-    }
-
-    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = may_undo(self.root.is_some(), &self.statements, self.activity);
-        div()
-            .id("undo-statements")
-            .flex_none()
-            .px(px(13.))
-            .line_height(px(30.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(LINE))
-            .text_size(px(12.))
-            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_undo(cx)))
-            })
-            .child(tr("Deshacer aceptación (z)", "Undo acceptance (z)"))
-    }
-
-    fn clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = may_clear(self.root.is_some(), &self.statements, self.activity);
-        let armed = enabled && self.confirm_clear;
-        div()
-            .id("clear-statements")
-            .flex_none()
-            .px(px(13.))
-            .line_height(px(30.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(LINE))
-            .text_size(px(12.))
-            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
-                    .on_click(cx.listener(|this, _, _, cx| this.press_clear(cx)))
-            })
-            .child(clear_label(armed))
     }
 
     /// One line for the footer: the run outcome or why there is none.
@@ -2625,8 +2555,8 @@ impl ReviewView {
                 .into()
             } else {
                 tr(
-                    "Elegí la carpeta de un workspace con “Abrir…”.",
-                    "Choose a workspace folder with “Open…”.",
+                    "Elegí la carpeta de un workspace en Archivo › Abrir….",
+                    "Choose a workspace folder with File › Open….",
                 )
                 .into()
             }
@@ -2710,11 +2640,7 @@ impl Render for ReviewView {
                     }
                 }),
             )
-            .child(
-                self.toolbar(width >= px(540.), cx)
-                    .id("review-toolbar")
-                    .overflow_x_scroll(),
-            )
+            .child(self.toolbar(cx))
             .child(
                 div()
                     .flex()
@@ -2826,6 +2752,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                             execution: Default::default(),
                             nav: Navigator::new(cx),
                             terminals: terminals::Terminals::new(cx),
+                            menus: Default::default(),
                             saving_language: false,
                             readings: Vec::new(),
                             layout: Layout::default(),

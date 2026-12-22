@@ -223,6 +223,12 @@ fn path_line(path: &str, width: f32, folder: u32, name: u32) -> Div {
 impl ReviewView {
     /// Reads the changes of the selected terminal's folder again. The previous content
     /// stays on screen meanwhile, unless it belongs to another folder.
+    pub(super) fn toggle_diff(&mut self, cx: &mut Context<Self>) {
+        self.terminals.diff.open = !self.terminals.diff.open;
+        self.load_terminal_diff(cx);
+        cx.notify();
+    }
+
     pub(super) fn load_terminal_diff(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self
             .terminals

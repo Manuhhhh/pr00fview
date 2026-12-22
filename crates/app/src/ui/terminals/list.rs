@@ -67,11 +67,7 @@ impl ReviewView {
             .child(
                 plus_button("new-terminal", tr("Nueva terminal", "New terminal")).on_click(
                     cx.listener(|v, _, window, cx| {
-                        if !v.terminals.shown {
-                            v.terminals.return_focus = window.focused(cx);
-                        }
-                        let id = v.add_terminal(cx);
-                        v.open_terminal(id, window, cx);
+                        v.new_terminal(window, cx);
                     }),
                 ),
             );

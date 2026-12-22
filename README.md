@@ -34,7 +34,7 @@ Open a workspace and let Proofview find the files:
 A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
 in `verification/*.lean`. For each review target the Aeneas module is
 the file name (`mod.rs` uses its directory name) and each file is linked against all the
-Lean specs. Use **Abrir…** in the toolbar to switch workspace.
+Lean specs. Use **Archivo › Abrir…** to switch workspace.
 
 Aeneas is optional. A folder with no Rust files in `src/` (for example a Cargo workspace of
 `crates/*/src`) opens as a plain code editor: every `.rs` file below it is listed, except in
@@ -46,6 +46,22 @@ Or review one pair of files against an explicit module:
     make run ARGS="../bevy/src/sim/grid_index.rs ../bevy/verification/GridBounds.lean grid_index"
 
 `ARGS` splits on whitespace. For paths containing spaces, use `./flint run --locked -p proofview -- "../my workspace"`.
+
+## Menu bar
+
+The top bar holds the logo, the menus and, on the right, the **Rust / Both / Lean** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Proofview already does, with its shortcut; an entry that does not apply now is dimmed.
+
+| Menu | Entries |
+| --- | --- |
+| File (Archivo) | Open… · Go to file… · Save · Discard changes… · Settings… |
+| Edit (Editar) | Undo · Redo · Cut · Copy · Paste · Select all (the editor) |
+| View (Ver) | Rust · Both · Lean · Explorer · Git changes · Search project · Syntax colors · Show/Hide diff · Refresh diff |
+| Go (Ir) | Go to file… · Previous function · Next function |
+| Run (Ejecutar) | Verify · Accept statements · Undo acceptance · Remove all acceptances |
+| Terminal | New terminal · Back to code · Close terminal… |
+| Help (Ayuda) | The version and the reminder that a proved contract may be insufficient |
+
+Click a title, or press **F10** (not while a terminal has the keyboard); with a menu open, point at another title to switch. **←/→** change menu, **↑/↓** choose, **Enter** or **Space** run, **Escape** or a press outside close. While a menu is open no key reaches the editor or a terminal. With a terminal shown, entries that would act on the hidden code are dimmed; the view choices and the function arrows go back to the code. Nothing in the bar starts a verification except **Verify**.
 
 ## Workspace navigation
 
@@ -149,7 +165,7 @@ The state shown is only what the agent reports through OSC 7501, the Program Sta
 
 Beside the terminal, a panel shows the Git changes of **that terminal's folder**: fixed totals, a list of changed files that scrolls on its own, and below it the colored diffs with a second scroll. Choosing a file scrolls the diffs to it; its header folds it. App data, lockfiles and build output are counted but hidden until **generated (show)**. It reads when you select the terminal, when the window regains focus and on **Refresh**; **Hide diff** gives the terminal the full width. The panel names the folder it reads, with an amber warning when it is not inside the open project. Right click a file for **Open diff** or **Open file**; both act in the diff's folder, and a file outside the open project opens read only.
 
-The top toolbar and the footer stay visible. **Open…** keeps the terminals, the Rust/Both/Lean buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
+The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the Rust/Both/Lean buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
 
 ## Panes and scrollbars
 
@@ -170,7 +186,7 @@ after you stop typing) and the function markers in the margin; pressing a marked
 its contract. Click into the text to type: while the editor has focus every key types or moves
 the cursor (`c`, `v`, `1`–`3` and the arrows included); click outside it, or open another file,
 to use the shortcuts again. Undo is `Ctrl+Z`, redo `Ctrl+Shift+Z` or `Ctrl+Y`. The heading shows
-`modificado` while the draft differs from the text opened or last saved, and the toolbar then
+`modificado` while the draft differs from the text opened or last saved, and the editor header then
 offers `Guardar` and `Descartar`. `Descartar` asks for confirmation in a modal (`Esc` cancels)
 before restoring the saved text. Opening another file or workspace with unsaved changes asks the
 same way instead of dropping them silently. Markers are hidden while the draft is modified,
@@ -330,13 +346,13 @@ The mapping lives in `proofview-core` (`domain::standing`, `application::standin
 
 A proof says nothing about whether the contract still says what you reviewed. Proofview keeps a baseline of the statements you accepted and flags every theorem whose statement text no longer matches it. This is **separate from the verification states above**: it never changes `Probada`, `Fallida` or the counters, and it never says a theorem got weaker. Whether a changed statement is weaker, stronger or just different is a judgement for you (or for a Lean check, which this does not run).
 
-Press `a` or **Aceptar enunciados** to accept the statements of the open file. It writes the baseline at once, with no dialog, and replaces any earlier one; the footer says how many were accepted. It accepts exactly the statements the window was showing. It needs a workspace: single-file mode shows `Enunciados no disponibles: sin workspace`.
+Press `a` or choose **Ejecutar › Aceptar enunciados** to accept the statements of the open file. It writes the baseline at once, with no dialog, and replaces any earlier one; the footer says how many were accepted. It accepts exactly the statements the window was showing. It needs a workspace: single-file mode shows `Enunciados no disponibles: sin workspace`.
 
 Each theorem that is `Cambió`, `Nuevo` or `Sin base` has its own small **Aceptar** button, and so does each name under `Desaparecidos` (the first five; the rest are only counted). It accepts just that one: its entry in the baseline is replaced, added or, for a disappeared name, removed, and every other entry stays as it was. Without a baseline it creates one holding only that theorem, so the others stay `Nuevo`. There is no button for `Sin cambios` or `Ambiguo`: a repeated name has no single statement to accept. It is enabled under the same conditions as **Aceptar enunciados**, and it refuses (`No se pudo aceptar <nombre>: la base cambió desde la comprobación; vuelve a comprobar`) when the baseline on disk is no longer the one the window compared. `z` undoes it like any other acceptance.
 
-Press `z` or **Deshacer aceptación (z)** to undo the last acceptance of the open file, one level only. Saving a new baseline keeps the one it replaces next to it as `<sha256 of the Rust path>.prev.txt`, so the undo survives closing the app. Undo puts that copy back and deletes it, so a second undo says `No se pudo deshacer: … nothing to undo`. If the file had never been accepted, undoing the first acceptance deletes the baseline and the file goes back to `Sin base`. If the current baseline was corrupt when you accepted, nothing is kept (accepting is how you recover from it) and there is nothing to undo. A corrupt `.prev` is reported with its reason and leaves the current baseline untouched. The button is enabled only with a workspace, a finished check, an acceptance to undo and nothing else running; the footer says `Aceptación deshecha`.
+Press `z` or choose **Ejecutar › Deshacer aceptación** to undo the last acceptance of the open file, one level only. Saving a new baseline keeps the one it replaces next to it as `<sha256 of the Rust path>.prev.txt`, so the undo survives closing the app. Undo puts that copy back and deletes it, so a second undo says `No se pudo deshacer: … nothing to undo`. If the file had never been accepted, undoing the first acceptance deletes the baseline and the file goes back to `Sin base`. If the current baseline was corrupt when you accepted, nothing is kept (accepting is how you recover from it) and there is nothing to undo. A corrupt `.prev` is reported with its reason and leaves the current baseline untouched. The entry is enabled only with a workspace, a finished check, an acceptance to undo and nothing else running; the footer says `Aceptación deshecha`.
 
-To take acceptances back, each theorem that is `Sin cambios` or `Cambió` (it has an entry in the baseline) has a small **Quitar** button that removes only its entry, and the toolbar has **Quitar todas las aceptaciones**, which needs confirmation: the first press turns the label into `¿Seguro? Quitar todas`, the second one runs it, and any other action, key, file or workspace change or new check disarms it. Removing the last entry leaves an empty baseline (every theorem `Nuevo`); removing all deletes the baseline and the file goes back to `Sin base`. Both use the same conditions and the same refusal when the baseline changed as **Aceptar**, keep what they removed as the `.prev` copy, and are undone by `z`; the footer says `Aceptación de <nombre> quitada` or `Aceptaciones quitadas`.
+To take acceptances back, each theorem that is `Sin cambios` or `Cambió` (it has an entry in the baseline) has a small **Quitar** button that removes only its entry, and the **Ejecutar** menu has **Quitar todas las aceptaciones**, which needs confirmation: the first press turns the label into `¿Seguro? Quitar todas` and keeps the menu open, the second one runs it, and any other action, key, closing the menu, file or workspace change or new check disarms it. Removing the last entry leaves an empty baseline (every theorem `Nuevo`); removing all deletes the baseline and the file goes back to `Sin base`. Both use the same conditions and the same refusal when the baseline changed as **Aceptar**, keep what they removed as the `.prev` copy, and are undone by `z`; the footer says `Aceptación de <nombre> quitada` or `Aceptaciones quitadas`.
 
 | Glyph | Label | Meaning |
 |-------|-------|---------|

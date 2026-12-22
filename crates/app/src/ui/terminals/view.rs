@@ -314,11 +314,7 @@ impl ReviewView {
                             .into(),
                             true,
                         )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.terminals.diff.open = !v.terminals.diff.open;
-                            v.load_terminal_diff(cx);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx))),
                     )
                     .when(self.terminals.diff.open, |el| {
                         el.child(

@@ -267,7 +267,7 @@ impl ReviewView {
         self.nav.explorer.menu.is_some()
     }
 
-    pub(super) fn close_explorer_menu(&mut self) {
+    pub(in crate::ui) fn close_explorer_menu(&mut self) {
         self.nav.explorer.menu = None;
     }
 
@@ -438,7 +438,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(super) fn cancel_naming(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn cancel_naming(&mut self, cx: &mut Context<Self>) {
         if self.nav.explorer.naming.take().is_some() {
             let query = self.nav.query(Field::Files, cx);
             self.nav.rebuild(query, false);

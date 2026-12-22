@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use gpui::{
     Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Pixels, Point,
-    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, rgb,
-    rgba,
+    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    relative, rgb, rgba,
 };
 use proofview_core::domain::{
     highlight::LineSpans,
@@ -210,6 +210,15 @@ pub fn menu_entry(id: &'static str, label: impl Into<SharedString>, on: bool) ->
 /// Puts a menu where the pointer was, moved as needed to stay inside the window.
 pub fn context_menu(at: Point<Pixels>, panel: impl IntoElement) -> impl IntoElement {
     deferred(anchored().position(at).snap_to_window().child(panel))
+}
+
+/// A menu that drops below the title it is a sibling of, kept inside the window.
+pub fn dropdown(panel: impl IntoElement) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(relative(1.))
+        .left_0()
+        .child(deferred(anchored().snap_to_window().child(panel)))
 }
 
 /// A question over the whole window, which nothing behind it can be clicked through.

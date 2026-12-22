@@ -107,6 +107,33 @@ impl ReviewView {
             })
     }
 
+    /// Shows a sidebar panel, or hides it when it is the one shown.
+    pub(in crate::ui) fn toggle_panel(
+        &mut self,
+        panel: Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
+        window.focus(&self.focus);
+        match self.nav.panel {
+            Some(Panel::Git) => self.load_changes(cx),
+            Some(Panel::Search) => {
+                window.focus(&self.nav.field(Field::Code).focus_handle(cx));
+                self.search_code(self.nav.query(Field::Code, cx).to_owned(), cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        self.nav.settings = true;
+        self.confirm_clear = false;
+        cx.notify();
+    }
+
     pub(in crate::ui) fn rail(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex_none()
@@ -138,19 +165,9 @@ impl ReviewView {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(0x303030)))
                         .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            v.nav.panel = (!active).then_some(panel);
-                            window.focus(&v.focus);
-                            match v.nav.panel {
-                                Some(Panel::Git) => v.load_changes(cx),
-                                Some(Panel::Search) => {
-                                    window.focus(&v.nav.field(Field::Code).focus_handle(cx));
-                                    v.search_code(v.nav.query(Field::Code, cx).to_owned(), cx);
-                                }
-                                _ => {}
-                            }
-                            cx.notify();
-                        }))
+                        .on_click(
+                            cx.listener(move |v, _, window, cx| v.toggle_panel(panel, window, cx)),
+                        )
                         .child(icon(glyph, if active { WHITE } else { MUTED }))
                 }),
             )
@@ -158,7 +175,7 @@ impl ReviewView {
             .child(self.settings_button(cx))
     }
 
-    pub(in crate::ui) fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         row()
             .id("settings")
             .size(px(40.))
@@ -167,12 +184,7 @@ impl ReviewView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(SELECTED)))
             .tooltip(|_, cx| cx.new(|_| Hint(tr("Configuración", "Settings"))).into())
-            .on_click(cx.listener(|v, _, w, cx| {
-                w.focus(&v.focus);
-                v.nav.settings = true;
-                v.confirm_clear = false;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
             .child(icon(Icon::Settings, TEXT))
     }
 

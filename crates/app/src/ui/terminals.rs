@@ -285,7 +285,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn open_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.terminals.shown {
             self.terminals.return_focus = window.focused(cx);
         }
@@ -308,7 +308,16 @@ impl ReviewView {
         }
     }
 
-    fn back_to_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new shell, shown with the keyboard.
+    pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminals.shown {
+            self.terminals.return_focus = window.focused(cx);
+        }
+        let id = self.add_terminal(cx);
+        self.open_terminal(id, window, cx);
+    }
+
+    pub(super) fn back_to_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.shown = false;
         match self.terminals.return_focus.take() {
             Some(focus) => window.focus(&focus),

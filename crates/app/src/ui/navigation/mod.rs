@@ -17,7 +17,7 @@ use std::{collections::HashSet, time::Duration};
 const LIMIT: usize = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
+pub(super) enum Panel {
     Files,
     Git,
     Search,
@@ -201,6 +201,19 @@ impl Navigator {
 
     pub(super) fn close_panel(&mut self) {
         self.panel = None;
+    }
+
+    pub(super) fn forget_space(&mut self) {
+        self.space = None;
+    }
+
+    pub(super) fn shows(&self, panel: Panel) -> bool {
+        self.panel == Some(panel)
+    }
+
+    /// Settings, the picker or a preview lies over the window.
+    pub(super) fn captures_overlay(&self) -> bool {
+        self.settings || self.quick.is_some() || self.preview.is_some()
     }
 
     pub fn captures(&self, window: &Window, cx: &App) -> bool {
@@ -515,7 +528,7 @@ impl ReviewView {
         }
     }
 
-    fn show_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refocus = false;
         self.nav.clear(Field::Picker, cx);
         self.nav.rank("");
@@ -542,6 +555,11 @@ impl ReviewView {
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();
         if self.discard.is_some() {
+            return;
+        }
+        if self.menu_keystroke(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         // A menu or a preview over a terminal: nothing typed goes to what is behind it.
