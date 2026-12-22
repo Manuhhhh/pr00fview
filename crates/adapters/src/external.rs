@@ -1,5 +1,6 @@
-//! Installable providers and linters: a folder with a manifest and a program that speaks a versioned
-//! line of JSON over stdin and stdout. Installing, compatibility and permission to run are
+//! Installable providers, linters and language servers: a folder with a manifest and a program.
+//! Providers and linters speak a versioned line of JSON over stdin and stdout; language servers
+//! speak LSP. Installing, compatibility and permission to run are
 //! separate: installing only copies, the manifest decides compatibility and detection, and
 //! the program starts only with a per-project grant for its exact installed files.
 //!
@@ -23,12 +24,13 @@ use pr00fview_core::{
         extension::{Detection, Discovery, Inventory, Provider, ProviderError},
         files::FileReader,
         lint::Linter,
+        lsp::{LanguageServer, LanguageSession},
     },
 };
 use serde_json::{Value, json};
 
 use crate::{
-    preferences,
+    lsp, preferences,
     sha256::{Sha256, sha256_hex},
     supervisor::{self, Termination},
 };
@@ -45,6 +47,8 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const LINT_DEADLINE: Duration = Duration::from_secs(60);
 const MAX_DIAGNOSTICS: usize = 1_000;
 const MAX_MESSAGE_CHARS: usize = 2_000;
+/// A server may index the project before it answers the handshake.
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 const RESERVED: [&str; 3] = ["vitest", "tla-ts", "lean"];
 
 /// An installed provider, as read from its manifest.
@@ -52,8 +56,10 @@ const RESERVED: [&str; 3] = ["vitest", "tla-ts", "lean"];
 pub struct Installed {
     pub id: String,
     pub name: String,
-    /// The panel a provider feeds; `None` is a linter.
+    /// The panel a provider feeds; `None` is a linter or a language server.
     pub category: Option<Category>,
+    /// The LSP language id of a language server; `None` for everything else.
+    pub language: Option<String>,
     pub folder: PathBuf,
     suffixes: Vec<String>,
     command: Vec<String>,
@@ -131,12 +137,16 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
     let category = match value["category"].as_str() {
         Some("tests") => Some(Category::Tests),
         Some("properties") => Some(Category::Properties),
-        Some("linter") => None,
+        Some("linter" | "lsp") => None,
         _ => {
             return Err(refuse(
-                "category must be \"tests\", \"properties\" or \"linter\"",
+                "category must be \"tests\", \"properties\", \"linter\" or \"lsp\"",
             ));
         }
+    };
+    let language = match value["category"].as_str() {
+        Some("lsp") => Some(text(&value["language"]).ok_or_else(|| refuse("language is missing"))?),
+        _ => None,
     };
     let command = list(&value["command"]).ok_or_else(|| refuse("command is missing"))?;
     let program = entries
@@ -152,6 +162,7 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
         folder: folder.to_owned(),
         id,
         category,
+        language,
         command,
     })
 }
@@ -265,7 +276,7 @@ pub fn set_grant(root: &Path, id: &str, digest: Option<&str>) -> io::Result<()> 
     set_grant_in(&preferences::config_dir()?, root, id, digest)
 }
 
-/// The provider for one workspace; `None` for a linter. `grant` is the stored permission,
+/// The provider for one workspace; `None` for a linter or a language server. `grant` is the stored permission,
 /// if any, and `cancel` stops a read whose answer is no longer wanted.
 pub fn bind(
     installed: &Installed,
@@ -281,15 +292,86 @@ pub fn bind(
     }))
 }
 
-/// The linter for one workspace; `None` for a provider.
+/// The linter for one workspace; `None` for anything else.
 pub fn bind_linter(
     installed: &Installed,
     workspace: &Path,
     grant: Option<&str>,
 ) -> Option<Box<dyn Linter>> {
-    installed.category.is_none().then(|| {
+    (installed.category.is_none() && installed.language.is_none()).then(|| {
         Box::new(ExternalLinter(Program::new(installed, workspace, grant))) as Box<dyn Linter>
     })
+}
+
+/// The language server for one workspace; `None` for anything else.
+pub fn bind_server(
+    installed: &Installed,
+    workspace: &Path,
+    grant: Option<&str>,
+) -> Option<Box<dyn LanguageServer>> {
+    server(installed, workspace, grant, HANDSHAKE_DEADLINE, DEADLINE)
+}
+
+/// [`bind_server`] with one time limit for the handshake and for each request.
+pub fn bind_server_within(
+    installed: &Installed,
+    workspace: &Path,
+    grant: Option<&str>,
+    limit: Duration,
+) -> Option<Box<dyn LanguageServer>> {
+    server(installed, workspace, grant, limit, limit)
+}
+
+fn server(
+    installed: &Installed,
+    workspace: &Path,
+    grant: Option<&str>,
+    handshake: Duration,
+    request: Duration,
+) -> Option<Box<dyn LanguageServer>> {
+    let language = installed.language.clone()?;
+    Some(Box::new(ExternalServer {
+        program: Program::new(installed, workspace, grant),
+        language,
+        handshake,
+        request,
+    }))
+}
+
+struct ExternalServer {
+    program: Program,
+    language: String,
+    handshake: Duration,
+    request: Duration,
+}
+
+impl LanguageServer for ExternalServer {
+    fn id(&self) -> &str {
+        &self.program.installed.id
+    }
+
+    fn name(&self) -> &str {
+        &self.program.installed.name
+    }
+
+    fn handles(&self, file: &Path) -> bool {
+        self.program.handles(file)
+    }
+
+    fn start(&self, cancel: &AtomicBool) -> Result<Box<dyn LanguageSession>, String> {
+        self.program.permitted()?;
+        let installed = &self.program.installed;
+        let launch = lsp::Launch {
+            name: installed.name.clone(),
+            language: self.language.clone(),
+            program: installed.folder.join(&installed.command[0]),
+            args: installed.command[1..].to_vec(),
+            workspace: self.program.workspace.clone(),
+            handshake: self.handshake,
+            request: self.request,
+        };
+        Ok(Box::new(lsp::Session::start(launch, cancel)?))
+    }
 }
 
 /// An installed program in one workspace, with the permission it has there.

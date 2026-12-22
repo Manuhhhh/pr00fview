@@ -13,6 +13,7 @@ pub mod highlight;
 pub mod icons;
 pub mod lean;
 pub mod link;
+mod lsp;
 pub mod navigation;
 pub mod palettes;
 pub mod picture;
