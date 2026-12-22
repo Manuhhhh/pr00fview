@@ -10,6 +10,7 @@ use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wr
 use super::super::{scrollbar, settings};
 use super::*;
 use super::{history, pulls};
+use crate::ui::theme::{self};
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, runs, section_at,
@@ -1916,8 +1917,8 @@ fn patch_row(line: &PatchLine) -> Div {
 
 fn patch_tint(kind: PatchKind) -> Option<u32> {
     match kind {
-        PatchKind::Added => Some(0x2ea0431c),
-        PatchKind::Removed => Some(0xf851491c),
+        PatchKind::Added => Some(theme::editor().added),
+        PatchKind::Removed => Some(theme::editor().removed),
         _ => None,
     }
 }

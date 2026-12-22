@@ -1,5 +1,6 @@
 //! Theorem selection and structured, bilingual contract summaries.
 use super::*;
+use crate::ui::theme::HOVER_ROW;
 use gpui::{StyledText, relative};
 use std::ops::Range;
 
@@ -138,7 +139,7 @@ impl ReviewView {
             .border_l_2()
             .border_color(if selected { rgb(BLUE) } else { rgba(0) })
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x151515)))
+            .hover(|s| s.bg(rgb(HOVER_ROW)))
             .on_click(cx.listener(move |v, _, w, cx| {
                 w.focus(&v.focus, cx);
                 v.activate_theorem(&key, position, cx);

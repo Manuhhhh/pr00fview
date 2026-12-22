@@ -1,5 +1,6 @@
 //! Source-order list of actual declarations, independent of Rust links and verification.
 use super::*;
+use crate::ui::theme::SWITCH_OFF;
 use gpui::list;
 use pr00fview_core::domain::symbols::Theorem;
 
@@ -419,7 +420,7 @@ impl ReviewView {
                                 .h(zpx(15.))
                                 .rounded(zpx(8.))
                                 .px(zpx(2.))
-                                .bg(rgb(if only { WHITE } else { 0x505050 }))
+                                .bg(rgb(if only { WHITE } else { SWITCH_OFF }))
                                 .when(only, |el| el.justify_end())
                                 .child(div().size(zpx(11.)).rounded_full().bg(rgb(if only {
                                     PANEL

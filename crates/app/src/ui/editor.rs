@@ -7,6 +7,7 @@
 //! Long lines either scroll sideways under a fixed gutter or wrap. A wrapped line takes
 //! several screen rows and is numbered once; wrapping never changes the text. A *row* below is
 //! a line of the document or a row of a comparison; a *screen row* is one painted line.
+use crate::ui::theme::{self, BLANK_ROW};
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -36,7 +37,7 @@ use pr00fview_core::domain::{
     wrap::{self, Rows},
 };
 
-use super::style::{GREEN, Highlights, MUTED, RED, SELECTED, WHITE, line_highlights};
+use super::style::{GREEN, Highlights, MUTED, RED, WHITE, line_highlights};
 
 actions!(
     pr00fview_editor,
@@ -128,17 +129,12 @@ const MARKER_COLUMN: f32 = 24.;
 /// Space between the gutter and the text.
 const TEXT_GAP: f32 = 8.;
 
-/// Behind a changed line.
-const ADDED: u32 = 0x2ea0431c;
-const REMOVED: u32 = 0xf851491c;
-/// Behind a row that stands for nothing: a blank facing the other side, or a fold.
-const EMPTY: u32 = 0x8080800f;
-
 fn tint_color(tint: Tint) -> gpui::Rgba {
+    let colors = theme::editor();
     rgba(match tint {
-        Tint::Added => ADDED,
-        Tint::Removed => REMOVED,
-        Tint::Blank => EMPTY,
+        Tint::Added => colors.added,
+        Tint::Removed => colors.removed,
+        Tint::Blank => BLANK_ROW,
     })
 }
 
@@ -1777,7 +1773,7 @@ impl Element for EditorElement {
                     .and_then(Option::as_ref)
                     .is_some_and(|m| m.active)
             })
-            .map(|v| band(v, gpui::rgb(SELECTED)))
+            .map(|v| band(v, gpui::rgb(theme::editor().current_line)))
             .collect();
         if let Some(diff) = &diff {
             backgrounds
@@ -1799,7 +1795,7 @@ impl Element for EditorElement {
                             point(bounds.left() + line.x_for_index(lo - start), top),
                             size(right - line.x_for_index(lo - start), line_height),
                         ),
-                        rgba(0x3b82f640),
+                        rgba(theme::editor().selection),
                     ));
                 }
             }
@@ -1812,7 +1808,7 @@ impl Element for EditorElement {
                         point(bounds.left() + line.x_for_index(cursor - start), top),
                         size(zpx(2.), line_height),
                     ),
-                    gpui::rgb(WHITE),
+                    gpui::rgb(theme::editor().cursor),
                 ));
             }
         }
@@ -1972,7 +1968,11 @@ impl Element for GutterElement {
                     .and_then(|line| editor.marks.get(line))
                     .and_then(Option::as_ref);
                 let active = mark.is_some_and(|m| m.active);
-                let color = if active { WHITE } else { MUTED };
+                let color = if active {
+                    WHITE
+                } else {
+                    theme::editor().line_number
+                };
                 let mut shaped = |n: usize| label(n.to_string().into(), 12., color, window);
                 let numbered = sub == 0;
                 let numbers = diff.as_deref().map(|d| d.numbers(row));
@@ -2047,7 +2047,7 @@ impl Element for GutterElement {
                         point(bounds.left(), top),
                         size(bounds.size.width + zpx(TEXT_GAP), height),
                     ),
-                    gpui::rgb(SELECTED),
+                    gpui::rgb(theme::editor().current_line),
                 ));
                 window.paint_quad(fill(
                     Bounds::new(point(bounds.left(), top), size(zpx(2.), height)),
@@ -2253,7 +2253,12 @@ impl Element for OldColumn {
             let Some(old) = row.old else {
                 continue;
             };
-            let number = label((old + 1).to_string().into(), 12., MUTED, window);
+            let number = label(
+                (old + 1).to_string().into(),
+                12.,
+                theme::editor().line_number,
+                window,
+            );
             let x = bounds.left() + numbers - zpx(6.) - number.width;
             prepaint.numbers.push((point(x, top), number));
             if row.changed {

@@ -4,6 +4,7 @@ use super::{
     list::{activity_color, activity_text},
     *,
 };
+use crate::ui::theme::HOVER_STRONG;
 use pr00fview_core::{
     domain::terminal::Session,
     ports::terminal::{Fault, Unavailable},
@@ -269,7 +270,7 @@ impl ReviewView {
                             .min_w(zpx(22.))
                             .justify_center()
                             .rounded(zpx(4.))
-                            .hover(|s| s.bg(rgb(0x404040)))
+                            .hover(|s| s.bg(rgb(HOVER_STRONG)))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 cx.stop_propagation();
                                 v.close_tab(id, cx);

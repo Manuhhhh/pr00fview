@@ -5,6 +5,7 @@ use super::super::settings::{self, GitTab};
 use super::commit::why;
 use super::history::copy_button;
 use super::*;
+use crate::ui::theme::BORDER;
 use gpui::{AnyElement, Stateful};
 use pr00fview_core::application::pull_request::{
     PrepareError, Preview, Request, SubmitError, Submitted, prepare, submit,
@@ -619,7 +620,7 @@ impl ReviewView {
                 .line_height(zpx(20.))
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgb(0x404040))
+                .border_color(rgb(BORDER))
                 .rounded(zpx(4.))
                 .bg(rgb(PAGE))
                 .cursor_text()

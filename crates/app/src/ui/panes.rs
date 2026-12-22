@@ -5,6 +5,7 @@ use super::{
     filter_label, localize, may_accept_one, may_revoke, offers_accept, offers_revoke, scrollbar,
     source_detail, style::*, tr,
 };
+use crate::ui::theme::{ACTIVE, CARD, DISABLED, HOVER_FAINT, SEGMENTS};
 use gpui::{
     Context, Div, FontWeight, SharedString, StyledText, div, list, prelude::*, px, relative, rgb,
 };
@@ -215,7 +216,7 @@ impl ReviewView {
                     .cursor_pointer()
                     .bg(rgb(PANEL))
                     .when(active, |el| el.bg(rgb(SELECTED)))
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(0x191919))))
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(HOVER_FAINT))))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(index, View::Rust, cx)))
                     .child(
                         div()
@@ -336,7 +337,7 @@ impl ReviewView {
             })
             .when(self.view == View::Lean, |el| el.flex_1())
             .border_color(rgb(LINE))
-            .bg(rgb(0x0d0d0d))
+            .bg(rgb(CARD))
             .children(self.tab_strip(cx))
             .child(self.heading_with(
                 Icon::Theorem,
@@ -425,7 +426,7 @@ impl ReviewView {
                         .flex_none()
                         .p(zpx(2.))
                         .rounded(zpx(6.))
-                        .bg(rgb(0x171717))
+                        .bg(rgb(SEGMENTS))
                         .children(
                             [StatementFilter::All, StatementFilter::Pending].map(|filter| {
                                 let selected = filter == self.statement_filter;
@@ -439,13 +440,13 @@ impl ReviewView {
                                     .rounded(zpx(4.))
                                     .text_size(zpx(11.))
                                     .text_color(rgb(if !enabled {
-                                        0x606060
+                                        DISABLED
                                     } else if selected {
                                         WHITE
                                     } else {
                                         MUTED
                                     }))
-                                    .when(selected, |el| el.bg(rgb(0x363636)))
+                                    .when(selected, |el| el.bg(rgb(ACTIVE)))
                                     .when(enabled, |el| {
                                         el.cursor_pointer()
                                             .when(!selected, |el| {

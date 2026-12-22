@@ -2,6 +2,7 @@
 //! the diffs scroll on their own, under totals that stay put.
 use super::navigation::git_missing_text;
 use super::*;
+use crate::ui::theme::{self, RAISED};
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::ports::navigation::Change;
@@ -21,9 +22,6 @@ const MAX_LINES: usize = 4000;
 const NAME_ROW: f32 = 22.;
 /// Advance of one character of the panel's monospace text.
 const CHAR: f32 = 7.3;
-/// The diffs sit in a box slightly raised over the panel.
-const RAISED: u32 = 0x161616;
-const SELECTION: u32 = 0x264f78;
 
 /// A place in the diffs: file, line within it, byte within the line. Ordered as displayed.
 type Spot = (usize, usize, usize);
@@ -685,14 +683,14 @@ impl ReviewView {
                     return line.text_color(rgb(MUTED)).child("⋯").into_any_element();
                 }
                 let (mark, color, background) = match code.kind {
-                    Kind::Added => ("+", GREEN, 0x2ea0431c),
-                    Kind::Removed => ("-", RED, 0xf851491c),
+                    Kind::Added => ("+", GREEN, theme::editor().added),
+                    Kind::Removed => ("-", RED, theme::editor().removed),
                     _ => (" ", MUTED, 0),
                 };
                 let mut styles = code.styles.clone();
                 if let Some(range) = diff.selected_in(f, l).filter(|r| !r.is_empty()) {
                     let selected = gpui::HighlightStyle {
-                        background_color: Some(rgb(SELECTION).into()),
+                        background_color: Some(rgb(theme::editor().diff_selection).into()),
                         ..Default::default()
                     };
                     styles = gpui::combine_highlights(styles, [(range, selected)]).collect();
@@ -736,7 +734,7 @@ impl ReviewView {
                             .flex()
                             .justify_end()
                             .text_color(rgb(if code.kind == Kind::Context {
-                                MUTED
+                                theme::editor().line_number
                             } else {
                                 color
                             }))

@@ -1,6 +1,7 @@
 //! The block of terminals under the sidebar.
 use super::Renaming;
 use super::*;
+use crate::ui::theme::{HOVER, HOVER_STRONG};
 use gpui::MouseButton;
 use pr00fview_core::domain::terminal::Session;
 
@@ -181,7 +182,7 @@ impl ReviewView {
             .border_color(rgb(edge))
             .when(selected, |el| el.bg(rgb(SELECTED)))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x303030)))
+            .hover(|s| s.bg(rgb(HOVER)))
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
                 v.open_terminal(id, window, cx);
                 if e.click_count() == 2 {
@@ -229,7 +230,7 @@ impl ReviewView {
                             .min_w(zpx(22.))
                             .justify_center()
                             .rounded(zpx(4.))
-                            .hover(|s| s.bg(rgb(0x404040)))
+                            .hover(|s| s.bg(rgb(HOVER_STRONG)))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
                                 v.request_close_terminal(id, cx);

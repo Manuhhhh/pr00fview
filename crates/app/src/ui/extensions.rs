@@ -1,5 +1,6 @@
 //! Settings → Extensions: one row per integration and the preference behind it.
 use super::*;
+use crate::ui::theme::ACTIVE;
 use gpui::{SharedString, Stateful};
 use pr00fview_core::{
     application::panel::Settings,
@@ -444,7 +445,7 @@ impl ReviewView {
                                 .line_height(zpx(26.))
                                 .rounded(zpx(4.))
                                 .text_size(zpx(12.))
-                                .when(selected, |el| el.bg(rgb(0x363636)).text_color(rgb(WHITE)))
+                                .when(selected, |el| el.bg(rgb(ACTIVE)).text_color(rgb(WHITE)))
                                 .when(!selected, |el| {
                                     el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
                                         cx.listener(move |v, _, _, cx| {

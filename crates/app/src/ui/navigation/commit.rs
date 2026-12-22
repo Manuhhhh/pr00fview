@@ -1,6 +1,7 @@
 //! Choosing what goes into a commit and making it. Every write is checked by the `GitWrite`
 //! port against what the list shows, and runs off the UI thread.
 use super::*;
+use crate::ui::theme::BORDER;
 use gpui::{ClipboardItem, Stateful};
 use pr00fview_core::ports::git::{Block, Entry, Group, Upstream, WriteError};
 
@@ -360,7 +361,7 @@ impl ReviewView {
                         .line_height(zpx(20.))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(0x404040))
+                        .border_color(rgb(BORDER))
                         .rounded(zpx(4.))
                         .bg(rgb(PAGE))
                         .cursor_text()

@@ -1,6 +1,7 @@
 //! Which panel the right pane offers. Lean and the gathered providers each add a category;
 //! with none, only the editor remains.
 use super::*;
+use crate::ui::theme::{ACTIVE, CARD, SEGMENTS};
 use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rgb};
 use pr00fview_core::ports::extension::Provider;
 use pr00fview_core::{
@@ -244,7 +245,7 @@ impl ReviewView {
                         // Weight and underline mark the active tab besides its color.
                         .when(active, |el| {
                             el.font_weight(FontWeight::BOLD)
-                                .bg(rgb(0x363636))
+                                .bg(rgb(ACTIVE))
                                 .border_b_2()
                                 .border_color(rgb(WHITE))
                         })
@@ -318,7 +319,7 @@ impl ReviewView {
                     .flex_none()
                     .p(zpx(2.))
                     .rounded(zpx(6.))
-                    .bg(rgb(0x171717))
+                    .bg(rgb(SEGMENTS))
                     .children(
                         [
                             (Scope::File, tr("Solo este archivo", "This file only")),
@@ -334,7 +335,7 @@ impl ReviewView {
                                 .text_size(zpx(11.))
                                 .cursor_pointer()
                                 .text_color(rgb(if on { WHITE } else { MUTED }))
-                                .when(on, |el| el.bg(rgb(0x363636)))
+                                .when(on, |el| el.bg(rgb(ACTIVE)))
                                 .when(!on, |el| el.hover(|s| s.bg(rgb(SELECTED))))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.choose_scope(each, cx)),
@@ -468,7 +469,7 @@ impl ReviewView {
             })
             .when(self.view == View::Lean, |el| el.flex_1())
             .border_color(rgb(LINE))
-            .bg(rgb(0x0d0d0d))
+            .bg(rgb(CARD))
             .child(match self.tab_strip(cx) {
                 Some(tabs) => tabs,
                 None => {

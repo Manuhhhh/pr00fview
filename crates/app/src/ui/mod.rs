@@ -15,6 +15,7 @@ mod panes;
 mod recheck;
 mod scrollbar;
 mod settings;
+use crate::ui::theme::{ACTIVE, DISABLED, SEGMENTS};
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use pr00fview_core::ports::navigation::Navigation;
 use settings::{zf, zpx};
@@ -22,6 +23,7 @@ mod style;
 mod summary;
 mod terminal_diff;
 mod terminals;
+mod theme;
 mod workspaces;
 
 use std::{
@@ -2285,7 +2287,7 @@ impl ReviewView {
                             row()
                                 .p(zpx(2.))
                                 .rounded(zpx(6.))
-                                .bg(rgb(0x171717))
+                                .bg(rgb(SEGMENTS))
                                 .children(views.into_iter().map(|(view, label)| {
                                     let active = view == self.view
                                         && !self.terminals.shown
@@ -2299,7 +2301,7 @@ impl ReviewView {
                                         .text_color(rgb(MUTED))
                                         .cursor_pointer()
                                         .when(active, |el| {
-                                            el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                            el.bg(rgb(ACTIVE)).text_color(rgb(WHITE))
                                         })
                                         .when(!active, |el| {
                                             el.hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(WHITE)))
@@ -2375,10 +2377,10 @@ impl ReviewView {
             .border_color(rgb(if enabled { WHITE } else { LINE }))
             .bg(rgb(SELECTED))
             .text_size(zpx(12.))
-            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .text_color(rgb(if enabled { WHITE } else { DISABLED }))
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x363636)))
+                    .hover(|s| s.bg(rgb(ACTIVE)))
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
             })
             .child(label)
@@ -2396,7 +2398,7 @@ impl ReviewView {
             .border_1()
             .border_color(rgb(LINE))
             .text_size(zpx(12.))
-            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .text_color(rgb(if enabled { WHITE } else { DISABLED }))
             .when(enabled, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(rgb(SELECTED)))
@@ -2441,7 +2443,7 @@ impl ReviewView {
             .border_1()
             .border_color(rgb(LINE))
             .text_size(zpx(12.))
-            .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+            .text_color(rgb(if enabled { WHITE } else { DISABLED }))
             .when(enabled, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(rgb(SELECTED)))
@@ -2564,7 +2566,7 @@ impl ReviewView {
                                 .rounded(zpx(4.))
                                 .border_1()
                                 .border_color(rgb(LINE))
-                                .child(icon(arrow, if target.is_some() { WHITE } else { 0x606060 }))
+                                .child(icon(arrow, if target.is_some() { WHITE } else { DISABLED }))
                                 .when_some(target, |el, i| {
                                     el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
                                         cx.listener(move |this, _, _, cx| {
@@ -2788,6 +2790,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         settings::set_zoom(settings::zoom_from(&code));
     }
     settings::set_wrapped(settings::wrap_from(stored(settings::WRAP).ok().as_deref()));
+    if let Ok(appearance) = stored(theme::APPEARANCE) {
+        theme::set(theme::Appearance::from_stored(&appearance));
+    }
     if let Ok(roots) = stored(settings::HISTORY) {
         settings::load_git_views(&roots);
     }

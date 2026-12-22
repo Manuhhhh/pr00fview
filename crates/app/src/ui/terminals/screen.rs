@@ -1,5 +1,6 @@
 //! Draws the emulator's grid and turns the pointer into cells.
 use super::*;
+use crate::ui::theme::{self};
 use gpui::{
     BorderStyle, Bounds, Corners, Edges, Font, FontStyle, MouseButton, Pixels, Point, ScrollEvent,
     TextAlign, TextRun, canvas, fill, font, point, quad,
@@ -13,7 +14,6 @@ use std::{cell::Cell, rc::Rc};
 const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 18.;
 const PADDING: f32 = 8.;
-const SELECTION: u32 = 0x264f78;
 
 /// Where the grid was last drawn, to size it and to locate the pointer.
 #[derive(Clone, Copy, Default)]
@@ -53,12 +53,8 @@ fn cell_at(x: f32, y: f32, cell_width: f32) -> SelectPoint {
 }
 
 fn indexed(index: u8) -> u32 {
-    const BASE: [u32; 16] = [
-        0x1d1f21, 0xf87171, 0x86efac, 0xfbbf24, 0x7aa2f7, 0xc792ea, 0x67d4e0, 0xd4d4d4, 0x666666,
-        0xff9e9e, 0xb4f8c8, 0xfde68a, 0xa6c1ff, 0xddb6f2, 0xa0eaf2, 0xffffff,
-    ];
     match index {
-        0..16 => BASE[usize::from(index)],
+        0..16 => theme::terminal().ansi[usize::from(index)],
         16..232 => {
             let n = u32::from(index - 16);
             let level = |v: u32| if v == 0 { 0 } else { 55 + v * 40 };
@@ -78,17 +74,18 @@ fn hex(color: Color, fallback: u32) -> u32 {
 
 /// Foreground and background of a style; `None` leaves the pane's own background.
 fn colors(style: Style) -> (u32, Option<u32>) {
-    let mut fg = hex(style.fg, TEXT);
-    let mut bg = (style.bg != Color::Default).then(|| hex(style.bg, PAGE));
+    let theme = theme::terminal();
+    let mut fg = hex(style.fg, theme.text);
+    let mut bg = (style.bg != Color::Default).then(|| hex(style.bg, theme.background));
     if style.inverse {
-        (fg, bg) = (bg.unwrap_or(PAGE), Some(fg));
+        (fg, bg) = (bg.unwrap_or(theme.background), Some(fg));
     }
     if style.dim {
         // Half of each channel.
         fg = (fg >> 1) & 0x7f7f7f;
     }
     if style.selected {
-        bg = Some(SELECTION);
+        bg = Some(theme.selection);
     }
     (fg, bg)
 }
@@ -394,6 +391,10 @@ impl ReviewView {
             .min_h_0()
             .overflow_hidden()
             .p(zpx(PADDING))
+            // The default background is the window's own, which already shows through.
+            .when(theme::terminal().background != PAGE, |el| {
+                el.bg(rgb(theme::terminal().background))
+            })
             .font_family(self.mono)
             .text_size(zpx(FONT_SIZE))
             .line_height(zpx(LINE_HEIGHT))

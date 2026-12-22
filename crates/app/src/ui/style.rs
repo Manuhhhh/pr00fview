@@ -1,5 +1,9 @@
 //! Shared drawing primitives for the review window.
 use super::settings::zpx;
+pub use super::theme::{
+    ACTIVE, AMBER, BLUE, GREEN, LINE, MUTED, PAGE, PANEL, RED, SELECTED, SLATE, TEXT, WHITE,
+};
+use super::theme::{DISABLED, HOVER_STRONG, SCRIM, VARIABLES};
 use super::tr;
 use std::ops::Range;
 
@@ -13,20 +17,6 @@ use pr00fview_core::domain::{
     standing::{FunctionState, Standing},
     statement::StatementState,
 };
-
-pub const PAGE: u32 = 0x090909;
-pub const PANEL: u32 = 0x101010;
-pub const LINE: u32 = 0x2a2a2a;
-pub const SELECTED: u32 = 0x222222;
-pub const TEXT: u32 = 0xd4d4d4;
-pub const WHITE: u32 = 0xf6f6f6;
-pub const MUTED: u32 = 0x999999;
-// State colors. They only reinforce the glyph and label; each reads at >= 4.5:1 on PAGE and PANEL.
-pub const GREEN: u32 = 0x4ade80;
-pub const AMBER: u32 = 0xfbbf24;
-pub const RED: u32 = 0xf87171;
-pub const BLUE: u32 = 0x60a5fa;
-pub const SLATE: u32 = 0x94a3b8;
 
 /// Color of a theorem state. Exhaustive: a new state must pick a color.
 pub fn standing_color(standing: Standing) -> u32 {
@@ -159,7 +149,7 @@ pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
         .text_size(zpx(20.))
         .text_color(rgb(WHITE))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x404040)))
+        .hover(|s| s.bg(rgb(HOVER_STRONG)))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
         .child("+")
 }
@@ -177,7 +167,7 @@ pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stat
         .text_size(zpx(12.))
         .text_color(rgb(WHITE))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x363636)))
+        .hover(|s| s.bg(rgb(ACTIVE)))
         .child(label)
 }
 
@@ -237,7 +227,7 @@ pub fn modal_box(
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(0x000000b3))
+        .bg(rgba(SCRIM))
         .child(
             div()
                 .flex()
@@ -279,7 +269,7 @@ pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> S
         .border_1()
         .border_color(rgb(LINE))
         .text_size(zpx(11.))
-        .text_color(rgb(if enabled { WHITE } else { 0x606060 }))
+        .text_color(rgb(if enabled { WHITE } else { DISABLED }))
         .when(enabled, |el| {
             el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED)))
         })
@@ -540,12 +530,6 @@ pub fn file_icon(path: &std::path::Path) -> Div {
 
 /// GPUI highlights for one line. Only color, bold and italic are used.
 pub type Highlights = Vec<(Range<usize>, HighlightStyle)>;
-
-// In declaration order. Separate from the verdict palette so a variable's
-// color cannot be mistaken for a change in proof status.
-const VARIABLES: [u32; 8] = [
-    0x82caff, 0xffbd87, 0xceabff, 0x79e1d2, 0xffda79, 0xff9fc7, 0xa6d693, 0xabbaff,
-];
 
 pub fn variable_highlights(
     spans: &[(Range<usize>, usize)],

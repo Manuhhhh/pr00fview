@@ -1,4 +1,8 @@
 use super::*;
+use crate::ui::theme::{
+    ACTIVE, BORDER, DRAGGED, DROP, DROP_ROOT, HOVER, HOVER_SOFT, MATCH, SHADE, SHADE_LIGHT,
+    SURFACE_EDGE,
+};
 use gpui::{AnyElement, relative};
 
 /// One line of a patch, colored by its sign; plain when `patch` is off.
@@ -32,7 +36,7 @@ fn quick_path(path: &Path, query: &str) -> gpui::StyledText {
         (
             range,
             gpui::HighlightStyle {
-                color: Some(rgb(0x75caff).into()),
+                color: Some(rgb(MATCH).into()),
                 font_weight: Some(FontWeight::BOLD),
                 ..Default::default()
             },
@@ -86,7 +90,7 @@ impl ReviewView {
             .px(zpx(7.))
             .gap(zpx(6.))
             .border_1()
-            .border_color(rgb(0x404040))
+            .border_color(rgb(BORDER))
             .rounded(zpx(4.))
             .bg(rgb(PAGE))
             .cursor_text()
@@ -182,7 +186,7 @@ impl ReviewView {
                         .border_color(rgb(if active { WHITE } else { PANEL }))
                         .when(active, |el| el.bg(rgb(SELECTED)))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x303030)))
+                        .hover(|s| s.bg(rgb(HOVER)))
                         .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
                         .on_click(
                             cx.listener(move |v, _, window, cx| v.toggle_panel(panel, window, cx)),
@@ -254,9 +258,7 @@ impl ReviewView {
                                     .px(zpx(12.))
                                     .line_height(zpx(28.))
                                     .rounded(zpx(4.))
-                                    .when(selected, |el| {
-                                        el.bg(rgb(0x363636)).text_color(rgb(WHITE))
-                                    })
+                                    .when(selected, |el| el.bg(rgb(ACTIVE)).text_color(rgb(WHITE)))
                                     .when(!selected && !self.saving_language, |el| {
                                         el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
                                             cx.listener(move |v, _, _, cx| {
@@ -286,9 +288,7 @@ impl ReviewView {
                                     .px(zpx(12.))
                                     .line_height(zpx(28.))
                                     .rounded(zpx(4.))
-                                    .when(selected, |el| {
-                                        el.bg(rgb(0x363636)).text_color(rgb(WHITE))
-                                    })
+                                    .when(selected, |el| el.bg(rgb(ACTIVE)).text_color(rgb(WHITE)))
                                     .when(!selected, |el| {
                                         el.cursor_pointer().hover(|s| s.bg(rgb(SELECTED))).on_click(
                                             cx.listener(move |v, _, _, cx| v.choose_wrap(wrap, cx)),
@@ -344,7 +344,7 @@ impl ReviewView {
                 div()
                     .id("hide-panel")
                     .flex_1()
-                    .bg(rgba(0x00000088))
+                    .bg(rgba(SHADE_LIGHT))
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.nav.panel = None;
                         w.focus(&v.focus, cx);
@@ -445,7 +445,7 @@ impl ReviewView {
             .track_focus(&self.nav.explorer.focus)
             .border_1()
             .border_color(rgb(if into_root { BLUE } else { PANEL }))
-            .when(into_root, |el| el.bg(rgb(0x17263a)))
+            .when(into_root, |el| el.bg(rgb(DROP_ROOT)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _, _, _| v.nav.explorer.keep = true),
@@ -515,13 +515,13 @@ impl ReviewView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                 })
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(0x292929)))
+                                .hover(|s| s.bg(rgb(HOVER_SOFT)))
                                 // The folder that receives stands out from what it holds.
                                 .border_l_4()
                                 .border_color(gpui::rgba(0))
-                                .when(receives, |el| el.bg(rgb(0x1e3a5f)).border_color(rgb(BLUE)))
+                                .when(receives, |el| el.bg(rgb(DROP)).border_color(rgb(BLUE)))
                                 .when(receiver.as_deref() == Some(path.as_path()), |el| {
-                                    el.bg(rgb(0x2b5288)).text_color(rgb(WHITE))
+                                    el.bg(rgb(DRAGGED)).text_color(rgb(WHITE))
                                 })
                                 .when(v.dragged().is_some(), |el| {
                                     el.cursor(gpui::CursorStyle::ClosedHand)
@@ -808,7 +808,7 @@ impl ReviewView {
             .inset_0()
             .flex()
             .justify_center()
-            .bg(rgba(0x00000099))
+            .bg(rgba(SHADE))
             .on_click(cx.listener(|v, _, w, cx| {
                 v.nav.settings = false;
                 v.nav.preview = None;
@@ -822,7 +822,7 @@ impl ReviewView {
             .flex_col()
             .bg(rgb(PANEL))
             .border_1()
-            .border_color(rgb(0x414141))
+            .border_color(rgb(SURFACE_EDGE))
             .rounded(zpx(6.))
             .overflow_hidden()
             .on_click(|_, _, cx| cx.stop_propagation());
@@ -879,7 +879,7 @@ impl ReviewView {
                                                 .cursor_pointer()
                                                 .hover(|s| s.bg(rgb(SELECTED)))
                                                 .when(v.nav.chosen == i, |el| {
-                                                    el.bg(rgb(0x363636)).text_color(rgb(WHITE))
+                                                    el.bg(rgb(ACTIVE)).text_color(rgb(WHITE))
                                                 })
                                                 .w_full()
                                                 .child(file_icon(&path))
