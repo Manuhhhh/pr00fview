@@ -417,6 +417,16 @@ declarations: it does not check them, so none of them is shown as proved.
 
 ## Extensions
 
+An extension folder can also give files their own icons, with an `icons.json` at its top
+that maps whole file names or lowercase suffixes to SVG or PNG files beside it:
+
+    { "icons": { "Makefile": "make.svg", "nix": "nix.svg", "test.ts": "test.png" } }
+
+The whole name wins over the longest suffix, and a later folder (sorted by name) wins
+over an earlier one. Files without a declared icon, or whose icon cannot be drawn, keep
+the built-in mark. Each icon is at most 64 KiB and a PNG at most 512 pixels a side. Icons
+are read when the app starts.
+
 Extensions color any language whose grammar is installed: files in the editor, in diffs
 and in the Lean theorem statements. The format is a
 folder with `*.sublime-syntax` grammars and optional `*.tmTheme` themes at its top
@@ -426,8 +436,8 @@ backend: it is about 4x faster than the pure-Rust one and needs a C compiler to 
     pr00fview --install extensions/lean4
 
 copies the folder into the extensions directory, prints where it went and exits with 0.
-It exits with 1 and an error on stderr when the folder has no `.sublime-syntax` or
-`.tmTheme` file, when the destination already exists, when the folder is a symlink or
+It exits with 1 and an error on stderr when the folder has no `.sublime-syntax`,
+`.tmTheme` or `icons.json` file, when the destination already exists, when the folder is a symlink or
 when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
 copied. To remove or update an extension, delete its folder.
 

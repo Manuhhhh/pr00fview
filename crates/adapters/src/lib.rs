@@ -10,6 +10,7 @@ pub mod files;
 pub mod git;
 pub mod github;
 pub mod highlight;
+pub mod icons;
 pub mod lean;
 pub mod link;
 pub mod navigation;

@@ -210,6 +210,11 @@ fn main() {
         language::Language::from_code(&code).select();
     }
     ui::load_preferences(verify_core::preferences::preference);
+    let (icons, problems) = verify_core::icons::load(extensions_dir().as_deref());
+    for problem in problems {
+        eprintln!("pr00fview: extension ignored: {problem}");
+    }
+    ui::set_file_icons(icons);
     ui::run(mode, services, verify_core::terminal::start_for_user());
 }
 

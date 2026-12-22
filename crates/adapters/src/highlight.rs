@@ -438,7 +438,7 @@ fn parse_theme(text: &str) -> Result<Theme, String> {
     ThemeSet::load_from_reader(&mut Cursor::new(text.as_bytes())).map_err(|e| e.to_string())
 }
 
-fn read_capped(path: &Path) -> Result<String, String> {
+pub(crate) fn read_capped(path: &Path) -> Result<String, String> {
     let len = fs::metadata(path).map_err(|e| e.to_string())?.len();
     if len > MAX_FILE_BYTES {
         return Err(format!("larger than {MAX_FILE_BYTES} bytes"));
@@ -447,7 +447,7 @@ fn read_capped(path: &Path) -> Result<String, String> {
 }
 
 /// Immediate subfolders (symlinks are skipped), sorted. A missing directory has none.
-fn extension_folders(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn extension_folders(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -474,7 +474,7 @@ fn files_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Copies the extension folder `source` into `extensions` and returns the new folder.
-/// Refuses a folder without a grammar or theme at its top level, an existing destination, a
+/// Refuses a folder without a grammar, theme or icon manifest at its top level, an existing destination, a
 /// file above [`MAX_FILE_BYTES`] and a symlink as `source`. Symlinks and other non-regular
 /// files inside it are not copied. Nothing is left behind when it fails.
 pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
@@ -493,12 +493,14 @@ pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
     collect(&source, Path::new(""), &mut files)?;
     let has_extension = files.iter().any(|f| {
         f.parent() == Some(Path::new(""))
-            && f.extension().is_some_and(|e| e == SYNTAX || e == THEME)
+            && (f.extension().is_some_and(|e| e == SYNTAX || e == THEME)
+                || f == Path::new(crate::icons::MANIFEST))
     });
     if !has_extension {
         return refuse(format!(
-            "{} has no .{SYNTAX} or .{THEME} file",
-            source.display()
+            "{} has no .{SYNTAX}, .{THEME} or {} file",
+            source.display(),
+            crate::icons::MANIFEST
         ));
     }
     for file in &files {

@@ -8,6 +8,7 @@ pub mod execution;
 pub mod explorer;
 pub mod freshness;
 pub mod highlight;
+pub mod icons;
 pub mod keys;
 pub mod link;
 pub mod panel;

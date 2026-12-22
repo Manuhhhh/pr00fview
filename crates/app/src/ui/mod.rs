@@ -11,6 +11,7 @@ mod extensions;
 mod find;
 mod menubar;
 pub use extensions::{External, Prefs};
+pub use style::set_file_icons;
 mod navigation;
 mod panel;
 mod panes;

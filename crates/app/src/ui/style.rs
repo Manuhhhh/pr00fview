@@ -5,15 +5,19 @@ pub use super::theme::{
 };
 use super::theme::{DISABLED, HOVER_STRONG, SCRIM, VARIABLES};
 use super::tr;
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use gpui::{
-    Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, PathBuilder, Pixels, Point,
-    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, relative,
-    rgb, rgba,
+    Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
+    PathBuilder, Pixels, Point, SharedString, Stateful, Window, anchored, canvas, deferred, div,
+    img, point, prelude::*, relative, rgb, rgba,
 };
 use pr00fview_core::domain::{
     highlight::LineSpans,
+    icons::{IconImage, IconKind, Icons},
     standing::{FunctionState, Standing},
     statement::StatementState,
 };
@@ -486,8 +490,34 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
     .flex_none()
 }
 
-/// The same mark in the tree, quick open, results and file headings.
+/// Icons from the installed extensions, set once before the window opens.
+static FILE_ICONS: OnceLock<Icons<Arc<Image>>> = OnceLock::new();
+
+pub fn set_file_icons(icons: Icons<Arc<IconImage>>) {
+    let _ = FILE_ICONS.set(icons.map(|icon| {
+        let format = match icon.kind {
+            IconKind::Svg => ImageFormat::Svg,
+            IconKind::Png => ImageFormat::Png,
+        };
+        Arc::new(Image::from_bytes(format, icon.bytes.clone()))
+    }));
+}
+
+/// The same mark in the tree, quick open, results and file headings. An extension's icon
+/// replaces the built-in mark, which stays if the image cannot be drawn.
 pub fn file_icon(path: &std::path::Path) -> Div {
+    let Some(custom) = FILE_ICONS.get().and_then(|icons| icons.find(path)) else {
+        return built_in_icon(path);
+    };
+    let path = path.to_path_buf();
+    row().size(zpx(16.)).flex_none().justify_center().child(
+        img(custom.clone())
+            .size(zpx(16.))
+            .with_fallback(move || built_in_icon(&path).into_any_element()),
+    )
+}
+
+fn built_in_icon(path: &std::path::Path) -> Div {
     let ext = path
         .extension()
         .unwrap_or_default()
