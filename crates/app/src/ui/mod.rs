@@ -2171,16 +2171,10 @@ impl ReviewView {
     /// The menu bar, and at its right the view selector and Verify.
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let views = [
-            (
-                View::Rust,
-                if self.current.is_some() {
-                    "Rust"
-                } else {
-                    tr("Código", "Code")
-                },
-            ),
+            (View::Rust, tr("Código", "Code")),
             (View::Both, tr("Ambos", "Both")),
-            (View::Lean, "Lean"),
+            // Theorems, tests or both: named for what it is, not for a language.
+            (View::Lean, tr("Pruebas", "Checks")),
         ];
         // A narrow window wraps the bar instead of hiding any of it.
         row()
