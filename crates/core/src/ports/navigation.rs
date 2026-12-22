@@ -4,12 +4,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A line holding the searched text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Match {
+    pub number: usize,
+    pub snippet: String,
+}
+
 /// A file that holds the searched text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub path: PathBuf,
-    /// The first line that matches.
-    pub line: usize,
+    /// The matching lines, in order; the first ones only when there are very many.
+    pub lines: Vec<Match>,
     /// Every occurrence in the file.
     pub count: usize,
 }

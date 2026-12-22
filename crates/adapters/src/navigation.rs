@@ -1,5 +1,5 @@
 //! Workspace browsing never changes a file or the Git index.
-use proofview_core::ports::navigation::{Change, Hit, Navigation};
+use proofview_core::ports::navigation::{Change, Hit, Match, Navigation};
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
@@ -8,6 +8,8 @@ use std::{
 
 pub struct Project;
 
+/// Lines listed under one file; its count still covers all of them.
+const MAX_LINES_PER_FILE: usize = 200;
 pub(crate) const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
 
 fn checked(root: &Path, path: &Path) -> io::Result<PathBuf> {
@@ -180,19 +182,22 @@ impl Navigation for Project {
             let Ok(text) = self.read(root, path) else {
                 continue;
             };
-            let mut first = 0;
+            let mut lines = vec![];
             let mut count = 0;
             for (row, line) in text.lines().enumerate() {
                 let found = line.to_lowercase().matches(&needle).count();
-                if found > 0 && count == 0 {
-                    first = row + 1;
+                if found > 0 && lines.len() < MAX_LINES_PER_FILE {
+                    lines.push(Match {
+                        number: row + 1,
+                        snippet: line.trim().chars().take(240).collect(),
+                    });
                 }
                 count += found;
             }
             if count > 0 {
                 hits.push(Hit {
                     path: path.clone(),
-                    line: first,
+                    lines,
                     count,
                 });
             }

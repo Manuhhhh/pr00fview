@@ -89,6 +89,10 @@ pub(super) struct Navigator {
     tree_list: ListState,
     results: Vec<Hit>,
     results_list: ListState,
+    /// What each row of the results shows: a file of `results`, or one of its lines.
+    result_rows: Vec<(usize, Option<usize>)>,
+    /// Files whose lines are listed.
+    open_hits: HashSet<PathBuf>,
     searching: bool,
     git: git::GitState,
     files_note: String,
@@ -153,6 +157,8 @@ impl Navigator {
             tree_list: list_state(),
             results: vec![],
             results_list: list_state(),
+            result_rows: vec![],
+            open_hits: HashSet::new(),
             searching: false,
             git: Default::default(),
             files_note: String::new(),
@@ -358,6 +364,8 @@ impl ReviewView {
         self.nav.search_epoch += 1;
         let epoch = self.nav.search_epoch;
         self.nav.results.clear();
+        self.nav.result_rows.clear();
+        self.nav.open_hits.clear();
         self.nav.results_list.reset(0);
         self.nav.searching = false;
         let Some(root) = self.root.clone() else {
@@ -391,8 +399,11 @@ impl ReviewView {
                 let current = this.update(cx, |v, cx| {
                     let current = v.workspace == ws && v.nav.search_epoch == epoch;
                     if current && !found.is_empty() {
-                        let end = v.nav.results.len();
-                        v.nav.results_list.splice(end..end, found.len());
+                        let (first, rows) = (v.nav.results.len(), v.nav.result_rows.len());
+                        v.nav.results_list.splice(rows..rows, found.len());
+                        v.nav
+                            .result_rows
+                            .extend((first..first + found.len()).map(|i| (i, None)));
                         v.nav.results.extend(found);
                         cx.notify();
                     }
@@ -411,6 +422,33 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Lists or hides the lines under a file of the search results.
+    fn toggle_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.nav.results.get(index) else {
+            return;
+        };
+        let Some(row) = self
+            .nav
+            .result_rows
+            .iter()
+            .position(|row| *row == (index, None))
+        else {
+            return;
+        };
+        let lines = hit.lines.len();
+        if self.nav.open_hits.remove(&hit.path) {
+            self.nav.result_rows.drain(row + 1..row + 1 + lines);
+            self.nav.results_list.splice(row + 1..row + 1 + lines, 0);
+        } else {
+            self.nav.open_hits.insert(hit.path.clone());
+            self.nav
+                .result_rows
+                .splice(row + 1..row + 1, (0..lines).map(|l| (index, Some(l))));
+            self.nav.results_list.splice(row + 1..row + 1, lines);
+        }
+        cx.notify();
     }
 
     pub(super) fn refresh_navigation(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -686,7 +724,7 @@ impl ReviewView {
                     }
                     Field::Code => {
                         if let Some(hit) = self.nav.results.first() {
-                            self.browse(hit.path.clone(), Some(hit.line), cx);
+                            self.browse(hit.path.clone(), hit.lines.first().map(|l| l.number), cx);
                         }
                     }
                     Field::Theorems => {

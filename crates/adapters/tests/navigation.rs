@@ -23,7 +23,13 @@ fn search_is_relative_bounded_and_skips_binary_and_build_output() {
     let hits = Project.search(root, &files, "tokEN");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, Path::new("a/b/file.lean"));
-    assert_eq!((hits[0].line, hits[0].count), (2, 2));
+    assert_eq!(hits[0].count, 2);
+    let listed: Vec<_> = hits[0]
+        .lines
+        .iter()
+        .map(|l| (l.number, l.snippet.as_str()))
+        .collect();
+    assert_eq!(listed, [(2, "Token ∀ n"), (3, "token")]);
     fs::write(root.join("a/b/file.lean"), "token Token\ntoken").unwrap();
     assert_eq!(Project.search(root, &files, "token")[0].count, 3);
     assert!(Project.search(root, &files, "").is_empty());

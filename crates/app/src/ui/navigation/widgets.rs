@@ -642,25 +642,42 @@ impl ReviewView {
             .child(
                 list(
                     self.nav.results_list.clone(),
-                    cx.processor(|v, i: usize, _, cx| match v.nav.results.get(i) {
-                        Some(hit) => v.hit_row(i, hit, cx),
-                        None => div().into_any_element(),
+                    cx.processor(|v, i: usize, _, cx| {
+                        let Some(&(file, line)) = v.nav.result_rows.get(i) else {
+                            return div().into_any_element();
+                        };
+                        match (v.nav.results.get(file), line) {
+                            (Some(hit), None) => v.hit_row(file, hit, cx),
+                            (Some(hit), Some(line)) => v.match_row(i, hit, line, cx),
+                            (None, _) => div().into_any_element(),
+                        }
                     }),
                 )
                 .flex_1(),
             )
     }
 
-    /// A file of the search results, with how often it matches.
-    fn hit_row(&self, i: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
-        let (path, line) = (hit.path.clone(), hit.line);
+    /// A file of the search results, with how often it matches. A click lists its lines.
+    fn hit_row(&self, file: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
+        let chevron = if self.nav.open_hits.contains(&hit.path) {
+            "▾"
+        } else {
+            "▸"
+        };
         row()
-            .id(("hit", i))
+            .id(("hit", file))
             .px(px(12.))
             .py(px(4.))
             .gap(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(SELECTED)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child(chevron),
+            )
             .child(file_icon(&hit.path))
             .child(path_line(&hit.path))
             .child(
@@ -672,11 +689,38 @@ impl ReviewView {
                     .font_family(self.mono)
                     .child(hit.count.to_string()),
             )
+            .on_click(cx.listener(move |v, _, _, cx| v.toggle_hit(file, cx)))
+            .into_any_element()
+    }
+
+    /// One matching line under its file.
+    fn match_row(&self, i: usize, hit: &Hit, line: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(found) = hit.lines.get(line) else {
+            return div().into_any_element();
+        };
+        let (path, number) = (hit.path.clone(), found.number);
+        row()
+            .id(("hit-line", i))
+            .pl(px(34.))
+            .pr(px(12.))
+            .py(px(2.))
+            .gap(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(SELECTED)))
+            .text_size(px(12.))
+            .font_family(self.mono)
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(MUTED))
+                    .child(number.to_string()),
+            )
+            .child(div().min_w_0().truncate().child(found.snippet.clone()))
             .on_click(cx.listener(move |v, _, w, cx| {
                 if w.viewport_size().width < px(620.) {
                     v.nav.panel = None;
                 }
-                v.browse(path.clone(), Some(line), cx)
+                v.browse(path.clone(), Some(number), cx)
             }))
             .into_any_element()
     }

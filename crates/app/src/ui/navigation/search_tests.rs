@@ -1,7 +1,7 @@
 //! The project search gathers one row per file, a batch at a time. The reading is faked.
 use super::*;
 use crate::ui::editor_regressions::plain_view;
-use proofview_core::ports::navigation::{Change, Navigation};
+use proofview_core::ports::navigation::{Change, Match, Navigation};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -22,7 +22,12 @@ impl Navigation for Twice {
             .iter()
             .map(|path| Hit {
                 path: path.clone(),
-                line: 1,
+                lines: [1, 3]
+                    .map(|number| Match {
+                        number,
+                        snippet: "a".into(),
+                    })
+                    .into(),
                 count: 2,
             })
             .collect()
@@ -58,10 +63,16 @@ fn every_batch_adds_its_files_to_the_results() {
             view.update(cx, |v, cx| v.search_code("a".into(), cx))
                 .unwrap();
             pause().await;
-            view.update(cx, |v, _| {
+            view.update(cx, |v, cx| {
                 *report.borrow_mut() = Some((
                     v.nav.results.len(),
                     v.nav.results_list.item_count(),
+                    {
+                        v.toggle_hit(1, cx);
+                        let open = v.nav.results_list.item_count();
+                        v.toggle_hit(1, cx);
+                        (open, v.nav.results_list.item_count())
+                    },
                     v.nav.results.iter().map(|h| h.count).sum::<usize>(),
                     v.nav.searching,
                 ));
@@ -71,6 +82,6 @@ fn every_batch_adds_its_files_to_the_results() {
         })
         .detach();
     });
-    assert_eq!(*seen.borrow(), Some((70, 70, 140, false)));
+    assert_eq!(*seen.borrow(), Some((70, 70, (72, 70), 140, false)));
     assert_eq!(*service.0.lock().unwrap(), [32, 32, 6]);
 }
