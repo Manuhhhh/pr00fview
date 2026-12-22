@@ -59,7 +59,7 @@ impl Setup {
     }
 
     fn bound(&self, installed: &external::Installed, grant: Option<&str>) -> Box<dyn Provider> {
-        external::bind(installed, &self.workspace, grant, Arc::default())
+        external::bind(installed, &self.workspace, grant, Arc::default()).unwrap()
     }
 
     fn discover(&self, provider: &dyn Provider) -> Result<(usize, Vec<String>), String> {
@@ -191,7 +191,7 @@ fn a_superseded_read_is_cancelled() {
     let installed = setup.installed();
     let grant = external::digest(&installed).unwrap();
     let cancel = Arc::new(AtomicBool::new(true));
-    let provider = external::bind(&installed, &setup.workspace, Some(&grant), cancel);
+    let provider = external::bind(&installed, &setup.workspace, Some(&grant), cancel).unwrap();
     let error = setup.discover(&*provider).unwrap_err();
     assert!(error.contains("cancelled"), "{error}");
 }

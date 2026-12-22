@@ -1,4 +1,4 @@
-//! Installable providers: a folder with a manifest and a program that speaks a versioned
+//! Installable providers and linters: a folder with a manifest and a program that speaks a versioned
 //! line of JSON over stdin and stdout. Installing, compatibility and permission to run are
 //! separate: installing only copies, the manifest decides compatibility and detection, and
 //! the program starts only with a per-project grant for its exact installed files.
@@ -15,10 +15,14 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::panel::{Category, Declaration, Identity, Relation},
+    domain::{
+        diagnostic::{Diagnostic, Severity},
+        panel::{Category, Declaration, Identity, Relation},
+    },
     ports::{
         extension::{Detection, Discovery, Inventory, Provider, ProviderError},
         files::FileReader,
+        lint::Linter,
     },
 };
 use serde_json::{Value, json};
@@ -37,6 +41,10 @@ const MAX_FILES: usize = 64;
 const MAX_SENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DECLARATIONS: usize = 10_000;
 const DEADLINE: Duration = Duration::from_secs(10);
+/// A linter runs on request and may build the project first.
+const LINT_DEADLINE: Duration = Duration::from_secs(60);
+const MAX_DIAGNOSTICS: usize = 1_000;
+const MAX_MESSAGE_CHARS: usize = 2_000;
 const RESERVED: [&str; 3] = ["vitest", "tla-ts", "lean"];
 
 /// An installed provider, as read from its manifest.
@@ -44,7 +52,8 @@ const RESERVED: [&str; 3] = ["vitest", "tla-ts", "lean"];
 pub struct Installed {
     pub id: String,
     pub name: String,
-    pub category: Category,
+    /// The panel a provider feeds; `None` is a linter.
+    pub category: Option<Category>,
     pub folder: PathBuf,
     suffixes: Vec<String>,
     command: Vec<String>,
@@ -113,9 +122,14 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
         return Err(refuse(format!("id {id} is built in")));
     }
     let category = match value["category"].as_str() {
-        Some("tests") => Category::Tests,
-        Some("properties") => Category::Properties,
-        _ => return Err(refuse("category must be \"tests\" or \"properties\"")),
+        Some("tests") => Some(Category::Tests),
+        Some("properties") => Some(Category::Properties),
+        Some("linter") => None,
+        _ => {
+            return Err(refuse(
+                "category must be \"tests\", \"properties\" or \"linter\"",
+            ));
+        }
     };
     let command = list(&value["command"]).ok_or_else(|| refuse("command is missing"))?;
     let program = entries
@@ -244,49 +258,164 @@ pub fn set_grant(root: &Path, id: &str, digest: Option<&str>) -> io::Result<()> 
     set_grant_in(&preferences::config_dir()?, root, id, digest)
 }
 
-/// The provider for one workspace. `grant` is the stored permission, if any, and `cancel`
-/// stops a read whose answer is no longer wanted.
+/// The provider for one workspace; `None` for a linter. `grant` is the stored permission,
+/// if any, and `cancel` stops a read whose answer is no longer wanted.
 pub fn bind(
     installed: &Installed,
     workspace: &Path,
     grant: Option<&str>,
     cancel: Arc<AtomicBool>,
-) -> Box<dyn Provider> {
-    Box::new(External {
-        installed: installed.clone(),
-        workspace: workspace.to_owned(),
-        grant: grant.map(str::to_owned),
+) -> Option<Box<dyn Provider>> {
+    let category = installed.category?;
+    Some(Box::new(External {
+        category,
+        program: Program::new(installed, workspace, grant),
         cancel,
+    }))
+}
+
+/// The linter for one workspace; `None` for a provider.
+pub fn bind_linter(
+    installed: &Installed,
+    workspace: &Path,
+    grant: Option<&str>,
+) -> Option<Box<dyn Linter>> {
+    installed.category.is_none().then(|| {
+        Box::new(ExternalLinter(Program::new(installed, workspace, grant))) as Box<dyn Linter>
     })
 }
 
-struct External {
+/// An installed program in one workspace, with the permission it has there.
+struct Program {
     installed: Installed,
     workspace: PathBuf,
     grant: Option<String>,
+}
+
+impl Program {
+    fn new(installed: &Installed, workspace: &Path, grant: Option<&str>) -> Self {
+        Self {
+            installed: installed.clone(),
+            workspace: workspace.to_owned(),
+            grant: grant.map(str::to_owned),
+        }
+    }
+
+    fn handles(&self, path: &Path) -> bool {
+        let name = path.as_os_str().as_encoded_bytes();
+        self.installed
+            .suffixes
+            .iter()
+            .any(|suffix| name.ends_with(suffix.as_bytes()))
+    }
+
+    /// Refuses unless the files on disk are the ones permission was given to.
+    fn permitted(&self) -> Result<(), String> {
+        let name = &self.installed.name;
+        let grant = self.grant.as_deref().ok_or_else(|| {
+            format!(
+                "{name} is not allowed to run in this project. Allow it in Settings → Extensions."
+            )
+        })?;
+        if digest(&self.installed).map_err(|e| format!("{name}: {e}"))? != grant {
+            return Err(format!(
+                "{name} changed since it was allowed. Allow it again in Settings → Extensions."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sends one line of JSON and returns what a successful run printed.
+    fn ask(
+        &self,
+        request: &Value,
+        cancel: &AtomicBool,
+        deadline: Duration,
+    ) -> Result<Vec<u8>, String> {
+        let name = &self.installed.name;
+        let mut request = serde_json::to_vec(request).map_err(|e| format!("{name}: {e}"))?;
+        request.push(b'\n');
+        let mut command = Command::new(self.installed.folder.join(&self.installed.command[0]));
+        command
+            .args(&self.installed.command[1..])
+            .current_dir(&self.workspace);
+        let output = supervisor::run(command, &request, cancel, deadline)
+            .map_err(|e| format!("{name} could not start: {e}"))?;
+        match output.termination {
+            Termination::Cancelled => return Err(format!("{name} cancelled")),
+            Termination::TimedOut => return Err(format!("{name} timed out")),
+            Termination::Exited => {}
+        }
+        if !output.status.is_some_and(|status| status.success()) {
+            let stderr = String::from_utf8_lossy(&output.stderr.bytes);
+            let first: String = stderr.trim().chars().take(200).collect();
+            return Err(format!("{name} failed: {first}"));
+        }
+        if output.stdout.truncated {
+            return Err(format!("{name}: invalid answer, output too long"));
+        }
+        Ok(output.stdout.bytes)
+    }
+}
+
+struct ExternalLinter(Program);
+
+impl Linter for ExternalLinter {
+    fn name(&self) -> &str {
+        &self.0.installed.name
+    }
+
+    fn handles(&self, file: &Path) -> bool {
+        self.0.handles(file)
+    }
+
+    fn lint(
+        &self,
+        file: &Path,
+        reader: &dyn FileReader,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Diagnostic>, String> {
+        let name = self.name();
+        self.0.permitted()?;
+        let text = reader
+            .read(file)
+            .ok()
+            .filter(|bytes| bytes.len() <= MAX_SENT_BYTES)
+            .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
+        let (Some(path), Some(text)) = (file.to_str(), text) else {
+            return Err(format!("{name}: {} cannot be sent", file.display()));
+        };
+        let request = json!({
+            "protocol": VERSION,
+            "method": "lint",
+            "file": path,
+            "text": text,
+        });
+        let answer = self.0.ask(&request, cancel, LINT_DEADLINE)?;
+        findings(name, &answer).map_err(|problem| format!("{name}: {problem}"))
+    }
+}
+
+struct External {
+    category: Category,
+    program: Program,
     cancel: Arc<AtomicBool>,
 }
 
 impl Provider for External {
     fn id(&self) -> &str {
-        &self.installed.id
+        &self.program.installed.id
     }
 
     fn category(&self) -> Category {
-        self.installed.category
+        self.category
     }
 
     fn detect(&self, inventory: &Inventory) -> Result<Vec<Detection>, ProviderError> {
         let files: Vec<PathBuf> = inventory
             .files
             .iter()
-            .filter(|path| {
-                let name = path.as_os_str().as_encoded_bytes();
-                self.installed
-                    .suffixes
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix.as_bytes()))
-            })
+            .filter(|path| self.program.handles(path))
             .cloned()
             .collect();
         Ok(if files.is_empty() {
@@ -294,7 +423,10 @@ impl Provider for External {
         } else {
             vec![Detection {
                 root: PathBuf::new(),
-                reason: format!("files ending in {}", self.installed.suffixes.join(", ")),
+                reason: format!(
+                    "files ending in {}",
+                    self.program.installed.suffixes.join(", ")
+                ),
                 files,
             }]
         })
@@ -317,17 +449,8 @@ impl External {
         file: &Path,
         reader: &dyn FileReader,
     ) -> Result<Discovery, String> {
-        let name = &self.installed.name;
-        let grant = self.grant.as_deref().ok_or_else(|| {
-            format!(
-                "{name} is not allowed to run in this project. Allow it in Settings → Extensions."
-            )
-        })?;
-        if digest(&self.installed).map_err(|e| format!("{name}: {e}"))? != grant {
-            return Err(format!(
-                "{name} changed since it was allowed. Allow it again in Settings → Extensions."
-            ));
-        }
+        let name = &self.program.installed.name;
+        self.program.permitted()?;
         let mut warnings = Vec::new();
         let mut sent = Vec::new();
         let mut size = 0;
@@ -348,49 +471,24 @@ impl External {
             }
             sent.push(json!({ "path": text_path, "text": text }));
         }
-        let mut request = serde_json::to_vec(&json!({
+        let request = json!({
             "protocol": VERSION,
             "method": "discover",
             "root": detection.root,
             "file": file,
             "files": sent,
-        }))
-        .map_err(|e| format!("{name}: {e}"))?;
-        request.push(b'\n');
-        let mut command = Command::new(self.installed.folder.join(&self.installed.command[0]));
-        command
-            .args(&self.installed.command[1..])
-            .current_dir(&self.workspace);
-        let output = supervisor::run(command, &request, &self.cancel, DEADLINE)
-            .map_err(|e| format!("{name} could not start: {e}"))?;
-        match output.termination {
-            Termination::Cancelled => return Err(format!("{name} cancelled")),
-            Termination::TimedOut => return Err(format!("{name} timed out")),
-            Termination::Exited => {}
-        }
-        if !output.status.is_some_and(|status| status.success()) {
-            let stderr = String::from_utf8_lossy(&output.stderr.bytes);
-            let first: String = stderr.trim().chars().take(200).collect();
-            return Err(format!("{name} failed: {first}"));
-        }
-        if output.stdout.truncated {
-            return Err(format!("{name}: invalid answer, output too long"));
-        }
+        });
+        let stdout = self.program.ask(&request, &self.cancel, DEADLINE)?;
         let known: Vec<&str> = sent.iter().filter_map(|f| f["path"].as_str()).collect();
-        let mut discovery = answer(
-            &self.installed.id,
-            &detection.root,
-            &known,
-            &output.stdout.bytes,
-        )
-        .map_err(|problem| format!("{name}: {problem}"))?;
+        let mut discovery = answer(&self.program.installed.id, &detection.root, &known, &stdout)
+            .map_err(|problem| format!("{name}: {problem}"))?;
         discovery.warnings.extend(warnings);
         Ok(discovery)
     }
 }
 
-/// One malformed entry rejects the whole answer: a partial list would read as complete.
-fn answer(id: &str, root: &Path, known: &[&str], bytes: &[u8]) -> Result<Discovery, String> {
+/// The answer's JSON, once it speaks our protocol and reports no error of its own.
+fn answered(bytes: &[u8]) -> Result<Value, String> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|error| format!("invalid answer: {error}"))?;
     if value["protocol"].as_u64() != Some(VERSION) {
@@ -398,9 +496,49 @@ fn answer(id: &str, root: &Path, known: &[&str], bytes: &[u8]) -> Result<Discove
             "answered with another protocol, expected {VERSION}"
         ));
     }
-    if let Some(error) = value["error"].as_str() {
-        return Err(error.to_owned());
+    match value["error"].as_str() {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(value),
     }
+}
+
+/// One malformed entry rejects the whole answer, as with declarations.
+fn findings(source: &str, bytes: &[u8]) -> Result<Vec<Diagnostic>, String> {
+    let value = answered(bytes)?;
+    let listed = value["diagnostics"]
+        .as_array()
+        .filter(|list| list.len() <= MAX_DIAGNOSTICS)
+        .ok_or("invalid answer: diagnostics missing or too many")?;
+    let mut found = Vec::new();
+    for item in listed {
+        let line = item["line"]
+            .as_u64()
+            .filter(|line| *line > 0)
+            .ok_or("invalid answer: line must be 1 or more")?;
+        let severity = match item["severity"].as_str() {
+            Some("error") => Severity::Error,
+            Some("warning") => Severity::Warning,
+            Some("info") => Severity::Info,
+            _ => return Err("invalid answer: severity must be error, warning or info".into()),
+        };
+        let message = item["message"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .ok_or("invalid answer: message is missing")?;
+        found.push(Diagnostic {
+            line: line as usize,
+            severity,
+            message: message.chars().take(MAX_MESSAGE_CHARS).collect(),
+            source: source.to_owned(),
+        });
+    }
+    found.sort_by_key(|d| (d.line, d.severity));
+    Ok(found)
+}
+
+/// One malformed entry rejects the whole answer: a partial list would read as complete.
+fn answer(id: &str, root: &Path, known: &[&str], bytes: &[u8]) -> Result<Discovery, String> {
+    let value = answered(bytes)?;
     let listed = value["declarations"]
         .as_array()
         .filter(|list| list.len() <= MAX_DECLARATIONS)

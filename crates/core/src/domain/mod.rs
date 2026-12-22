@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod buffer;
 pub mod compare;
+pub mod diagnostic;
 pub mod diff;
 pub mod drift;
 pub mod execution;

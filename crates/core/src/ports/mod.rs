@@ -7,6 +7,7 @@ pub mod extension;
 pub mod files;
 pub mod git;
 pub mod highlight;
+pub mod lint;
 pub mod navigation;
 pub mod picture;
 pub mod pull_request;

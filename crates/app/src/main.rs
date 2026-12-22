@@ -336,7 +336,7 @@ fn external_services() -> ui::External {
             let grants = external::grants(root);
             bound
                 .iter()
-                .map(|i| {
+                .filter_map(|i| {
                     let grant = grants.get(&i.id).map(String::as_str);
                     external::bind(i, root, grant, cancel.clone())
                 })

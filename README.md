@@ -407,6 +407,21 @@ must be one that was sent and `links` is optional. A read has 10 seconds and 4 M
 of sources; any malformed entry rejects the whole answer. Installed providers only
 list declarations: Pr00fview does not run their tests yet.
 
+### Linters
+
+A folder whose manifest says `"category": "linter"` is a linter. Installing and allowing
+work as above, but it runs only when you press **Lint** on an open, saved file whose name
+ends in one of `detect.file_suffixes`. The program runs in the workspace and may call tools
+installed on the system, which may in turn run code of the project (build scripts,
+macros): the permission covers only the files of the folder.
+
+    {"protocol":1,"method":"lint","file":"src/lib.rs","text":"…"}
+    {"protocol":1,"diagnostics":[{"line":3,"severity":"warning","message":"…"}]}
+
+`severity` is `error`, `warning` or `info`, `line` counts from 1 and the findings are about
+`file`. A run has 60 seconds, 4 MiB of source and 1,000 findings; any malformed entry
+rejects the whole answer. A finding is never verification evidence.
+
 ## Native Lean theorems
 
 **Settings → Extensions** also lists **Lean**, the theorem list read from `.lean`
