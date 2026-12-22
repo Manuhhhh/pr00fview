@@ -19,7 +19,6 @@ pub(super) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
-use pr00fview_core::domain::terminal::CloseAnswer;
 use pr00fview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, time::Duration};
 
@@ -732,7 +731,11 @@ impl ReviewView {
         }
         let key = event.keystroke.key.as_str();
         let plain = event.keystroke.modifiers == Modifiers::default();
-        if self.discard.is_some() {
+        // A confirmation modal takes every key: nothing behind it may act.
+        if self.discard.is_some() || self.terminals.closing.is_some() {
+            self.modal_keystroke(&event.keystroke, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
         if self.menu_keystroke(event, window, cx) {
@@ -750,15 +753,6 @@ impl ReviewView {
                     self.refocus = true;
                 }
                 cx.notify();
-            }
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
-        // «Close this terminal?» is open: no key may reach a process or anything behind it.
-        if self.terminals.closing.is_some() {
-            if key == "escape" {
-                self.answer_close(CloseAnswer::Cancel, cx);
             }
             window.prevent_default();
             cx.stop_propagation();

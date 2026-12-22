@@ -69,6 +69,9 @@ enum Renaming {
 /// The window's own chords for terminals: the program never receives them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Shortcut {
+    /// One more tab in the selected terminal.
+    Window,
+    /// Another terminal.
     New,
     /// The tab on screen; the only one closes its terminal.
     Close,
@@ -77,11 +80,18 @@ pub(super) enum Shortcut {
 }
 
 fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> {
+    let shifted = gpui::Modifiers {
+        shift: true,
+        ..gpui::Modifiers::control()
+    };
+    if stroke.modifiers == shifted {
+        return (stroke.key == "t").then_some(Shortcut::New);
+    }
     if stroke.modifiers != gpui::Modifiers::control() {
         return None;
     }
     match stroke.key.as_str() {
-        "t" => Some(Shortcut::New),
+        "t" => Some(Shortcut::Window),
         "w" if shown => Some(Shortcut::Close),
         digit @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") if shown => {
             digit.parse::<usize>().ok().map(|n| Shortcut::Pick(n - 1))
@@ -355,6 +365,18 @@ impl ReviewView {
         self.open_terminal(id, window, cx);
     }
 
+    /// One more shell in the selected terminal, or a first terminal without any.
+    pub(super) fn new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.terminals.selected;
+        match selected.filter(|&id| self.terminals.sessions.get(id).is_some()) {
+            Some(id) => {
+                self.open_terminal(id, window, cx);
+                self.open_tab(window, cx);
+            }
+            None => self.new_terminal(window, cx),
+        }
+    }
+
     pub(super) fn back_to_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.shown = false;
         self.reload_git(cx);
@@ -496,6 +518,7 @@ impl ReviewView {
         }
         if closing_terminal(self.terminals.close_without_asking) == Closing::Ask {
             self.terminals.closing = Some(id);
+            self.modal_choice = 0;
             cx.notify();
         } else {
             self.close_terminal(id, cx);
@@ -554,6 +577,10 @@ impl ReviewView {
     ) -> Option<bool> {
         let key = &event.keystroke;
         match terminal_shortcut(key, self.terminals.shown) {
+            Some(Shortcut::Window) => {
+                self.new_window(window, cx);
+                return Some(true);
+            }
             Some(Shortcut::New) => {
                 self.new_terminal(window, cx);
                 return Some(true);

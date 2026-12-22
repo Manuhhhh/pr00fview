@@ -158,8 +158,8 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
         self.terminals.closing?;
-        let answer = |id, label, strong, answer, cx: &mut Context<Self>| {
-            modal_button(id, label, strong)
+        let answer = |id, label, place, answer, cx: &mut Context<Self>| {
+            modal_button(id, label, self.modal_choice == place)
                 .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))
         };
         Some(modal_box(
@@ -174,21 +174,21 @@ impl ReviewView {
                 answer(
                     "close-terminal-cancel",
                     tr("Cancelar", "Cancel"),
-                    false,
+                    0,
                     CloseAnswer::Cancel,
                     cx,
                 ),
                 answer(
                     "close-terminal-always",
                     tr("No mostrar de nuevo", "Don't show again"),
-                    false,
+                    1,
                     CloseAnswer::DontAskAgain,
                     cx,
                 ),
                 answer(
                     "close-terminal-accept",
                     tr("Aceptar", "Accept"),
-                    true,
+                    2,
                     CloseAnswer::Accept,
                     cx,
                 ),

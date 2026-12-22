@@ -1,5 +1,6 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
 use crate::ui::theme::ink;
+use pr00fview_core::domain::terminal::CloseAnswer;
 mod aligned;
 mod appearance;
 mod backdrop;
@@ -696,6 +697,8 @@ struct ReviewView {
     /// «Quitar todas las aceptaciones» was pressed once and waits for the confirming press.
     /// Any other action, key, file or workspace change or new check result clears it.
     confirm_clear: bool,
+    /// The button the keyboard is on in the confirmation modal, counted from «Cancel».
+    modal_choice: usize,
     /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
     statement_filter: StatementFilter,
     /// Function index shown at each position of the Lean list. Recomputed only when the filter,
@@ -717,6 +720,38 @@ struct Draft {
 enum Jump {
     Line(usize),
     Definition(pr00fview_core::domain::symbols::Theorem),
+}
+
+/// The buttons of «close this terminal?», in the order shown.
+const CLOSE_ANSWERS: [CloseAnswer; 3] = [
+    CloseAnswer::Cancel,
+    CloseAnswer::DontAskAgain,
+    CloseAnswer::Accept,
+];
+
+/// What a key does to an open confirmation modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModalKey {
+    Step(isize),
+    Press,
+    Cancel,
+    Swallow,
+}
+
+fn modal_key(key: &str, modifiers: &Modifiers) -> ModalKey {
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let plain = *modifiers == Modifiers::default();
+    match key {
+        "tab" if *modifiers == shift => ModalKey::Step(-1),
+        "tab" | "right" | "down" if plain => ModalKey::Step(1),
+        "left" | "up" if plain => ModalKey::Step(-1),
+        "enter" if plain => ModalKey::Press,
+        "escape" if plain => ModalKey::Cancel,
+        _ => ModalKey::Swallow,
+    }
 }
 
 /// What the confirmation modal is asking about.
@@ -1231,6 +1266,7 @@ impl ReviewView {
     /// Opens the confirmation modal and takes the keyboard back so `Escape` cancels it.
     fn ask(&mut self, pending: Pending, cx: &mut Context<Self>) {
         self.discard = Some(pending);
+        self.modal_choice = 0;
         self.refocus = true;
         cx.notify();
     }
@@ -2428,6 +2464,31 @@ impl ReviewView {
             .child(tr("Descartar", "Discard"))
     }
 
+    /// Every key while a confirmation modal is open: arrows and Tab move between its
+    /// buttons, Enter presses the one selected and Escape cancels.
+    fn modal_keystroke(
+        &mut self,
+        stroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closing = self.discard.is_none();
+        let buttons = if closing { CLOSE_ANSWERS.len() } else { 2 };
+        match modal_key(&stroke.key, &stroke.modifiers) {
+            ModalKey::Step(step) => {
+                let next = self.modal_choice as isize + step;
+                self.modal_choice = next.rem_euclid(buttons as isize) as usize;
+                cx.notify();
+            }
+            ModalKey::Press if closing => self.answer_close(CLOSE_ANSWERS[self.modal_choice], cx),
+            ModalKey::Press if self.modal_choice == 1 => self.confirm_discard(cx),
+            ModalKey::Press => self.cancel_discard(window, cx),
+            ModalKey::Cancel if closing => self.answer_close(CloseAnswer::Cancel, cx),
+            ModalKey::Cancel => self.cancel_discard(window, cx),
+            ModalKey::Swallow => {}
+        }
+    }
+
     /// The overlay that asks before dropping the draft.
     fn discard_modal(&self, pending: &Pending, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let file = self
@@ -2440,10 +2501,18 @@ impl ReviewView {
             pending.title(),
             pending.body(&file),
             [
-                modal_button("discard-cancel", tr("Cancelar", "Cancel"), false)
-                    .on_click(cx.listener(|this, _, window, cx| this.cancel_discard(window, cx))),
-                modal_button("discard-confirm", pending.confirm_label(), true)
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm_discard(cx))),
+                modal_button(
+                    "discard-cancel",
+                    tr("Cancelar", "Cancel"),
+                    self.modal_choice == 0,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.cancel_discard(window, cx))),
+                modal_button(
+                    "discard-confirm",
+                    pending.confirm_label(),
+                    self.modal_choice == 1,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.confirm_discard(cx))),
             ],
         )
     }
@@ -2956,6 +3025,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         statements: StatementsView::default(),
                         statements_epoch: 0,
                         confirm_clear: false,
+                        modal_choice: 0,
                         statement_filter: StatementFilter::default(),
                         visible: Vec::new(),
                         filtered: false,
