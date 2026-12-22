@@ -7,7 +7,7 @@ use super::{
 use crate::ui::theme::ink;
 use crate::ui::windows::{self, WindowRef};
 use gpui::{
-    Animation, AnimationExt, PathBuilder, Pixels, canvas, ease_in_out, point, px, relative,
+    Animation, AnimationExt, PathBuilder, Pixels, Point, canvas, ease_in_out, point, px, relative,
 };
 use pr00fview_core::{
     domain::terminal::Session,
@@ -453,11 +453,7 @@ fn side_tab() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |bounds, _, window, _| {
-            let fill = if bounds.contains(&window.mouse_position()) {
-                ink::selected()
-            } else {
-                ink::panel()
-            };
+            let hovered = bounds.contains(&window.mouse_position());
             let (width, height) = (bounds.size.width, bounds.size.height);
             let at = |x: Pixels, y: Pixels| bounds.origin + point(x, y);
             // `far` is where the divider's line runs; the fill goes on to the right edge.
@@ -478,7 +474,10 @@ fn side_tab() -> impl IntoElement {
             body.line_to(at(width, px(0.)));
             body.close();
             if let Ok(body) = body.build() {
-                window.paint_path(body, rgb(fill));
+                window.paint_path(body, rgb(ink::panel()));
+            }
+            if hovered {
+                glow(at(zpx(9.5), height / 2.), window);
             }
             let mut line = PathBuilder::stroke(zpx(1.));
             outline(&mut line);
@@ -491,4 +490,29 @@ fn side_tab() -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// The handle's highlight: brightest at `centre` and gone before the outline. GPUI paints
+/// no radial gradient, so faint ellipses of shrinking size are laid one over another.
+fn glow(centre: Point<Pixels>, window: &mut Window) {
+    const LAYERS: u8 = 14;
+    let mut color = rgb(ink::selected());
+    color.a = 0.13;
+    for layer in 0..LAYERS {
+        let size = f32::from(LAYERS - layer) / f32::from(LAYERS);
+        let (rx, ry) = (zpx(9. * size), zpx(32. * size));
+        // How far a Bézier's controls reach to trace a quarter of an ellipse.
+        let (kx, ky) = (rx * 0.552, ry * 0.552);
+        let at = |x: Pixels, y: Pixels| centre + point(x, y);
+        let mut ellipse = PathBuilder::fill();
+        ellipse.move_to(at(rx, px(0.)));
+        ellipse.cubic_bezier_to(at(px(0.), ry), at(rx, ky), at(kx, ry));
+        ellipse.cubic_bezier_to(at(-rx, px(0.)), at(-kx, ry), at(-rx, ky));
+        ellipse.cubic_bezier_to(at(px(0.), -ry), at(-rx, -ky), at(-kx, -ry));
+        ellipse.cubic_bezier_to(at(rx, px(0.)), at(kx, -ry), at(rx, -ky));
+        ellipse.close();
+        if let Ok(ellipse) = ellipse.build() {
+            window.paint_path(ellipse, color);
+        }
+    }
 }
