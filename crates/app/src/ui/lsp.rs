@@ -11,10 +11,10 @@ use std::{
     time::Duration,
 };
 
-use gpui::{Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
+use gpui::{App, Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{
     domain::diagnostic::Diagnostic,
-    ports::lsp::{LanguageSession, Location, Position},
+    ports::lsp::{LanguageSession, Location, Position, SyncError},
 };
 
 use super::editor::Mark;
@@ -65,6 +65,8 @@ pub(super) struct Document {
     file: PathBuf,
     /// The text last sent: findings and positions are about it.
     synced: String,
+    /// Why the draft as it reads now did not reach a server; nothing is applied to it.
+    unsent: Option<String>,
     pub(super) findings: Vec<Diagnostic>,
     pub(super) problems: Vec<String>,
 }
@@ -169,6 +171,7 @@ impl ReviewView {
                 path,
                 file: file.clone(),
                 synced: text,
+                unsent: None,
                 findings: Vec::new(),
                 problems: Vec::new(),
             });
@@ -202,27 +205,38 @@ impl ReviewView {
             draft.editor.read(cx).text().to_owned(),
             document.file.clone(),
         );
+        let (mut unsent, mut busy) = (None, false);
         for session in self.sessions_for(&file) {
-            // A dead server says why in `problem`.
-            if let Err(error) = session.sync(&file, &text)
-                && session.problem().is_none()
-            {
-                self.notice = Some(error);
+            match session.sync(&file, &text) {
+                Ok(()) => {}
+                Err(SyncError::Busy) => {
+                    busy = true;
+                    unsent = Some(
+                        tr(
+                            "El servidor todavía no recibe el texto",
+                            "The server has not taken the text yet",
+                        )
+                        .to_owned(),
+                    );
+                }
+                // A dead server says why in `problem`.
+                Err(SyncError::Refused(why)) => unsent = session.problem().or(Some(why)),
             }
         }
         if let Some(document) = &mut self.lsp.document {
-            document.synced = text;
+            if unsent.is_none() {
+                document.synced = text;
+            }
+            document.unsent = unsent;
+        }
+        if busy {
+            self.lsp_sync_later(cx);
         }
         self.lsp_refresh(cx);
     }
 
-    /// Every edit: what was asked is stale, and the text goes out after a pause.
-    pub(super) fn lsp_edited(&mut self, cx: &mut Context<Self>) {
-        if self.lsp.document.is_none() {
-            return;
-        }
-        self.lsp_hide_hover();
-        self.lsp.definition_epoch += 1;
+    /// Sends the draft after a pause; a newer request replaces this one.
+    fn lsp_sync_later(&mut self, cx: &mut Context<Self>) {
         self.lsp.sync_epoch += 1;
         let epoch = self.lsp.sync_epoch;
         cx.spawn(async move |this, cx| {
@@ -237,10 +251,22 @@ impl ReviewView {
         .detach();
     }
 
+    /// Every edit: what was asked is stale, and the text goes out after a pause.
+    pub(super) fn lsp_edited(&mut self, cx: &mut Context<Self>) {
+        if self.lsp.document.is_none() {
+            return;
+        }
+        self.lsp_hide_hover();
+        self.lsp.definition_epoch += 1;
+        self.lsp_sync_later(cx);
+    }
+
     /// The draft was written to disk.
     pub(super) fn lsp_saved(&mut self, cx: &mut Context<Self>) {
         self.lsp_sync(cx);
-        if let Some((_, document)) = self.served() {
+        if let Some((_, document)) = self.served()
+            && document.unsent.is_none()
+        {
             for session in self.sessions_for(&document.file) {
                 session.saved(&document.file);
             }
@@ -326,6 +352,12 @@ impl ReviewView {
             }
         }
         findings.sort_by_key(|d| (d.line, d.severity));
+        if let Some(why) = self.lsp.document.as_ref().and_then(|d| d.unsent.clone()) {
+            findings.clear();
+            if !problems.contains(&why) {
+                problems.push(why);
+            }
+        }
         if let Some(document) = &mut self.lsp.document
             && (document.findings != findings || document.problems != problems)
         {
@@ -389,14 +421,19 @@ impl ReviewView {
         }
     }
 
-    /// The app is quitting: nothing would run a background stop.
-    pub(super) fn stop_servers_now(&mut self) {
-        let ids: Vec<String> = self.lsp.slots.keys().cloned().collect();
-        for id in ids {
-            if let Some(session) = self.lsp_remove(&id) {
-                session.stop();
-            }
-        }
+    /// Kills the server processes, before returning, when the window releases the view and
+    /// when the app quits. Neither can go through the sessions: a request in flight keeps
+    /// them alive, and GPUI releases the view before the quit observers run.
+    pub(super) fn guard_servers(&mut self, cx: &mut Context<Self>) {
+        let kill = self.services.external.kill_servers.clone();
+        let released = kill.clone();
+        cx.on_release(move |_, _| released()).detach();
+        let app: &App = cx;
+        app.on_app_quit(move |_| {
+            kill();
+            async {}
+        })
+        .detach();
     }
 
     /// The permission of `id` is being written: it stops and waits.
@@ -449,6 +486,9 @@ impl ReviewView {
                 }
                 v.lsp_sync(cx);
                 let (_, document) = v.served()?;
+                if document.unsent.is_some() {
+                    return None;
+                }
                 Some((
                     v.sessions_for(&document.file),
                     document.file.clone(),
@@ -486,6 +526,11 @@ impl ReviewView {
         let Some((_, document)) = self.served() else {
             return;
         };
+        if let Some(why) = &document.unsent {
+            self.notice = Some(why.clone());
+            cx.notify();
+            return;
+        }
         let (file, at) = (document.file.clone(), position(&document.synced, offset));
         let sessions = self.sessions_for(&file);
         if sessions.is_empty() {
@@ -542,7 +587,10 @@ impl ReviewView {
     pub(super) fn lsp_marks(&self, draft: &Draft, cx: &gpui::App, marks: &mut Vec<Option<Mark>>) {
         let editor = draft.editor.read(cx);
         let Some(document) = self.lsp.document.as_ref().filter(|d| {
-            !d.findings.is_empty() && d.path == draft.path && d.synced == editor.text()
+            !d.findings.is_empty()
+                && d.path == draft.path
+                && d.unsent.is_none()
+                && d.synced == editor.text()
         }) else {
             return;
         };

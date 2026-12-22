@@ -29,6 +29,7 @@ use pr00fview_core::{
 };
 use serde_json::{Value, json};
 
+pub use crate::lsp::ServerProcesses;
 use crate::{
     lsp, preferences,
     sha256::{Sha256, sha256_hex},
@@ -303,13 +304,16 @@ pub fn bind_linter(
     })
 }
 
-/// The language server for one workspace; `None` for anything else.
+/// The language server for one workspace; `None` for anything else. Its process is
+/// registered in `processes`.
 pub fn bind_server(
     installed: &Installed,
     workspace: &Path,
     grant: Option<&str>,
+    processes: &ServerProcesses,
 ) -> Option<Box<dyn LanguageServer>> {
-    server(installed, workspace, grant, HANDSHAKE_DEADLINE, DEADLINE)
+    let limits = (HANDSHAKE_DEADLINE, DEADLINE);
+    server(installed, workspace, grant, limits, processes)
 }
 
 /// [`bind_server`] with one time limit for the handshake and for each request.
@@ -318,16 +322,17 @@ pub fn bind_server_within(
     workspace: &Path,
     grant: Option<&str>,
     limit: Duration,
+    processes: &ServerProcesses,
 ) -> Option<Box<dyn LanguageServer>> {
-    server(installed, workspace, grant, limit, limit)
+    server(installed, workspace, grant, (limit, limit), processes)
 }
 
 fn server(
     installed: &Installed,
     workspace: &Path,
     grant: Option<&str>,
-    handshake: Duration,
-    request: Duration,
+    (handshake, request): (Duration, Duration),
+    processes: &ServerProcesses,
 ) -> Option<Box<dyn LanguageServer>> {
     let language = installed.language.clone()?;
     Some(Box::new(ExternalServer {
@@ -335,6 +340,7 @@ fn server(
         language,
         handshake,
         request,
+        processes: processes.clone(),
     }))
 }
 
@@ -343,6 +349,7 @@ struct ExternalServer {
     language: String,
     handshake: Duration,
     request: Duration,
+    processes: ServerProcesses,
 }
 
 impl LanguageServer for ExternalServer {
@@ -370,7 +377,8 @@ impl LanguageServer for ExternalServer {
             handshake: self.handshake,
             request: self.request,
         };
-        Ok(Box::new(lsp::Session::start(launch, cancel)?))
+        let session = lsp::Session::start(launch, &self.processes, cancel)?;
+        Ok(Box::new(session))
     }
 }
 

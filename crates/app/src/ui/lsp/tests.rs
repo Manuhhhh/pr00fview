@@ -2,7 +2,7 @@ use super::*;
 use crate::ui::lsp::ServerInfo;
 use pr00fview_core::{
     domain::diagnostic::{Diagnostic, Severity},
-    ports::lsp::{LanguageServer, LanguageSession, Location, Position},
+    ports::lsp::{LanguageServer, LanguageSession, Location, Position, SyncError},
 };
 use std::{
     sync::{Mutex, atomic::AtomicUsize},
@@ -17,6 +17,8 @@ struct Log {
     closed: Mutex<Vec<PathBuf>>,
     target: Mutex<Option<Location>>,
     problem: Mutex<Option<String>>,
+    /// The server takes no text while set.
+    busy: std::sync::atomic::AtomicBool,
     /// Milliseconds the start and every question take.
     delay: AtomicUsize,
 }
@@ -57,7 +59,10 @@ impl LanguageServer for Server {
 struct Session(Arc<Log>);
 
 impl LanguageSession for Session {
-    fn sync(&self, file: &Path, text: &str) -> Result<(), String> {
+    fn sync(&self, file: &Path, text: &str) -> Result<(), SyncError> {
+        if self.0.busy.load(Ordering::Relaxed) {
+            return Err(SyncError::Busy);
+        }
         let mut synced = self.0.synced.lock().unwrap();
         synced.push((file.to_owned(), text.to_owned()));
         Ok(())
@@ -210,19 +215,16 @@ fn revoking_or_switching_workspace_stops_the_session() {
 }
 
 #[test]
-fn a_session_that_arrives_late_is_stopped_and_quitting_stops_at_once() {
+fn a_session_that_arrives_late_is_stopped() {
     gpui_platform::headless().run(|cx| {
-        let (late, quit) = (Arc::new(Log::default()), Arc::new(Log::default()));
+        let late = Arc::new(Log::default());
         late.delay.store(200, Ordering::Relaxed);
         let first = fixture(cx, late.clone(), true, "a.demo");
-        let second = fixture(cx, quit.clone(), true, "a.demo");
         after(cx, 50, move |cx| {
             first.update(cx, |v, cx| v.stop_servers(cx));
             after(cx, 400, move |cx| {
                 assert_eq!((late.starts(), late.stops()), (1, 1));
                 drop(first);
-                second.update(cx, |v, _| v.stop_servers_now());
-                assert_eq!(quit.stops(), 1);
                 cx.quit();
             });
         });
@@ -310,6 +312,73 @@ fn hover_waits_for_a_rest_and_late_answers_are_dropped() {
                         });
                     });
                 });
+            });
+        });
+    });
+}
+
+#[test]
+fn nothing_is_applied_to_a_text_the_server_did_not_get_and_it_is_sent_again() {
+    gpui_platform::headless().run(|cx| {
+        let log = Arc::new(Log::default());
+        let view = fixture(cx, log.clone(), true, "a.demo");
+        after(cx, 100, move |cx| {
+            log.busy.store(true, Ordering::Relaxed);
+            *log.target.lock().unwrap() = Some(Location {
+                path: "/elsewhere/lib.demo".into(),
+                at: Position { line: 1, column: 0 },
+            });
+            view.update(cx, |v, cx| {
+                editor(v).update(cx, |e, cx| e.type_text("x", cx));
+            });
+            after(cx, 600, move |cx| {
+                assert!(glyphs(view.read(cx), cx).is_empty());
+                let document = view.read(cx).lsp.document.as_ref().unwrap();
+                assert!(document.findings.is_empty());
+                view.update(cx, |v, cx| v.lsp_definition(0, cx));
+                after(cx, 100, move |cx| {
+                    let notice = view.read(cx).notice.clone().unwrap_or_default();
+                    assert!(!notice.contains("/elsewhere"), "{notice}");
+                    log.busy.store(false, Ordering::Relaxed);
+                    after(cx, 800, move |cx| {
+                        let synced = log.synced.lock().unwrap().clone();
+                        assert_eq!(synced.last().unwrap().1, "xone\ntwo\n");
+                        assert_eq!(glyphs(view.read(cx), cx), [None, Some("✕"), None]);
+                        cx.quit();
+                    });
+                });
+            });
+        });
+    });
+}
+
+/// Opens `a.demo` of `workspace` with the servers of `external`, rests the pointer on it,
+/// then closes the window and quits, as the last window does. Returns once the app is over.
+pub(crate) fn close_window(external: crate::ui::External, workspace: PathBuf, revoke: bool) {
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Ok(empty_review())),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.external = external;
+        let view = cx.new(|cx| test_view(services, &workspace, vec![], cx));
+        view.update(cx, |v, cx| {
+            v.guard_servers(cx);
+            v.review.source = "one\n".into();
+            v.new_draft(workspace.join("a.demo"), cx);
+        });
+        after(cx, 1_000, move |cx| {
+            view.update(cx, |v, cx| {
+                v.lsp_pointed(Some((0, gpui::point(px(1.), px(1.)))), cx)
+            });
+            after(cx, 900, move |cx| {
+                if revoke {
+                    view.update(cx, |v, cx| v.set_permission("real", false, cx));
+                }
+                drop(view);
+                cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
             });
         });
     });

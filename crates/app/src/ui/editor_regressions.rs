@@ -2,7 +2,7 @@ use super::*;
 #[path = "execution/tests.rs"]
 mod execution;
 #[path = "lsp/tests.rs"]
-mod language_servers;
+pub(crate) mod language_servers;
 
 #[path = "lint/tests.rs"]
 mod lint_runs;
@@ -3493,6 +3493,7 @@ mod installed_providers {
             lint: Arc::new(|_| Vec::new()),
             servers: Vec::new(),
             serve: Arc::new(|_| Vec::new()),
+            kill_servers: Arc::new(|| {}),
             names: vec![("demo".into(), "Demo tests".into())],
             bind: Arc::new(move |_, _| {
                 let rows = usize::from(granted(&bound));

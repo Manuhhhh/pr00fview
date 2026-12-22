@@ -39,10 +39,20 @@ pub trait LanguageServer: Send + Sync {
     fn start(&self, cancel: &AtomicBool) -> Result<Box<dyn LanguageSession>, String>;
 }
 
+/// Why the server did not get a text. It still has the one before, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncError {
+    /// It is not reading yet: give the same text again later.
+    Busy,
+    /// Giving it again would not help.
+    Refused(String),
+}
+
 /// A running server. Files are relative to the workspace. Dropping it stops the server.
 pub trait LanguageSession: Send + Sync {
-    /// Opens `file` with `text`, or replaces the text it has. Never blocks.
-    fn sync(&self, file: &Path, text: &str) -> Result<(), String>;
+    /// Opens `file` with `text`, or replaces the text it has. Never blocks. On an error
+    /// nothing was sent.
+    fn sync(&self, file: &Path, text: &str) -> Result<(), SyncError>;
 
     /// The text last given for `file` is now on disk. Never blocks.
     fn saved(&self, file: &Path);

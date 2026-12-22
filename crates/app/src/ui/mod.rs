@@ -7,6 +7,8 @@ mod catalog;
 mod editor;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use editor_regressions::language_servers::close_window;
 mod execution;
 mod extensions;
 mod find;
@@ -2871,6 +2873,7 @@ pub type TerminalService = (
 
 /// Opens the review window and blocks until it closes.
 pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
+    let kill_servers = services.external.kill_servers.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         // Without a display server GPUI opens windows nobody sees instead of failing.
         if cx.compositor_name() == "headless" {
@@ -2915,11 +2918,6 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     let intercept = cx.listener(ReviewView::intercept);
                     cx.intercept_keystrokes(intercept).detach();
                     cx.defer_in(window, |v, _, cx| v.watch_disk(cx));
-                    cx.on_app_quit(|v: &mut ReviewView, _| {
-                        v.stop_servers_now();
-                        async {}
-                    })
-                    .detach();
                     cx.observe_window_activation(window, |v, window, cx| {
                         v.release_space(cx);
                         v.layout.drag = None;
@@ -2992,6 +2990,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         filtered: false,
                     };
                     view.terminals.window_active = window.is_window_active();
+                    view.guard_servers(cx);
                     view
                 })
             },
@@ -3024,6 +3023,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
         })
         .detach();
     });
+    // The app is over even if no release or quit hook ran.
+    kill_servers();
 }
 
 #[cfg(test)]

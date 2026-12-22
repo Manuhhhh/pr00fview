@@ -55,6 +55,8 @@ pub struct External {
     pub servers: Vec<ServerInfo>,
     /// The language servers for a workspace.
     pub serve: BindServers,
+    /// Kills every server process before returning, and lets no other one start.
+    pub kill_servers: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for External {
@@ -68,6 +70,7 @@ impl Default for External {
             lint: Arc::new(|_| Vec::new()),
             servers: Vec::new(),
             serve: Arc::new(|_| Vec::new()),
+            kill_servers: Arc::new(|| {}),
         }
     }
 }

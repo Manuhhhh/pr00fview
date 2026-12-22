@@ -20,9 +20,12 @@ const TEXT: &str = "é𝄞x\nbad line\n";
 const SERVER: &str = r##"#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 mode = sys.argv[1]
+if mode == "probe":
+    sys.exit(0)
 log = open("log.jsonl", "a")
 open("pid", "w").write(str(os.getpid()))
 docs = {}
+first = {}
 
 def send(message):
     message["jsonrpc"] = "2.0"
@@ -94,6 +97,16 @@ while True:
             open("child", "w").write(str(child.pid))
     elif method == "textDocument/didOpen":
         doc = params["textDocument"]
+        if mode == "late":
+            # A publish about the first opening, delivered after the file was reopened.
+            if doc["uri"] in first:
+                docs[doc["uri"]] = first[doc["uri"]]
+                diagnostics(doc["uri"])
+            else:
+                first[doc["uri"]] = ("bad old\n", doc["version"])
+            continue
+        if mode == "stall":
+            time.sleep(1)
         docs[doc["uri"]] = (doc["text"], doc["version"])
         diagnostics(doc["uri"])
     elif method == "textDocument/didChange":
@@ -126,6 +139,7 @@ struct Setup {
     _dir: tempfile::TempDir,
     installed: external::Installed,
     workspace: PathBuf,
+    processes: external::ServerProcesses,
 }
 
 fn manifest(mode: &str) -> String {
@@ -153,10 +167,12 @@ impl Setup {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         external::install(&source, &providers).unwrap();
         let installed = external::installed(&providers).0.remove(0);
+        runnable(&installed.folder.join("server.py"));
         Self {
             _dir: dir,
             installed,
             workspace,
+            processes: Default::default(),
         }
     }
 
@@ -166,6 +182,7 @@ impl Setup {
             &self.workspace,
             grant,
             Duration::from_secs(3),
+            &self.processes,
         )
         .expect("a server")
     }
@@ -190,6 +207,18 @@ impl Setup {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect()
+    }
+}
+
+/// Another test may still hold the copy open for writing through a fork, which makes
+/// running it fail with "Text file busy". Once it ran, no writer is left.
+fn runnable(program: &Path) {
+    while std::process::Command::new(program)
+        .arg("probe")
+        .status()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+    {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -408,6 +437,60 @@ fn dropping_or_stopping_a_session_kills_the_whole_group() {
         wait(|| dead(server));
         wait(|| dead(child));
     }
+}
+
+#[test]
+fn a_late_publish_about_an_earlier_opening_is_dropped() {
+    let setup = Setup::new("late");
+    let session = setup.start().unwrap();
+    let file = Path::new("a.demo");
+    session.sync(file, "one\n").unwrap();
+    session.sync(file, "two\n").unwrap();
+    session.close(file);
+    session.sync(file, "three\n").unwrap();
+    // The answer comes after the publish, so the publish was taken in.
+    session.hover(file, at(1, 0)).unwrap();
+    assert_eq!(session.diagnostics(file), []);
+}
+
+#[test]
+fn a_text_the_server_was_too_busy_to_get_is_sent_when_given_again() {
+    let setup = Setup::new("stall");
+    let session = setup.start().unwrap();
+    let file = Path::new("a.demo");
+    let padding = "x".repeat(4_000);
+    let mut n = 0;
+    let lost = loop {
+        let text = format!("{n} {padding}");
+        if session.sync(file, &text).is_err() {
+            break text;
+        }
+        n += 1;
+        assert!(n < 5_000, "the outbox never filled");
+    };
+    wait(|| session.sync(file, &lost).ok());
+    wait(|| {
+        setup
+            .received()
+            .iter()
+            .any(|m| m["params"]["contentChanges"][0]["text"] == lost.as_str())
+            .then_some(())
+    });
+}
+
+#[test]
+fn killing_all_ends_live_sessions_at_once_and_lets_none_start() {
+    let setup = Setup::new("child");
+    let session = setup.start().unwrap();
+    let (server, child) = (setup.pid("pid"), setup.pid("child"));
+    setup.processes.kill_all();
+    assert!(dead(server).is_some(), "reaped before kill_all returns");
+    wait(|| dead(child));
+    drop(session);
+    fs::remove_file(setup.workspace.join("pid")).unwrap();
+    let error = setup.start().err().unwrap();
+    assert!(error.contains("closing"), "{error}");
+    assert!(!setup.workspace.join("pid").exists());
 }
 
 #[test]

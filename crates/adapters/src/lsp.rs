@@ -12,7 +12,7 @@ use std::{
         process::CommandExt,
     },
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
@@ -24,7 +24,7 @@ use std::{
 
 use pr00fview_core::{
     domain::diagnostic::{Diagnostic, Severity},
-    ports::lsp::{LanguageSession, Location, Position},
+    ports::lsp::{LanguageSession, Location, Position, SyncError},
 };
 use serde_json::{Value, json};
 
@@ -58,9 +58,61 @@ struct Document {
     diagnostics: Vec<Diagnostic>,
 }
 
+type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
+
+/// The process of one server, until whoever kills it first reaps it.
+type Process = Arc<Mutex<Option<Child>>>;
+
+#[derive(Default)]
+struct Registry {
+    closed: bool,
+    processes: Vec<Process>,
+}
+
+/// Every server process started with it. It is owned apart from the sessions, so the
+/// processes can be killed when nothing can reach or drop a session any more.
+#[derive(Clone, Default)]
+pub struct ServerProcesses(Arc<Mutex<Registry>>);
+
+impl ServerProcesses {
+    /// Kills every server and its process group before returning, and refuses to start
+    /// more: the app is closing.
+    pub fn kill_all(&self) {
+        let mut registry = lock(&self.0);
+        registry.closed = true;
+        registry.processes.drain(..).for_each(|p| end(&p));
+    }
+
+    /// Spawns and registers in one step, so no process is missed by `kill_all`.
+    fn spawn(&self, command: &mut Command) -> io::Result<(Pipes, Process)> {
+        let mut registry = lock(&self.0);
+        if registry.closed {
+            return Err(io::Error::other("the app is closing"));
+        }
+        let mut child = command.spawn()?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        registry.processes.retain(|p| lock(p).is_some());
+        let process: Process = Arc::new(Mutex::new(Some(child)));
+        registry.processes.push(process.clone());
+        Ok((pipes, process))
+    }
+}
+
+/// Kills and reaps, holding the lock: a concurrent caller returns only once it is done,
+/// and nobody signals a reaped, reusable id.
+fn end(process: &Process) {
+    let mut slot = lock(process);
+    if let Some(mut child) = slot.take() {
+        kill_group(&child);
+        child.wait().ok();
+    }
+}
+
 #[derive(Default)]
 struct State {
     next: u64,
+    /// Of the last text sent, across files and reopenings.
+    version: i64,
     pending: HashMap<u64, SyncSender<Result<Value, String>>>,
     /// The open files, by absolute path.
     documents: HashMap<PathBuf, Document>,
@@ -73,7 +125,7 @@ struct Shared {
     root: PathBuf,
     state: Mutex<State>,
     /// Kept unreaped until `stop`, so its group id cannot be reused before it is killed.
-    child: Mutex<Option<Child>>,
+    child: Process,
     outbox: SyncSender<Vec<u8>>,
     stderr: Mutex<Vec<u8>>,
     /// The server closed its output.
@@ -280,10 +332,7 @@ impl Shared {
         while !self.silent.load(Ordering::Acquire) && start.elapsed() < GRACE {
             thread::sleep(POLL);
         }
-        if let Some(mut child) = lock(&self.child).take() {
-            kill_group(&child);
-            child.wait().ok();
-        }
+        end(&self.child);
     }
 }
 
@@ -428,29 +477,32 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn start(launch: Launch, cancel: &AtomicBool) -> Result<Self, String> {
+    pub(crate) fn start(
+        launch: Launch,
+        processes: &ServerProcesses,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
         let name = launch.name.clone();
         if cancel.load(Ordering::Relaxed) {
             return Err(format!("{name} cancelled"));
         }
         let failed = |e: io::Error| format!("{name} could not start: {e}");
         let root = fs::canonicalize(&launch.workspace).map_err(failed)?;
-        let mut child = Command::new(&launch.program)
+        let mut command = Command::new(&launch.program);
+        command
             .args(&launch.args)
             .current_dir(&root)
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(failed)?;
-        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+            .stderr(Stdio::piped());
+        let (pipes, process) = processes.spawn(&mut command).map_err(failed)?;
         let (outbox, queued) = mpsc::sync_channel::<Vec<u8>>(OUTBOX);
         let shared = Arc::new(Shared {
             name: name.clone(),
             root,
             state: Mutex::default(),
-            child: Mutex::new(Some(child)),
+            child: process,
             outbox,
             stderr: Mutex::default(),
             silent: AtomicBool::new(false),
@@ -604,46 +656,52 @@ impl Session {
 }
 
 impl LanguageSession for Session {
-    fn sync(&self, file: &Path, text: &str) -> Result<(), String> {
+    fn sync(&self, file: &Path, text: &str) -> Result<(), SyncError> {
         let path = self.absolute(file);
         let mut state = lock(&self.shared.state);
-        self.shared.usable(&state)?;
+        self.shared.usable(&state).map_err(SyncError::Refused)?;
         if text.len() > MAX_TEXT_BYTES {
-            return Err(format!(
+            return Err(SyncError::Refused(format!(
                 "{}: {} is too long to send",
                 self.shared.name,
                 file.display()
-            ));
+            )));
         }
         let uri = uri(&path);
+        // Never restarts, so a late publish about an earlier opening reads as old.
+        let version = state.version + 1;
+        // Nothing is recorded unless it was queued for the server.
+        let busy = |_| SyncError::Busy;
         match state.documents.get_mut(&path) {
-            Some(document) if document.text == text => Ok(()),
+            Some(document) if document.text == text => return Ok(()),
             Some(document) => {
-                document.version += 1;
+                let params = json!({
+                    "textDocument": { "uri": uri, "version": version },
+                    "contentChanges": [{ "text": text }],
+                });
+                self.shared
+                    .notify("textDocument/didChange", params)
+                    .map_err(busy)?;
+                document.version = version;
                 document.text = text.to_owned();
-                self.shared.notify(
-                    "textDocument/didChange",
-                    json!({
-                        "textDocument": { "uri": uri, "version": document.version },
-                        "contentChanges": [{ "text": text }],
-                    }),
-                )
             }
             None => {
+                let params = json!({ "textDocument": {
+                    "uri": uri, "languageId": self.language, "version": version, "text": text,
+                } });
+                self.shared
+                    .notify("textDocument/didOpen", params)
+                    .map_err(busy)?;
                 let document = Document {
                     text: text.to_owned(),
-                    version: 1,
+                    version,
                     diagnostics: Vec::new(),
                 };
                 state.documents.insert(path, document);
-                self.shared.notify(
-                    "textDocument/didOpen",
-                    json!({ "textDocument": {
-                        "uri": uri, "languageId": self.language, "version": 1, "text": text,
-                    } }),
-                )
             }
         }
+        state.version = version;
+        Ok(())
     }
 
     fn saved(&self, file: &Path) {
