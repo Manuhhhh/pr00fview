@@ -20,7 +20,7 @@ Texto citado literalmente de esta propuesta, que el usuario confirma como expres
 
 ## Tasks
 Detalle y criterios de cierre en la sección de entregas. Ruta: parent inline salvo disparador de writer.
-- [ ] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: pending.
+- [x] T0 (S1, S3): estado real y barra izquierda. Route: inline (entregas dependientes, sin trigger de writer). Commit: 9096401, 6c4de73.
 - [ ] T1 (S2): visor editable. Route: pending. Commit: pending.
 - [ ] T2 (S3-S6): preparación y commit local. Route: pending. Commit: pending. Alto riesgo (ítem 1, escrituras al índice del repositorio): commit propio.
 - [ ] T3 (S6, S7): publicación y enlaces. Route: pending. Commit: pending. Alto riesgo (ítem 1, efectos externos): commit propio.
@@ -224,3 +224,4 @@ primer alcance resolver conflictos, hacer merge, rebase o push forzado.
 - L2: 2026-12-21, el usuario pidió convertir esta propuesta en documento ODD completo, igual que `workflow-extensions.md`. Se añadieron Specs, Tasks y Log; el texto de diseño no cambió.
 - L3: dependencias: depende de `persistent-terminals.md` (barra izquierda y vista activa) y de `workflow-extensions.md` (panel que se oculta temporalmente).
 - L4: 2026-12-22, "vamos con @odd/tasks/git-review.md": autoriza implementar. Se empieza por T0. Supuesto: hasta que T1 traiga el visor editable, T0 muestra el parche de Git en el centro en modo lectura, porque S1 pide abrir un diff al pulsar el icono y el overlay actual taparía la lista.
+- L5: 2026-12-22, T0 cerrada. RED: `./flint test -p verify-core --test git` no compilaba sin el puerto. GREEN: 4 pruebas del adaptador, la de la UI (`git_tests.rs`) y la del menú; `make ci` pasa. La prueba de UI se escribió antes del código pero no se ejecutó en rojo. Cubre S1 y la parte de comparación de S3; el commit de S3 queda para T2. Riesgo: ninguno (solo lectura). Sin revisar a ojo en la ventana. Sin revisión nativa: pendiente de evaluar. Siguiente: T1.
