@@ -1,5 +1,6 @@
 //! The list of terminals: names, folders, tabs, states, filtering and selection. Pure rules.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// What is known about the process of a tab.
@@ -88,6 +89,8 @@ pub struct Session {
     pub tabs: Vec<Tab>,
     active: u64,
     last_number: u32,
+    /// Only the tabs the user named; the others show their number.
+    tab_names: BTreeMap<u64, String>,
 }
 
 impl Session {
@@ -107,11 +110,17 @@ impl Session {
             tabs,
             active,
             last_number,
+            tab_names: BTreeMap::new(),
         })
     }
 
     pub fn last_number(&self) -> u32 {
         self.last_number
+    }
+
+    /// The name the user gave a tab.
+    pub fn tab_name(&self, tab: u64) -> Option<&str> {
+        self.tab_names.get(&tab).map(String::as_str)
     }
 
     /// The tab on show.
@@ -267,6 +276,7 @@ impl Sessions {
             }],
             active: self.last_tab,
             last_number: 1,
+            tab_names: BTreeMap::new(),
         });
         self.last_id
     }
@@ -293,6 +303,22 @@ impl Sessions {
             }
             _ => false,
         }
+    }
+
+    /// A blank name takes the given one away. False for a tab that is not listed.
+    pub fn rename_tab(&mut self, tab: u64, name: &str) -> bool {
+        let Some(session) = self
+            .list
+            .iter_mut()
+            .find(|s| s.tabs.iter().any(|t| t.id == tab))
+        else {
+            return false;
+        };
+        match name.trim() {
+            "" => session.tab_names.remove(&tab),
+            name => session.tab_names.insert(tab, name.to_string()),
+        };
+        true
     }
 
     fn session_mut(&mut self, id: u64) -> Option<&mut Session> {
@@ -339,6 +365,7 @@ impl Sessions {
             return false;
         }
         found.tabs.remove(at);
+        found.tab_names.remove(&tab);
         if found.active == tab {
             found.active = found.tabs[at.min(found.tabs.len() - 1)].id;
         }

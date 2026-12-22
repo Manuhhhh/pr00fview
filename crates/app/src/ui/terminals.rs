@@ -59,12 +59,21 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
     }
 }
 
+/// What the name input is editing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Renaming {
+    Session(u64),
+    Tab(u64),
+}
+
 /// The window's own chords for terminals: the program never receives them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Shortcut {
     New,
     /// The tab on screen; the only one closes its terminal.
     Close,
+    /// The tab at this place, counted from zero.
+    Pick(usize),
 }
 
 fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> {
@@ -74,6 +83,9 @@ fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> 
     match stroke.key.as_str() {
         "t" => Some(Shortcut::New),
         "w" if shown => Some(Shortcut::Close),
+        digit @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") if shown => {
+            digit.parse::<usize>().ok().map(|n| Shortcut::Pick(n - 1))
+        }
         _ => None,
     }
 }
@@ -117,7 +129,7 @@ pub(super) struct Terminals {
     pub(super) focus: FocusHandle,
     pub(super) filter: Entity<Editor>,
     rename: Entity<Editor>,
-    renaming: Option<u64>,
+    renaming: Option<Renaming>,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
@@ -139,8 +151,6 @@ pub(super) struct Terminals {
     pub(in crate::ui) saved: SavedList,
     /// Terminal to return to once the service says it still runs.
     restore: Option<u64>,
-    /// A running tab whose close waits for its second press.
-    pub(super) confirm: Option<u64>,
     /// The session whose «close this terminal?» is open.
     pub(super) closing: Option<u64>,
     surface: screen::Surface,
@@ -177,7 +187,6 @@ impl Terminals {
             streaming: None,
             saved: SavedList::default(),
             restore: None,
-            confirm: None,
             closing: None,
             surface: Default::default(),
         }
@@ -294,7 +303,6 @@ impl ReviewView {
         self.terminals.selected = Some(id);
         self.terminals.shown = true;
         self.terminals.restore = None;
-        self.terminals.confirm = None;
         // Choosing a terminal tries again after a failed connection.
         if matches!(self.terminals.link, Link::Unavailable(_)) {
             self.terminals.command(Command::Connect);
@@ -360,16 +368,42 @@ impl ReviewView {
     }
 
     fn rename_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.terminals.sessions.get(id).map(|s| s.name.clone()) else {
-            return;
-        };
-        self.terminals.renaming = Some(id);
+        if let Some(name) = self.terminals.sessions.get(id).map(|s| s.name.clone()) {
+            self.edit_name(Renaming::Session(id), &name, window, cx);
+        }
+    }
+
+    fn rename_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.terminals.selected;
+        if let Some(session) = selected.and_then(|id| self.terminals.sessions.get(id)) {
+            let name = session.tab_name(tab).unwrap_or_default().to_string();
+            self.edit_name(Renaming::Tab(tab), &name, window, cx);
+        }
+    }
+
+    fn edit_name(
+        &mut self,
+        what: Renaming,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminals.renaming = Some(what);
         self.terminals.rename.update(cx, |input, cx| {
             input.clear_query(cx);
-            input.type_text(&name, cx);
+            input.type_text(name, cx);
         });
         window.focus(&self.terminals.rename.focus_handle(cx));
         cx.notify();
+    }
+
+    fn commit_rename(&mut self, name: &str) {
+        match self.terminals.renaming.take() {
+            Some(Renaming::Session(id)) => self.terminals.sessions.rename(id, name),
+            Some(Renaming::Tab(tab)) => self.terminals.sessions.rename_tab(tab, name),
+            None => return,
+        };
+        self.sync_terminals();
     }
 
     /// The visible terminal takes the keyboard back; otherwise the review does.
@@ -386,25 +420,28 @@ impl ReviewView {
             && let Some(tab) = self.terminals.sessions.open_tab(id)
         {
             self.launch(id, tab);
-            self.terminals.confirm = None;
             self.sync_terminals();
             window.focus(&self.terminals.focus);
             cx.notify();
         }
+    }
+
+    fn tab_at(&self, place: usize) -> Option<u64> {
+        let session = self.terminals.sessions.get(self.terminals.selected?)?;
+        session.tabs.get(place).map(|t| t.id)
     }
 
     fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.terminals.selected {
             self.terminals.sessions.select_tab(id, tab);
-            self.terminals.confirm = None;
             self.sync_terminals();
             window.focus(&self.terminals.focus);
             cx.notify();
         }
     }
 
-    /// The × of a tab. Closing one of several that runs takes a second press; closing the
-    /// only one closes the terminal.
+    /// The × of a tab. Closing one of several is immediate; closing the only one closes the
+    /// terminal, which asks.
     pub(super) fn close_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
         let Some(id) = self.terminals.selected else {
             return;
@@ -419,17 +456,9 @@ impl ReviewView {
         if closing_tab(tabs, skip) != Closing::Tab {
             return self.request_close_terminal(id, cx);
         }
-        if needs_confirmation(state) {
-            if self.cannot_end() {
-                return;
-            }
-            if self.terminals.confirm != Some(tab) {
-                self.terminals.confirm = Some(tab);
-                cx.notify();
-                return;
-            }
+        if needs_confirmation(state) && self.cannot_end() {
+            return;
         }
-        self.terminals.confirm = None;
         if self.terminals.sessions.close_tab(id, tab) {
             self.terminals.command(Command::Close { tab });
             self.sync_terminals();
@@ -450,7 +479,6 @@ impl ReviewView {
         if session.tabs.iter().any(|t| needs_confirmation(t.state)) && self.cannot_end() {
             return;
         }
-        self.terminals.confirm = None;
         if closing_terminal(self.terminals.close_without_asking) == Closing::Ask {
             self.terminals.closing = Some(id);
             cx.notify();
@@ -526,6 +554,12 @@ impl ReviewView {
                 }
                 return Some(true);
             }
+            Some(Shortcut::Pick(place)) => {
+                if let Some(tab) = self.tab_at(place) {
+                    self.select_tab(tab, window, cx);
+                }
+                return Some(true);
+            }
             None => {}
         }
         let target = self.terminals.target(window, cx);
@@ -533,7 +567,6 @@ impl ReviewView {
             TerminalKey::Pass => return None,
             TerminalKey::Type => return Some(false),
             TerminalKey::Send => {
-                self.terminals.confirm = None;
                 let writable = self.terminals.writable();
                 let input = terminal_input(key);
                 // Text selected in the diff takes Ctrl+C once: it is copied, not sent, so it
@@ -591,10 +624,7 @@ impl ReviewView {
             }
             TerminalKey::Commit => {
                 let name = self.terminals.rename.read(cx).text().to_string();
-                if let Some(id) = self.terminals.renaming.take() {
-                    self.terminals.sessions.rename(id, &name);
-                    self.sync_terminals();
-                }
+                self.commit_rename(&name);
                 self.focus_after_list_input(window);
             }
             TerminalKey::Cancel => {

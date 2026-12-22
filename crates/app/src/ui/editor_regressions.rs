@@ -3053,9 +3053,7 @@ mod native_lean {
                     v.add_terminal(cx);
                     let second = v.add_terminal(cx);
                     let tab = v.terminals.sessions.open_tab(second).expect("session");
-                    // Closing something that runs takes two presses.
-                    v.close_tab(tab, cx);
-                    assert!(v.terminals.sessions.tab(tab).is_some());
+                    // One of several tabs closes at once; only the last one asks.
                     v.close_tab(tab, cx);
                     assert!(v.terminals.sessions.tab(tab).is_none());
                     report

@@ -1,4 +1,5 @@
 //! The block of terminals under the sidebar.
+use super::Renaming;
 use super::*;
 use gpui::MouseButton;
 use proofview_core::domain::terminal::Session;
@@ -181,8 +182,13 @@ impl ReviewView {
             .when(selected, |el| el.bg(rgb(SELECTED)))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(0x303030)))
-            .on_click(cx.listener(move |v, _, window, cx| v.open_terminal(id, window, cx)))
-            .child(if self.terminals.renaming == Some(id) {
+            .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
+                v.open_terminal(id, window, cx);
+                if e.click_count() == 2 {
+                    v.rename_terminal(id, window, cx);
+                }
+            }))
+            .child(if self.terminals.renaming == Some(Renaming::Session(id)) {
                 // A click places the cursor; it must not reach the row and move the focus.
                 div()
                     .id("rename-input")

@@ -132,12 +132,16 @@ fn encode(list_id: &str, list: &SavedList) -> Vec<u8> {
                         TabState::Ended(exit) => exit,
                         _ => None,
                     };
-                    json!({
+                    let mut value = json!({
                         "id": tab.id,
                         "number": tab.number,
                         "state": state_name(tab.state),
                         "exit": exit,
-                    })
+                    });
+                    if let Some(name) = session.tab_name(tab.id) {
+                        value["name"] = name.into();
+                    }
+                    value
                 })
                 .collect();
             json!({
@@ -203,12 +207,22 @@ fn decode(bytes: &[u8]) -> Option<(String, SavedList)> {
         .iter()
         .map(decode_session)
         .collect::<Option<Vec<_>>>()?;
+    let mut sessions = Sessions::restore(
+        sessions,
+        value["last_id"].as_u64()?,
+        value["last_tab"].as_u64()?,
+    );
+    for tab in value["sessions"]
+        .as_array()?
+        .iter()
+        .flat_map(|s| s["tabs"].as_array().into_iter().flatten())
+    {
+        if let (Some(id), Some(name)) = (tab["id"].as_u64(), tab["name"].as_str()) {
+            sessions.rename_tab(id, name);
+        }
+    }
     let list = SavedList {
-        sessions: Sessions::restore(
-            sessions,
-            value["last_id"].as_u64()?,
-            value["last_tab"].as_u64()?,
-        ),
+        sessions,
         visible: value["visible"].as_u64(),
         close_without_asking: false,
     };
@@ -233,6 +247,7 @@ mod tests {
         list.sessions.set_state(first, TabState::Ended(Some(2)));
         list.sessions.set_state(second, TabState::Live);
         list.sessions.rename(id, "Review API");
+        list.sessions.rename_tab(second, "build");
         list.visible = Some(id);
         store.save(&list).unwrap();
         let list_id = store.list_id.clone();

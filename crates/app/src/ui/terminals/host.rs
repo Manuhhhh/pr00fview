@@ -68,7 +68,6 @@ impl ReviewView {
                 if link == Link::Connected {
                     self.terminals.problem = None;
                 } else {
-                    self.terminals.confirm = None;
                     // What an unreachable service said last is no longer current.
                     self.terminals.agents.clear();
                 }

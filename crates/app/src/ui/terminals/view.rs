@@ -1,4 +1,5 @@
 //! The visible terminal: its header, tabs, state and screen, with the diff beside it.
+use super::Renaming;
 use super::{
     list::{activity_color, activity_text},
     *,
@@ -204,7 +205,6 @@ impl ReviewView {
             .overflow_x_scroll();
         for tab in &session.tabs {
             let id = tab.id;
-            let armed = self.terminals.confirm == Some(id);
             strip = strip.child(
                 row()
                     .id(("terminal-tab", id as usize))
@@ -219,8 +219,28 @@ impl ReviewView {
                     .when(id != active, |el| {
                         el.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(SELECTED)))
                     })
-                    .on_click(cx.listener(move |v, _, w, cx| v.select_tab(id, w, cx)))
-                    .child(localize!("Terminal {}", "Terminal {}", tab.number))
+                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
+                        v.select_tab(id, w, cx);
+                        if e.click_count() == 2 {
+                            v.rename_tab(id, w, cx);
+                        }
+                    }))
+                    .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
+                        // A click places the cursor; it must not reach the tab.
+                        div()
+                            .id("rename-tab-input")
+                            .w(px(120.))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(self.terminals.rename.clone())
+                            .into_any_element()
+                    } else {
+                        let name = session.tab_name(id).map(str::to_string);
+                        div()
+                            .child(name.unwrap_or_else(|| {
+                                localize!("Terminal {}", "Terminal {}", tab.number)
+                            }))
+                            .into_any_element()
+                    })
                     .children(self.terminals.agents.get(&id).map(|a| {
                         row()
                             .gap(px(4.))
@@ -247,14 +267,7 @@ impl ReviewView {
                                     w.focus(&v.terminals.focus);
                                 }
                             }))
-                            .child(if armed {
-                                div()
-                                    .px(px(4.))
-                                    .text_color(rgb(RED))
-                                    .child(tr("¿Cerrar?", "Close?"))
-                            } else {
-                                div().child(icon(Icon::Close, MUTED))
-                            }),
+                            .child(icon(Icon::Close, MUTED)),
                     ),
             );
         }

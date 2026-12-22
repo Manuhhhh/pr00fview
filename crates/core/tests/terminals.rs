@@ -94,3 +94,23 @@ fn closing_the_shown_tab_moves_to_its_neighbor_and_the_last_one_stays() {
     sessions.open_tab(api);
     assert_eq!(tabs(&sessions, api), (vec![1, 4], 4));
 }
+
+#[test]
+fn a_tab_takes_a_name_that_blanks_remove_and_closing_it_forgets() {
+    let mut sessions = Sessions::default();
+    let id = sessions.create(std::path::Path::new("/w/api"));
+    let first = sessions.get(id).unwrap().active_tab().id;
+    let second = sessions.open_tab(id).unwrap();
+
+    assert!(sessions.rename_tab(second, "  build "));
+    assert_eq!(sessions.get(id).unwrap().tab_name(second), Some("build"));
+    assert_eq!(sessions.get(id).unwrap().tab_name(first), None);
+
+    assert!(sessions.rename_tab(second, "   "));
+    assert_eq!(sessions.get(id).unwrap().tab_name(second), None);
+    assert!(!sessions.rename_tab(999, "x"));
+
+    sessions.rename_tab(second, "build");
+    assert!(sessions.close_tab(id, second));
+    assert_eq!(sessions.get(id).unwrap().tab_name(second), None);
+}
