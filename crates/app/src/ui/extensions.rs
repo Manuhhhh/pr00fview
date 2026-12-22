@@ -226,8 +226,14 @@ impl ReviewView {
         }
     }
 
+    /// The built-in integration behind the row `id`. An installed program that already uses
+    /// one of these ids owns its row: it is never shown as shipped with Pr00fview.
     fn native(&self, id: &str) -> Option<&NativeInfo> {
-        self.services.external.natives.iter().find(|n| n.id == id)
+        let external = &self.services.external;
+        if external.names.iter().any(|(installed, _)| installed == id) {
+            return None;
+        }
+        external.natives.iter().find(|n| n.id == id)
     }
 
     /// The built-in integrations without a row of their own: nothing to choose in them.
@@ -235,7 +241,7 @@ impl ReviewView {
         let rows = self.extension_rows();
         let natives = self.services.external.natives.iter();
         natives
-            .filter(|n| rows.iter().all(|r| r.id != n.id))
+            .filter(|n| rows.iter().all(|r| r.id != n.id) || self.native(&n.id).is_none())
             .map(|n| {
                 let kind = match n.category.as_str() {
                     "contracts" => tr("contratos", "contracts"),

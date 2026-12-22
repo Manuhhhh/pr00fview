@@ -3568,6 +3568,22 @@ mod native_lean {
         assert!(after.iter().all(|r| r.permission.is_none()));
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("Monochrome · "), "{lines:?}");
+
+        // An installed program may already use one of these ids: it is never shown as ours.
+        let mut taken = services(Mode::Auto, &[]);
+        taken.external.natives = vec![natives("vitest", "Vitest", "tests")];
+        taken.external.names = vec![("vitest".into(), "Third party".into())];
+        let (rows, lines) = observe(taken, false, |v| (v.extension_rows(), v.native_lines()));
+        assert!(rows.iter().any(|r| r.name == "Third party"), "{rows:?}");
+        assert!(
+            rows.iter()
+                .all(|r| r.name != "Vitest" || r.permission.is_none())
+        );
+        assert_eq!(
+            lines.len(),
+            1,
+            "the built-in one is still listed: {lines:?}"
+        );
     }
 
     #[test]
