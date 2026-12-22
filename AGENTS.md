@@ -9,6 +9,14 @@ Pr00fview helps people compare Rust code with Lean contracts. Preserve the disti
 - The launcher uses the project-local installation or Flint on `PATH`. See [Local development](README.md#local-development) for setup. If Flint is unavailable or fails, report it explicitly; a Cargo pass is not a Flint pass. Do not change global toolchains or install tools without authorization.
 - Keep standard Cargo for GitLab CI, `bash ci/quality.sh`, release builds and reference benchmarks. Never replace the final Cargo gate with Flint.
 
+## Branches
+
+| Branch | Holds | How it changes |
+| --- | --- | --- |
+| `develop` | Ongoing work. | Branch features from it and merge them back. |
+| `release/<version>` | One branch per release, such as `release/0.1.0`. | Cut from `develop`; only release fixes go in, and they are merged back into `develop`. |
+| `main` | The latest published release. | Only moves to a published release branch, tagged `v<version>`. |
+
 ## Choose the right layer
 
 | Change | Location | Boundary |
