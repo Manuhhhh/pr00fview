@@ -4,7 +4,6 @@ use std::{
     ffi::OsString,
     fs, io,
     io::Read,
-    os::unix::fs::MetadataExt,
     os::unix::{
         ffi::OsStrExt,
         fs::{OpenOptionsExt, symlink},
@@ -218,25 +217,6 @@ fn holds_locked_folder(full: &Path) -> bool {
     names(full).is_ok_and(|all| all.iter().any(|name| holds_locked_folder(&full.join(name))))
 }
 
-/// The filesystem the home trash is, or will be, on.
-fn home_trash() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
-}
-
-/// On another filesystem the trash may copy and then remove. A locked folder stops the
-/// removal half way, leaving files neither in place nor restorable.
-fn would_half_delete(full: &Path, trash: &Path) -> bool {
-    let device = |path: &Path| {
-        path.ancestors()
-            .find_map(|a| fs::symlink_metadata(a).ok())
-            .map(|meta| meta.dev())
-    };
-    device(full) != device(trash) && holds_locked_folder(full)
-}
-
 /// Sends the entry to the trash and returns the name of the entry it made there.
 fn send_to_trash(full: &Path) -> Result<String, Failure> {
     let ids = || -> Option<Vec<(OsString, PathBuf)>> {
@@ -248,9 +228,11 @@ fn send_to_trash(full: &Path) -> Result<String, Failure> {
                 .collect(),
         )
     };
-    if home_trash().is_none_or(|trash| would_half_delete(full, &trash)) {
+    // The trash may copy and then remove, and a locked folder stops that half way,
+    // leaving files neither in place nor restorable.
+    if holds_locked_folder(full) {
         return Err(Failure::NoTrash(
-            "it holds a read-only folder on another disk, which cannot be moved safely".into(),
+            "it holds a read-only folder, which cannot be moved safely".into(),
         ));
     }
     let before = ids();
@@ -521,20 +503,16 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn a_locked_folder_is_never_trashed_across_filesystems() {
+    fn a_tree_with_a_locked_folder_is_never_trashed() {
         let folder = tempfile::tempdir().unwrap();
         let tree = folder.path().join("tree");
         fs::create_dir_all(tree.join("ro")).unwrap();
         fs::write(tree.join("ro/f"), "x").unwrap();
-        // `/proc` is always another filesystem.
-        let elsewhere = Path::new("/proc");
-        assert!(!would_half_delete(&tree, elsewhere));
+        assert!(!holds_locked_folder(&tree));
         let mode = |m| fs::set_permissions(tree.join("ro"), fs::Permissions::from_mode(m));
         mode(0o555).unwrap();
-        let across = would_half_delete(&tree, elsewhere);
-        let within = would_half_delete(&tree, folder.path());
+        let locked = holds_locked_folder(&tree);
         mode(0o755).unwrap();
-        assert!(across);
-        assert!(!within);
+        assert!(locked);
     }
 }
