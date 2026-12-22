@@ -254,6 +254,11 @@ impl ReviewView {
         }
     }
 
+    /// A file asked for has not arrived yet.
+    pub(super) fn open_pending(&self) -> bool {
+        self.execution.opening == Some(self.epoch)
+    }
+
     pub(super) fn execution_opening(&mut self, cx: &mut Context<Self>) {
         self.cancel_execution(None);
         self.invalidate_execution();
