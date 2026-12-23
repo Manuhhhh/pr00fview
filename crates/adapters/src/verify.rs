@@ -143,12 +143,14 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 
 /// Like [`check_blocking_with`], with an opt-in on-disk cache of whole runs.
 ///
-/// An entry lives in `<project>/.pr00fview/cache/<key>.v1` (one file per key, written
-/// atomically, directory mode 0700) and is reused only when the key matches. The key is
+/// An entry lives in `<cache home>/pr00fview/verify/<project>/<key>.v1`, where the cache
+/// home is `$XDG_CACHE_HOME` or `~/.cache` (one file per key, written atomically, directory
+/// mode 0700), and is reused only when the key matches. The key is
 /// SHA-256 over a versioned, length-prefixed encoding of: a trust-policy version, the
 /// toolchain fingerprint, and the path and bytes of the four inputs. The fingerprint
-/// covers `.aeneas/bin/{aeneas,charon,charon-driver,rust-toolchain}` and the names of the
-/// top-level entries of `.aeneas`; it does **not** cover the Lean libraries or mathlib.
+/// covers the content of `.aeneas/bin/{aeneas,charon,charon-driver,rust-toolchain}`, and the
+/// name, size and times of every other file of `.aeneas`, such as the Lean libraries and
+/// mathlib, except its `cache` and `cargo` folders, which runs write to.
 /// If the fingerprint cannot be computed the cache is [`CacheOutcome::Disabled`] and
 /// nothing is read or written.
 ///
@@ -160,14 +162,36 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 /// stored under another key, whose verdicts contradict the grading rule, or whose theorem names differ from the spec is a miss and
 /// is overwritten. A cache that cannot be read or written never fails the run.
 ///
-/// Clear the cache by deleting `<project>/.pr00fview/cache`. Anyone who can write there can
-/// forge a result: the directory is trusted like the checkout itself.
+/// Nothing is ever read from the project: a checkout could bring a result nobody checked.
+/// Clear the cache by deleting `<cache home>/pr00fview/verify`.
 pub fn check_blocking_cached(project: &Path, timeout: Option<Duration>) -> Run {
-    let files = ProjectFiles::new(project);
-    check_cached_with(&files, project, timeout)
+    match cache::home() {
+        Ok(home) => check_blocking_cached_in(&home, project, timeout),
+        Err(reason) => run_check(
+            &ProjectFiles::new(project),
+            project,
+            timeout,
+            CacheOutcome::Disabled(reason),
+        ),
+    }
 }
 
-fn check_cached_with(files: &dyn FileReader, project: &Path, timeout: Option<Duration>) -> Run {
+/// [`check_blocking_cached`] with its entries under `cache_home`.
+pub fn check_blocking_cached_in(
+    cache_home: &Path,
+    project: &Path,
+    timeout: Option<Duration>,
+) -> Run {
+    let files = ProjectFiles::new(project);
+    check_cached_with(&files, cache_home, project, timeout)
+}
+
+fn check_cached_with(
+    files: &dyn FileReader,
+    cache_home: &Path,
+    project: &Path,
+    timeout: Option<Duration>,
+) -> Run {
     let fingerprint = match cache::toolchain_fingerprint(project) {
         Ok(f) => f,
         Err(reason) => return run_check(files, project, timeout, CacheOutcome::Disabled(reason)),
@@ -184,11 +208,12 @@ fn check_cached_with(files: &dyn FileReader, project: &Path, timeout: Option<Dur
         return run_check(&memo, project, timeout, CacheOutcome::Disabled(reason));
     };
     let key = cache::cache_key(&fingerprint, &snapshot);
+    let dir = cache::dir(cache_home, project);
     // An absent or unusable entry is a miss; the fresh run below overwrites it.
     // A stored result must grade exactly the theorems the keyed spec declares, in order.
     // Otherwise it is a forged or damaged entry and counts as a miss.
     let declared = declared_theorems(&snapshot);
-    if let Ok(Some(stored)) = cache::load(project, &key)
+    if let Ok(Some(stored)) = cache::load(&dir, &key)
         && stored
             .verdicts
             .iter()
@@ -204,7 +229,7 @@ fn check_cached_with(files: &dyn FileReader, project: &Path, timeout: Option<Dur
     }
     let mut run = run_check(&memo, project, timeout, CacheOutcome::Miss);
     if let Some(bytes) = cache::encode(&key, &run.verdicts, &run.diagnostics)
-        && let Err(reason) = cache::store(project, &key, &bytes)
+        && let Err(reason) = cache::store(&dir, &key, &bytes)
     {
         run.cache = CacheOutcome::Disabled(reason);
     }
@@ -287,7 +312,7 @@ mod tests {
             reads: Mutex::new(HashMap::new()),
         };
 
-        let run = check_cached_with(&reader(), root, None);
+        let run = check_cached_with(&reader(), out.path(), root, None);
         assert_eq!(run.cache, CacheOutcome::Miss);
         assert_eq!(run.verdicts[0].status, Status::Proved);
 
@@ -300,14 +325,18 @@ mod tests {
         assert!(staged_spec.starts_with(LEAN), "{staged_spec:?}");
         assert!(!staged_spec.contains("altered"), "{staged_spec:?}");
         let key = cache::cache_key(&cache::toolchain_fingerprint(root).unwrap(), &first);
-        assert!(root.join(format!(".pr00fview/cache/{key}.v1")).is_file());
+        assert!(
+            cache::dir(out.path(), root)
+                .join(format!("{key}.v1"))
+                .is_file()
+        );
         let current = run.freshness.verdicts_against(&run.verdicts, |rel| {
             first.iter().find(|(p, _)| p == rel).map(|(_, b)| b.clone())
         });
         assert_eq!(current, run.verdicts, "freshness must match the first read");
 
         // Same first read, so the same key: a hit, whatever later reads would return.
-        let again = check_cached_with(&reader(), root, None);
+        let again = check_cached_with(&reader(), out.path(), root, None);
         assert_eq!(again.cache, CacheOutcome::Hit);
     }
 
@@ -355,7 +384,7 @@ mod tests {
     }
 
     /// Replaces the stored entry with `verdicts`, correctly keyed and checksummed.
-    fn forge(root: &Path, verdicts: &[Verdict]) {
+    fn forge(home: &Path, root: &Path, verdicts: &[Verdict]) {
         let files = ProjectFiles::new(root);
         let snapshot: Snapshot = INPUTS
             .iter()
@@ -367,7 +396,7 @@ mod tests {
             ..Diagnostics::default()
         };
         let bytes = cache::encode(&key, verdicts, &diagnostics).unwrap();
-        fs::write(root.join(format!(".pr00fview/cache/{key}.v1")), bytes).unwrap();
+        fs::write(cache::dir(home, root).join(format!("{key}.v1")), bytes).unwrap();
     }
 
     #[test]
@@ -385,17 +414,24 @@ mod tests {
                 verdict("zzz", Status::Proved),
             ],
         ] {
-            let (dir, _out, counter) = counted_project(LEAN);
+            let (dir, out, counter) = counted_project(LEAN);
+            let home = out.path();
             let root = dir.path();
-            assert_eq!(check_blocking_cached(root, None).cache, CacheOutcome::Miss);
-            forge(root, &forged);
-            let run = check_blocking_cached(root, None);
+            assert_eq!(
+                check_blocking_cached_in(home, root, None).cache,
+                CacheOutcome::Miss
+            );
+            forge(home, root, &forged);
+            let run = check_blocking_cached_in(home, root, None);
             assert_eq!(run.cache, CacheOutcome::Miss, "{forged:?}");
             assert_eq!(runs(&counter), 2, "{forged:?}");
             let names: Vec<_> = run.verdicts.iter().map(|v| v.theorem.as_str()).collect();
             assert_eq!(names, ["t.a"]);
             // The forged entry was healed: the next call is a genuine hit.
-            assert_eq!(check_blocking_cached(root, None).cache, CacheOutcome::Hit);
+            assert_eq!(
+                check_blocking_cached_in(home, root, None).cache,
+                CacheOutcome::Hit
+            );
         }
     }
 
@@ -403,19 +439,14 @@ mod tests {
     fn symlinked_cache_directory_is_never_read() {
         const LEAN: &str = "theorem t.a : True := trivial\n";
         let out = TempDir::new().unwrap();
-        let counter = out.path().join("runs");
+        let (home, counter) = (out.path(), out.path().join("runs"));
         let donor = project_counting_to(LEAN, &counter);
-        assert_eq!(
-            check_blocking_cached(donor.path(), None).cache,
-            CacheOutcome::Miss
-        );
+        let run = check_blocking_cached_in(home, donor.path(), None);
+        assert_eq!(run.cache, CacheOutcome::Miss);
         let dir = project_counting_to(LEAN, &counter);
-        std::os::unix::fs::symlink(
-            donor.path().join(".pr00fview"),
-            dir.path().join(".pr00fview"),
-        )
-        .unwrap();
-        let run = check_blocking_cached(dir.path(), None);
+        std::os::unix::fs::symlink(cache::dir(home, donor.path()), cache::dir(home, dir.path()))
+            .unwrap();
+        let run = check_blocking_cached_in(home, dir.path(), None);
         // One run by the donor, one by this project: nothing was served from the donor.
         assert_eq!(runs(&counter), 2, "{:?}", run.cache);
         assert!(
@@ -423,5 +454,23 @@ mod tests {
             "{:?}",
             run.cache
         );
+    }
+
+    #[test]
+    fn a_result_that_came_with_the_project_is_never_read() {
+        let (dir, out, counter) = counted_project("theorem t.a : True := trivial\n");
+        let (home, root) = (out.path(), dir.path());
+        check_blocking_cached_in(home, root, None);
+        // The very entry that would be a hit, where entries used to live.
+        let kept = cache::dir(home, root);
+        let shipped = root.join(".pr00fview/cache");
+        fs::create_dir_all(&shipped).unwrap();
+        for entry in fs::read_dir(&kept).unwrap() {
+            let entry = entry.unwrap();
+            fs::rename(entry.path(), shipped.join(entry.file_name())).unwrap();
+        }
+        let run = check_blocking_cached_in(home, root, None);
+        assert_eq!(run.cache, CacheOutcome::Miss);
+        assert_eq!(runs(&counter), 2);
     }
 }

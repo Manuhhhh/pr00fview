@@ -1,9 +1,11 @@
-//! On-disk cache of whole-run results, under `<project>/.pr00fview/cache/<key>.v1`.
+//! On-disk cache of whole-run results, one folder per project under the user's own cache
+//! directory: `<cache home>/pr00fview/verify/<project>/<key>.v1`. It is never inside the
+//! project, whose files travel with a checkout and could bring a result nobody checked.
 //!
 //! Everything here fails closed: a missing, unreadable, corrupt or contradictory entry is
 //! never an error for the run, only a miss, and nothing read back can become `Proved`
 //! unless the grading rule in pr00fview-core agrees. The checksum guards against damage,
-//! not against forgery: whoever can write `.pr00fview/cache` is trusted like the checkout.
+//! not against forgery: whoever can write the user's cache directory is the user.
 //!
 //! File format `v1` (all integers big-endian, all text UTF-8):
 //!
@@ -22,7 +24,10 @@ use std::{
     collections::HashMap,
     fs,
     io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -41,7 +46,7 @@ use crate::{
 };
 
 /// Bump when the grading or trust rules change, so older entries are never reused.
-pub(crate) const TRUST_POLICY_VERSION: u32 = 1;
+pub(crate) const TRUST_POLICY_VERSION: u32 = 2;
 
 const KEY_TAG: &[u8] = b"pr00fview-cache-key-v1";
 const TOOLCHAIN_TAG: &[u8] = b"pr00fview-toolchain-v1";
@@ -55,6 +60,8 @@ const TOOLCHAIN_FILES: [&str; 4] = [
     "bin/charon-driver",
     "bin/rust-toolchain",
 ];
+/// Top-level folders of `.aeneas` that a run itself writes to.
+const WRITTEN_BY_RUNS: [&str; 2] = ["cache", "cargo"];
 
 /// What a hit returns, already validated.
 #[derive(Debug)]
@@ -70,8 +77,9 @@ fn put(h: &mut Sha256, bytes: &[u8]) {
     h.update(bytes);
 }
 
-/// SHA-256 over the four toolchain files and the sorted top-level names of `.aeneas`.
-/// `Err` (with the reason) when any of them is missing or unreadable; then nothing is cached.
+/// SHA-256 over the four toolchain files, the sorted top-level names of `.aeneas` and the
+/// size and times of every other file in it: the Lean libraries are gigabytes, so their
+/// content is not read. `Err` (with the reason) when any of them is missing or unreadable; then nothing is cached.
 pub(crate) fn toolchain_fingerprint(project: &Path) -> Result<[u8; 32], String> {
     let root = fs::canonicalize(project.join(".aeneas"))
         .map_err(|e| format!("toolchain fingerprint unavailable: .aeneas: {e}"))?;
@@ -113,8 +121,46 @@ pub(crate) fn toolchain_fingerprint(project: &Path) -> Result<[u8; 32], String> 
     h.update(&(names.len() as u64).to_be_bytes());
     for name in &names {
         put(&mut h, name.as_bytes());
+        if !WRITTEN_BY_RUNS.iter().any(|w| name == w) {
+            stamp(&mut h, &root, &root.join(name)).map_err(|e| unavailable(".aeneas", &e))?;
+        }
     }
     Ok(h.finalize())
+}
+
+/// Adds what identifies `path` without reading it, and everything below it.
+fn stamp(h: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    put(h, path.as_os_str().as_bytes());
+    if meta.is_symlink() {
+        // What a link leads to is only covered while it stays inside.
+        if fs::canonicalize(path).is_ok_and(|real| !real.starts_with(root)) {
+            let message = format!("{} leads outside", path.display());
+            return Err(io::Error::other(message));
+        }
+        put(h, fs::read_link(path)?.as_os_str().as_bytes());
+    } else if meta.is_dir() {
+        let mut held = fs::read_dir(path)?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        held.sort();
+        h.update(&(held.len() as u64).to_be_bytes());
+        for path in &held {
+            stamp(h, root, path)?;
+        }
+    } else if !TOOLCHAIN_FILES.iter().any(|rel| path == root.join(rel)) {
+        h.update(&meta.len().to_be_bytes());
+        // The change time also moves when a file is replaced keeping its date.
+        for time in [
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ] {
+            h.update(&time.to_be_bytes());
+        }
+    }
+    Ok(())
 }
 
 /// Canonical key: SHA-256 over length-prefixed tag, trust-policy version, toolchain
@@ -348,14 +394,29 @@ fn validate(v: &Verdict) -> Result<(), String> {
 
 // ---- Disk ----
 
-fn dir(project: &Path) -> PathBuf {
-    project.join(".pr00fview/cache")
+/// The user's own cache directory (`$XDG_CACHE_HOME` or `$HOME/.cache`).
+pub(crate) fn home() -> Result<PathBuf, String> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("XDG_CACHE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+        .ok_or_else(|| "no user cache directory".into())
+}
+
+/// Where the entries of `project` are.
+pub(crate) fn dir(home: &Path, project: &Path) -> PathBuf {
+    let project = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    home.join("pr00fview/verify")
+        .join(sha256_hex(project.as_os_str().as_bytes()))
 }
 
 /// `Ok(None)`: no entry. `Err`: an entry exists but cannot be used (a miss to be healed).
-pub(crate) fn load(project: &Path, key: &str) -> Result<Option<Stored>, String> {
-    refuse_symlinked_dirs(project).map_err(|e| format!("cache not read: {e}"))?;
-    let path = dir(project).join(format!("{key}.v1"));
+pub(crate) fn load(dir: &Path, key: &str) -> Result<Option<Stored>, String> {
+    refuse_symlinked_dirs(dir).map_err(|e| format!("cache not read: {e}"))?;
+    let path = dir.join(format!("{key}.v1"));
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -370,11 +431,11 @@ pub(crate) fn load(project: &Path, key: &str) -> Result<Option<Stored>, String> 
         .map_err(|e| format!("cache entry rejected: {e}"))
 }
 
-/// Neither reads nor writes follow a symlinked `.pr00fview` or `cache`: another checkout's
-/// entries must never be served as this project's.
-fn refuse_symlinked_dirs(project: &Path) -> Result<(), String> {
-    for part in [project.join(".pr00fview"), dir(project)] {
-        if fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
+/// Neither reads nor writes follow a link in place of the folders [`dir`] adds: another
+/// project's entries must never be served as this one's.
+fn refuse_symlinked_dirs(dir: &Path) -> Result<(), String> {
+    for part in dir.ancestors().take(3) {
+        if fs::symlink_metadata(part).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!("{} is a symlink", part.display()));
         }
     }
@@ -382,19 +443,18 @@ fn refuse_symlinked_dirs(project: &Path) -> Result<(), String> {
 }
 
 /// Writes `bytes` atomically (temp file in the same directory, then rename). Refuses to
-/// follow a symlinked `.pr00fview` or `cache`.
-pub(crate) fn store(project: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
+/// follow a link.
+pub(crate) fn store(dir: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("cache not written: {e}");
-    let dir = dir(project);
-    refuse_symlinked_dirs(project).map_err(|e| fail(&e))?;
+    refuse_symlinked_dirs(dir).map_err(|e| fail(&e))?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&dir)
+        .create(dir)
         .map_err(|e| fail(&e))?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".tmp-")
-        .tempfile_in(&dir)
+        .tempfile_in(dir)
         .map_err(|e| fail(&e))?;
     tmp.write_all(bytes).map_err(|e| fail(&e))?;
     tmp.as_file().sync_all().map_err(|e| fail(&e))?;

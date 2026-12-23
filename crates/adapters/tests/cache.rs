@@ -10,7 +10,10 @@ use std::{
 };
 
 use tempfile::TempDir;
-use verify_core::verify::{self, CacheOutcome, Status};
+use verify_core::{
+    sha256::sha256_hex,
+    verify::{self, CacheOutcome, Status},
+};
 
 const RUST: &str = "pub fn cell_index(x: i32, y: i32, cols: i32) -> i32 {\n    y * cols + x\n}\n";
 const LEAN: &str =
@@ -28,7 +31,8 @@ fn put(root: &Path, rel: &str, content: &str) {
 struct Fixture {
     dir: TempDir,
     counter: PathBuf,
-    _counter_dir: TempDir,
+    /// Outside the project: the counter, and the cache directory of the user.
+    outside: TempDir,
 }
 
 impl Fixture {
@@ -59,7 +63,7 @@ impl Fixture {
         Self {
             dir,
             counter,
-            _counter_dir: counter_dir,
+            outside: counter_dir,
         }
     }
 
@@ -73,12 +77,23 @@ impl Fixture {
         self.dir.path()
     }
 
+    fn home(&self) -> PathBuf {
+        self.outside.path().join("cache")
+    }
+
+    fn cached_within(&self, timeout: Option<Duration>) -> verify::Run {
+        verify::check_blocking_cached_in(&self.home(), self.root(), timeout)
+    }
+
     fn runs(&self) -> usize {
         fs::read_to_string(&self.counter).map_or(0, |s| s.lines().count())
     }
 
     fn cache_dir(&self) -> PathBuf {
-        self.root().join(".pr00fview/cache")
+        let project = fs::canonicalize(self.root()).unwrap();
+        self.home()
+            .join("pr00fview/verify")
+            .join(sha256_hex(project.to_str().unwrap().as_bytes()))
     }
 
     fn cache_files(&self) -> Vec<PathBuf> {
@@ -98,7 +113,7 @@ impl Fixture {
     }
 
     fn cached(&self) -> verify::Run {
-        verify::check_blocking_cached(self.root(), None)
+        self.cached_within(None)
     }
 }
 
@@ -188,7 +203,7 @@ fn a_missing_toolchain_file_disables_the_cache_without_failing_the_run() {
             assert_eq!(run.verdicts[0].status, Status::Proved, "{bin}");
             assert_eq!(fx.runs(), n, "{bin}: check.sh runs every time");
         }
-        assert!(!fx.root().join(".pr00fview").exists(), "{bin}: no write");
+        assert!(!fx.home().exists(), "{bin}: no write");
     }
 }
 
@@ -200,7 +215,7 @@ fn assert_nothing_stored(fx: &Fixture, run: &verify::Run) {
 #[test]
 fn timeout_nonzero_exit_signal_and_snapshot_failure_are_never_stored() {
     let fx = Fixture::with("sleep 60\n");
-    let run = verify::check_blocking_cached(fx.root(), Some(Duration::from_millis(300)));
+    let run = fx.cached_within(Some(Duration::from_millis(300)));
     assert!(run.diagnostics.error.is_some());
     assert_nothing_stored(&fx, &run);
 
@@ -303,7 +318,7 @@ fn a_valid_file_stored_under_another_key_is_a_miss() {
 #[test]
 fn an_unwritable_cache_never_fails_the_run() {
     let fx = Fixture::passing();
-    fs::write(fx.root().join(".pr00fview"), "a file, not a directory").unwrap();
+    fs::write(fx.home(), "a file, not a directory").unwrap();
     for n in 1..=2 {
         let run = fx.cached();
         assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(r) if !r.is_empty()));
@@ -332,8 +347,9 @@ fn an_unwritable_cache_never_fails_the_run() {
 fn a_symlinked_cache_directory_is_not_followed() {
     let fx = Fixture::passing();
     let elsewhere = TempDir::new().unwrap();
-    fs::create_dir(fx.root().join(".pr00fview")).unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), fx.root().join(".pr00fview/cache")).unwrap();
+    let dir = fx.cache_dir();
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
     let run = fx.cached();
     assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(_)));
     assert_eq!(run.verdicts[0].status, Status::Proved);
@@ -344,7 +360,7 @@ fn a_symlinked_cache_directory_is_not_followed() {
 fn the_cache_directory_is_private() {
     let fx = Fixture::passing();
     fx.cached();
-    for dir in [fx.root().join(".pr00fview"), fx.cache_dir()] {
+    for dir in [fx.home().join("pr00fview"), fx.cache_dir()] {
         let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700, "{}", dir.display());
     }
@@ -353,11 +369,8 @@ fn the_cache_directory_is_private() {
 #[test]
 fn concurrent_runs_never_produce_a_torn_file() {
     let fx = Fixture::passing();
-    let root = fx.root();
     std::thread::scope(|s| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| s.spawn(|| verify::check_blocking_cached(root, None)))
-            .collect();
+        let handles: Vec<_> = (0..8).map(|_| s.spawn(|| fx.cached())).collect();
         for h in handles {
             let run = h.join().unwrap();
             assert_eq!(run.diagnostics.error, None, "{:?}", run.diagnostics);
@@ -404,16 +417,33 @@ fn uncached_check_is_unaffected_and_never_touches_the_cache() {
     let fresh = Fixture::passing();
     verify::check_blocking(fresh.root());
     verify::check_blocking_with(fresh.root(), None);
-    assert!(!fresh.root().join(".pr00fview").exists());
+    assert!(!fresh.home().exists());
 }
 
 #[test]
-fn async_cached_check_matches_the_blocking_one() {
+fn async_cached_check_matches_the_blocking_one_in_the_users_cache() {
+    // The variable cannot be changed for this process, so another runs.
+    let Some(home) = std::env::var_os("PR00FVIEW_CACHE_TEST").map(PathBuf::from) else {
+        let home = TempDir::new().unwrap();
+        let name = "async_cached_check_matches_the_blocking_one_in_the_users_cache";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("PR00FVIEW_CACHE_TEST", home.path())
+            .env("XDG_CACHE_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        return;
+    };
     let fx = Fixture::passing();
     let first = smol::block_on(verify::check_cached(fx.root().to_path_buf(), None));
     assert_eq!(*first.cache_outcome(), CacheOutcome::Miss);
+    assert!(home.join("pr00fview/verify").is_dir());
     let second = smol::block_on(verify::check_cached(fx.root().to_path_buf(), None));
     assert_eq!(*second.cache_outcome(), CacheOutcome::Hit);
     assert_eq!(second.verdicts, first.verdicts);
+    let blocking = verify::check_blocking_cached(fx.root(), None);
+    assert_eq!(*blocking.cache_outcome(), CacheOutcome::Hit);
     assert_eq!(fx.runs(), 1);
+    assert!(!fx.root().join(".pr00fview").exists());
 }

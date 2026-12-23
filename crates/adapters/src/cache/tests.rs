@@ -259,6 +259,34 @@ fn fingerprint_changes_with_each_file_and_top_level_names() {
 }
 
 #[test]
+fn fingerprint_covers_the_libraries_and_not_what_runs_write() {
+    let dir = TempDir::new().unwrap();
+    toolchain(dir.path());
+    let aeneas = dir.path().join(".aeneas");
+    let library = aeneas.join("backends/lean/Mathlib.olean");
+    fs::create_dir_all(library.parent().unwrap()).unwrap();
+    fs::create_dir(aeneas.join("cache")).unwrap();
+    fs::write(&library, "one").unwrap();
+    let written = fs::metadata(&library).unwrap().modified().unwrap();
+    let base = toolchain_fingerprint(dir.path()).unwrap();
+    assert_eq!(base, toolchain_fingerprint(dir.path()).unwrap());
+
+    fs::write(aeneas.join("cache/log"), "a run").unwrap();
+    assert_eq!(base, toolchain_fingerprint(dir.path()).unwrap());
+
+    // The same size and date.
+    let file = fs::File::create(&library).unwrap();
+    io::Write::write_all(&mut &file, b"two").unwrap();
+    file.set_modified(written).unwrap();
+    assert_ne!(base, toolchain_fingerprint(dir.path()).unwrap());
+
+    // What a link leads to outside is not covered, so nothing is cached.
+    let outside = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), aeneas.join("lean")).unwrap();
+    assert!(toolchain_fingerprint(dir.path()).is_err());
+}
+
+#[test]
 fn fingerprint_is_unavailable_when_anything_is_missing() {
     let dir = TempDir::new().unwrap();
     assert!(toolchain_fingerprint(dir.path()).is_err(), "no .aeneas");
@@ -281,7 +309,7 @@ fn store_then_load_roundtrips_and_leaves_no_temp_files() {
     assert!(load(dir.path(), KEY).unwrap().is_none());
     store(dir.path(), KEY, &good_file()).unwrap();
     assert!(load(dir.path(), KEY).unwrap().is_some());
-    let names: Vec<_> = fs::read_dir(dir.path().join(".pr00fview/cache"))
+    let names: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -292,15 +320,14 @@ fn store_then_load_roundtrips_and_leaves_no_temp_files() {
 fn load_reports_corruption_and_refuses_non_regular_or_symlinked_locations() {
     let dir = TempDir::new().unwrap();
     store(dir.path(), KEY, &good_file()).unwrap();
-    let file = dir.path().join(format!(".pr00fview/cache/{KEY}.v1"));
+    let file = dir.path().join(format!("{KEY}.v1"));
     fs::write(&file, "garbage").unwrap();
     assert!(load(dir.path(), KEY).is_err());
 
     let other = TempDir::new().unwrap();
-    std::os::unix::fs::symlink(other.path(), dir.path().join("link")).unwrap();
-    let linked = TempDir::new().unwrap();
-    fs::create_dir(linked.path().join(".pr00fview")).unwrap();
-    std::os::unix::fs::symlink(other.path(), linked.path().join(".pr00fview/cache")).unwrap();
-    assert!(store(linked.path(), KEY, &good_file()).is_err());
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(other.path(), &link).unwrap();
+    assert!(store(&link, KEY, &good_file()).is_err());
+    assert!(load(&link, KEY).is_err());
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
 }
