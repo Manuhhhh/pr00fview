@@ -741,7 +741,7 @@ fn first_side(v: &ReviewView, cx: &App) -> String {
     let view = v.nav.git.view.as_ref();
     match view.map(|view| &view.sections[0].body) {
         Some(git::Body::Text(text)) => text.editor.read(cx).text()[..2].to_owned(),
-        Some(git::Body::Patch(_)) => "patch".into(),
+        Some(git::Body::Patch(..)) => "patch".into(),
         _ => String::new(),
     }
 }
@@ -1544,4 +1544,27 @@ fn a_status_still_being_read_is_not_asked_for_again() {
         ],
     );
     assert_eq!(*counted.reads.lock().unwrap(), before.get() + 1);
+}
+
+#[test]
+fn the_patch_of_an_env_file_is_covered_line_by_line() {
+    use pr00fview_core::domain::diff::patch_view;
+    let patch = "diff --git a/.env b/.env\n@@ -4,2 +4,2 @@ KEY=v\n-A=1\n+AbC9==\n end\"\n";
+    let lines = patch_view(patch);
+    let covered = git::covered_patch(&lines);
+    let texts: Vec<_> = covered.iter().map(|l| l.text.as_str()).collect();
+    let shown = [
+        "diff --git a/.env b/.env",
+        "@@ -4,2 +4,2 @@",
+        "-***",
+        "+******",
+        " ****",
+    ];
+    assert_eq!(texts, shown);
+    for (one, other) in lines.iter().zip(&covered) {
+        assert_eq!(
+            (one.kind, one.old, one.new),
+            (other.kind, other.old, other.new)
+        );
+    }
 }

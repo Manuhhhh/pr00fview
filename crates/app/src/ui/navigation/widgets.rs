@@ -716,7 +716,7 @@ impl ReviewView {
         let covered = settings::env_hidden() && is_dotenv(&hit.path);
         let (text, at) = match covered {
             true => Match {
-                line: mask(&found.line).into(),
+                line: mask_fragment(&found.line).into(),
                 ..found.clone()
             }
             .snippet(),

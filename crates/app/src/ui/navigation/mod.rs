@@ -12,6 +12,7 @@ mod pulls;
 mod search_tests;
 mod widgets;
 
+use super::dotenv::touches_env;
 use super::*;
 use crate::ui::windows::WindowRef;
 pub(super) use explorer::ExplorerState;
@@ -20,7 +21,7 @@ pub(in crate::ui) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, HANDLE, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
-use pr00fview_core::domain::dotenv::{is_dotenv, mask, mask_patch};
+use pr00fview_core::domain::dotenv::{is_dotenv, mask, mask_fragment, mask_patch};
 use pr00fview_core::ports::navigation::{Change, Hit, Match};
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
 

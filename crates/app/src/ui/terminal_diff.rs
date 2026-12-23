@@ -6,7 +6,7 @@ use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
-use pr00fview_core::domain::dotenv::{is_dotenv, mask};
+use pr00fview_core::domain::dotenv::{is_dotenv, mask_diff};
 use pr00fview_core::domain::highlight::language_name;
 use pr00fview_core::ports::navigation::Change;
 
@@ -200,11 +200,15 @@ fn prepare(highlight: &Highlight, answer: Answer) -> io::Result<(Vec<FileDiff>, 
         };
         let added = lines.iter().filter(|l| l.kind == Kind::Added).count();
         let removed = lines.iter().filter(|l| l.kind == Kind::Removed).count();
+        // Before any line is left out: what closes a value may be among them.
+        let mut covered = is_dotenv(&change.path).then(|| {
+            let lines: Vec<_> = lines.iter().map(|l| (Some(l.kind), &*l.text)).collect();
+            mask_diff(&lines).into_iter()
+        });
         cut |= lines.len() > room;
         lines.truncate(room);
         room -= lines.len();
         let name = language_name(&change.path);
-        let dotenv = is_dotenv(&change.path);
         let mut new = side_spans(highlight, name, &lines, Kind::Removed);
         let mut old = side_spans(highlight, name, &lines, Kind::Added);
         let lines = lines
@@ -221,7 +225,7 @@ fn prepare(highlight: &Highlight, answer: Answer) -> io::Result<(Vec<FileDiff>, 
                 };
                 let spans = fit(&line.text, vec![spans.unwrap_or_default()]);
                 CodeLine {
-                    covered: dotenv.then(|| mask(&line.text).into()),
+                    covered: covered.as_mut().and_then(Iterator::next).map(Into::into),
                     kind: line.kind,
                     number: line.number,
                     styles: spans.first().map(line_highlights).unwrap_or_default(),
@@ -1191,6 +1195,23 @@ mod tests {
         panel.collapsed.insert("a.rs".into());
         panel.rebuild();
         assert_eq!(panel.selected_text(), None);
+    }
+
+    #[test]
+    fn a_value_of_several_lines_is_covered_in_every_line_of_a_diff() {
+        let highlight: Highlight = Arc::new(|_, _| vec![]);
+        let read = |path: &str| {
+            let change = Change {
+                path: path.into(),
+                status: 'M',
+            };
+            let patch = "@@ -4,2 +4,3 @@ KEY=v\n A=1\n+AbC9==\n end\"\n";
+            let (files, _) = prepare(&highlight, Ok(vec![(change, Ok(patch.into()))])).unwrap();
+            let lines = files[0].lines.iter();
+            lines.map(|l| l.shown().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(read(".env"), ["", "***", "******", "****"]);
+        assert_eq!(read("a.txt"), ["", "A=1", "AbC9==", "end\""]);
     }
 
     #[test]

@@ -122,8 +122,9 @@ pub(super) struct Section {
 
 pub(super) enum Body {
     Pending,
-    /// What is not two texts: the patch as Git writes it.
-    Patch(Rc<Vec<PatchLine>>),
+    /// What is not two texts: the patch as Git writes it, and that of a `.env` file with its
+    /// values covered.
+    Patch(Rc<Vec<PatchLine>>, Option<Rc<Vec<PatchLine>>>),
     Text(Box<Text>),
 }
 
@@ -228,7 +229,7 @@ impl Section {
                     .saturating_add(2 * CONTEXT)
                     .min(40)
             }
-            Body::Patch(lines) => lines.len(),
+            Body::Patch(lines, _) => lines.len(),
             Body::Text(text) => text.screen_rows(),
         }
     }
@@ -363,7 +364,7 @@ impl GitView {
 
 /// What a background read brings for one section.
 enum Read {
-    Patch(Vec<PatchLine>),
+    Patch(Vec<PatchLine>, Option<Vec<PatchLine>>),
     Text {
         sides: Box<Sides>,
         new: String,
@@ -766,7 +767,7 @@ impl ReviewView {
         let Some(section) = self.nav.git.view.as_ref().and_then(|v| v.sections.get(at)) else {
             return;
         };
-        if !working(&section.entry) || matches!(section.body, Body::Patch(_)) {
+        if !working(&section.entry) || matches!(section.body, Body::Patch(..)) {
             return;
         }
         let wanted = key(&section.entry);
@@ -824,7 +825,7 @@ impl ReviewView {
         };
         if !matches!(section.body, Body::Text(_)) {
             // It turned out not to be a text: the accepted discard is not for another file.
-            if matches!(section.body, Body::Patch(_))
+            if matches!(section.body, Body::Patch(..))
                 && let Some(view) = &mut self.nav.git.view
             {
                 view.replace = false;
@@ -1038,7 +1039,11 @@ impl ReviewView {
                     Some(compared) => git.commit_patch(&root, compared, &entry),
                     None => git.patch(&root, &entry),
                 };
-                return patch.map(|p| Read::Patch(patch_view(&p)));
+                return patch.map(|p| {
+                    let lines = patch_view(&p);
+                    let covered = touches_env(&entry).then(|| covered_patch(&lines));
+                    Read::Patch(lines, covered)
+                });
             };
             let new = match &sides.new {
                 Some(new) => new.clone(),
@@ -1119,13 +1124,16 @@ impl ReviewView {
                     cursor: 0,
                 }))
             }
-            Ok(Read::Patch(lines)) => Body::Patch(Rc::new(lines)),
-            Err(e) => Body::Patch(Rc::new(vec![PatchLine {
-                kind: PatchKind::Header,
-                old: None,
-                new: None,
-                text: localize!("No se pudo abrir: {e}", "Could not open: {e}"),
-            }])),
+            Ok(Read::Patch(lines, covered)) => Body::Patch(Rc::new(lines), covered.map(Rc::new)),
+            Err(e) => Body::Patch(
+                Rc::new(vec![PatchLine {
+                    kind: PatchKind::Header,
+                    old: None,
+                    new: None,
+                    text: localize!("No se pudo abrir: {e}", "Could not open: {e}"),
+                }]),
+                None,
+            ),
         };
         // An editor already holding the new text is kept, and with it its cursor.
         let kept = self.nav.git.view.as_ref().and_then(|view| {
@@ -1266,7 +1274,7 @@ impl ReviewView {
             ((view.offset() - view.top(at) - zf(HEADER)) / zf(row_height())).max(0.) as usize;
         let line = match &section.body {
             Body::Pending => None,
-            Body::Patch(lines) => lines.iter().skip(visual).chain(lines.iter()).find_map(|l| {
+            Body::Patch(lines, _) => lines.iter().skip(visual).chain(lines.iter()).find_map(|l| {
                 matches!(l.kind, PatchKind::Added | PatchKind::Removed)
                     .then_some(l.new)
                     .flatten()
@@ -1794,7 +1802,8 @@ impl ReviewView {
                     )))
                     .child(tr("Cargando…", "Loading…")),
             ),
-            Body::Patch(lines) => {
+            Body::Patch(lines, masked) => {
+                let lines = masked.as_ref().filter(|_| covered).unwrap_or(lines);
                 // Only the rows near the viewport are built.
                 let first = ((view.offset() - body_top) / zf(row_height())).max(0.) as usize;
                 let first = first.saturating_sub(4).min(lines.len());
@@ -1808,10 +1817,7 @@ impl ReviewView {
                         .font_family(mono)
                         .text_size(zpx(theme::text_size(13.)))
                         .child(div().flex_none().h(px(first as f32 * zf(row_height()))))
-                        .children(lines[first..end].iter().map(|line| match covered {
-                            true => patch_row(&covered_line(line)),
-                            false => patch_row(line),
-                        }))
+                        .children(lines[first..end].iter().map(patch_row))
                         .child(
                             div()
                                 .flex_none()
@@ -1952,7 +1958,7 @@ impl ReviewView {
         let (mut totals, mut first, mut last) = (None, None, None);
         match &section.body {
             Body::Pending => {}
-            Body::Patch(lines) => {
+            Body::Patch(lines, _) => {
                 let changed = lines
                     .iter()
                     .filter(|l| matches!(l.kind, PatchKind::Added | PatchKind::Removed));
@@ -2092,18 +2098,17 @@ impl ReviewView {
     }
 }
 
-/// A line of the patch of a `.env` file, its value covered.
-fn covered_line(line: &PatchLine) -> PatchLine {
-    let headed = matches!(line.kind, PatchKind::Header | PatchKind::Hunk);
-    PatchLine {
-        kind: line.kind,
-        old: line.old,
-        new: line.new,
-        text: match headed {
-            true => line.text.clone(),
-            false => mask(&line.text),
-        },
-    }
+/// The patch of a `.env` file with its values covered, line by line.
+pub(super) fn covered_patch(lines: &[PatchLine]) -> Vec<PatchLine> {
+    let texts: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+    let covered = mask_patch(&texts.join("\n"));
+    let covered = lines.iter().zip(covered.split('\n'));
+    covered
+        .map(|(line, text)| PatchLine {
+            text: text.to_owned(),
+            ..*line
+        })
+        .collect()
 }
 
 /// One line of a patch with its numbers; a changed one is colored from edge to edge.

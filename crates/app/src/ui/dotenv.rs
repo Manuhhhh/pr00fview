@@ -11,7 +11,7 @@ use gpui::{Div, SharedString, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{domain::dotenv::is_dotenv, ports::git::Entry};
 
 /// Whether either name of a change is a `.env` file: a renamed one keeps its old values.
-fn touches_env(entry: &Entry) -> bool {
+pub(super) fn touches_env(entry: &Entry) -> bool {
     is_dotenv(&entry.path) || entry.old_path.as_deref().is_some_and(is_dotenv)
 }
 
