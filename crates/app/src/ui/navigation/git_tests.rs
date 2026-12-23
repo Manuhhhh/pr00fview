@@ -1254,6 +1254,26 @@ fn requests_are_listed_paged_filtered_and_kept_when_a_reload_fails() {
     assert_eq!(seen[6], row(PrFilter::Merged, 30, true));
 }
 
+#[test]
+fn every_filter_is_read_ahead_and_read_again_when_it_is_chosen() {
+    let fake = two_working_files();
+    let signed_out = fake.clone();
+    let seen = run(
+        fake,
+        listed,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_git_tab(GitTab::Pulls, cx)),
+            step(move |v, cx| {
+                *signed_out.offline.lock().unwrap() = true;
+                v.choose_pull_filter(PrFilter::Closed, cx);
+            }),
+        ],
+    );
+    // Listed before being chosen; the failure shows that choosing it asked again.
+    assert_eq!(seen[2], (GitTab::Pulls, PrFilter::Closed, 30, true));
+}
+
 /// The head and base of the preview, the title field, and the number of the request made.
 fn form(v: &ReviewView, cx: &App) -> (String, String, Option<u64>) {
     let pulls = &v.nav.git.pulls;

@@ -47,6 +47,10 @@ pub(super) struct PullsState {
     pub(super) filter: PrFilter,
     limit: usize,
     pub(super) listed: Option<Listed>,
+    /// The last list of each filter that is not the chosen one.
+    others: Vec<(PrFilter, Listed)>,
+    /// The other filters were already asked for.
+    read_ahead: bool,
     pub(super) error: Option<PrError>,
     loading: bool,
     /// Tells the newest list asked for from earlier ones.
@@ -183,7 +187,14 @@ impl ReviewView {
         let filter = settings::git_view(&root).1;
         let pulls = &mut self.nav.git.pulls;
         if pulls.filter != filter {
-            (pulls.filter, pulls.listed, pulls.limit) = (filter, None, STEP);
+            // What is known shows at once, while it is read again.
+            if let Some(listed) = pulls.listed.take() {
+                pulls.others.push((pulls.filter, listed));
+            }
+            let known = pulls.others.iter().position(|(f, _)| *f == filter);
+            pulls.listed = known.map(|at| pulls.others.swap_remove(at).1);
+            pulls.limit = pulls.listed.as_ref().map_or(STEP, |l| l.pulls.len());
+            (pulls.filter, pulls.error) = (filter, None);
         }
         pulls.limit = pulls.limit.max(STEP) + if more { STEP } else { 0 };
         pulls.epoch += 1;
@@ -212,6 +223,7 @@ impl ReviewView {
                             more: listing.more,
                             at: Instant::now(),
                         });
+                        v.read_other_pulls(cx);
                     }
                     Err(error) => pulls.error = Some(error),
                 }
@@ -221,6 +233,56 @@ impl ReviewView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Once the chosen list arrived, the others are asked for, so choosing one shows it
+    /// without waiting. One that fails is read when it is chosen.
+    fn read_other_pulls(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let pulls = &mut self.nav.git.pulls;
+        if std::mem::replace(&mut pulls.read_ahead, true) {
+            return;
+        }
+        let chosen = pulls.filter;
+        let all = [
+            PrFilter::Open,
+            PrFilter::Draft,
+            PrFilter::Merged,
+            PrFilter::Closed,
+        ];
+        for filter in all.into_iter().filter(|f| *f != chosen) {
+            let (ws, root) = (self.workspace, root.clone());
+            let provider = self.services.pulls.clone();
+            let job = cx.background_executor().spawn(async move {
+                let repository = provider.repository(&root)?;
+                let listing = provider.list(&root, &repository, filter, STEP)?;
+                Ok::<_, PrError>((repository, listing))
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok((repository, listing)) = job.await else {
+                    return;
+                };
+                this.update(cx, |v, _| {
+                    let pulls = &mut v.nav.git.pulls;
+                    // One chosen meanwhile is being read on its own.
+                    let held =
+                        pulls.filter == filter || pulls.others.iter().any(|(f, _)| *f == filter);
+                    if v.workspace == ws && !held {
+                        let listed = Listed {
+                            repository,
+                            pulls: listing.pulls,
+                            more: listing.more,
+                            at: Instant::now(),
+                        };
+                        pulls.others.push((filter, listed));
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     pub(super) fn choose_pull_filter(&mut self, filter: PrFilter, cx: &mut Context<Self>) {

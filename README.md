@@ -172,7 +172,7 @@ branch's remote had the commit at the last push or fetch.
 
 **Pull requests.** The **PR** tab lists the repository's open, draft, merged and closed pull
 requests, 30 at a time (**Load more**), with number, title, branches, author, state, last update
-and link. The tab and the filter are remembered for each folder. **View files** compares a
+and link. The tab and the filter are remembered for each folder. The other filters are read ahead: choosing one shows its list at once and reads it again. **View files** compares a
 request from the common base to its last commit when both are in your repository; otherwise
 **Update references** fetches its branches. If GitHub cannot be reached, the last list stays on
 screen with its age.
