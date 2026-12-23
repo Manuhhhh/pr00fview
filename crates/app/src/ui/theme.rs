@@ -911,6 +911,13 @@ fn chosen_syntax(color: Hsla) -> Option<u32> {
         .map(|(_, chosen)| chosen)
 }
 
+/// The chosen color of a kind of [`SYNTAX`], as it can be seen on `background`.
+pub fn syntax_on(kind: &str, background: u32) -> u32 {
+    let chosen = editor();
+    let at = SYNTAX.iter().position(|(name, _)| *name == kind);
+    legible(at.map_or(chosen.text, |at| chosen.syntax[at]), background)
+}
+
 /// Highlights with the colors the syntax theme's are replaced by.
 pub fn recolored(
     highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
@@ -1237,6 +1244,18 @@ mod tests {
         assert_eq!(syntax_color(keyword), rgb(0xff0000).into());
         assert_eq!(syntax_color(plain), rgb(0x00ff00).into());
         assert_eq!(syntax_color(other), other);
+        set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn a_kind_of_syntax_has_its_chosen_color_and_is_seen_on_a_panel() {
+        assert_eq!(syntax_on("string", PANEL), 0x99cc99);
+        let mut chosen = Appearance::DEFAULT;
+        assert!(chosen.set_color("editor.syntax.string", "00ff00"));
+        assert!(chosen.set_color("editor.syntax.function", "101010"));
+        set(chosen);
+        assert_eq!(syntax_on("string", PANEL), 0x00ff00);
+        assert!(contrast(syntax_on("function", PANEL), PANEL) >= 3.);
         set(Appearance::DEFAULT);
     }
 

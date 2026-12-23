@@ -563,15 +563,48 @@ impl ReviewView {
         let diagnostics_file = file.clone();
         let freshness = self.execution_freshness(&file, cx);
         let error = self.execution_error(&file);
-        let title = if model {
-            let path = path.display();
-            localize!(
-                "{lang_tool} · {path} · modelo separado",
-                "{lang_tool} · {path} · separate model"
+        let folder = path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .map(|folder| format!("{}/", folder.display()));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let title = row()
+            .flex_1()
+            .min_w_0()
+            .gap(zpx(6.))
+            .child(file_icon(&path))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(theme::syntax_on("type", ink::card())))
+                    .child(lang_tool),
             )
-        } else {
-            format!("{lang_tool} · {}", path.display())
-        };
+            .child(
+                row()
+                    .min_w_0()
+                    // The folder gives way first: the name says which file it is.
+                    .children(folder.map(|folder| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(ink::muted()))
+                            .child(folder)
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(ink::white()))
+                            .child(name.into_owned()),
+                    ),
+            )
+            .when(model, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(ink::muted()))
+                        .child(tr("modelo separado", "separate model")),
+                )
+            });
         let enabled = self.execution_idle();
         let action = if model {
             tr("Comprobar modelo", "Check model")
@@ -586,18 +619,15 @@ impl ReviewView {
                 .border_t_1()
                 .border_color(rgb(ink::line()))
                 .child(
-                    row()
-                        .gap(zpx(8.))
-                        .child(div().flex_1().min_w_0().child(title))
-                        .child(
-                            self.small_button(format!("run-file-{index}").into(), action)
-                                .when(!enabled, |el| el.text_color(rgb(ink::muted())))
-                                .when(enabled, |el| {
-                                    el.on_click(cx.listener(move |v, _, _, cx| {
-                                        v.request_execution(category, &file, cx)
-                                    }))
-                                }),
-                        ),
+                    row().gap(zpx(8.)).child(title).child(
+                        self.small_button(format!("run-file-{index}").into(), action)
+                            .when(!enabled, |el| el.text_color(rgb(ink::muted())))
+                            .when(enabled, |el| {
+                                el.on_click(cx.listener(move |v, _, _, cx| {
+                                    v.request_execution(category, &file, cx)
+                                }))
+                            }),
+                    ),
                 )
                 .when_some(recorded, |el, recorded| {
                     let report = &recorded.report;

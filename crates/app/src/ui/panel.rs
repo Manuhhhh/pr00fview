@@ -65,6 +65,38 @@ fn cargo_packages(files: &[PathBuf]) -> Vec<Detection> {
         .collect()
 }
 
+/// The kind of code a declaration's name is written as: Vitest and Bun name a test with a
+/// string, the others with an identifier.
+fn name_kind(declaration: &Declaration) -> &'static str {
+    let titled = matches!(declaration.identity.provider.as_str(), "vitest" | "bun");
+    if titled || declaration.label.contains(char::is_whitespace) {
+        "string"
+    } else {
+        "function"
+    }
+}
+
+/// A declaration's name in the colors of the code it comes from, its modules dimmed.
+fn colored_name(declaration: &Declaration) -> gpui::StyledText {
+    let label = &declaration.label;
+    let kind = name_kind(declaration);
+    let modules = match kind {
+        "function" => label.rfind("::").map_or(0, |at| at + 2),
+        _ => 0,
+    };
+    let color = |color: u32| gpui::HighlightStyle {
+        color: Some(rgb(color).into()),
+        ..Default::default()
+    };
+    let name = theme::syntax_on(kind, ink::selected());
+    let parts = [
+        (0..modules, color(ink::muted())),
+        (modules..label.len(), color(name)),
+    ];
+    gpui::StyledText::new(label.clone())
+        .with_highlights(parts.into_iter().filter(|(part, _)| !part.is_empty()))
+}
+
 /// Case-insensitive match on the label or the provider id; a blank query matches everything.
 fn matches_query(declaration: &Declaration, query: &str) -> bool {
     let query = query.trim().to_lowercase();
@@ -302,7 +334,7 @@ impl ReviewView {
                     .truncate()
                     .font_family(self.mono)
                     .text_color(rgb(ink::white()))
-                    .child(declaration.label.clone()),
+                    .child(colored_name(declaration)),
             )
             .child(
                 div()
@@ -618,6 +650,28 @@ mod tests {
         let files = ["Cargo.toml", "app/Cargo.toml", "app/src/main.rs"].map(PathBuf::from);
         let roots: Vec<_> = cargo_packages(&files).into_iter().map(|d| d.root).collect();
         assert_eq!(roots, [PathBuf::new(), PathBuf::from("app")]);
+    }
+
+    #[test]
+    fn a_test_is_named_as_its_code_writes_it() {
+        let kind = |provider: &str, label: &str| {
+            name_kind(&Declaration {
+                identity: pr00fview_core::domain::panel::Identity {
+                    provider: provider.into(),
+                    root: "".into(),
+                    path: "a".into(),
+                    key: label.into(),
+                },
+                label: label.into(),
+                line: 1,
+                relation: Relation::DeclaredHere,
+                links: vec![],
+            })
+        };
+        assert_eq!(kind("vitest", "is silent when muted"), "string");
+        assert_eq!(kind("bun", "works"), "string");
+        assert_eq!(kind("rust-tests", "tests::it_works"), "function");
+        assert_eq!(kind("my-extension", "a sentence"), "string");
     }
 
     #[test]
