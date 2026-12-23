@@ -342,6 +342,28 @@ pub enum Chime {
     Question,
 }
 
+impl Chime {
+    /// Its name in the stored choice of sounds.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::Question => "question",
+        }
+    }
+
+    /// The file chosen for it in `stored`, one `name=path` per line. Anything that is not an
+    /// absolute path leaves it silent.
+    pub fn sound(self, stored: &str) -> Option<&std::path::Path> {
+        stored
+            .lines()
+            .rev()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, path)| *name == self.name() && std::path::Path::new(path).is_absolute())
+            .map(|(_, path)| std::path::Path::new(path))
+            .next()
+    }
+}
+
 /// What a tab's change from `before` to `after` asks to sound. An agent first heard of as
 /// done is old news, as when a window connects; one that was closed says nothing.
 pub fn chime(before: Option<Presence>, after: Option<Presence>) -> Option<Chime> {

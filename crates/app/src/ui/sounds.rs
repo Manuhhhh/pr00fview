@@ -46,16 +46,14 @@ pub(super) struct Audio {
 /// The stored preference.
 pub(super) const SOUNDS: &str = "sounds";
 
-/// Each event with its stored name and the desktop's sound for it.
-const EVENTS: [(Chime, &str, &str); 2] = [
+/// Each event with the desktop's sound for it.
+const EVENTS: [(Chime, &str); 2] = [
     (
         Chime::Finished,
-        "finished",
         "/usr/share/sounds/freedesktop/stereo/complete.oga",
     ),
     (
         Chime::Question,
-        "question",
         "/usr/share/sounds/freedesktop/stereo/window-question.oga",
     ),
 ];
@@ -76,24 +74,18 @@ pub(super) fn set_stored(stored: &str) {
     CHOSEN.set(from_stored(stored));
 }
 
-/// Reads stored lines; anything that is not an absolute path leaves the event silent.
+/// Reads stored lines into the file of each event.
 fn from_stored(stored: &str) -> Chosen {
-    let mut read = Chosen::default();
-    for (name, path) in stored.lines().filter_map(|line| line.split_once('=')) {
-        if let Some(at) = EVENTS.iter().position(|e| e.1 == name)
-            && Path::new(path).is_absolute()
-        {
-            read[at] = Some(path.into());
-        }
-    }
-    read
+    EVENTS.map(|(chime, _)| chime.sound(stored).map(Path::to_path_buf))
 }
 
 fn to_stored(chosen: &Chosen) -> String {
     EVENTS
         .iter()
         .zip(chosen)
-        .filter_map(|((_, name, _), path)| Some(format!("{name}={}", path.as_ref()?.to_str()?)))
+        .filter_map(|((chime, _), path)| {
+            Some(format!("{}={}", chime.name(), path.as_ref()?.to_str()?))
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -446,7 +438,7 @@ impl ReviewView {
             (tr("Ninguno", "None").into(), None),
             (
                 tr("Del sistema", "System").into(),
-                Some(EVENTS[at].2.into()),
+                Some(EVENTS[at].1.into()),
             ),
         ];
         options

@@ -7,13 +7,17 @@ use super::{
     endpoint::{self, Env},
     pty, wire,
 };
+use crate::{preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
-        agent::{Presence, Records, recognize, script_of},
+        agent::{Chime, Presence, Records, chime, recognize, script_of},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
-    ports::terminal::{Command, Fault, SelectPoint, Update},
+    ports::{
+        sound::Sounds,
+        terminal::{Command, Fault, SelectPoint, Update},
+    },
 };
 use serde_json::Value;
 use std::{
@@ -46,7 +50,7 @@ const PENDING_INPUT: usize = 64;
 const PENDING_EVENTS: usize = 1024;
 /// Work waiting for the state thread; output producers pause when it is full.
 const PENDING_WORK: usize = 64;
-/// How often the foreground programs are looked at, while a window and a program are there.
+/// How often the foreground programs are looked at, while a program is running.
 const PROBE: Duration = Duration::from_millis(500);
 
 enum Work {
@@ -138,6 +142,19 @@ impl Terminal {
             activity: self.records.activity(),
         })
     }
+}
+
+/// Plays what the user chose for `chime`, if anything, without holding up the service.
+/// With no window there is nobody to tell that it failed.
+fn ring(chime: Chime) {
+    thread::spawn(move || {
+        let Ok(stored) = preferences::preference("sounds") else {
+            return;
+        };
+        if let Some(path) = chime.sound(&stored) {
+            let _ = LocalSounds.play(path);
+        }
+    });
 }
 
 struct Service {
@@ -427,19 +444,27 @@ impl Service {
         };
         let presence = terminal.look();
         if presence != terminal.presence {
+            let worth = chime(terminal.presence, presence);
             terminal.presence = presence;
+            // A window on this list plays its own sounds.
+            if !self.listened(&name.0)
+                && let Some(worth) = worth
+            {
+                ring(worth);
+            }
             self.announce(&name.0, &Update::Agent(name.1, presence));
         }
     }
 
-    /// The running terminals some window lists: there is nobody else to tell.
+    fn listened(&self, list: &str) -> bool {
+        self.clients.values().any(|c| c.greeted && c.list == list)
+    }
+
+    /// The running terminals: with no window on them, their sounds are still to be heard.
     fn watched(&self) -> impl Iterator<Item = &Name> {
         self.terminals
             .iter()
-            .filter(|(name, t)| {
-                t.state == TabState::Live
-                    && self.clients.values().any(|c| c.greeted && c.list == name.0)
-            })
+            .filter(|(_, t)| t.state == TabState::Live)
             .map(|(name, _)| name)
     }
 

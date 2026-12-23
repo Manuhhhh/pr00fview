@@ -783,3 +783,56 @@ fn a_shell_asked_for_before_connecting_is_in_the_snapshot_that_follows() {
         assert!(records.iter().any(|r| r.0 == 1), "{records:?}");
     }
 }
+
+#[test]
+fn with_no_window_the_service_plays_the_chosen_sound_and_with_one_it_leaves_it_alone() {
+    let mut sandbox = Sandbox::new();
+    let home = sandbox.root.path().join("h");
+    let bin = sandbox.root.path().join("bin");
+    let played = sandbox.root.path().join("played");
+    let sound = sandbox.root.path().join("ding.oga");
+    fs::write(&sound, b"ding").unwrap();
+    fs::create_dir_all(home.join(".config/pr00fview")).unwrap();
+    fs::write(
+        home.join(".config/pr00fview/sounds"),
+        format!("finished={}\n", sound.display()),
+    )
+    .unwrap();
+    fs::create_dir(&bin).unwrap();
+    let player = bin.join("pw-play");
+    fs::write(
+        &player,
+        format!("#!/bin/sh\necho \"$1\" >>{}\n", played.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.env.insert(
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", bin.display()).into(),
+    );
+
+    let work = sandbox.work();
+    let agent = work.join("codex");
+    fs::write(
+        &agent,
+        "#!/bin/sh\nsay() { printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }\n\
+         say working; sleep 1; say done; sleep 1; say working; sleep 3; say done; sleep 30\n",
+    )
+    .unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(&host, "./codex");
+    seen.says(&host, 1, Agent::Codex, Some(Activity::Done));
+    seen.says(&host, 1, Agent::Codex, Some(Activity::Working));
+    // The window was there for the first "done": playing it is the window's business.
+    assert!(!played.exists());
+    drop(host);
+    until("the sound", || {
+        fs::read_to_string(&played).is_ok_and(|p| p == format!("{}\n", sound.display()))
+    });
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Close { tab: 1 });
+}

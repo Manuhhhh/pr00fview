@@ -320,6 +320,11 @@ terminal. Pressing the tab itself opens it over the whole window. The panel has 
 the window and one to close it. The footer also offers **Verify** where the Aeneas + Lean extension can
 check the project, **Run**, **Check**, **Tests** and **Lint** where an extension that is on [offers them](#commands) for the open file (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters), and, as a square in the corner, the terminal panel.
 
+### Terminal sounds with the window closed
+
+The sounds of an agent that finishes or asks also play when no window shows its terminals: the
+service that keeps them running plays them.
+
 ### Trusted folders
 
 Opening a folder for the first time asks whether you trust it. Verify, run, check, test and the
