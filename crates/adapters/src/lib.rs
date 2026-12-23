@@ -31,6 +31,7 @@ pub mod reading;
 pub mod recent;
 mod runner;
 pub mod rust;
+mod rust_names;
 pub mod rust_tests;
 pub mod sha256;
 pub mod sound;

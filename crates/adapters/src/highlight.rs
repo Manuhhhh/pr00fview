@@ -25,10 +25,15 @@ use pr00fview_core::{
 };
 use syntect::{
     easy::HighlightLines,
-    highlighting::{FontStyle, HighlightState, Theme, ThemeSet},
+    highlighting::{
+        Color, FontStyle, HighlightIterator, HighlightState, Highlighter as Styler, StyleModifier,
+        Theme, ThemeItem, ThemeSet,
+    },
     parsing::{ParseState, SyntaxDefinition, SyntaxReference, SyntaxSet, SyntaxSetBuilder},
     util::LinesWithEndings,
 };
+
+use crate::rust_names::RustNames;
 
 /// Largest extension file that is read or installed.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -300,6 +305,8 @@ fn advance(
             (parse, highlight)
         }
     };
+    let styler = Styler::new(&state.theme);
+    let names = RustNames::for_syntax(syntax);
     for (i, line) in lines.iter().enumerate().skip(prefix) {
         if let Some(old) = &previous
             && i + suffix >= new_len
@@ -312,12 +319,14 @@ fn advance(
             }
         }
         starts.push(running.clone());
-        let (parse, highlight) = running;
-        let mut colorer = HighlightLines::from_state(&state.theme, highlight, parse);
-        let styled = colorer.highlight_line(line, &state.syntaxes).ok()?;
+        let (mut parse, mut highlight) = running;
+        let mut ops = parse.parse_line(line, &state.syntaxes).ok()?;
+        if let Some(names) = &names {
+            ops = names.mark(line, ops, highlight.path.clone())?;
+        }
+        let styled: Vec<_> = HighlightIterator::new(&mut highlight, &ops, line, &styler).collect();
         spans.push(spans_of(line, &styled));
         parsed.fetch_add(1, Ordering::Relaxed);
-        let (highlight, parse) = colorer.state();
         running = (parse, highlight);
     }
     if starts.len() == new_len {
@@ -412,7 +421,9 @@ impl State {
         }
         let theme = theme.unwrap_or_else(|| {
             let mut themes = ThemeSet::load_defaults().themes;
-            themes.remove(DEFAULT_THEME).unwrap_or_default()
+            let mut theme = themes.remove(DEFAULT_THEME).unwrap_or_default();
+            theme.scopes.extend(macro_style());
+            theme
         });
         Self {
             syntaxes: builder.build(),
@@ -420,6 +431,22 @@ impl State {
             problems,
         }
     }
+}
+
+/// The built-in theme has no color for macros; they take its red.
+fn macro_style() -> Option<ThemeItem> {
+    Some(ThemeItem {
+        scope: "support.macro, entity.name.macro".parse().ok()?,
+        style: StyleModifier {
+            foreground: Some(Color {
+                r: 0xf2,
+                g: 0x77,
+                b: 0x7a,
+                a: 0xff,
+            }),
+            ..StyleModifier::default()
+        },
+    })
 }
 
 /// Parses a grammar and proves that it links, so one bad grammar cannot break the others.

@@ -444,3 +444,153 @@ fn blood_colors_keywords_types_and_the_use_of_names() {
         assert_ne!(colored(line, word), plain, "{word}");
     }
 }
+
+#[test]
+fn rust_colors_impl_headers_paths_types_and_qualified_calls() {
+    let text = "\
+impl fmt::Display for Proof<Lean> {
+    fn show(&self, out: Output) -> State {
+        let fns = rust::parse_functions(&source);
+        check(fns.iter().collect::<Vec<_>>());
+        State::Done(Proof::new(limits::MAX), field.name)
+    }
+}
+// rust::commented(Proof)
+let s = \"rust::quoted(Proof)\";
+async fn later(x: &dyn Show) { crate::run(x).await }
+";
+    let spans = SyntectHighlighter::new(None).highlight("rs", text);
+    let colored = |line: usize, word: &str| {
+        let at = text.lines().nth(line).unwrap().find(word).unwrap();
+        let span = spans[line]
+            .iter()
+            .find(|s| s.start <= at && at < s.end)
+            .unwrap_or_else(|| panic!("{word} has no span"));
+        span.color.unwrap_or_else(|| panic!("{word} has no color"))
+    };
+    let (plain, variable) = (0xd3d0c8, 0xf2777a);
+    let (ty, function) = (0xffcc66, colored(3, "check"));
+    assert_ne!(function, plain);
+    for (line, word, color) in [
+        (0, "fmt", ty),
+        (0, "Display", ty),
+        (0, "Proof", ty),
+        (0, "Lean", ty),
+        (1, "Output", ty),
+        (1, "State", ty),
+        (2, "fns", variable),
+        (2, "rust", ty),
+        (2, "parse_functions", function),
+        (2, "source", variable),
+        (3, "iter", function),
+        (3, "collect", function),
+        (3, "Vec", ty),
+        (4, "State", ty),
+        (4, "Done", ty),
+        (4, "Proof", ty),
+        (4, "new", function),
+        (4, "limits", ty),
+        (4, "MAX", 0xf99157),
+        (4, "field", variable),
+        (4, "name", variable),
+        (7, "rust", 0x747369),
+        (7, "Proof", 0x747369),
+        (8, "rust", 0x99cc99),
+        (8, "Proof", 0x99cc99),
+        (9, "Show", ty),
+        (9, "run", function),
+    ] {
+        assert_eq!(colored(line, word), color, "{word} on line {line}");
+    }
+    for word in ["async", "dyn", "crate", "await"] {
+        assert_ne!(colored(9, word), plain, "{word}");
+    }
+}
+
+#[test]
+fn rust_colors_macro_calls_and_definitions() {
+    let text = "\
+macro_rules! square { ($x:expr) => { $x * $x }; }
+fn main() {
+    println!(\"{}\", square!(2));
+    let ready = tracing::info!(\"go\") != other;
+    let all = vec![1]; if left!=right {}
+}
+// println!(1)
+";
+    let spans = SyntectHighlighter::new(None).highlight("rs", text);
+    let colored = |line: usize, word: &str| {
+        let at = text.lines().nth(line).unwrap().find(word).unwrap();
+        let span = spans[line].iter().find(|s| s.start <= at && at < s.end);
+        span.and_then(|s| s.color).unwrap()
+    };
+    let (variable, macro_color) = (0xf2777a, 0xf2777a);
+    let wrong: Vec<_> = [
+        (0, "square", macro_color),
+        (2, "println", macro_color),
+        (2, "!", macro_color),
+        (2, "square", macro_color),
+        (3, "tracing", 0xffcc66),
+        (3, "info", macro_color),
+        (3, "!(", macro_color),
+        (3, "ready", variable),
+        (3, "other", variable),
+        (4, "vec", macro_color),
+        (4, "left", variable),
+        (6, "println", 0x747369),
+    ]
+    .into_iter()
+    .filter(|(line, word, color)| colored(*line, word) != *color)
+    .map(|(line, word, _)| format!("{line} {word} {:06x}", colored(line, word)))
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn rust_colors_variables_fields_wildcards_and_impl_arguments() {
+    let text = "\
+fn parse(args: impl Iterator<Item = String>) -> bool {
+    let argv = args.first(); match argv { [_, folder] => folder.into(), _ => true }
+    Target { rust: argv, module }; pair.0; 'outer: loop {}
+}
+use app::check;
+mod tests { type Rows = u8; }
+fn f() { for row in rows.map(str::len) { row as u8; } }
+";
+    let spans = SyntectHighlighter::new(None).highlight("rs", text);
+    let colored = |line: usize, at: usize| {
+        let span = spans[line].iter().find(|s| s.start <= at && at < s.end);
+        span.and_then(|s| s.color).unwrap()
+    };
+    let at = |line: usize, word: &str| text.lines().nth(line).unwrap().find(word).unwrap();
+    let (plain, variable, keyword) = (0xd3d0c8, 0xf2777a, 0xcc99cc);
+    for (line, word, color) in [
+        (0, "args", variable),
+        (0, "impl", keyword),
+        (1, "argv", variable),
+        (1, "args", variable),
+        (1, "argv {", variable),
+        (1, "_,", variable),
+        (1, "folder]", variable),
+        (1, "folder.", variable),
+        (1, "_ =>", variable),
+        (1, "[", plain),
+        (2, "rust", variable),
+        (2, "argv", variable),
+        (2, "module", variable),
+        (2, "pair", variable),
+        (4, "check", plain),
+        (5, "tests", 0xffcc66),
+        (5, "Rows", 0xffcc66),
+        (6, "row", variable),
+        (6, "in ", keyword),
+        (6, "len", 0x66cccc),
+        (6, "as ", keyword),
+    ] {
+        assert_eq!(
+            colored(line, at(line, word)),
+            color,
+            "{word} on line {line}"
+        );
+    }
+}
