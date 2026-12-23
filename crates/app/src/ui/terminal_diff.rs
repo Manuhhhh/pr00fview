@@ -591,9 +591,9 @@ impl ReviewView {
                         div()
                             .px(zpx(12.))
                             .py(zpx(4.))
-                            .bg(rgb(ink::amber()))
-                            .text_color(rgb(ink::page()))
-                            .font_weight(FontWeight::BOLD)
+                            // Worth knowing, not an alarm: the ⚠ already says it.
+                            .bg(rgb(ink::selected()))
+                            .text_color(rgb(ink::muted()))
                             .child(warning),
                     )
                 })
