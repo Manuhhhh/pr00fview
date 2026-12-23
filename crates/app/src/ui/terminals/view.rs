@@ -215,6 +215,10 @@ impl ReviewView {
         for (place, tab) in session.tabs.iter().enumerate() {
             let id = tab.id;
             let pinned = self.pinned(&WindowRef::Tab(id));
+            let dragged = windows::DraggedTab {
+                window: WindowRef::Tab(id),
+                name: session.tab_name(id).unwrap_or("Terminal").to_string(),
+            };
             strip = strip.child(
                 windows::window_tab(
                     ("terminal-tab", id as usize),
@@ -240,6 +244,13 @@ impl ReviewView {
                         }
                     }),
                 )
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<windows::DraggedTab>(|s, _, _, _| s.bg(rgb(ink::hover_strong())))
+                .on_drop(cx.listener(move |v, dragged: &windows::DraggedTab, _, cx| {
+                    if let WindowRef::Tab(tab) = dragged.window {
+                        v.drop_tab_window(tab, id, cx);
+                    }
+                }))
                 .on_click(cx.listener(move |v, e: &gpui::ClickEvent, w, cx| {
                     if let Some(session) = v.terminals.selected
                         && !v.terminals.shown

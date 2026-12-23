@@ -9,9 +9,9 @@ use super::{
 };
 use crate::language::localize;
 use gpui::{
-    ClipboardItem, Context, Div, InteractiveElement as _, IntoElement, Keystroke, MouseButton,
-    ParentElement as _, Pixels, Point, ScrollHandle, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, rgb,
+    AppContext as _, ClipboardItem, Context, Div, InteractiveElement as _, IntoElement, Keystroke,
+    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rgb,
 };
 use pr00fview_core::ports::git::Group;
 use std::path::{Path, PathBuf};
@@ -125,6 +125,41 @@ pub(super) fn target_place(chord: Chord, current: usize, count: usize) -> Option
         }
     };
     (place < count).then_some(place)
+}
+
+/// The places a dragged window trades with, one neighbour at a time, so the ones in
+/// between shift and keep their order, as the tabs of a browser do.
+pub(super) fn drag_steps(from: usize, to: usize) -> Vec<usize> {
+    if to > from {
+        (from + 1..=to).collect()
+    } else {
+        (to..from).rev().collect()
+    }
+}
+
+/// A window being dragged, drawn beside the pointer. It is only dropped on its own bar.
+#[derive(Clone)]
+pub(super) struct Dragged<const BAR: u8> {
+    pub(super) window: WindowRef,
+    pub(super) name: String,
+}
+
+pub(super) type DraggedFile = Dragged<0>;
+pub(super) type DraggedTab = Dragged<1>;
+
+impl<const BAR: u8> Render for Dragged<BAR> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(zpx(10.))
+            .py(zpx(6.))
+            .rounded(zpx(4.))
+            .border_1()
+            .border_color(rgb(ink::line()))
+            .bg(rgb(ink::selected()))
+            .text_color(rgb(ink::white()))
+            .text_size(zpx(12.))
+            .child(self.name.clone())
+    }
 }
 
 impl Windows {
@@ -459,6 +494,18 @@ impl ReviewView {
         true
     }
 
+    /// Puts the dragged file window where `onto` is.
+    fn drop_file_window(&mut self, dragged: &WindowRef, onto: &WindowRef, cx: &mut Context<Self>) {
+        let files = &mut self.windows.files;
+        let place = |w: &WindowRef| files.iter().position(|f| f == w);
+        let (Some(from), Some(to)) = (place(dragged), place(onto)) else {
+            return;
+        };
+        let moved = files.remove(from);
+        files.insert(to, moved);
+        cx.notify();
+    }
+
     /// Whether the keys are going into some text, where arrows belong to the cursor.
     fn writing(&self, window: &Window, cx: &gpui::App) -> bool {
         self.editor.as_ref().is_some_and(|d| {
@@ -730,6 +777,12 @@ impl ReviewView {
                 window.clone(),
                 window.clone(),
             );
+            let name = label(&path, &paths);
+            let dragged = DraggedFile {
+                window: window.clone(),
+                name: name.clone(),
+            };
+            let onto = window.clone();
             tabs = tabs.child(
                 window_tab(
                     ("file-window", place),
@@ -746,6 +799,11 @@ impl ReviewView {
                     }),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| v.show_window(open.clone(), cx)))
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedFile>(|s, _, _, _| s.bg(rgb(ink::hover_strong())))
+                .on_drop(cx.listener(move |v, dragged: &DraggedFile, _, cx| {
+                    v.drop_file_window(&dragged.window, &onto, cx)
+                }))
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |v, _, _, cx| v.close_file(middle.clone(), cx)),
@@ -757,7 +815,7 @@ impl ReviewView {
                         .min_w_0()
                         .truncate()
                         .font_family(self.mono)
-                        .child(label(&path, &paths)),
+                        .child(name),
                 )
                 .children(badge.map(|badge| {
                     div()
@@ -851,6 +909,21 @@ mod tests {
         for keys in ["1", "ctrl-alt-1", "ctrl-0", "ctrl-c", "alt-up", "left"] {
             assert_eq!(chord(keys, true), None, "{keys}");
         }
+    }
+
+    #[test]
+    fn a_dragged_window_takes_the_place_it_is_dropped_on_and_the_rest_shift() {
+        let moved = |from, to| {
+            let mut bar = vec!['a', 'b', 'c', 'd'];
+            for place in drag_steps(from, to) {
+                let at = bar.iter().position(|w| *w == ['a', 'b', 'c', 'd'][from]);
+                bar.swap(at.expect("dragged"), place);
+            }
+            bar.into_iter().collect::<String>()
+        };
+        assert_eq!(moved(0, 2), "bcad");
+        assert_eq!(moved(3, 1), "adbc");
+        assert_eq!(moved(2, 2), "abcd");
     }
 
     #[test]

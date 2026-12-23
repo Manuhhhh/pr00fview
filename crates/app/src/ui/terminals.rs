@@ -545,6 +545,25 @@ impl ReviewView {
         true
     }
 
+    /// Puts the dragged tab where the tab `onto` is.
+    pub(super) fn drop_tab_window(&mut self, dragged: u64, onto: u64, cx: &mut Context<Self>) {
+        let Some(id) = self.terminals.selected else {
+            return;
+        };
+        let Some(session) = self.terminals.sessions.get(id) else {
+            return;
+        };
+        let place = |tab| session.tabs.iter().position(|t| t.id == tab);
+        let (Some(from), Some(to)) = (place(dragged), place(onto)) else {
+            return;
+        };
+        for place in windows::drag_steps(from, to) {
+            self.terminals.sessions.swap_tab(id, dragged, place);
+        }
+        self.sync_terminals();
+        cx.notify();
+    }
+
     /// The × of a tab. Closing one of several is immediate unless its agent is in progress;
     /// closing the only one closes the terminal, which asks.
     pub(super) fn close_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
