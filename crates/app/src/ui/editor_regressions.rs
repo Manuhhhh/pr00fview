@@ -134,6 +134,7 @@ fn test_view(
         line_styles: Vec::new(),
         statement_styles: Vec::new(),
         colors: false,
+        env_shown: false,
         evidence: Evidence::default(),
         invalidated_evidence: HashMap::new(),
         states: ReviewStates::default(),
@@ -782,6 +783,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 line_styles: Vec::new(),
                 statement_styles: Vec::new(),
                 colors: false,
+                env_shown: false,
                 evidence,
                 invalidated_evidence: HashMap::new(),
                 states: ReviewStates::default(),
@@ -1618,7 +1620,7 @@ fn theorem_search_must_match_the_same_contract_as_pending() {
 }
 
 #[derive(Default)]
-struct MemoryProject(std::sync::Mutex<String>);
+pub(super) struct MemoryProject(std::sync::Mutex<String>);
 impl Navigation for MemoryProject {
     fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
         Ok(vec![])
@@ -4008,10 +4010,11 @@ fn a_zoom_or_wrap_choice_is_stored_and_the_last_one_stays() {
 }
 
 /// One thing done to the open file; `false` asks to be called again.
-type FileStep = Box<dyn FnMut(&mut ReviewView, &MemoryProject, &mut Context<ReviewView>) -> bool>;
+pub(super) type FileStep =
+    Box<dyn FnMut(&mut ReviewView, &MemoryProject, &mut Context<ReviewView>) -> bool>;
 
 /// Opens `Proof.lean` of a fake project over `root`, then runs `steps` one per notification.
-fn with_open_file(root: PathBuf, initial: &str, watch: bool, steps: Vec<FileStep>) {
+pub(super) fn with_open_file(root: PathBuf, initial: &str, watch: bool, steps: Vec<FileStep>) {
     let files = Arc::new(MemoryProject::default());
     *files.0.lock().unwrap() = initial.into();
     let finished = Rc::new(RefCell::new(false));
@@ -4954,6 +4957,57 @@ mod native_switches {
                 assert_eq!(names("COLOREADO"), ["Rust"]);
                 assert!(names("nothing").is_empty());
                 assert_eq!(v.listed_categories(), ["catalog", "coloring"]);
+            });
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn only_built_in_extensions_that_are_always_on_are_fixed() {
+        gpui_platform::headless().run(move |cx| {
+            let root = PathBuf::from("demo");
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let ids = ["rust", "dotenv", "file-icons", "monochrome", "themes"];
+            services.external.natives = ids
+                .map(|id| crate::ui::NativeInfo {
+                    id: id.into(),
+                    name: id.into(),
+                    category: "icons".into(),
+                    suffixes: vec![],
+                })
+                .into();
+            // An installed pack may be called like a built-in one: it can be removed.
+            services.external.appearances = vec![crate::ui::AppearanceInfo {
+                folder: "themes".into(),
+                palettes: true,
+                icons: false,
+                actions: vec![],
+            }];
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, _| {
+                let fixed: Vec<_> = v
+                    .listed_extensions("")
+                    .into_iter()
+                    .filter(|e| e.fixed())
+                    .map(|e| (e.id, e.built_in))
+                    .collect();
+                assert_eq!(
+                    fixed,
+                    ids[1..]
+                        .iter()
+                        .map(|id| ((*id).into(), true))
+                        .collect::<Vec<_>>()
+                );
             });
             stop_after(cx, 50, |_| {});
             cx.on_app_quit(move |_| {

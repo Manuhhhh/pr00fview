@@ -31,6 +31,8 @@ pub(super) const LEAN: &str = "lean";
 const NATIVE_CONTRACTS: &str = "native-aeneas";
 /// The compiler of Rust tests: Flint when its mode is on for the project, else Cargo.
 const FLINT: &str = "flint";
+/// Always on, so that no value is shown for want of turning it on.
+const DOTENV: &str = "dotenv";
 
 pub type Bind = Arc<dyn Fn(&Path, Arc<AtomicBool>) -> Vec<Box<dyn Provider>> + Send + Sync>;
 pub type Allowed = Arc<dyn Fn(&Path) -> HashSet<String> + Send + Sync>;
@@ -1006,6 +1008,10 @@ impl ReviewView {
             id: n.id.clone(),
             name: n.name.clone(),
             description: match n.category.as_str() {
+                _ if n.id == DOTENV => tr(
+                    "Archivos .env con sus valores ocultos",
+                    ".env files with their values hidden",
+                ),
                 "contracts" => tr("Contratos de Lean para Rust", "Lean contracts for Rust"),
                 "coloring" => tr("Coloreado de sintaxis", "Syntax coloring"),
                 "palette" => tr("Paleta de colores", "Color palette"),
@@ -1292,6 +1298,7 @@ impl ReviewView {
     /// One extension: in the side panel, or as a card with its choices in Settings.
     fn listed_entry(&self, entry: Listed, card: bool, cx: &mut Context<Self>) -> Div {
         let switch = card.then(|| self.entry_switch(&entry, cx)).flatten();
+        let lock = (!card && entry.fixed()).then(|| board::padlock(&entry.id));
         let Listed {
             id,
             name,
@@ -1358,6 +1365,7 @@ impl ReviewView {
                     .child(
                         row()
                             .child(div().flex_1().min_w_0().child(muted(publisher.into())))
+                            .children(lock)
                             .children(gear),
                     )
                     .children(choices),
@@ -1366,6 +1374,9 @@ impl ReviewView {
 
     /// A built-in integration: its line and, when it can be switched off, its switch.
     fn native_row(&self, id: &str, line: Option<String>, cx: &mut Context<Self>) -> Div {
+        if id == DOTENV {
+            return self.env_setting(cx);
+        }
         // With activation, coloring and icons have no switch of their own.
         let colored = settings::coloring_on(id).is_some();
         if self.services.activation.is_some() && (!self.active(id) || colored) {

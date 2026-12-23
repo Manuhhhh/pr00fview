@@ -7,6 +7,7 @@ mod aligned;
 mod appearance;
 mod backdrop;
 mod catalog;
+mod dotenv;
 mod drafts;
 mod editor;
 mod editor_menu;
@@ -727,6 +728,8 @@ struct ReviewView {
     focus: FocusHandle,
     /// Draft of the open file: the source pane is always its editor. Written only by `save`.
     editor: Option<Draft>,
+    /// The values of the `.env` file on screen were asked for; opening a file covers them.
+    env_shown: bool,
     /// A draft discard or a trusted run waiting for the modal's answer.
     discard: Option<Pending>,
     /// Bumped by every text change so only the last debounced recolor runs.
@@ -3078,6 +3081,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         theme::choose_palette(Some(name.trim()));
     }
     settings::load_colorings(|name| stored(name).ok());
+    settings::set_env_hidden(settings::switched_on(
+        stored(settings::HIDE_ENV).ok().as_deref(),
+    ));
     if let Ok(appearance) = stored(theme::APPEARANCE) {
         theme::set(theme::Appearance::from_stored(&appearance));
     }
@@ -3200,6 +3206,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         line_styles: Vec::new(),
                         statement_styles: Vec::new(),
                         colors: true,
+                        env_shown: false,
                         evidence: Evidence::default(),
                         invalidated_evidence: HashMap::new(),
                         states: ReviewStates::default(),

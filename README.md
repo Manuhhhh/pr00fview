@@ -309,7 +309,7 @@ is edited, saved or reloaded in Pr00fview, but a change made elsewhere may go un
 
 ## Turning extensions on
 
-Every extension starts disabled, except palettes and **File icons**. In **Extensions** each entry is **Disabled**, **Project** (this
+Every extension starts disabled, except palettes, **File icons** and **.env**: those are always on and carry a padlock. In **Extensions** each entry is **Disabled**, **Project** (this
 workspace only) or **Global** (every workspace, until disabled or uninstalled). The global list
 is in the user configuration and the project's in `.pr00fview/extensions.json`, hidden from the
 explorer. That file travels with a checkout, so it only says what is on: permission to run a
@@ -655,6 +655,15 @@ The **Extensions** button of the activity bar opens the same list in the side pa
 **File icons** is built in: it gives common types (text, Markdown, executables, archives, media,
 documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be
 uninstalled. Rust outlines `target`, TypeScript `node_modules`, Lean `.lake` and Blood `.blood`.
+
+**.env** is built in and always on. It colors `.env` files and gives them an icon, along with
+`.env.example`, `env.template`, `.envrc` and the like. The values of a file named `.env` or
+starting with `.env.` are covered when it opens: only names and comments can be read. **Show
+values** in the footer uncovers them until another file opens. They are also covered in Git
+comparisons, and always in search results, previews and the diff beside the terminal. What is
+not surely a name or a comment is covered. This only changes what is painted (a value you write anew is seen until the cursor leaves its line): editing, copying
+and saving use the real text, and a covered value still shows its length. **Hide the values** on
+the card of the extension in Settings switches all of it off, for every project.
 
 Every icon of a file or folder comes from an extension, including the built-in ones
 (`extensions/native/<id>/icons.json`): switching a language's coloring off takes its icons with

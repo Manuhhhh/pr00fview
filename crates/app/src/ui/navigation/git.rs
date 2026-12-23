@@ -5,7 +5,7 @@
 //! also paints the old one. The section of the file being edited shows the draft of the
 //! normal editor instead, so both are one text with one cursor and one undo history; every
 //! other side is read-only. Only the rows near the viewport are read, laid out and painted.
-use super::super::aligned::{Aligned, Side};
+use super::super::aligned::{Aligned, Side, covered_lines};
 use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wrap_columns};
 use super::super::{scrollbar, settings};
 use super::*;
@@ -417,6 +417,17 @@ impl ReviewView {
     /// A comparison covers the code: nothing typed or saved may reach a hidden editor.
     pub(in crate::ui) fn git_view_shown(&self) -> bool {
         self.nav.shows(Panel::Git) && self.nav.git.view.is_some()
+    }
+
+    /// The changes compared on screen; `None` without a comparison.
+    pub(in crate::ui) fn compared(&self) -> Option<impl Iterator<Item = &Entry>> {
+        let view = self
+            .nav
+            .git
+            .view
+            .as_ref()
+            .filter(|_| self.git_view_shown())?;
+        Some(view.sections.iter().map(|s| &s.entry))
     }
 
     fn full_path(&self, path: &Path) -> Option<PathBuf> {
@@ -1317,6 +1328,7 @@ impl ReviewView {
             return;
         };
         let lines = text.side.lines.clone();
+        let covered = is_dotenv(&section.entry.path).then(|| covered_lines(&lines));
         self.nav.preview_epoch += 1;
         self.nav.preview = Some(Preview {
             root,
@@ -1325,6 +1337,7 @@ impl ReviewView {
             deleted: true,
             list: ListState::new(lines.len(), ListAlignment::Top, zpx(100.)),
             lines,
+            covered,
         });
         self.refocus = true;
         cx.notify();
@@ -1334,6 +1347,7 @@ impl ReviewView {
     pub(in crate::ui) fn drop_git_view(&mut self, cx: &mut Context<Self>) {
         // A commit still on its way must not cover what is asked for now.
         self.nav.git.history.cancel_opening();
+        self.env_shown &= self.nav.git.view.is_none();
         if self.nav.git.view.take().is_some()
             && let Some(draft) = &self.editor
         {
@@ -1767,6 +1781,7 @@ impl ReviewView {
         };
         let body_top = view.top(at) + zf(HEADER);
         let mono = theme::family(Face::Text, self.mono);
+        let covered = self.env_section_covered(&view.sections[at].entry);
         match &view.sections[at].body {
             Body::Pending => section.child(
                 div()
@@ -1793,7 +1808,10 @@ impl ReviewView {
                         .font_family(mono)
                         .text_size(zpx(theme::text_size(13.)))
                         .child(div().flex_none().h(px(first as f32 * zf(row_height()))))
-                        .children(lines[first..end].iter().map(patch_row))
+                        .children(lines[first..end].iter().map(|line| match covered {
+                            true => patch_row(&covered_line(line)),
+                            false => patch_row(line),
+                        }))
                         .child(
                             div()
                                 .flex_none()
@@ -1817,6 +1835,7 @@ impl ReviewView {
                 let colored = self.colors;
                 editor.update(cx, |e, _| {
                     e.set_view(Vec::new(), colored);
+                    e.set_covered(covered);
                     e.set_diff(Some(placed));
                 });
                 section.child(
@@ -2070,6 +2089,20 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .child(first_line)
             .child(second_line)
+    }
+}
+
+/// A line of the patch of a `.env` file, its value covered.
+fn covered_line(line: &PatchLine) -> PatchLine {
+    let headed = matches!(line.kind, PatchKind::Header | PatchKind::Hunk);
+    PatchLine {
+        kind: line.kind,
+        old: line.old,
+        new: line.new,
+        text: match headed {
+            true => line.text.clone(),
+            false => mask(&line.text),
+        },
     }
 }
 

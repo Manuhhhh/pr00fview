@@ -399,10 +399,13 @@ impl ReviewView {
         self.refocus = true;
         self.discard = None;
         self.nav.settings = false;
+        // In a comparison the files are already on screen: pressing one opens nothing new.
+        self.env_shown &= self.git_view_shown();
         let waiting = self.windows.parked.iter().position(|d| d.path == path);
         match waiting.map(|at| self.windows.parked.remove(at)) {
             Some(draft) if held => {
                 let unedited = !draft.editor.read(cx).modified();
+                draft.editor.update(cx, |e, _| e.cover_written());
                 self.editor = Some(draft);
                 if unedited {
                     self.apply_review_colors(cx);

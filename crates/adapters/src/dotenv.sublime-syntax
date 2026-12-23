@@ -1,0 +1,61 @@
+%YAML 1.2
+---
+# `.env` files: names, values and comments. Every value has one color, whatever it holds, so
+# a hidden one says nothing about itself.
+name: Dotenv
+file_extensions: [env, env.dist, env.example, env.local, env.sample, env.template]
+scope: source.dotenv
+
+contexts:
+  main:
+    - match: '^\s*#.*$'
+      scope: comment.line.number-sign.dotenv
+    - match: '^\s*(?:(export)\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*([=:])'
+      captures:
+        1: keyword.other.export.dotenv
+        2: entity.name.tag.dotenv
+        3: keyword.operator.assignment.dotenv
+      push: value
+
+  value:
+    - match: '\s+#.*$'
+      scope: comment.line.number-sign.dotenv
+    - match: '"'
+      scope: string.quoted.double.dotenv
+      set: [after, double]
+    - match: "'"
+      scope: string.quoted.single.dotenv
+      set: [after, single]
+    - match: '`'
+      scope: string.quoted.other.dotenv
+      set: [after, backtick]
+    - match: '(?=\S)'
+      set: after
+    - match: '$\n?'
+      pop: true
+
+  after:
+    - match: '\s+#.*$'
+      scope: comment.line.number-sign.dotenv
+    - match: '\S+'
+      scope: string.unquoted.dotenv
+    - match: '$\n?'
+      pop: true
+
+  double:
+    - meta_scope: string.quoted.double.dotenv
+    - match: '\\.'
+    - match: '"'
+      pop: true
+
+  single:
+    - meta_scope: string.quoted.single.dotenv
+    - match: '\\.'
+    - match: "'"
+      pop: true
+
+  backtick:
+    - meta_scope: string.quoted.other.dotenv
+    - match: '\\.'
+    - match: '`'
+      pop: true

@@ -9,6 +9,7 @@ pub mod completion;
 pub mod crop;
 pub mod diagnostic;
 pub mod diff;
+pub mod dotenv;
 pub mod drift;
 pub mod execution;
 pub mod explorer;

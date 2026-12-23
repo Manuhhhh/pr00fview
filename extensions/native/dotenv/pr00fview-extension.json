@@ -1,0 +1,12 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "dotenv",
+  "name": ".env",
+  "category": "coloring",
+  "detect": {
+    "file_suffixes": [
+      ".env"
+    ]
+  }
+}

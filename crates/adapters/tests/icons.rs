@@ -133,6 +133,9 @@ fn every_built_in_declaration_reads_whole() {
     let shipped = verify_core::icons::built_in();
     for (id, set) in &shipped {
         assert!(set.logo.is_some() || set.logo_of.is_some(), "{id}");
+        if ["themes", "monochrome", "file-icons", "dotenv"].contains(id) {
+            assert!(matches!(set.logo.as_deref(), Some(Art::Image(_))), "{id}");
+        }
     }
     let has = |owner: &str, name: &str| {
         let set = &shipped.iter().find(|(id, _)| *id == owner).unwrap().1;
@@ -143,6 +146,12 @@ fn every_built_in_declaration_reads_whole() {
         ("typescript", "a.js"),
         ("blood", "a.blood"),
         ("lean-coloring", "a.lean"),
+        ("dotenv", ".env"),
+        ("dotenv", "prod.env"),
+        ("dotenv", ".env.example"),
+        ("dotenv", ".env.staging"),
+        ("dotenv", "env.template"),
+        ("dotenv", ".envrc"),
         ("file-icons", "a.toml"),
         ("file-icons", "a.sh"),
         ("file-icons", "README.md"),

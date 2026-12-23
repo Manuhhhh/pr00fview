@@ -225,6 +225,7 @@ impl ReviewView {
                     },
                 ))
             }))
+            .children(self.env_button(cx))
             .children(self.action_buttons(cx))
     }
 }

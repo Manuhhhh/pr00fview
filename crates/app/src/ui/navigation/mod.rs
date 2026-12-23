@@ -20,7 +20,8 @@ pub(in crate::ui) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, HANDLE, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
-use pr00fview_core::ports::navigation::{Change, Hit};
+use pr00fview_core::domain::dotenv::{is_dotenv, mask, mask_patch};
+use pr00fview_core::ports::navigation::{Change, Hit, Match};
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
 
 /// Files read between two updates of the search results.
@@ -117,6 +118,8 @@ struct Preview {
     path: PathBuf,
     deleted: bool,
     lines: Vec<SharedString>,
+    /// The same lines of a `.env` file with its values covered.
+    covered: Option<Vec<SharedString>>,
     list: ListState,
 }
 
@@ -769,6 +772,7 @@ impl ReviewView {
             path: change.path.clone(),
             deleted: change.status == 'D',
             lines: vec![tr("Cargando…", "Loading…").into()],
+            covered: None,
             list: ListState::new(1, ListAlignment::Top, zpx(100.)),
         });
         self.refocus = true;
@@ -779,7 +783,14 @@ impl ReviewView {
             } else {
                 service.read(&root, &change.path)
             };
-            text.map(|text| text.lines().map(SharedString::new).collect::<Vec<_>>())
+            text.map(|text| {
+                let lines = |t: &str| t.lines().map(SharedString::new).collect::<Vec<_>>();
+                let covered = is_dotenv(&change.path).then(|| match patch {
+                    true => lines(&mask_patch(&text)),
+                    false => lines(&mask(&text)),
+                });
+                (lines(&text), covered)
+            })
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -788,11 +799,14 @@ impl ReviewView {
                     return;
                 }
                 let Some(p) = &mut v.nav.preview else { return };
-                p.lines = match result {
-                    Ok(lines) if lines.is_empty() => vec![tr("Sin contenido", "Empty file").into()],
-                    Ok(lines) => lines,
+                (p.lines, p.covered) = match result {
+                    Ok((lines, _)) if lines.is_empty() => {
+                        (vec![tr("Sin contenido", "Empty file").into()], None)
+                    }
+                    Ok(read) => read,
                     Err(e) => {
-                        vec![localize!("No se pudo abrir: {e}", "Could not open: {e}").into()]
+                        let e = localize!("No se pudo abrir: {e}", "Could not open: {e}");
+                        (vec![e.into()], None)
                     }
                 };
                 p.list.reset(p.lines.len());

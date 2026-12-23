@@ -1,0 +1,12 @@
+{
+  "logo": "file.svg",
+  "icons": {
+    "env": "file.svg",
+    "envrc": "file.svg",
+    "env.dist": "file.svg",
+    "env.example": "file.svg",
+    "env.local": "file.svg",
+    "env.sample": "file.svg",
+    "env.template": "file.svg"
+  }
+}

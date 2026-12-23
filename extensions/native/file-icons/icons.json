@@ -1,9 +1,5 @@
 {
-  "logo": {
-    "label": "Fi",
-    "background": "#57606a",
-    "color": "#ffffff"
-  },
+  "logo": "logo.svg",
   "icons": {
     "toml": "toml.svg",
     "json": "json.svg",
@@ -153,7 +149,6 @@
     "ini": "settings.svg",
     "cfg": "settings.svg",
     "conf": "settings.svg",
-    "env": "settings.svg",
     "editorconfig": "settings.svg",
     "properties": "settings.svg",
     "desktop": "settings.svg",

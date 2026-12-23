@@ -1,7 +1,3 @@
 {
-  "logo": {
-    "label": "T",
-    "background": "#3d444d",
-    "color": "#ffffff"
-  }
+  "logo": "logo.svg"
 }

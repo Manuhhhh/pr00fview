@@ -713,7 +713,15 @@ impl ReviewView {
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
-        let (text, at) = found.snippet();
+        let covered = settings::env_hidden() && is_dotenv(&hit.path);
+        let (text, at) = match covered {
+            true => Match {
+                line: mask(&found.line).into(),
+                ..found.clone()
+            }
+            .snippet(),
+            false => found.snippet(),
+        };
         let snippet = gpui::StyledText::new(text).with_highlights([(at, mark)]);
         let place = localize!("Línea {number}", "Line {number}");
         div()
@@ -919,7 +927,11 @@ impl ReviewView {
                                             let Some(p) = &v.nav.preview else {
                                                 return div().into_any_element();
                                             };
-                                            let Some(line) = p.lines.get(i) else {
+                                            let covered = p.covered.as_ref();
+                                            let covered =
+                                                covered.filter(|_| settings::env_hidden());
+                                            let lines = covered.unwrap_or(&p.lines);
+                                            let Some(line) = lines.get(i) else {
                                                 return div().into_any_element();
                                             };
                                             patch_line(line, p.patch).into_any_element()

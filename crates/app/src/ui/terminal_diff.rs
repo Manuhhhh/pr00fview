@@ -6,6 +6,7 @@ use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
+use pr00fview_core::domain::dotenv::{is_dotenv, mask};
 use pr00fview_core::domain::highlight::language_name;
 use pr00fview_core::ports::navigation::Change;
 
@@ -50,7 +51,16 @@ struct CodeLine {
     kind: Kind,
     number: usize,
     text: SharedString,
+    /// The line of a `.env` file with its value covered.
+    covered: Option<SharedString>,
     styles: Highlights,
+}
+
+impl CodeLine {
+    fn shown(&self) -> SharedString {
+        let covered = self.covered.as_ref().filter(|_| settings::env_hidden());
+        covered.unwrap_or(&self.text).clone()
+    }
 }
 
 /// A row of the diffs; the file list scrolls on its own.
@@ -194,6 +204,7 @@ fn prepare(highlight: &Highlight, answer: Answer) -> io::Result<(Vec<FileDiff>, 
         lines.truncate(room);
         room -= lines.len();
         let name = language_name(&change.path);
+        let dotenv = is_dotenv(&change.path);
         let mut new = side_spans(highlight, name, &lines, Kind::Removed);
         let mut old = side_spans(highlight, name, &lines, Kind::Added);
         let lines = lines
@@ -210,6 +221,7 @@ fn prepare(highlight: &Highlight, answer: Answer) -> io::Result<(Vec<FileDiff>, 
                 };
                 let spans = fit(&line.text, vec![spans.unwrap_or_default()]);
                 CodeLine {
+                    covered: dotenv.then(|| mask(&line.text).into()),
                     kind: line.kind,
                     number: line.number,
                     styles: spans.first().map(line_highlights).unwrap_or_default(),
@@ -820,7 +832,7 @@ impl ReviewView {
                     };
                     styles = gpui::combine_highlights(styles, [(range, selected)]).collect();
                 }
-                let text = gpui::StyledText::new(code.text.clone()).with_highlights(styles);
+                let text = gpui::StyledText::new(code.shown()).with_highlights(styles);
                 // Filled while painting; the presses that read it come afterwards.
                 let (pressed, dragged) = (text.layout().clone(), text.layout().clone());
                 let focus = self.terminals.focus.clone();

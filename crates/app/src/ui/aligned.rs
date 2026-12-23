@@ -12,6 +12,13 @@ pub struct Side {
     pub styles: Vec<Highlights>,
 }
 
+/// The lines of a `.env` file with its values covered, one for each.
+pub fn covered_lines(lines: &[SharedString]) -> Vec<SharedString> {
+    let text = lines.join("\n");
+    let covered = pr00fview_core::domain::dotenv::mask(&text);
+    covered.split('\n').map(SharedString::new).collect()
+}
+
 /// The color of a whole row of one column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tint {

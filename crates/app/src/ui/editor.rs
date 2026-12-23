@@ -20,7 +20,7 @@ use std::{
 };
 
 use super::{
-    aligned::{Aligned, Tint},
+    aligned::{Aligned, Side, Tint, covered_lines},
     scrollbar,
     settings::{self, zf, zpx},
 };
@@ -36,6 +36,7 @@ use pr00fview_core::domain::completion::{self, Completion};
 use pr00fview_core::domain::{
     buffer::Buffer,
     compare::Shown,
+    dotenv::mask,
     highlight::LineSpans,
     wrap::{self, Rows},
 };
@@ -555,6 +556,13 @@ pub struct Editor {
     old_column: Option<Bounds<Pixels>>,
     /// The text of an index or of a commit: it can be read and copied, never changed.
     read_only: bool,
+    /// What is painted in place of the text while the values of a `.env` file are covered.
+    /// Offsets are the same in both.
+    cover: Option<String>,
+    /// The line whose value is being written: it is not covered until the cursor leaves it.
+    writing: Option<usize>,
+    /// The same for the old side of a comparison, and the side it was made from.
+    old_cover: Option<(Rc<Side>, Vec<SharedString>)>,
     layout: Layout,
     /// Cells a line wraps at outside a comparison, as last painted.
     columns: usize,
@@ -613,6 +621,9 @@ impl Editor {
             diff: None,
             old_column: None,
             read_only: false,
+            cover: None,
+            writing: None,
+            old_cover: None,
             layout: Layout::default(),
             columns: 0,
             pan: Rc::default(),
@@ -653,7 +664,95 @@ impl Editor {
             self.old_column = None;
         }
         self.diff = diff;
+        self.cover_old();
         self.remap();
+    }
+
+    /// Covers the values of a `.env` file, or shows them. Set like `set_view`.
+    pub fn set_covered(&mut self, covered: bool) {
+        if covered != self.cover.is_some() {
+            self.writing = None;
+            self.cover = covered.then(|| mask(self.buffer.text()));
+            // What was suggested came from the text.
+            self.dismiss();
+            self.cover_old();
+        }
+    }
+
+    /// Covers the text again, all of it but the line being written.
+    fn cover_again(&mut self) {
+        if self.cover.is_none() {
+            return;
+        }
+        let text = self.buffer.text();
+        let mut cover = mask(text);
+        if let Some(line) = self.writing {
+            let range = self
+                .buffer
+                .line_range(line.min(self.buffer.line_count() - 1));
+            cover.replace_range(range.clone(), &text[range]);
+        }
+        self.cover = Some(cover);
+    }
+
+    /// The line being written was left.
+    pub fn cover_written(&mut self) {
+        if self.writing.take().is_some() {
+            self.cover_again();
+        }
+    }
+
+    /// Whether what is typed now is a value of its own: nothing covered stays on the line.
+    fn starts_value(&self) -> bool {
+        let selection = self.buffer.selection();
+        let start = self.buffer.line_range(self.line()).start;
+        let end = self
+            .buffer
+            .line_range(self.buffer.line_of(selection.end))
+            .end;
+        let (text, painted) = (self.buffer.text(), self.painted());
+        let same = |r: Range<usize>| text[r.clone()] == painted[r];
+        same(start.min(selection.start)..selection.start) && same(selection.end..end)
+    }
+
+    /// Follows the line being written after an edit or a move of the cursor. `before` is the
+    /// line and the lines there were, for an edit that starts a value.
+    fn follow_writing(&mut self, before: Option<(usize, usize)>) {
+        if self.cover.is_none() {
+            return;
+        }
+        let (line, lines) = (self.line(), self.buffer.line_count());
+        let writing = match before {
+            // Joined lines bring what was covered on the other one.
+            Some((was, count)) => {
+                (lines > count || (lines == count && line == was)).then_some(line)
+            }
+            None => None,
+        };
+        if writing != self.writing {
+            self.writing = writing;
+            self.cover_again();
+        }
+    }
+
+    fn cover_old(&mut self) {
+        let old = self.diff.as_ref().map(|d| &d.aligned.old);
+        let Some(old) = old.filter(|_| self.cover.is_some()) else {
+            self.old_cover = None;
+            return;
+        };
+        if !matches!(&self.old_cover, Some((made, _)) if Rc::ptr_eq(made, old)) {
+            self.old_cover = Some((old.clone(), covered_lines(&old.lines)));
+        }
+    }
+
+    /// The text as painted.
+    fn painted(&self) -> &str {
+        self.cover.as_deref().unwrap_or(self.buffer.text())
+    }
+
+    fn old_painted(&self) -> Option<&[SharedString]> {
+        self.old_cover.as_ref().map(|(_, lines)| &lines[..])
     }
 
     /// Cells a line wraps at; 0 when it does not.
@@ -838,7 +937,7 @@ impl Editor {
             let line = self.buffer.line_of(cursor);
             let range = self.buffer.line_range(line);
             // The line of the cursor is measured as shaped: fonts may stray from the cells.
-            let shaped = plain_line(&self.buffer.text()[range.clone()], window);
+            let shaped = plain_line(&self.painted()[range.clone()], window);
             let extent = f32::from(shaped.width).max(self.layout.widest as f32 * advance);
             let margin = 2. * advance;
             let shown = width - zf(scrollbar::WIDTH);
@@ -941,6 +1040,7 @@ impl Editor {
 
     /// Puts the saved text back, dropping every edit and the undo history.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
+        self.writing = None;
         self.buffer = Buffer::new(self.buffer.persisted().to_string());
         self.marked = None;
         self.changed(cx);
@@ -960,6 +1060,7 @@ impl Editor {
     /// column and the scroll.
     pub fn reload(&mut self, text: String, cx: &mut Context<Self>) {
         let (line, column) = self.buffer.line_col();
+        self.writing = None;
         self.buffer = Buffer::new(text);
         let line = self
             .buffer
@@ -1082,6 +1183,8 @@ impl Editor {
         self.mutate(cx, |b| {
             b.undo();
         });
+        // It may bring back a value that was already there.
+        self.cover_written();
     }
 
     /// Whether a list of suggestions is on screen.
@@ -1098,7 +1201,8 @@ impl Editor {
     /// Suggests for the word at the cursor. `asked` shows the list with nothing typed.
     fn suggest(&mut self, asked: bool, cx: &mut Context<Self>) {
         self.dismiss();
-        if self.read_only || self.single_line || self.bare {
+        // The words of the text would show what is covered.
+        if self.read_only || self.single_line || self.bare || self.cover.is_some() {
             return;
         }
         let cursor = self.buffer.cursor();
@@ -1378,7 +1482,14 @@ impl Editor {
         {
             self.buffer.end_run();
         }
+        let before = (self.cover.is_some() && self.starts_value())
+            .then(|| (self.line(), self.buffer.line_count()));
         edit(&mut self.buffer);
+        let edited = hash_of(self.buffer.text()) != self.text_hash;
+        // Moving inside the line being written leaves it as it is.
+        if edited || self.writing != Some(self.line()) {
+            self.follow_writing(before.filter(|_| edited));
+        }
         self.marked = None;
         self.link = None;
         self.flash = None;
@@ -1399,6 +1510,7 @@ impl Editor {
         if hash != self.text_hash {
             self.text_hash = hash;
             self.pointed = None;
+            self.cover_again();
             if let Some(colors) = &self.colors {
                 self.align = colors.align(&self.buffer);
             }
@@ -1751,7 +1863,10 @@ impl EntityInputHandler for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.cover_written();
+        }
         self.remap();
         let me = cx.entity();
         let sideways = !self.single_line && self.wrap_at() == 0;
@@ -1845,7 +1960,8 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &Redo, _, cx| {
                 e.mutate(cx, |b| {
                     b.redo();
-                })
+                });
+                e.cover_written();
             }))
             .on_action(cx.listener(|e, _: &Copy, _, cx| e.copy(cx)))
             .on_action(cx.listener(|e, _: &Cut, _, cx| e.cut(cx)))
@@ -2132,6 +2248,7 @@ impl Element for EditorElement {
         }
         let editor = self.editor.read(cx);
         let text = editor.buffer.text();
+        let painted = editor.painted();
         let selection = editor.buffer.selection();
         let cursor = editor.buffer.cursor();
         let marked = editor.marked.clone();
@@ -2158,7 +2275,7 @@ impl Element for EditorElement {
             let first = editor.first_screen(visual);
             let Some(row) = editor.line_on(visual) else {
                 if let Some(diff) = &diff {
-                    let shaped = ghost_row(diff, visual, columns, editor.colored, window);
+                    let shaped = ghost_row(editor, diff, visual, columns, window);
                     ghosts.extend(
                         (first..)
                             .zip(shaped)
@@ -2169,7 +2286,8 @@ impl Element for EditorElement {
             };
             let range = editor.buffer.line_range(row);
             let (start, end) = (range.start, range.end);
-            let line = &text[range];
+            let line = &text[range.clone()];
+            let painted = &painted[range];
             let run = TextRun {
                 len: line.len(),
                 font: style.font(),
@@ -2231,7 +2349,7 @@ impl Element for EditorElement {
                     end: at + 1 == count,
                 });
                 lines.push(window.text_system().shape_line(
-                    SharedString::from(line[part.clone()].to_string()),
+                    SharedString::from(painted[part.clone()].to_string()),
                     font_size,
                     &slice_runs(&runs, &part),
                     None,
@@ -2637,14 +2755,16 @@ fn label(text: SharedString, size: f32, color: u32, window: &mut Window) -> Shap
 
 /// An old line with its own syntax colors, one piece per screen row it takes.
 fn old_line(
+    editor: &Editor,
     diff: &Aligned,
     line: usize,
     columns: usize,
-    colored: bool,
     window: &mut Window,
 ) -> Vec<ShapedLine> {
     let style = window.text_style();
     let text = diff.old.lines.get(line).cloned().unwrap_or_default();
+    let covered = editor.old_painted().and_then(|lines| lines.get(line));
+    let painted = covered.unwrap_or(&text);
     let run = TextRun {
         len: text.len(),
         font: style.font(),
@@ -2653,7 +2773,7 @@ fn old_line(
         underline: None,
         strikethrough: None,
     };
-    let runs = match diff.old.styles.get(line).filter(|_| colored) {
+    let runs = match diff.old.styles.get(line).filter(|_| editor.colored) {
         _ if text.is_empty() => Vec::new(),
         Some(highlights) => styled_runs(&text, highlights, &run),
         None => vec![run],
@@ -2662,7 +2782,7 @@ fn old_line(
     wrap::segments(&text, columns)
         .into_iter()
         .map(|part| {
-            let piece = SharedString::from(text[part.clone()].to_string());
+            let piece = SharedString::from(painted[part.clone()].to_string());
             window
                 .text_system()
                 .shape_line(piece, size, &slice_runs(&runs, &part), None)
@@ -2677,10 +2797,10 @@ fn fold_label(len: usize, window: &mut Window) -> ShapedLine {
 
 /// What the document's column shows on a row without one of its lines.
 fn ghost_row(
+    editor: &Editor,
     diff: &Aligned,
     visual: usize,
     columns: usize,
-    colored: bool,
     window: &mut Window,
 ) -> Vec<ShapedLine> {
     match diff.shown.get(visual) {
@@ -2688,9 +2808,7 @@ fn ghost_row(
         Some(Shown::Row(row)) => row
             .old
             .filter(|_| !diff.split)
-            .map_or_else(Vec::new, |old| {
-                old_line(diff, old, columns, colored, window)
-            }),
+            .map_or_else(Vec::new, |old| old_line(editor, diff, old, columns, window)),
         None => Vec::new(),
     }
 }
@@ -2758,7 +2876,6 @@ impl Element for OldColumn {
         let Some(diff) = editor.diff.as_ref().map(|d| d.aligned.clone()) else {
             return prepaint;
         };
-        let colored = editor.colored;
         let columns = editor.wrap_at();
         let numbers = zpx(number_column(editor.numbered_lines()));
         let text_left = bounds.left() + numbers + zpx(theme::text_size(MARKER_COLUMN) + TEXT_GAP);
@@ -2817,7 +2934,7 @@ impl Element for OldColumn {
                     + (zpx(theme::text_size(MARKER_COLUMN)) - sign.width) / 2.;
                 prepaint.numbers.push((point(x, top), sign));
             }
-            for (at, text) in old_line(&diff, old, columns, colored, window)
+            for (at, text) in old_line(editor, &diff, old, columns, window)
                 .into_iter()
                 .enumerate()
             {
@@ -2896,6 +3013,96 @@ mod tests {
             crate::ui::settings::set_wrapped(false);
             // Quitting before the loop runs would be lost.
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn covered_values_are_painted_over_and_follow_the_text() {
+        with_editor("KEY=secret # note\nOTHER=se", 0, |e, cx| {
+            e.set_covered(true);
+            assert_eq!(e.painted(), "KEY=****** # note\nOTHER=**");
+            let end = e.text().len();
+            e.buffer.set_cursor(end);
+            e.type_text("x", cx);
+            assert_eq!(e.painted(), "KEY=****** # note\nOTHER=***");
+            assert_eq!(e.text(), "KEY=secret # note\nOTHER=sex");
+            // The suggestions are words of the text: they would show the values.
+            e.suggest(true, cx);
+            assert!(!e.suggesting());
+            e.set_covered(false);
+            assert_eq!(e.painted(), e.text());
+        });
+    }
+
+    #[test]
+    fn a_new_value_is_seen_until_the_cursor_leaves_its_line() {
+        with_editor("OLD=one\n", 0, |e, cx| {
+            e.set_covered(true);
+            let end = e.text().len();
+            e.select_range(end..end, cx);
+            for c in ["N", "=", "x", "y"] {
+                e.type_text(c, cx);
+            }
+            assert_eq!(e.painted(), "OLD=***\nN=xy");
+            // Moving inside the line changes nothing.
+            e.apply(cx, |b| b.move_left(false));
+            assert_eq!(e.painted(), "OLD=***\nN=xy");
+            // A new line leaves it, and is written in turn.
+            e.select_range(12..12, cx);
+            e.type_text("\n", cx);
+            e.type_text("M=z", cx);
+            assert_eq!(e.painted(), "OLD=***\nN=**\nM=z");
+            e.cursor_to(1, cx);
+            assert_eq!(e.painted(), "OLD=***\nN=**\nM=*");
+        });
+    }
+
+    #[test]
+    fn a_value_that_was_there_is_not_seen_by_editing_near_it() {
+        with_editor("A=one\nB=\nC=two", 0, |e, cx| {
+            e.set_covered(true);
+            // On the line, and typing in the value.
+            e.select_range(5..5, cx);
+            assert_eq!(e.painted(), "A=***\nB=\nC=***");
+            e.type_text("x", cx);
+            assert_eq!(e.painted(), "A=****\nB=\nC=***");
+            // Joining an empty line to one that holds a value.
+            e.select_range(9..9, cx);
+            e.type_text("y", cx);
+            assert_eq!(e.painted(), "A=****\nB=y\nC=***");
+            e.mutate(cx, |b| b.select(9..11));
+            e.type_text("", cx);
+            assert_eq!(e.painted(), "A=****\nB=*****");
+        });
+        // Written over whole, it is a new value; undoing brings the old one back covered.
+        with_editor("A=one", 0, |e, cx| {
+            e.set_covered(true);
+            e.select_range(2..5, cx);
+            e.type_text("n", cx);
+            assert_eq!(e.painted(), "A=n");
+            e.undo(cx);
+            assert_eq!((e.text(), e.painted()), ("A=one", "A=***"));
+        });
+    }
+
+    #[test]
+    fn the_old_side_of_a_comparison_is_covered_too() {
+        with_editor("K=new", 0, |e, _| {
+            use crate::ui::aligned::{Aligned, Side};
+            let old = std::rc::Rc::new(Side {
+                lines: vec!["K=old".into(), "# note".into()],
+                styles: Vec::new(),
+            });
+            e.set_covered(true);
+            e.set_diff(Some(super::Placed {
+                aligned: std::rc::Rc::new(Aligned::new(&[], Vec::new(), true, old)),
+                scroll: gpui::ScrollHandle::new(),
+                top: gpui::px(0.),
+                columns: 0,
+            }));
+            assert_eq!(e.old_painted().unwrap(), ["K=***", "# note"]);
+            e.set_covered(false);
+            assert!(e.old_painted().is_none());
         });
     }
 

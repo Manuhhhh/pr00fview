@@ -594,3 +594,26 @@ fn f() { for row in rows.map(str::len) { row as u8; } }
         );
     }
 }
+
+#[test]
+fn dotenv_files_color_names_values_and_comments() {
+    let colors = SyntectHighlighter::new(None);
+    let text = "# note\nexport KEY=12 # why\nB=\"x\ny\"\nC=don't\nD=true\n";
+    for name in [".env", ".env.example", ".env.staging", "prod.env"] {
+        let lines = colors.highlight(name, text);
+        let at = |line: usize, byte: usize| {
+            let span = lines[line].iter().find(|s| s.start <= byte && byte < s.end);
+            span.and_then(|s| s.color)
+        };
+        let (comment, key, value) = (at(0, 0), at(1, 7), at(1, 11));
+        assert!(comment != key && key != value && value != comment, "{name}");
+        assert_eq!(at(1, 15), comment, "{name}");
+        // Every kind of value looks the same, over all its lines.
+        for (line, byte) in [(2, 3), (3, 0), (4, 5), (5, 2)] {
+            assert_eq!(at(line, byte), value, "{name} {line}");
+        }
+        for line in [2, 4, 5] {
+            assert_eq!(at(line, 0), key, "{name} {line}");
+        }
+    }
+}

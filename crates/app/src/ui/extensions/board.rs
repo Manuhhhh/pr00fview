@@ -6,7 +6,7 @@ use gpui::{
 };
 use pr00fview_core::domain::{activation::Scope, panel::Mode};
 
-use super::{FLINT, Kind, Listed, NATIVE_CONTRACTS};
+use super::{DOTENV, FLINT, Kind, Listed, NATIVE_CONTRACTS};
 use crate::language::tr;
 use crate::ui::{ReviewView, settings::zpx, style::*, theme::ink};
 
@@ -89,6 +89,34 @@ impl Render for Dragged {
     }
 }
 
+/// What ships with Pr00fview and is always on: palettes are chosen in Settings, and neither
+/// the file icons nor `.env` files can be turned off.
+const FIXED: [&str; 4] = ["themes", "monochrome", "file-icons", DOTENV];
+
+impl Listed {
+    /// Whether it cannot be turned off.
+    pub(in crate::ui) fn fixed(&self) -> bool {
+        matches!(self.kind, Kind::Native) && FIXED.contains(&self.id.as_str())
+    }
+}
+
+/// The padlock of an extension that cannot be turned off.
+pub(super) fn padlock(id: &str) -> Stateful<Div> {
+    row()
+        .id(SharedString::from(format!("ext-lock-{id}")))
+        .size(zpx(22.))
+        .flex_none()
+        .justify_center()
+        .tooltip(|_, cx| {
+            let hint = tr(
+                "Siempre activa: no se puede desactivar",
+                "Always on: it cannot be turned off",
+            );
+            cx.new(|_| Hint(hint)).into()
+        })
+        .child(icon(Icon::Lock, ink::muted()))
+}
+
 impl ReviewView {
     /// The ids an entry switches on and off; `None` for one that is always there.
     pub(super) fn scoped_ids(&self, entry: &Listed) -> Option<Vec<String>> {
@@ -96,9 +124,7 @@ impl ReviewView {
         match &entry.kind {
             Kind::Appearance => None,
             Kind::Stack(parts) => Some(parts.iter().map(|p| p.id.clone()).collect()),
-            // Palettes are chosen in Settings and the file icons are always on.
-            _ => (!["themes", "monochrome", "file-icons"].contains(&entry.id.as_str()))
-                .then(|| vec![entry.id.clone()]),
+            _ => (!entry.fixed()).then(|| vec![entry.id.clone()]),
         }
     }
 
@@ -168,7 +194,12 @@ impl ReviewView {
 
     /// The switch at the top of a card: global above, the project in the middle and off
     /// below. Where there is no activation it only turns on and off.
+    /// One that is always on has a padlock in its place.
     pub(super) fn entry_switch(&self, entry: &Listed, cx: &mut Context<Self>) -> Option<Div> {
+        if entry.fixed() {
+            let lock = padlock(&entry.id);
+            return Some(row().w(zpx(56.)).justify_center().child(lock));
+        }
         let on = self.switched(entry)?;
         let id = entry.id.clone();
         let name = SharedString::from(format!("ext-switch-{id}"));

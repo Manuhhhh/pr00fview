@@ -175,8 +175,10 @@ impl ReviewView {
         let squiggles = self.lsp_squiggles(draft, cx);
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
+        let covered = self.env_covered(&draft.path);
         draft.editor.update(cx, |editor, _| {
             editor.set_view(marks, colored);
+            editor.set_covered(covered);
             editor.set_squiggles(squiggles);
             editor.set_diff(None);
         });

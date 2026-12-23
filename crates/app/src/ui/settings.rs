@@ -7,7 +7,7 @@
 //! already real pixels and use `px`.
 use super::{Context, ReviewView, localize};
 use gpui::{ListState, Modifiers, Pixels, px};
-use pr00fview_core::ports::pull_request::PrFilter;
+use pr00fview_core::{domain::dotenv::is_dotenv, ports::pull_request::PrFilter};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     cell::{Cell, RefCell},
@@ -107,6 +107,7 @@ thread_local! {
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
     static REDUCED: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    static ENV_HIDDEN: Cell<bool> = const { Cell::new(true) };
     static COPY_ON_SELECT: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -222,6 +223,10 @@ pub fn set_coloring(id: &str, on: bool) -> Option<&'static str> {
 
 /// Whether a file, named whole or by its suffix, is to be colored.
 pub fn colored(name: &str) -> bool {
+    // `.env.ts` is not TypeScript.
+    if is_dotenv(Path::new(name)) {
+        return true;
+    }
     let suffix = name.rsplit('.').next().unwrap_or(name);
     COLORINGS
         .iter()
@@ -243,6 +248,18 @@ pub fn switch_code(on: bool) -> &'static str {
 /// A stored switch; only an explicit "off" turns it off.
 pub fn switched_on(code: Option<&str>) -> bool {
     code.is_none_or(|code| code.trim() != switch_code(false))
+}
+
+/// Name under which the choice about the values of `.env` files is stored.
+pub const HIDE_ENV: &str = "env-hide-values";
+
+/// Whether the values of `.env` files are covered until asked for.
+pub fn env_hidden() -> bool {
+    ENV_HIDDEN.get()
+}
+
+pub fn set_env_hidden(on: bool) {
+    ENV_HIDDEN.set(on);
 }
 
 pub fn hidden_files() -> bool {
