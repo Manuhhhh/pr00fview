@@ -30,8 +30,9 @@ use gpui::{
     InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollEvent, ScrollHandle,
     ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, point, prelude::*, px, relative, rgba, size,
+    actions, anchored, deferred, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
+use pr00fview_core::domain::completion::{self, Completion};
 use pr00fview_core::domain::{
     buffer::Buffer,
     compare::Shown,
@@ -74,6 +75,8 @@ actions!(
         DeleteWordForward,
         MoveLinesUp,
         MoveLinesDown,
+        Complete,
+        Dismiss,
     ]
 );
 
@@ -101,6 +104,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new("enter", Enter, Some(CONTEXT)),
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
+        KeyBinding::new("ctrl-space", Complete, Some(CONTEXT)),
+        KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
         KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
@@ -485,6 +490,21 @@ pub struct DefinitionAsked(pub usize);
 
 impl EventEmitter<DefinitionAsked> for Editor {}
 
+/// Emitted when suggestions are wanted at the cursor; carries its byte offset and the
+/// request to answer with `offer`.
+pub struct Completing {
+    pub offset: usize,
+    pub request: u64,
+}
+
+impl EventEmitter<Completing> for Editor {}
+
+/// Emitted when Ctrl is held over a word: whether it leads somewhere is answered with
+/// `link`.
+pub struct LinkAsked(pub Range<usize>);
+
+impl EventEmitter<LinkAsked> for Editor {}
+
 /// Emitted when the gutter is pressed on a row that has a function; carries the row.
 pub struct LineClicked(pub usize);
 
@@ -537,7 +557,26 @@ pub struct Editor {
     reveal_x: bool,
     /// The character the pointer was last reported over.
     pointed: Option<usize>,
+    suggestions: Suggestions,
+    /// The word under the pointer while Ctrl is held, and whether it leads somewhere.
+    link: Option<(Range<usize>, bool)>,
 }
+
+/// The list of suggestions for the word being typed.
+#[derive(Default)]
+struct Suggestions {
+    /// Where the word starts; `None` while nothing is being suggested.
+    from: Option<usize>,
+    /// Answers to an older request are dropped.
+    request: u64,
+    /// The words of the text, shown until a server answers and after what it says.
+    words: Vec<Completion>,
+    shown: Vec<Completion>,
+    chosen: usize,
+}
+
+/// Suggestions seen at once.
+const ROWS: usize = 8;
 
 impl Editor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
@@ -567,6 +606,8 @@ impl Editor {
             pan: Rc::default(),
             reveal_x: false,
             pointed: None,
+            suggestions: Suggestions::default(),
+            link: None,
         }
     }
 
@@ -967,6 +1008,194 @@ impl Editor {
         });
     }
 
+    /// Whether a list of suggestions is on screen.
+    pub fn suggesting(&self) -> bool {
+        self.suggestions.from.is_some() && !self.suggestions.shown.is_empty()
+    }
+
+    fn dismiss(&mut self) {
+        self.suggestions.from = None;
+        self.suggestions.shown.clear();
+        self.suggestions.request += 1;
+    }
+
+    /// Suggests for the word at the cursor. `asked` shows the list with nothing typed.
+    fn suggest(&mut self, asked: bool, cx: &mut Context<Self>) {
+        self.dismiss();
+        if self.read_only || self.single_line || self.bare {
+            return;
+        }
+        let cursor = self.buffer.cursor();
+        let text = self.buffer.text();
+        let from = completion::word_start(text, cursor);
+        let member = text[..from].ends_with('.') || text[..from].ends_with("::");
+        if !asked && from == cursor && !member {
+            return;
+        }
+        let words = if member {
+            Vec::new()
+        } else {
+            completion::words(text, from..cursor)
+        };
+        let s = &mut self.suggestions;
+        (s.from, s.chosen) = (Some(from), 0);
+        (s.shown, s.words) = (words.clone(), words);
+        cx.emit(Completing {
+            offset: cursor,
+            request: s.request,
+        });
+        cx.notify();
+    }
+
+    /// What a server suggests for `request`: it goes before the words of the text.
+    pub fn offer(&mut self, request: u64, offered: Vec<Completion>, cx: &mut Context<Self>) {
+        let Some(from) = self.suggestions.from else {
+            return;
+        };
+        if request != self.suggestions.request || offered.is_empty() {
+            return;
+        }
+        let typed = &self.buffer.text()[from..self.buffer.cursor()];
+        let mut shown: Vec<_> = offered
+            .into_iter()
+            .filter(|c| completion::begins(&c.label, typed) && c.insert != typed)
+            .collect();
+        let words = std::mem::take(&mut self.suggestions.words);
+        for word in words {
+            if !shown.iter().any(|c| c.insert == word.insert) {
+                shown.push(word);
+            }
+        }
+        (self.suggestions.shown, self.suggestions.chosen) = (shown, 0);
+        cx.notify();
+    }
+
+    /// Moves along the list, around its ends. `false` when there is no list.
+    fn choose(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        if !self.suggesting() {
+            return false;
+        }
+        let count = self.suggestions.shown.len();
+        let step = if down { 1 } else { count - 1 };
+        self.suggestions.chosen = (self.suggestions.chosen + step) % count;
+        cx.notify();
+        true
+    }
+
+    /// Writes the suggestion at `index` over the word being typed.
+    fn accept(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let (Some(from), Some(item)) = (self.suggestions.from, self.suggestions.shown.get(index))
+        else {
+            return false;
+        };
+        let insert = item.insert.clone();
+        let typed = from..self.buffer.cursor();
+        self.mutate(cx, |b| {
+            b.select(typed);
+            b.insert(&insert);
+        });
+        true
+    }
+
+    /// The list, under the word it completes.
+    fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let s = &self.suggestions;
+        let from = s.from.filter(|_| !s.shown.is_empty())?;
+        let bounds = self.laid.bounds?;
+        let line = self.buffer.line_of(from);
+        let row = (0..self.laid.places.len())
+            .rev()
+            .find(|&i| self.laid.places[i].line == line && self.laid.starts[i] <= from)?;
+        let shaped = self.laid.lines.get(row)?;
+        let x = shaped.x_for_index((from - self.laid.starts[row]).min(shaped.len()));
+        let screen = self.laid.places[row].screen + 1;
+        let at = point(
+            bounds.left() + x - px(self.pan.get().offset),
+            bounds.top() + self.laid.line_height * screen as f32,
+        );
+        let first = s.chosen.saturating_sub(ROWS - 1);
+        let rows = s.shown.iter().enumerate().skip(first).take(ROWS);
+        let list = div()
+            .occlude()
+            .flex()
+            .flex_col()
+            .py(zpx(3.))
+            .min_w(zpx(220.))
+            .max_w(zpx(520.))
+            .bg(rgb(ink::raised()))
+            .border_1()
+            .border_color(rgb(ink::surface_edge()))
+            .rounded(zpx(6.))
+            .text_size(zpx(13.))
+            .children(rows.map(|(i, item)| {
+                div()
+                    .id(("suggestion", i))
+                    .flex()
+                    .justify_between()
+                    .gap(zpx(18.))
+                    .px(zpx(9.))
+                    .py(zpx(2.))
+                    .text_color(rgb(ink::text()))
+                    .when(i == s.chosen, |el| el.bg(rgb(ink::selected())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |e, _, _, cx| {
+                            e.accept(i, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(div().flex_none().child(item.label.clone()))
+                    .children(item.detail.clone().map(|detail| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(ink::muted()))
+                            .child(detail)
+                    }))
+            }));
+        Some(deferred(
+            anchored().position(at).snap_to_window().child(list),
+        ))
+    }
+
+    /// Follows the word under the pointer at `position` while Ctrl is held.
+    fn point_link(&mut self, position: Point<Pixels>, held: bool, cx: &mut Context<Self>) {
+        let word = (held && !self.selecting && self.over_text(position))
+            .then(|| completion::word_at(self.buffer.text(), self.offset_at(position)))
+            .filter(|word| !word.is_empty());
+        if word.as_ref() == self.link.as_ref().map(|(word, _)| word) {
+            return;
+        }
+        if self.link.take().is_some_and(|(_, leads)| leads) {
+            cx.notify();
+        }
+        if let Some(word) = word {
+            self.link = Some((word.clone(), false));
+            cx.emit(LinkAsked(word));
+        }
+    }
+
+    /// `word` leads somewhere: it is underlined if the pointer is still on it.
+    pub fn link(&mut self, word: Range<usize>, cx: &mut Context<Self>) {
+        if let Some((pointed, leads)) = &mut self.link
+            && *pointed == word
+        {
+            *leads = true;
+            cx.notify();
+        }
+    }
+
+    fn linked(&self) -> Option<Range<usize>> {
+        self.link
+            .as_ref()
+            .filter(|(_, leads)| *leads)
+            .map(|(word, _)| word.clone())
+    }
+
+    fn before_cursor(&self, text: &str) -> bool {
+        self.buffer.text()[..self.buffer.cursor()].ends_with(text)
+    }
+
     /// Like `apply`, for what changes the text.
     fn mutate(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Buffer)) {
         if !self.read_only {
@@ -1055,6 +1284,8 @@ impl Editor {
         }
         edit(&mut self.buffer);
         self.marked = None;
+        self.link = None;
+        self.dismiss();
         self.changed(cx);
         self.reveal_cursor();
     }
@@ -1224,6 +1455,8 @@ impl Editor {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let held = event.modifiers.control || event.modifiers.platform;
+        self.point_link(event.position, held, cx);
         if self.selecting {
             let at = self.offset_at(event.position);
             self.apply(cx, |b| b.select_to(at));
@@ -1334,6 +1567,10 @@ impl EntityInputHandler for Editor {
             .or(self.marked.clone())
             .unwrap_or_else(|| self.buffer.selection());
         self.apply(cx, |b| b.type_over(range, text));
+        let typed = text.chars().count() == 1 && text.chars().all(completion::is_word);
+        if typed || text == "." || (text == ":" && self.before_cursor("::")) {
+            self.suggest(false, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1427,14 +1664,32 @@ impl Render for Editor {
             scrollbar::scrollbar("editor-bar", scrollbar::Scrolled::Area(self.scroll.clone()))
         });
         let split = self.aligned().is_some_and(|d| d.split);
+        let suggestions = self.suggestion_list(cx);
         let content = div()
             .id("editor")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|e, _: &Left, _, cx| e.apply(cx, |b| b.move_left(false))))
             .on_action(cx.listener(|e, _: &Right, _, cx| e.apply(cx, |b| b.move_right(false))))
-            .on_action(cx.listener(|e, _: &Up, _, cx| e.move_vertical(false, false, cx)))
-            .on_action(cx.listener(|e, _: &Down, _, cx| e.move_vertical(true, false, cx)))
+            .on_action(cx.listener(|e, _: &Up, _, cx| {
+                if !e.choose(false, cx) {
+                    e.move_vertical(false, false, cx)
+                }
+            }))
+            .on_action(cx.listener(|e, _: &Down, _, cx| {
+                if !e.choose(true, cx) {
+                    e.move_vertical(true, false, cx)
+                }
+            }))
+            .on_action(cx.listener(|e, _: &Complete, _, cx| e.suggest(true, cx)))
+            .on_action(cx.listener(|e, _: &Dismiss, _, cx| {
+                if e.suggesting() {
+                    e.dismiss();
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|e, _: &SelectLeft, _, cx| e.apply(cx, |b| b.move_left(true))))
             .on_action(cx.listener(|e, _: &SelectRight, _, cx| e.apply(cx, |b| b.move_right(true))))
             .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.move_vertical(false, true, cx)))
@@ -1470,7 +1725,13 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &SelectHome, _, cx| e.apply(cx, |b| b.move_home(true))))
             .on_action(cx.listener(|e, _: &SelectEnd, _, cx| e.apply(cx, |b| b.move_end(true))))
             .on_action(cx.listener(|e, _: &SelectAll, _, cx| e.apply(cx, Buffer::select_all)))
-            .on_action(cx.listener(|e, _: &Backspace, _, cx| e.mutate(cx, Buffer::delete_backward)))
+            .on_action(cx.listener(|e, _: &Backspace, _, cx| {
+                let suggested = e.suggesting();
+                e.mutate(cx, Buffer::delete_backward);
+                if suggested {
+                    e.suggest(false, cx);
+                }
+            }))
             .on_action(cx.listener(|e, _: &Delete, _, cx| e.mutate(cx, Buffer::delete_forward)))
             .on_action(cx.listener(|e, _: &Enter, _, cx| {
                 if !e.single_line {
@@ -1478,7 +1739,8 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|e, _: &Tab, _, cx| {
-                if !e.single_line {
+                let chosen = e.suggestions.chosen;
+                if !e.accept(chosen, cx) && !e.single_line {
                     e.mutate(cx, |b| b.insert(TAB))
                 }
             }))
@@ -1512,12 +1774,20 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_hover(cx.listener(|e, over: &bool, _, cx| {
                 if !over {
+                    if e.link.take().is_some() {
+                        cx.notify();
+                    }
                     e.point_at(None, cx);
                 }
             }))
-            .on_scroll(cx.listener(|e, _, _, cx| e.point_at(None, cx)))
+            .on_scroll(cx.listener(|e, _, _, cx| {
+                e.link = None;
+                e.point_at(None, cx)
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .children(suggestions)
+            .when(self.linked().is_some(), |el| el.cursor_pointer())
             .w_full()
             .when(!embedded, |el| {
                 el.h_full().overflow_y_scroll().track_scroll(&self.scroll)
@@ -1856,6 +2126,7 @@ impl Element for EditorElement {
         }
         let mut quads = Vec::new();
         let mut caret = None;
+        let link = editor.linked();
         for ((line, &start), place) in lines.iter().zip(&starts).zip(&places) {
             let end = start + line.len();
             let top = bounds.top() + line_height * place.screen as f32;
@@ -1873,6 +2144,20 @@ impl Element for EditorElement {
                         rgba(theme::editor().selection),
                     ));
                 }
+            }
+            if let Some(link) = &link
+                && link.start < end
+                && link.end > start
+            {
+                let left = line.x_for_index(link.start.max(start) - start);
+                let right = line.x_for_index(link.end.min(end) - start);
+                quads.push(fill(
+                    Bounds::new(
+                        point(bounds.left() + left, top + line_height - zpx(2.)),
+                        size(right - left, zpx(1.)),
+                    ),
+                    rgb(ink::text()),
+                ));
             }
             if selection.is_empty()
                 && cursor >= start
@@ -1916,6 +2201,14 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        // Ctrl may be pressed or let go with the pointer at rest.
+        let editor = self.editor.clone();
+        window.on_modifiers_changed(move |event, window, cx| {
+            let held = event.modifiers.control || event.modifiers.platform;
+            let at = window.mouse_position();
+            let over = bounds.contains(&at);
+            editor.update(cx, |e, cx| e.point_link(at, held && over, cx));
+        });
         // Text scrolled sideways stays out of the gutter.
         let mask = gpui::ContentMask { bounds };
         let mut bounds = bounds;
@@ -2427,6 +2720,41 @@ mod tests {
             crate::ui::settings::set_wrapped(false);
             // Quitting before the loop runs would be lost.
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn suggestions_are_walked_with_the_arrows_and_written_with_tab() {
+        with_editor("total totals\nto", 0, |e, cx| {
+            let end = e.text().len();
+            e.buffer.set_cursor(end);
+            e.suggest(false, cx);
+            assert!(e.suggesting());
+            assert!(e.choose(true, cx));
+            assert!(e.accept(e.suggestions.chosen, cx));
+            assert_eq!(e.text(), "total totals\ntotals");
+            assert!(!e.suggesting());
+        });
+    }
+
+    #[test]
+    fn what_a_server_offers_goes_first_and_late_answers_are_dropped() {
+        with_editor("total\nto", 0, |e, cx| {
+            let end = e.text().len();
+            e.buffer.set_cursor(end);
+            e.suggest(false, cx);
+            let request = e.suggestions.request;
+            let offered = |label: &str| {
+                vec![super::Completion {
+                    label: label.into(),
+                    insert: label.into(),
+                    detail: None,
+                }]
+            };
+            e.offer(request - 1, offered("tomb"), cx);
+            e.offer(request, offered("to_owned"), cx);
+            let labels: Vec<_> = e.suggestions.shown.iter().map(|c| &c.label).collect();
+            assert_eq!(labels, ["to_owned", "total"]);
         });
     }
 

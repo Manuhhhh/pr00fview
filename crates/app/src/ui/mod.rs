@@ -2163,6 +2163,12 @@ impl ReviewView {
             cx.subscribe(&editor, |this, _, event: &editor::Pointed, cx| {
                 this.lsp_pointed(event.0, cx)
             }),
+            cx.subscribe(&editor, |this, _, event: &editor::Completing, cx| {
+                this.lsp_completion(event.offset, event.request, cx)
+            }),
+            cx.subscribe(&editor, |this, _, event: &editor::LinkAsked, cx| {
+                this.lsp_link(event.0.clone(), cx)
+            }),
             cx.subscribe(&editor, |this, _, event: &editor::DefinitionAsked, cx| {
                 this.lsp_definition(event.0, cx)
             }),

@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use pr00fview_core::domain::completion::Completion;
 use pr00fview_core::{
     domain::diagnostic::{Diagnostic, Severity},
     ports::lsp::{LanguageSession, Location, Position, SyncError},
@@ -33,6 +34,7 @@ const MAX_HEADER_BYTES: u64 = 4 * 1024;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DIAGNOSTICS: usize = 1_000;
 const MAX_MESSAGE_CHARS: usize = 2_000;
+const MAX_COMPLETIONS: usize = 2000;
 const MAX_HOVER_CHARS: usize = 4_000;
 const STDERR_KEPT: usize = 2 * 1024;
 /// Messages waiting to be written: a server that stops reading is not buffered forever.
@@ -456,6 +458,39 @@ fn byte_column(line: &str, unit: usize) -> usize {
     line.len()
 }
 
+/// The suggestions of an answer, in the order the server ranks them.
+fn completions(answer: &Value) -> Vec<Completion> {
+    let listed = answer.as_array().or_else(|| answer["items"].as_array());
+    let mut items: Vec<_> = listed
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let label = item["label"].as_str()?;
+            let insert = item["textEdit"]["newText"]
+                .as_str()
+                .or_else(|| item["insertText"].as_str())
+                .unwrap_or(label);
+            let rank = item["sortText"].as_str().unwrap_or(label);
+            Some((
+                rank,
+                Completion {
+                    label: label.to_owned(),
+                    insert: insert.to_owned(),
+                    detail: item["detail"]
+                        .as_str()
+                        .map(|d| d.chars().take(80).collect()),
+                },
+            ))
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(b.0));
+    items
+        .into_iter()
+        .take(MAX_COMPLETIONS)
+        .map(|(_, item)| item)
+        .collect()
+}
+
 /// The text of the parts of a hover answer.
 fn hover_text(contents: &Value) -> String {
     match contents {
@@ -572,6 +607,7 @@ impl Session {
                 "publishDiagnostics": { "versionSupport": true },
                 "hover": { "contentFormat": ["plaintext", "markdown"] },
                 "definition": { "linkSupport": true },
+                "completion": { "completionItem": { "snippetSupport": false } },
             },
             "workspace": { "configuration": true, "workspaceFolders": true },
             "window": { "workDoneProgress": true },
@@ -756,6 +792,11 @@ impl LanguageSession for Session {
                 .map(Some)
                 .ok_or_else(|| format!("{}: invalid definition answer", self.shared.name)),
         }
+    }
+
+    fn completion(&self, file: &Path, at: Position) -> Result<Vec<Completion>, String> {
+        let answer = self.ask("textDocument/completion", file, at)?;
+        Ok(completions(&answer))
     }
 
     fn stop(&self) {

@@ -121,6 +121,10 @@ while True:
             continue
         value = "x" * 100000 if mode == "long" else "at %d:%d" % (at["line"], at["character"])
         send({"id": ident, "result": {"contents": {"kind": "markdown", "value": value}}})
+    elif method == "textDocument/completion":
+        items = [{"label": "beta", "sortText": "2"},
+                 {"label": "alpha()", "sortText": "1", "insertText": "alpha", "detail": "fn"}]
+        send({"id": ident, "result": {"isIncomplete": False, "items": items}})
     elif method == "textDocument/definition":
         at = params["position"]
         uri = params["textDocument"]["uri"]
@@ -351,6 +355,20 @@ fn a_session_shakes_hands_reports_diagnostics_and_answers_the_server() {
     assert_eq!(reply("ask0")["result"], serde_json::json!([null, null]));
     assert!(reply("ask1")["result"].is_null() && reply("ask2")["result"].is_null());
     assert_eq!(reply("ask3")["error"]["code"], -32601);
+}
+
+#[test]
+fn completions_come_in_the_rank_of_the_server() {
+    let setup = Setup::new("normal");
+    let session = setup.start().unwrap();
+    let file = Path::new("a.demo");
+    session.sync(file, TEXT).unwrap();
+    let offered = session.completion(file, at(1, 0)).unwrap();
+    let shown: Vec<_> = offered
+        .iter()
+        .map(|c| (c.label.as_str(), c.insert.as_str()))
+        .collect();
+    assert_eq!(shown, [("alpha()", "alpha"), ("beta", "beta")]);
 }
 
 #[test]

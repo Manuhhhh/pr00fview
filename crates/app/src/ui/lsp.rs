@@ -13,7 +13,7 @@ use std::{
 
 use gpui::{App, Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{
-    domain::diagnostic::Diagnostic,
+    domain::{completion, diagnostic::Diagnostic},
     ports::lsp::{LanguageSession, Location, Position, SyncError},
 };
 
@@ -532,6 +532,13 @@ impl ReviewView {
     pub(super) fn lsp_definition(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.lsp_sync(cx);
         self.lsp_hide_hover();
+        let served = self.served();
+        if served
+            .is_none_or(|(_, d)| self.sessions_for(&d.file).is_empty() && d.problems.is_empty())
+        {
+            self.declaration_here(offset, cx);
+            return;
+        }
         let Some((_, document)) = self.served() else {
             return;
         };
@@ -572,6 +579,91 @@ impl ReviewView {
                 v.show_definition(found, cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Has the word underlined when going to its definition would lead somewhere.
+    pub(super) fn lsp_link(&mut self, word: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.lsp_sync(cx);
+        let Some(draft) = self.editor.as_ref() else {
+            return;
+        };
+        let editor = draft.editor.clone();
+        let served = self.served().and_then(|(_, document)| {
+            let sessions = self.sessions_for(&document.file);
+            (!sessions.is_empty() && document.unsent.is_none()).then(|| {
+                let at = position(&document.synced, word.start);
+                (sessions, document.file.clone(), at)
+            })
+        });
+        let Some((sessions, file, at)) = served else {
+            if completion::declaration(editor.read(cx).text(), word.start).is_some() {
+                editor.update(cx, |e, cx| e.link(word, cx));
+            }
+            return;
+        };
+        let job = cx.background_executor().spawn(async move {
+            sessions
+                .iter()
+                .any(|s| matches!(s.definition(&file, at), Ok(Some(_))))
+        });
+        cx.spawn(async move |_, cx| {
+            if job.await {
+                editor.update(cx, |e, cx| e.link(word, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Without a server, the declaration is looked for in the file itself.
+    fn declaration_here(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref().map(|draft| draft.editor.clone()) else {
+            return;
+        };
+        let text = editor.read(cx).text();
+        match completion::declaration(text, offset) {
+            Some(at) => {
+                let at = position(text, at);
+                editor.update(cx, |e, cx| {
+                    e.go_to_in(at.line - 1, at.column..at.column, cx)
+                });
+            }
+            None => {
+                self.notice = Some(
+                    tr(
+                        "Sin definición en este archivo: para buscar en el proyecto, permití un language server en Extensiones",
+                        "No definition in this file: to search the project, allow a language server in Extensions",
+                    )
+                    .into(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks the servers what could be written at `offset` and hands it to the editor.
+    pub(super) fn lsp_completion(&mut self, offset: usize, request: u64, cx: &mut Context<Self>) {
+        self.lsp_sync(cx);
+        let Some((draft, document)) = self.served() else {
+            return;
+        };
+        let sessions = self.sessions_for(&document.file);
+        if sessions.is_empty() || document.unsent.is_some() {
+            return;
+        }
+        let editor = draft.editor.clone();
+        let (file, at) = (document.file.clone(), position(&document.synced, offset));
+        let job = cx.background_executor().spawn(async move {
+            // A server that cannot answer is quiet: the words of the file are still offered.
+            sessions
+                .iter()
+                .flat_map(|s| s.completion(&file, at).unwrap_or_default())
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |_, cx| {
+            let offered = job.await;
+            editor.update(cx, |e, cx| e.offer(request, offered, cx));
         })
         .detach();
     }

@@ -374,6 +374,14 @@ overlap: requests made while the other operation is in progress are ignored, not
 
 ### Long lines
 
+**Completion and definitions.** Suggestions open while you type in a file, or with
+Ctrl+Space; the arrows move along them, Tab writes the chosen one and Escape closes them. They
+are the words of the file, after whatever a permitted language server offers. Holding Ctrl
+underlines a name that leads somewhere and Ctrl+click goes to its definition; without a
+language server only declarations in the same file are found.
+
+**Hidden files.** `target`, `node_modules` and `.blood` always show in the explorer; **Settings → Hidden files** adds the rest of what Git ignores (without Git, the dot folders). A hidden folder is read only when you open it, and its files are left out of search.
+
 **Changes from other programs.** The open files, in this window or waiting in others, are compared with the disk every second. One you have not edited is read again with the cursor and scroll where they were. While the window is active the explorer is listed again too, so added and removed files show up. If you have, your draft is kept, and saving asks **Save anyway** or cancel before replacing what the other program wrote. To take their version instead, cancel and choose **Discard**.
 
 Long lines wrap by default: a continuation row has no line number, **↑/↓** move by screen row and **Home/End** by the whole line. **Settings → Long lines** can scroll them sideways instead: use the trackpad, **Shift+wheel** or the bar under the text; line numbers stay put, and the cursor and any jump that selects text (Find, a search result) are brought into view. Wrapping only changes what is shown, never the text. Both modes apply to the editor and to the Git comparison, where facing lines keep the same height; patches of files that are not compared as text are neither wrapped nor scrolled. The choice is saved in `$XDG_CONFIG_HOME/pr00fview/wrap` or `~/.config/pr00fview/wrap`.

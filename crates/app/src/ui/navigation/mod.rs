@@ -922,6 +922,14 @@ impl ReviewView {
             }
         }
         let field = self.nav.focused(window, cx);
+        // A list of suggestions closes before anything behind it does.
+        let suggesting = self
+            .editor
+            .as_ref()
+            .is_some_and(|d| d.editor.read(cx).suggesting());
+        if key == "escape" && suggesting && field.is_none() {
+            return;
+        }
         if self.settings_shown() && field == Some(Field::Color) && matches!(key, "enter" | "escape")
         {
             if key == "enter" {

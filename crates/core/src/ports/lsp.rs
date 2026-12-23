@@ -6,7 +6,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use crate::domain::diagnostic::Diagnostic;
+use crate::domain::{completion::Completion, diagnostic::Diagnostic};
 
 /// A place in an open text, as the editor counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +71,11 @@ pub trait LanguageSession: Send + Sync {
 
     /// Where what is at a position is defined. Blocking, with a time limit.
     fn definition(&self, file: &Path, at: Position) -> Result<Option<Location>, String>;
+
+    /// What could be written at a position, best first. Blocking, with a time limit.
+    fn completion(&self, _file: &Path, _at: Position) -> Result<Vec<Completion>, String> {
+        Ok(Vec::new())
+    }
 
     /// Kills the server and its process group. Safe to call twice.
     fn stop(&self);
