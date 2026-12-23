@@ -501,27 +501,21 @@ impl ReviewView {
                         let opened = link.clone();
                         el.child(
                             row()
-                                .gap(zpx(8.))
+                                .gap(zpx(6.))
                                 .child(
-                                    small_button(
+                                    link_button(
                                         "open-commit",
-                                        tr("Abrir en el navegador", "Open in browser").into(),
-                                        true,
+                                        "↗",
+                                        tr("Abrir en el navegador", "Open in browser"),
                                     )
                                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&opened))),
                                 )
                                 .child(
-                                    small_button(
-                                        "copy-link",
-                                        tr("Copiar enlace", "Copy link").into(),
-                                        true,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |_, _, _, cx| {
+                                    link_button("copy-link", "⧉", tr("Copiar enlace", "Copy link"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
                                             let item = ClipboardItem::new_string(link.clone());
                                             cx.write_to_clipboard(item);
-                                        },
-                                    )),
+                                        })),
                                 ),
                         )
                     }),
@@ -607,6 +601,26 @@ pub(super) fn wide_button(
                 .text_color(rgb(ink::page()))
                 .hover(|s| s.bg(rgb(ink::blue())).opacity(0.85))
         })
+}
+
+/// One of the two equal halves under a published commit: filled and quiet, no outline.
+fn link_button(id: &'static str, icon: &'static str, label: &'static str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .justify_center()
+        .gap(zpx(6.))
+        .px(zpx(8.))
+        .py(zpx(4.))
+        .rounded(zpx(6.))
+        .bg(rgb(ink::selected()))
+        .text_size(zpx(11.))
+        .text_color(rgb(ink::text()))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::active())).text_color(rgb(ink::white())))
+        .child(div().text_color(rgb(ink::muted())).child(icon))
+        .child(div().truncate().child(label))
 }
 
 fn destination(upstream: &Upstream) -> String {
