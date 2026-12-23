@@ -114,3 +114,49 @@ fn initializing_git_turns_the_folder_into_a_repository_listing_its_files() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].status, '?');
 }
+
+fn listed(entries: &[(&str, bool)]) -> Vec<(PathBuf, bool)> {
+    entries.iter().map(|(p, dir)| (p.into(), *dir)).collect()
+}
+
+#[test]
+fn what_git_ignores_is_listed_without_looking_inside_its_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let made = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    fs::write(root.join("target/debug/out"), "").unwrap();
+    fs::write(root.join(".env"), "").unwrap();
+    fs::write(root.join(".gitignore"), "target/\n.env\n").unwrap();
+    assert_eq!(
+        Project.hidden(root),
+        listed(&[(".env", false), ("target", true)])
+    );
+    assert_eq!(
+        Project.folder(root, Path::new("target")),
+        listed(&[("target/debug", true)])
+    );
+    assert_eq!(
+        Project.folder(root, Path::new("target/debug")),
+        listed(&[("target/debug/out", false)])
+    );
+    assert_eq!(Project.folder(root, Path::new("..")), []);
+}
+
+#[test]
+fn without_git_the_folders_the_listing_skips_are_the_hidden_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("a/node_modules")).unwrap();
+    fs::create_dir(root.join(".cache")).unwrap();
+    fs::write(root.join("a/main.ts"), "").unwrap();
+    assert_eq!(
+        Project.hidden(root),
+        listed(&[(".cache", true), ("a/node_modules", true)])
+    );
+}

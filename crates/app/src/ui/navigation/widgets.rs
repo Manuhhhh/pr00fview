@@ -345,6 +345,42 @@ impl ReviewView {
                             ),
                     ),
             )
+            .child(
+                row()
+                    .gap(zpx(12.))
+                    .child(div().flex_1().child(tr("Archivos ocultos", "Hidden files")))
+                    .child(
+                        row()
+                            .p(zpx(3.))
+                            .bg(rgb(ink::page()))
+                            .rounded(zpx(5.))
+                            .children(
+                                [
+                                    (false, "hidden-hide", tr("Ocultar", "Hide")),
+                                    (true, "hidden-show", tr("Mostrar", "Show")),
+                                ]
+                                .map(|(show, id, name)| {
+                                    let selected = settings::hidden_files() == show;
+                                    div()
+                                        .id(id)
+                                        .px(zpx(12.))
+                                        .line_height(zpx(28.))
+                                        .rounded(zpx(4.))
+                                        .when(selected, |el| {
+                                            el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                                        })
+                                        .when(!selected, |el| {
+                                            el.cursor_pointer()
+                                                .hover(|s| s.bg(rgb(ink::selected())))
+                                                .on_click(cx.listener(move |v, _, _, cx| {
+                                                    v.choose_hidden_files(show, cx)
+                                                }))
+                                        })
+                                        .child(name)
+                                }),
+                            ),
+                    ),
+            )
             .child(self.font_settings(cx))
             .child(self.palette_settings(cx))
             .child(self.color_settings(cx))
@@ -614,12 +650,8 @@ impl ReviewView {
                                         return;
                                     }
                                     if folder {
-                                        if !v.nav.expanded.remove(&action) {
-                                            v.nav.expanded.insert(action.clone());
-                                        }
-                                        v.nav.rebuild("", false);
+                                        v.toggle_folder(action.clone(), cx);
                                         w.focus(&v.nav.explorer.focus, cx);
-                                        cx.notify();
                                     } else {
                                         if w.viewport_size().width < zpx(620.) {
                                             v.nav.panel = None;

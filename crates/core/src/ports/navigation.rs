@@ -59,6 +59,17 @@ pub trait Navigation: Send + Sync {
     /// One hit for each of `files` holding `query`, ignoring case, in the order given.
     fn search(&self, root: &Path, files: &[PathBuf], query: &str) -> Vec<Hit>;
     fn read(&self, root: &Path, path: &Path) -> io::Result<String>;
+    /// What `files` leaves out, each with whether it is a folder. Nothing inside such a
+    /// folder is listed: it may hold a great many files.
+    fn hidden(&self, root: &Path) -> Vec<(PathBuf, bool)> {
+        let _ = root;
+        Vec::new()
+    }
+    /// What `path` holds, one level deep, each with whether it is a folder.
+    fn folder(&self, root: &Path, path: &Path) -> Vec<(PathBuf, bool)> {
+        let _ = (root, path);
+        Vec::new()
+    }
     /// Puts `root` under version control.
     fn init(&self, root: &Path) -> io::Result<()> {
         let _ = root;

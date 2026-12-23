@@ -2978,6 +2978,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         settings::set_zoom(settings::zoom_from(&code));
     }
     settings::set_wrapped(settings::wrap_from(stored(settings::WRAP).ok().as_deref()));
+    settings::set_hidden_files(
+        stored(settings::HIDDEN_FILES).is_ok_and(|code| code.trim() == settings::wrap_code(true)),
+    );
     // Before the appearance, which is stored as what differs from the palette.
     if let Ok(name) = stored(theme::PALETTE) {
         theme::choose_palette(Some(name.trim()));

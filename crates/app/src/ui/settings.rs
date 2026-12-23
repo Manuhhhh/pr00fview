@@ -23,6 +23,7 @@ pub const DEFAULT_ZOOM: u16 = 100;
 /// Names under which the preferences are stored.
 pub const ZOOM: &str = "zoom";
 pub const WRAP: &str = "wrap";
+pub const HIDDEN_FILES: &str = "hidden-files";
 /// The native extension that is an interface preference.
 /// What the Git panel of each repository was last left showing.
 pub const HISTORY: &str = "git-history";
@@ -104,6 +105,7 @@ fn remember_git_view(root: &Path, tab: GitTab, filter: PrFilter) -> String {
 thread_local! {
     static PERCENT: Cell<u16> = const { Cell::new(DEFAULT_ZOOM) };
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +240,14 @@ pub fn switched_on(code: Option<&str>) -> bool {
     code.is_none_or(|code| code.trim() != switch_code(false))
 }
 
+pub fn hidden_files() -> bool {
+    HIDDEN.get()
+}
+
+pub fn set_hidden_files(on: bool) {
+    HIDDEN.set(on);
+}
+
 pub fn wrapped() -> bool {
     WRAPPED.get()
 }
@@ -288,6 +298,12 @@ impl ReviewView {
     pub(super) fn choose_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
         set_wrapped(on);
         self.persist(WRAP, wrap_code(on).into(), cx);
+    }
+
+    pub(super) fn choose_hidden_files(&mut self, on: bool, cx: &mut Context<Self>) {
+        set_hidden_files(on);
+        self.persist(HIDDEN_FILES, wrap_code(on).into(), cx);
+        self.poll_files(cx);
     }
 
     pub(super) fn choose_git_view(

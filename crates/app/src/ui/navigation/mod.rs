@@ -101,6 +101,44 @@ struct Preview {
     list: ListState,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LeftOut {
+    /// Top entries the listing skips, each with whether it is a folder.
+    entries: Vec<(PathBuf, bool)>,
+    /// What the open folders among them hold.
+    held: Vec<(PathBuf, bool)>,
+}
+
+/// Build output and dependencies are shown whatever was chosen about hidden files.
+const ALWAYS_SHOWN: [&str; 3] = [".blood", "target", "node_modules"];
+
+/// Reads the folders left out of the listing, and what the open ones hold. Blocks.
+fn read_left_out(
+    service: &dyn Navigation,
+    root: &Path,
+    all: bool,
+    open: &HashSet<PathBuf>,
+) -> LeftOut {
+    let mut entries = service.hidden(root);
+    entries.retain(|(path, folder)| {
+        all || (*folder && ALWAYS_SHOWN.iter().any(|name| path.ends_with(name)))
+    });
+    let mut inside: Vec<&PathBuf> = open
+        .iter()
+        .filter(|open| {
+            entries
+                .iter()
+                .any(|(path, folder)| *folder && open.starts_with(path))
+        })
+        .collect();
+    inside.sort();
+    let held = inside
+        .into_iter()
+        .flat_map(|folder| service.folder(root, folder))
+        .collect();
+    LeftOut { entries, held }
+}
+
 pub(super) struct Navigator {
     pub(in crate::ui) settings: bool,
     panel: Option<Panel>,
@@ -127,8 +165,10 @@ pub(super) struct Navigator {
     git: git::GitState,
     files_note: String,
     quick: Option<Vec<PathBuf>>,
-    /// The files and empty folders last listed, to tell when the disk answers otherwise.
-    listed: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    /// What was last listed, to tell when the disk answers otherwise.
+    listed: Option<(Vec<PathBuf>, Vec<PathBuf>, LeftOut)>,
+    /// What the file list leaves out and the tree still shows.
+    left_out: LeftOut,
     /// A listing is being read.
     listing: bool,
     quick_list: ListState,
@@ -225,6 +265,7 @@ impl Navigator {
             files_note: String::new(),
             quick: None,
             listed: None,
+            left_out: LeftOut::default(),
             listing: false,
             quick_list: list_state(),
             chosen: 0,
@@ -361,17 +402,27 @@ impl ReviewView {
         let ws = self.workspace;
         let service = self.services.navigation.clone();
         let explorer = self.services.explorer.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { (service.files(&root), explorer.empty_folders(&root)) });
+        let (all, open) = (settings::hidden_files(), self.nav.expanded.clone());
+        let job = cx.background_executor().spawn(async move {
+            let left_out = read_left_out(service.as_ref(), &root, all, &open);
+            (
+                service.files(&root),
+                explorer.empty_folders(&root),
+                left_out,
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let (result, empty) = job.await;
+            let (result, empty, left_out) = job.await;
             this.update(cx, |v, cx| {
                 if v.workspace != ws {
                     return;
                 }
-                v.nav.listed = result.as_ref().ok().map(|f| (f.clone(), empty.clone()));
+                v.nav.listed = result
+                    .as_ref()
+                    .ok()
+                    .map(|f| (f.clone(), empty.clone(), left_out.clone()));
                 v.nav.explorer.empty = empty;
+                v.nav.left_out = left_out;
                 v.apply_index(result, cx);
                 if v.nav.has_lean && v.using_catalog() {
                     v.load_catalog(cx);
@@ -401,22 +452,29 @@ impl ReviewView {
         let service = self.services.navigation.clone();
         let explorer = self.services.explorer.clone();
         self.nav.listing = true;
-        let job = cx
-            .background_executor()
-            .spawn(async move { (service.files(&root), explorer.empty_folders(&root)) });
+        let (all, open) = (settings::hidden_files(), self.nav.expanded.clone());
+        let job = cx.background_executor().spawn(async move {
+            let left_out = read_left_out(service.as_ref(), &root, all, &open);
+            (
+                service.files(&root),
+                explorer.empty_folders(&root),
+                left_out,
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let (result, empty) = job.await;
+            let (result, empty, left_out) = job.await;
             this.update(cx, |v, cx| {
                 v.nav.listing = false;
                 let Ok(files) = result else {
                     return;
                 };
-                let now = Some((files.clone(), empty.clone()));
+                let now = Some((files.clone(), empty.clone(), left_out.clone()));
                 if v.workspace != ws || v.nav.listed == now {
                     return;
                 }
                 v.nav.listed = now;
                 v.nav.explorer.empty = empty;
+                v.nav.left_out = left_out;
                 v.apply_index(Ok(files), cx);
                 v.load_panel(cx);
                 cx.notify();
@@ -424,6 +482,17 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Opens or closes a folder of the tree.
+    pub(super) fn toggle_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if !self.nav.expanded.remove(&folder) {
+            self.nav.expanded.insert(folder);
+        }
+        self.nav.rebuild("", false);
+        // A folder left out of the listing is read when it opens.
+        self.poll_files(cx);
+        cx.notify();
     }
 
     /// Shows a new file inventory, keeping the scroll position of the tree.
@@ -456,6 +525,14 @@ impl ReviewView {
         self.nav.tree = Tree::new(&paths);
         for folder in &self.nav.explorer.empty {
             self.nav.tree.add_folder(folder);
+        }
+        let left_out = &self.nav.left_out;
+        for (path, folder) in left_out.entries.iter().chain(&left_out.held) {
+            if *folder {
+                self.nav.tree.add_folder(path);
+            } else {
+                self.nav.tree.add_file(path);
+            }
         }
         self.nav.has_lean = paths
             .iter()

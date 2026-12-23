@@ -138,3 +138,82 @@ fn the_explorer_follows_files_added_and_removed_by_other_programs() {
     });
     assert_eq!(*seen.borrow(), [PathBuf::from("b"), PathBuf::from("c")]);
 }
+
+/// One visible file, a build folder and a secret the listing leaves out.
+struct Ignoring;
+
+impl Navigation for Ignoring {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec!["a".into()])
+    }
+    fn hidden(&self, _: &Path) -> Vec<(PathBuf, bool)> {
+        vec![
+            (".blood".into(), true),
+            (".env".into(), false),
+            ("target".into(), true),
+        ]
+    }
+    fn folder(&self, _: &Path, _: &Path) -> Vec<(PathBuf, bool)> {
+        vec![("target/out".into(), false)]
+    }
+    fn search(&self, _: &Path, _: &[PathBuf], _: &str) -> Vec<Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
+        Ok(vec![])
+    }
+    fn diff(&self, _: &Path, _: &Change) -> io::Result<String> {
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn build_folders_always_show_and_the_rest_of_the_hidden_only_when_chosen() {
+    let seen = Rc::new(RefCell::new(vec![]));
+    let report = seen.clone();
+    gpui_platform::headless().run(move |cx| {
+        let view = cx.new(|cx| {
+            let mut v = plain_view(&PathBuf::from("hidden-workspace"), "x", cx);
+            Arc::get_mut(&mut v.services).unwrap().navigation = Arc::new(Ignoring);
+            v
+        });
+        cx.spawn(async move |cx| {
+            let timers = cx.background_executor().clone();
+            let pause = || timers.timer(Duration::from_millis(200));
+            let rows = |v: &mut ReviewView, _: &mut Context<ReviewView>| {
+                let shown: Vec<String> = v
+                    .nav
+                    .rows
+                    .iter()
+                    .map(|r| r.path.display().to_string())
+                    .collect();
+                report.borrow_mut().push(shown.join(" "));
+            };
+            view.update(cx, |v, cx| v.index_files(cx));
+            pause().await;
+            view.update(cx, rows);
+            view.update(cx, |v, cx| v.toggle_folder("target".into(), cx));
+            pause().await;
+            view.update(cx, rows);
+            view.update(cx, |v, cx| v.choose_hidden_files(true, cx));
+            pause().await;
+            view.update(cx, rows);
+            // The setting outlives the view: leave it as it starts.
+            view.update(cx, |v, cx| v.choose_hidden_files(false, cx));
+            pause().await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert_eq!(
+        *seen.borrow(),
+        [
+            ".blood target a",
+            ".blood target target/out a",
+            ".blood target target/out .env a"
+        ]
+    );
+}

@@ -73,7 +73,12 @@ fn checked(root: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(full)
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+fn walk(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    skipped: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     for entry in fs::read_dir(root.join(dir))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -84,7 +89,9 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
                 && name != "target"
                 && name != "node_modules"
             {
-                walk(root, &path, out)?;
+                walk(root, &path, out, skipped)?;
+            } else if name != ".git" {
+                skipped.push(path);
             }
         } else if kind.is_file() && name != ".git" {
             out.push(path);
@@ -222,11 +229,60 @@ impl Navigation for Project {
                     .filter(|p| checked(root, p).is_ok_and(|f| f.is_file())),
             );
         } else {
-            walk(root, Path::new(""), &mut files)?;
+            walk(root, Path::new(""), &mut files, &mut Vec::new())?;
         }
         files.sort();
         files.dedup();
         Ok(files)
+    }
+
+    fn hidden(&self, root: &Path) -> Vec<(PathBuf, bool)> {
+        let ignored = output(git(root).args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--",
+            ".",
+        ]));
+        let mut hidden: Vec<_> = match ignored {
+            // Git marks a folder with a trailing slash and does not look inside it.
+            Ok(list) => list
+                .split_terminator('\0')
+                .map(|p| match p.strip_suffix('/') {
+                    Some(folder) => (PathBuf::from(folder), true),
+                    None => (PathBuf::from(p), false),
+                })
+                .collect(),
+            Err(_) => {
+                let mut skipped = Vec::new();
+                // An unreadable folder only leaves out what follows it.
+                let _ = walk(root, Path::new(""), &mut Vec::new(), &mut skipped);
+                skipped.into_iter().map(|p| (p, true)).collect()
+            }
+        };
+        hidden.sort();
+        hidden
+    }
+
+    fn folder(&self, root: &Path, path: &Path) -> Vec<(PathBuf, bool)> {
+        let Ok(entries) = checked(root, path).and_then(fs::read_dir) else {
+            return Vec::new();
+        };
+        let mut held: Vec<_> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() != ".git")
+            .filter_map(|entry| {
+                // A link is neither: it could lead out of the workspace.
+                let kind = entry.file_type().ok()?;
+                (kind.is_dir() || kind.is_file())
+                    .then(|| (path.join(entry.file_name()), kind.is_dir()))
+            })
+            .collect();
+        held.sort();
+        held
     }
 
     fn read(&self, root: &Path, path: &Path) -> io::Result<String> {

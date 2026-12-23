@@ -44,6 +44,21 @@ impl Tree {
         }
     }
 
+    /// A file the listing left out.
+    pub fn add_file(&mut self, file: &std::path::Path) {
+        let mut node = self;
+        let mut prefix = PathBuf::new();
+        for name in file.parent().into_iter().flatten() {
+            prefix.push(name);
+            node = node.dirs.entry(prefix.clone()).or_default();
+        }
+        let file = file.to_path_buf();
+        // Kept in the order of the listing.
+        if let Err(at) = node.files.binary_search(&file) {
+            node.files.insert(at, file);
+        }
+    }
+
     pub fn rows(&self, expanded: &HashSet<PathBuf>, depth: usize, rows: &mut Vec<Row>) {
         for (dir, subtree) in &self.dirs {
             rows.push(Row {
