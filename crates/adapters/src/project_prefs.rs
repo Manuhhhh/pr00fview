@@ -96,7 +96,16 @@ pub fn save_in(
         check_relative(file).map_err(|m| invalid(&m))?;
     }
     let root = canonical(root);
-    let mut current = load_in(config_dir, &root);
+    let path = file_path(config_dir, &root);
+    // What cannot be read is not replaced, and what is not understood is kept aside.
+    let mut current = match fs::read(&path) {
+        Ok(bytes) => parse(&bytes, &root),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => ProjectPrefs::default(),
+        Err(e) => return Err(e),
+    };
+    if !current.problems.is_empty() {
+        preferences::set_aside(&path)?;
+    }
     current.settings.insert(provider.to_string(), prefs.clone());
     let root_text = root.to_str().filter(|t| !t.contains('\n'));
     let root_text = root_text.ok_or_else(|| invalid("Project path cannot be stored"))?;
@@ -119,7 +128,7 @@ pub fn save_in(
             out.push_str(&format!("{id} file {text}\n"));
         }
     }
-    preferences::write_atomic(&file_path(config_dir, &root), out.as_bytes())
+    preferences::write_atomic(&path, out.as_bytes())
 }
 
 pub fn set_mode_in(config_dir: &Path, root: &Path, provider: &str, mode: Mode) -> io::Result<()> {

@@ -60,6 +60,13 @@ fn save(path: &Path, code: &str) -> io::Result<()> {
 }
 
 /// Replaces `path` with `bytes` through a temporary file in the same directory.
+/// Keeps a copy of a file that is about to be replaced without having been understood.
+pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".unread");
+    write_atomic(&path.with_file_name(name), &fs::read(path)?)
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()

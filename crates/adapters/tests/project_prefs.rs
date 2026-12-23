@@ -230,3 +230,31 @@ fn two_roots_do_not_share_a_file() {
         2
     );
 }
+
+#[test]
+fn saving_never_loses_what_could_not_be_understood_or_read() {
+    let (config, root) = setup();
+    let off = ProviderPrefs {
+        mode: Mode::Off,
+        manual_files: vec![],
+    };
+    save_in(config.path(), root.path(), "tla", &off).unwrap();
+    let file = prefs_file(config.path());
+    let newer = fs::read_to_string(&file)
+        .unwrap()
+        .replace("prefs 1", "prefs 2");
+    fs::write(&file, &newer).unwrap();
+    save_in(config.path(), root.path(), "vitest", &off).unwrap();
+    let mut aside = file.clone().into_os_string();
+    aside.push(".unread");
+    assert_eq!(fs::read_to_string(&aside).unwrap(), newer);
+    assert_eq!(
+        load_in(config.path(), root.path()).get("vitest").mode,
+        Mode::Off
+    );
+
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(save_in(config.path(), root.path(), "vitest", &off).is_err());
+    assert!(file.is_dir());
+}

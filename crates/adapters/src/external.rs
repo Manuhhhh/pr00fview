@@ -319,9 +319,11 @@ fn grant_path(config: &Path, root: &Path) -> PathBuf {
 
 /// Provider ids allowed to run in `root`, with the digest each permission was given to.
 pub fn grants_in(config: &Path, root: &Path) -> HashMap<String, String> {
-    fs::read_to_string(grant_path(config, root))
-        .unwrap_or_default()
-        .lines()
+    parse_grants(&fs::read_to_string(grant_path(config, root)).unwrap_or_default())
+}
+
+fn parse_grants(text: &str) -> HashMap<String, String> {
+    text.lines()
         .filter_map(|line| line.split_once(' '))
         .map(|(id, digest)| (id.to_owned(), digest.to_owned()))
         .collect()
@@ -329,7 +331,18 @@ pub fn grants_in(config: &Path, root: &Path) -> HashMap<String, String> {
 
 /// Gives (`Some`) or takes back (`None`) the permission of `id` in `root`.
 pub fn set_grant_in(config: &Path, root: &Path, id: &str, digest: Option<&str>) -> io::Result<()> {
-    let mut grants: BTreeMap<_, _> = grants_in(config, root).into_iter().collect();
+    let path = grant_path(config, root);
+    // What cannot be read is not replaced, and what is not text is kept aside.
+    let stored = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            preferences::set_aside(&path)?;
+            String::new()
+        }
+        Err(e) => return Err(e),
+    };
+    let mut grants: BTreeMap<_, _> = parse_grants(&stored).into_iter().collect();
     match digest {
         Some(digest) => grants.insert(id.to_owned(), digest.to_owned()),
         None => grants.remove(id),
@@ -338,7 +351,7 @@ pub fn set_grant_in(config: &Path, root: &Path, id: &str, digest: Option<&str>) 
         .iter()
         .map(|(id, digest)| format!("{id} {digest}\n"))
         .collect();
-    preferences::write_atomic(&grant_path(config, root), text.as_bytes())
+    preferences::write_atomic(&path, text.as_bytes())
 }
 
 /// [`grants_in`] the user configuration.

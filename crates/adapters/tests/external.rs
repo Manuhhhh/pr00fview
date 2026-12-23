@@ -237,4 +237,22 @@ fn permissions_are_kept_per_project_apart_from_preferences() {
     assert!(external::grants_in(config, two).is_empty());
     external::set_grant_in(config, one, "demo", None).unwrap();
     assert!(external::grants_in(config, one).is_empty());
+
+    // A permission is never written over what could not be read.
+    let folder = config.join("pr00fview/grants");
+    let file = fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&file, b"demo \xff\n").unwrap();
+    external::set_grant_in(config, one, "other", Some("def")).unwrap();
+    assert_eq!(external::grants_in(config, one)["other"], "def");
+    let mut aside = file.clone().into_os_string();
+    aside.push(".unread");
+    assert_eq!(fs::read(aside).unwrap(), b"demo \xff\n");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(external::set_grant_in(config, one, "demo", Some("abc")).is_err());
 }
