@@ -41,6 +41,14 @@ Then summarize the kind, files and behavior and get a yes.
 | Colors, icons, palettes | Data | `*.sublime-syntax`, `*.tmTheme`, `icons.json`, `palettes.json` | `extensions/<folder>/` |
 | Ships with the app | Built-in | `extensions/native/<id>/` + Rust wiring | compiled in |
 
+Running and testing are separate pieces:
+
+| Wanted | Needs |
+|--------|-------|
+| A run, check, test or lint button | `actions.json`. It types the line into a terminal; a `test` command marks no result on any test. |
+| Tests listed in the panel | A provider: installable, or built in as Rust. |
+| ✓ or × on each listed test | A runner built into `crates/adapters/src/execution/` and allowed in `execution_allowed` (`crates/app/src/ui/execution.rs`). An installed provider only lists. |
+
 ## Execution Steps
 
 Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr00fview`.
@@ -52,8 +60,11 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - Flat folder: regular files only, max 64 files, 2 MiB each. The install folder name equals `id`.
 3. Data extension: put the files at the folder top level. `extensions/lean4` is the grammar example.
    - `actions.json`: see README "Commands"; `extensions/native/rust-tests/actions.json` is the example. Show the user every command line before installing.
+   - Leave `in_package` out: nothing detects packages for an extension that only has data, so the command would never be offered, with no warning.
 4. Built-in: create the manifest (no `command`) and `icons.json`, then wire:
    - `actions.json`, if it offers commands, and `built_in()` in `crates/adapters/src/actions.rs`
+   - for `in_package` commands, the packages: from the extension's own provider or, without one, added in `load_panel` (`crates/app/src/ui/panel.rs`) as Flint's are
+   - for commands another built-in also offers, dropping the repeated line in `offers` (`crates/app/src/ui/actions.rs`) as Flint's are
    - `natives()` and `RESERVED` in `crates/adapters/src/external.rs`
    - `built_in()` in `crates/adapters/src/icons.rs`, listing every icon file
    - description, and `STACKS` for a language part, in `crates/app/src/ui/extensions.rs`
@@ -61,7 +72,8 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - attribution in `extensions/native/NOTICE.md` for third-party art
 5. Try an installable one with disposable config: `env -u PR00FVIEW_EXTENSIONS XDG_CONFIG_HOME="$(mktemp -d)" ./flint run -p pr00fview -- --install <folder>`. Installing runs nothing.
 6. Built-in: run `./flint test --locked -p verify-core --test native`. It changes a public contract or compiled code, so follow the risk table in `AGENTS.md`.
-7. Update the README when behavior, ids or formats change.
+7. Check that it stands alone: with every other extension off, open one of its files and confirm that all it offers appears. For a built-in with commands, pin it with a test like `flint_alone_offers_its_commands_even_when_cargo_is_the_compiler`.
+8. Update the README when behavior, ids or formats change.
 
 ## Output Contract
 

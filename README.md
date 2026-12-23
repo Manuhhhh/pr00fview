@@ -363,7 +363,7 @@ An extension of your own adds commands with an `actions.json` in its folder, ins
 }
 ```
 
-`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
+`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
 
 The lower part of the sidebar lists **workspaces**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A workspace row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 
