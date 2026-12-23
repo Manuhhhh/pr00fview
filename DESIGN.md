@@ -1,6 +1,6 @@
 ---
 name: Pr00fview
-description: A monochrome desktop workspace for comparing Rust functions with Lean contracts.
+description: A monochrome desktop workspace for reviewing code that agents write, next to what checks it.
 colors:
   page: "#090909"
   lean: "#0d0d0d"

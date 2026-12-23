@@ -1,8 +1,23 @@
 # pr00fview
 
 A desktop workspace for reviewing code that agents write: read and edit it, compare
-every Git change, run terminals beside it and, for Rust, check each function against
-the Lean (Aeneas) theorems that state its contract.
+every Git change, run terminals beside it and relate the code to what checks it.
+It is not tied to one language: [extensions](#extensions) add syntax colors, language
+servers, linters and lists of the tests or properties of the language you use.
+
+Support for Rust, Lean (with Aeneas), TypeScript, Blood, Vitest, TLA-ts and Bun comes
+built in only because those are the ones I use. You can switch it off.
+
+For now Pr00fview only supports Linux. I would only consider supporting other operating
+systems if other people started using it.
+
+## Why I built this
+
+Now, with the superhuman ability to write code that models have, I feel that reviewing codebases that grow very fast is moving far out of my reach. That is why I thought of creating an editor that serves to integrate and relate the code with its checks, whether tests, theorems, properties, or whatever the language I am using has. The idea is to be able to read the guarantees without having to read files and files of a huge codebase, and so bring code review a little closer to the human.
+
+This project came about for the love of it, with the initiative of inventing a tool that adapts to my stack and my way of working. Even so, I decided to open it to the public in case someone else is interested in trying it and it could be useful to them.
+
+## Where to go
 
 | You want to | Go to |
 | --- | --- |

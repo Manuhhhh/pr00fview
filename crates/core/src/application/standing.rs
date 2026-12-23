@@ -10,7 +10,7 @@ use crate::domain::{
 
 use super::review::Review;
 
-/// Short reminder shown beside every run outcome (PRODUCT.md): a proof is not a review.
+/// Short reminder shown beside every run outcome: a proof is not a review.
 pub const SUFFICIENCY_NOTE: &str = "Probada no significa que el contrato sea suficiente";
 
 /// States for one review: `contracts[function][contract]` and one state per function.
