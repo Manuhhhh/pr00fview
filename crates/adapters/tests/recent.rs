@@ -36,6 +36,18 @@ fn a_folder_is_listed_once_however_it_is_spelled() {
 }
 
 #[test]
+fn a_forgotten_folder_leaves_the_list_and_stays_on_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));
+    let store = UserRecent::in_config(&tmp.path().join("config"));
+    store.remember(&a).unwrap();
+    store.remember(&b).unwrap();
+    store.forget(&b.join("../a")).unwrap();
+    assert_eq!(roots(&store), std::slice::from_ref(&b));
+    assert!(a.is_dir());
+}
+
+#[test]
 fn a_folder_that_no_longer_exists_is_skipped() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));

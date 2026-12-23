@@ -184,6 +184,34 @@ impl ReviewView {
         }
     }
 
+    /// Takes an entry off the recent list; the folder stays where it is.
+    pub(super) fn forget_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.selector.entries.get(index).is_none_or(|e| e.current) {
+            return;
+        }
+        let root = self.selector.entries.remove(index).root;
+        self.selector.highlight = None;
+        let recent = self.services.recent.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { recent.forget(&root) });
+        cx.spawn(async move |this, cx| {
+            let done = task.await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = done {
+                    this.notice = Some(localize!(
+                        "No se pudo quitar el workspace reciente: {e}",
+                        "Could not remove the recent workspace: {e}"
+                    ));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The button of the top bar; while open it carries the list.
     pub(super) fn workspace_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.selector.open;
@@ -248,9 +276,26 @@ impl ReviewView {
                     .enumerate()
                     .map(|(index, entry)| {
                         let mark = if entry.current { "✓ " } else { "" };
-                        div()
+                        // The open folder stays: reopening it would list it again.
+                        let remove = (!entry.current).then(|| {
+                            div()
+                                .id(("workspace-forget", index))
+                                .flex_none()
+                                .px(zpx(6.))
+                                .rounded(zpx(4.))
+                                .text_color(rgb(ink::muted()))
+                                .hover(|s| s.bg(rgb(ink::active())).text_color(rgb(ink::white())))
+                                .child("×")
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    // The row under it would open the folder.
+                                    cx.stop_propagation();
+                                    v.forget_workspace(index, cx);
+                                }))
+                        });
+                        row()
                             .id(("workspace", index))
                             .flex_none()
+                            .gap(zpx(8.))
                             .px(zpx(14.))
                             .py(zpx(4.))
                             .cursor_pointer()
@@ -258,16 +303,22 @@ impl ReviewView {
                             .when(highlight == Some(index), |el| el.bg(rgb(ink::selected())))
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_color(rgb(ink::white()))
-                                    .child(format!("{mark}{}", entry.name)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(rgb(ink::white()))
+                                            .child(format!("{mark}{}", entry.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(rgb(ink::muted()))
+                                            .child(entry.root.display().to_string()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(ink::muted()))
-                                    .child(entry.root.display().to_string()),
-                            )
+                            .children(remove)
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 v.close_selector(window, cx);
                                 v.choose_workspace(index, cx);

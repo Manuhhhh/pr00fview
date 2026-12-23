@@ -3742,6 +3742,7 @@ mod workspace_selector {
     pub(super) struct FakeRecent {
         roots: Vec<PathBuf>,
         remembered: Arc<Mutex<Vec<PathBuf>>>,
+        forgotten: Arc<Mutex<Vec<PathBuf>>>,
     }
 
     impl RecentWorkspaces for FakeRecent {
@@ -3759,9 +3760,33 @@ mod workspace_selector {
             self.remembered.lock().unwrap().push(root.to_path_buf());
             Ok(())
         }
+        fn forget(&self, root: &Path) -> io::Result<()> {
+            self.forgotten.lock().unwrap().push(root.to_path_buf());
+            Ok(())
+        }
         fn name(&self, root: &Path) -> String {
             format!("name of {}", root.display())
         }
+    }
+
+    #[test]
+    fn removing_a_recent_folder_takes_only_that_one_off_the_list() {
+        run(
+            Some("/open"),
+            |v, cx| {
+                v.selector.entries = FakeRecent {
+                    roots: vec!["/open".into(), "/other".into()],
+                    ..FakeRecent::default()
+                }
+                .list(Some(Path::new("/open")));
+                // The open folder cannot be removed.
+                v.forget_workspace(0, cx);
+                v.forget_workspace(1, cx);
+                let left: Vec<_> = v.selector.entries.iter().map(|e| e.root.clone()).collect();
+                assert_eq!(left, [PathBuf::from("/open")]);
+            },
+            |_, _| {},
+        );
     }
 
     type Log = Arc<Mutex<Vec<PathBuf>>>;
@@ -3786,6 +3811,7 @@ mod workspace_selector {
             services.recent = Arc::new(FakeRecent {
                 roots: vec!["/open".into(), "/other".into()],
                 remembered,
+                ..FakeRecent::default()
             });
             let view = cx.new(|cx| {
                 let mut view = test_view(services, Path::new("/open"), vec![], cx);

@@ -38,6 +38,14 @@ impl UserRecent {
 }
 
 impl UserRecent {
+    fn save(&self, list: &[PathBuf]) -> io::Result<()> {
+        let path = self
+            .file()
+            .ok_or_else(|| io::Error::other("No user configuration directory"))?;
+        let text = serde_json::to_string(list).map_err(io::Error::other)?;
+        preferences::write_atomic(&path, text.as_bytes())
+    }
+
     fn file(&self) -> Option<PathBuf> {
         Some(self.config.as_ref()?.join("pr00fview/workspaces.json"))
     }
@@ -65,9 +73,6 @@ impl RecentWorkspaces for UserRecent {
     }
 
     fn remember(&self, root: &Path) -> io::Result<()> {
-        let path = self
-            .file()
-            .ok_or_else(|| io::Error::other("No user configuration directory"))?;
         // `a/../b` is stored as the folder it names; any other spelling stays as given.
         let root = if root.components().any(|c| c == Component::ParentDir) {
             root.canonicalize()?
@@ -75,8 +80,13 @@ impl RecentWorkspaces for UserRecent {
             root.to_path_buf()
         };
         let list = recent::remember(self.stored(), root, |a, b| same_folder(a, b));
-        let text = serde_json::to_string(&list).map_err(io::Error::other)?;
-        preferences::write_atomic(&path, text.as_bytes())
+        self.save(&list)
+    }
+
+    fn forget(&self, root: &Path) -> io::Result<()> {
+        let mut list = self.stored();
+        list.retain(|stored| !same_folder(stored, root));
+        self.save(&list)
     }
 
     fn name(&self, root: &Path) -> String {
