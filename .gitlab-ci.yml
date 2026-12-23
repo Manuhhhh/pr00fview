@@ -47,3 +47,21 @@ quality:
     - cargo clippy --version
   script:
     - bash ci/quality.sh
+
+# Release SemVer gate. Required GitLab setup and limits: docs/release.md.
+# Detached pipelines check the source; merged results pipelines check the combined tree.
+
+release-semver:
+  stage: test
+  image: python:3.12
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "release"'
+  script:
+    - set -eu
+    - python3 -m unittest discover -s tests
+    # Fetch the current release tip explicitly: a shallow MR checkout does not contain it.
+    - git fetch --no-tags --depth=1 origin "+refs/heads/release:refs/remotes/origin/release"
+    # Fails the job if release has no Cargo.toml (set -eu stops before the check runs).
+    - base_manifest="$(mktemp)"
+    - git show "refs/remotes/origin/release:Cargo.toml" > "$base_manifest"
+    - python3 scripts/check_release_version.py Cargo.toml "$base_manifest"
