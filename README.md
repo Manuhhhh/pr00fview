@@ -661,3 +661,13 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 - [ ] `Proved` appears only with the admitted axioms.
 - [ ] Editing any of the four inputs turns the verdict into `Stale`.
 - [ ] The fixture test passes with `PR00FVIEW_FIXTURE_ROOT` set.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Third-party material keeps its own terms: the Lean 4 grammar in [`extensions/lean4`](extensions/lean4/NOTICE.md) and the [tool logos](crates/app/src/ui/logos/README.md). Names and logos belong to their owners.
+
+### Contributing
+
+Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in this work, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions. [AGENTS.md](AGENTS.md) describes how the code is laid out and how a change is validated.

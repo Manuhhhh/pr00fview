@@ -2,6 +2,8 @@
 name = "pr00fview-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 # Dependency-free by design: domain, ports and use cases only. Checked with `cargo tree -p pr00fview-core`.
 [dependencies]
