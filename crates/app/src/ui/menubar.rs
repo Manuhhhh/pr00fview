@@ -40,6 +40,8 @@ const MENUS: [Menu; 7] = [
 ];
 
 /// One entry of a menu.
+const REPOSITORY: &str = "https://github.com/Manuhhhh/pr00fview";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
     OpenWorkspace,
@@ -76,6 +78,7 @@ enum Item {
     CloseTerminal,
     Version,
     Sufficiency,
+    Repository,
 }
 
 /// What the enablement of the entries depends on.
@@ -168,7 +171,10 @@ fn entries(menu: Menu, f: &Facts) -> Vec<Vec<(Item, bool)>> {
                 (CloseTerminal, f.terminal && f.terminal_selected),
             ],
         ],
-        Menu::Help => vec![vec![(Version, false), (Sufficiency, false)]],
+        Menu::Help => vec![
+            vec![(Repository, true)],
+            vec![(Version, false), (Sufficiency, false)],
+        ],
     }
 }
 
@@ -291,6 +297,7 @@ impl Item {
             Self::CloseTerminal => "menu-close-terminal",
             Self::Version => "menu-version",
             Self::Sufficiency => "menu-sufficiency",
+            Self::Repository => "menu-repository",
         }
     }
 
@@ -504,6 +511,7 @@ impl ReviewView {
                     self.request_close_terminal(id, cx);
                 }
             }
+            Item::Repository => cx.open_url(REPOSITORY),
             Item::ClearAccepted | Item::Version | Item::Sufficiency => {}
         }
         cx.notify();
@@ -568,6 +576,7 @@ impl ReviewView {
             Item::BackToCode => text("Volver al código", "Back to code"),
             Item::CloseTerminal => text("Cerrar workspace…", "Close workspace…"),
             Item::Version => format!("Pr00fview {}", env!("CARGO_PKG_VERSION")),
+            Item::Repository => tr("Repositorio en GitHub", "Repository on GitHub").into(),
             Item::Sufficiency => tr(
                 SUFFICIENCY_NOTE,
                 "A proved contract may still be insufficient",
@@ -700,6 +709,12 @@ mod tests {
             .flatten()
             .filter_map(|(item, on)| on.then_some(item))
             .collect()
+    }
+
+    #[test]
+    fn help_links_to_the_repository() {
+        assert!(enabled(&Facts::default()).contains(&Item::Repository));
+        assert_eq!(REPOSITORY, "https://github.com/Manuhhhh/pr00fview");
     }
 
     #[test]
