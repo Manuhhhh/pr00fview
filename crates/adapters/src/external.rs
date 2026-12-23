@@ -50,7 +50,7 @@ const MAX_DIAGNOSTICS: usize = 1_000;
 const MAX_MESSAGE_CHARS: usize = 2_000;
 /// A server may index the project before it answers the handshake.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
-const RESERVED: [&str; 14] = [
+const RESERVED: [&str; 15] = [
     "themes",
     "vitest",
     "file-icons",
@@ -61,6 +61,7 @@ const RESERVED: [&str; 14] = [
     "flint",
     "blood",
     "blood-contracts",
+    "blood-refinements",
     "blood-tests",
     "bun",
     "typescript",
@@ -177,6 +178,7 @@ pub fn natives() -> Vec<Native> {
         "flint",
         "blood",
         "blood-contracts",
+        "blood-refinements",
         "blood-tests",
         "bun",
         "typescript",

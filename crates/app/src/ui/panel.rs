@@ -27,7 +27,8 @@ impl FileReader for ServiceReader {
 fn category_name(category: Category) -> &'static str {
     match category {
         Category::Tests => "Tests",
-        Category::Contracts => tr("Contratos", "Contracts"),
+        Category::Effects => tr("Efectos", "Effects"),
+        Category::Refinements => tr("Refinamientos", "Refinements"),
         Category::Properties => tr("Propiedades", "Properties"),
         Category::Theorems => tr("Teoremas", "Theorems"),
     }
