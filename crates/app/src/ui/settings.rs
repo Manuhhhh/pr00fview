@@ -192,6 +192,9 @@ impl Coloring {
     }
 }
 
+/// The ids the switches of `COLORINGS` are for.
+pub const COLORED: [&str; 4] = ["rust", "typescript", "lean-coloring", "blood"];
+
 static COLORINGS: [Coloring; 4] = [
     Coloring::new("rust", "rust-coloring", &["rs"]),
     Coloring::new("typescript", "typescript-coloring", &["ts", "tsx"]),

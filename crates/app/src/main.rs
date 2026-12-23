@@ -136,7 +136,7 @@ fn main() {
             uninstall: Arc::new(|folder| {
                 let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
                 verify_core::appearance::uninstall(&dir, folder)?;
-                Ok(verify_core::palettes::load(Some(&dir)).0)
+                Ok(verify_core::palettes::all(Some(&dir)).0)
             }),
             ..external_services()
         },
@@ -145,10 +145,19 @@ fn main() {
             Box::new(verify_core::vitest::Vitest),
             Box::new(verify_core::tla::TlaTs),
             Box::new(verify_core::rust_tests::RustTests),
+            Box::new(verify_core::blood_contracts::BloodContracts),
             Box::new(verify_core::blood_tests::BloodTests),
             Box::new(verify_core::bun::Bun),
         ]),
         load_prefs: Arc::new(load_prefs),
+        updates: Some(ui::Updates {
+            check: Arc::new(|| verify_core::update::check(env!("CARGO_PKG_VERSION"))),
+            install: Arc::new(verify_core::update::install),
+        }),
+        activation: Some(ui::Activations {
+            load: Arc::new(verify_core::activation::load),
+            set: Arc::new(verify_core::activation::set),
+        }),
         save_prefs: Arc::new(|root, provider, mode, manual| {
             project_prefs::save(
                 root,
@@ -236,7 +245,7 @@ fn main() {
     if let Ok(code) = verify_core::preferences::language() {
         language::Language::from_code(&code).select();
     }
-    let (palettes, mut problems) = verify_core::palettes::load(extensions_dir().as_deref());
+    let (palettes, mut problems) = verify_core::palettes::all(extensions_dir().as_deref());
     problems.extend(ui::set_palettes(palettes));
     for problem in problems {
         eprintln!("pr00fview: extension ignored: {problem}");
@@ -246,7 +255,12 @@ fn main() {
     for problem in problems {
         eprintln!("pr00fview: extension ignored: {problem}");
     }
-    ui::set_file_icons(icons);
+    let built_in = verify_core::icons::built_in();
+    let shown = built_in
+        .iter()
+        .flat_map(|(_, set)| set.always_shown.clone());
+    ui::set_always_shown(shown.collect());
+    ui::set_file_icons(icons, built_in);
     ui::run(mode, services, verify_core::terminal::start_for_user());
 }
 
@@ -845,6 +859,8 @@ mod t2_support {
                     Box::new(verify_core::vitest::Vitest),
                     Box::new(verify_core::tla::TlaTs),
                 ]),
+                activation: None,
+                updates: None,
                 load_prefs: Arc::new(move |root| {
                     let stored = project_prefs::load_in(&load_from, root);
                     let prefs: ui::Prefs = stored

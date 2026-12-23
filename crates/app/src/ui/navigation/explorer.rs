@@ -616,7 +616,8 @@ impl ReviewView {
     /// The notices, above the footer in the lower right corner.
     pub(in crate::ui) fn toasts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let toasts = &self.nav.explorer.toasts;
-        if toasts.is_empty() {
+        let offer = self.lsp_offer(cx);
+        if toasts.is_empty() && offer.is_none() {
             return None;
         }
         let stack = div()
@@ -650,7 +651,8 @@ impl ReviewView {
                     .occlude()
                     .on_click(cx.listener(move |v, _, _, cx| v.dismiss_toast(id, cx)))
                     .child(toast.text.clone())
-            }));
+            }))
+            .children(offer);
         Some(gpui::deferred(stack))
     }
 

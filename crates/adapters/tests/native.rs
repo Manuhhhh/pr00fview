@@ -17,11 +17,14 @@ fn every_built_in_integration_is_declared_under_the_id_it_already_uses() {
         ("cargo", "Cargo", "compiler", ""),
         ("flint", "Flint", "compiler", ""),
         ("blood", "Blood", "coloring", ".blood"),
+        ("blood-contracts", "Blood contracts", "contracts", ""),
         ("blood-tests", "Blood tests", "tests", ""),
         ("bun", "Bun", "tests", ""),
         ("typescript", "TypeScript", "coloring", ".ts .tsx"),
         ("lean-coloring", "Lean coloring", "coloring", ".lean"),
+        ("file-icons", "File icons", "icons", ""),
         ("monochrome", "Monochrome", "palette", ""),
+        ("themes", "Themes", "palette", ""),
     ];
     assert_eq!(
         declared,

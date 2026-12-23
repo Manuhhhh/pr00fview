@@ -1,0 +1,4 @@
+# Keys that may sign a release, in ssh-keygen "allowed signers" form:
+#   pr00fview ssh-ed25519 AAAA...
+# A build with no key here never installs an update.
+pr00fview ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAtCPqhLZXngsu4f5jzID6X6OE4XTUyfALtrDVuH6GD5 mnh@mnh

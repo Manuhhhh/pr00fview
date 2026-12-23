@@ -1,0 +1,12 @@
+{
+  "logo_of": "lean",
+  "icons": {
+    "lean": "file.svg"
+  },
+  "folders": {
+    ".lake": "lake.svg"
+  },
+  "always_shown": [
+    ".lake"
+  ]
+}

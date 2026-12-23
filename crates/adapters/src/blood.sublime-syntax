@@ -26,9 +26,9 @@ contexts:
         2: entity.name.function.blood
     - match: '\b(?:if|else|match|for|in|while|loop|continue|break|return|try|catch|defer|errdefer|fail|fork|scope|race)\b'
       scope: keyword.control.blood
-    - match: '\b(?:fn|let|struct|enum|test|layer|service)\b'
+    - match: '\b(?:namespace|fn|let|struct|enum|trait|impl|type|test|layer|service|bundle)\b'
       scope: storage.type.blood
-    - match: '\b(?:mut|move|pub|priv|linear|dyn|view|needs|fails|provide|where|ensures)\b'
+    - match: '\b(?:mut|move|pub|priv|linear|dyn|view|needs|fails|provide|where|requires|ensures|from)\b'
       scope: storage.modifier.blood
     - match: '\b(?:is|assert)\b'
       scope: keyword.other.blood
@@ -36,8 +36,13 @@ contexts:
       scope: constant.language.blood
     - match: '\b(?:0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?:[iuf]\d+)?\b'
       scope: constant.numeric.blood
+    - match: '\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|bool|str)\b'
+      scope: entity.name.class.primitive.blood
     - match: '\b[A-Z]\w*'
-      scope: entity.name.type.blood
+      scope: entity.name.class.blood
+    # A call, or the name of a function being used.
+    - match: '\b[a-z_]\w*(?=\s*(?:<[^<>(){}]*>)?\()'
+      scope: variable.function.blood
 
   string:
     - meta_scope: string.quoted.double.blood

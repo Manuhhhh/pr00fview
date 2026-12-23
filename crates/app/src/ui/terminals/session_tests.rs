@@ -114,6 +114,43 @@ fn a_terminal_that_no_longer_runs_is_not_returned_to() {
 }
 
 #[test]
+fn the_panel_shows_a_shell_under_the_code_and_closing_it_ends_nothing() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        host.answer([Update::Link(Link::Connected)]);
+        v.poll_terminals(cx);
+        host.asked();
+
+        let id = v.add_terminal(cx);
+        v.leave_terminal(cx);
+        host.asked();
+
+        // With none chosen, the panel gets a new tab of its own.
+        v.choose_dock_tab(cx);
+        v.terminals.docked = true;
+        v.sync_terminals();
+        let tab = v.terminals.dock_tab.unwrap();
+        assert_eq!(v.terminals.sessions.get(id).unwrap().tabs.len(), 2);
+        assert!(!v.terminals.shown);
+        assert!(host.asked().contains(&Command::Show(Some(tab))));
+
+        // Choosing again keeps it, and another tab selected over it changes nothing.
+        let first = v.terminals.sessions.get(id).unwrap().tabs[0].id;
+        v.terminals.sessions.select_tab(id, first);
+        v.choose_dock_tab(cx);
+        v.sync_terminals();
+        assert_eq!(v.terminals.current_tab().unwrap().id, tab);
+
+        v.terminals.docked = false;
+        v.sync_terminals();
+        let asked = host.asked();
+        assert!(asked.contains(&Command::Show(None)));
+        assert!(!asked.iter().any(|c| matches!(c, Command::Close { .. })));
+    });
+}
+
+#[test]
 fn a_new_terminal_launches_one_shell_and_closing_it_asks_first() {
     with_view(|v, cx| {
         let host = FakeHost::default();

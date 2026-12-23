@@ -430,7 +430,7 @@ impl ReviewView {
         let modified = event.keystroke.modifiers.modified();
         let Some(menu) = self.menus.open else {
             // F10 opens the bar, unless a program or something over the window has the keys.
-            let free = !(self.terminals.shown && self.terminals.focus.is_focused(window))
+            let free = !(self.terminals.visible() && self.terminals.focus.is_focused(window))
                 && self.terminals.closing.is_none()
                 && !self.nav.captures_overlay();
             if key == "f10" && !modified && free {

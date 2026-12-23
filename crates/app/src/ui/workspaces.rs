@@ -1,9 +1,9 @@
-//! The workspace selector of the top bar: the open folder and the recent ones.
+//! The recent workspaces: the selector of the top bar and the initials of the collapsed bar.
 use super::settings::zpx;
 use crate::ui::theme::ink;
 use gpui::{
-    Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, Render, ScrollHandle,
-    Window, div, prelude::*, rgb,
+    Context, FocusHandle, FontWeight, KeystrokeEvent, MouseButton, MouseDownEvent, Render,
+    ScrollHandle, Window, div, prelude::*, rgb,
 };
 use pr00fview_core::ports::recent::Recent;
 
@@ -40,6 +40,8 @@ impl Render for DraggedWorkspace {
 pub(super) struct Selector {
     pub(super) open: bool,
     pub(super) entries: Vec<Recent>,
+    /// The recent ones as the collapsed side bar lists them.
+    pub(super) rail: Vec<Recent>,
     /// Entry chosen with the arrows; `entries.len()` is «Open folder…».
     highlight: Option<usize>,
     /// Who had the keyboard before the list took it.
@@ -49,6 +51,13 @@ pub(super) struct Selector {
     /// Where the button is: a press there is not a press outside the list.
     button: ScrollHandle,
     list: ScrollHandle,
+}
+
+/// The first letter or digit of a name, or `?` when it has neither.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
 impl ReviewView {
@@ -85,11 +94,12 @@ impl ReviewView {
         };
         let recent = self.services.recent.clone();
         let workspace = self.workspace;
-        let task = cx
-            .background_executor()
-            .spawn(async move { (recent.remember(&root), recent.name(&root)) });
+        let task = cx.background_executor().spawn(async move {
+            let stored = recent.remember(&root);
+            (stored, recent.name(&root), recent.list(Some(&root)))
+        });
         cx.spawn(async move |this, cx| {
-            let (stored, name) = task.await;
+            let (stored, name, listed) = task.await;
             this.update(cx, |this, cx| {
                 if let Err(e) = stored {
                     this.notice = Some(localize!(
@@ -99,6 +109,7 @@ impl ReviewView {
                 }
                 if this.workspace == workspace {
                     this.selector.name = Some(name);
+                    this.selector.rail = listed;
                 }
                 cx.notify();
             })
@@ -213,6 +224,7 @@ impl ReviewView {
             return;
         }
         let root = self.selector.entries.remove(index).root;
+        self.selector.rail = self.selector.entries.clone();
         self.selector.highlight = None;
         let recent = self.services.recent.clone();
         let task = cx
@@ -245,6 +257,7 @@ impl ReviewView {
         let entry = entries.remove(from);
         let moved = entry.root.clone();
         entries.insert(to, entry);
+        self.selector.rail = entries.clone();
         self.selector.highlight = None;
         let recent = self.services.recent.clone();
         let task = cx
@@ -265,6 +278,57 @@ impl ReviewView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// One initial per recent workspace, stacked at the bottom of the collapsed side bar.
+    pub(super) fn workspace_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("workspace-rail")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(zpx(6.))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(zpx(6.))
+            // Takes the free room, so the list sits at the bottom and still scrolls.
+            .child(div().flex_1())
+            .children(self.selector.rail.iter().enumerate().map(|(index, entry)| {
+                let current = entry.current;
+                let root = entry.root.clone();
+                // The drag chip is already a floating name: it serves as the tooltip.
+                let hint = DraggedWorkspace {
+                    index,
+                    name: entry.name.clone(),
+                };
+                row()
+                    .id(("workspace-initial", index))
+                    .size(zpx(28.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded(zpx(6.))
+                    .border_1()
+                    .border_color(rgb(if current { ink::white() } else { ink::line() }))
+                    .bg(rgb(if current {
+                        ink::selected()
+                    } else {
+                        ink::panel()
+                    }))
+                    .text_size(zpx(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if current { ink::white() } else { ink::muted() }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::hover())).text_color(rgb(ink::white())))
+                    .tooltip(move |_, cx| cx.new(|_| hint.clone()).into())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        // Reopening the open one would only drop what is on screen.
+                        if !current {
+                            v.request_open_workspace(root.clone(), cx);
+                        }
+                    }))
+                    .child(initial(&entry.name))
+            }))
     }
 
     /// The button of the top bar; while open it carries the list.

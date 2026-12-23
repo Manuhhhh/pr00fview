@@ -121,6 +121,16 @@ while True:
             continue
         value = "x" * 100000 if mode == "long" else "at %d:%d" % (at["line"], at["character"])
         send({"id": ident, "result": {"contents": {"kind": "markdown", "value": value}}})
+    elif method == "textDocument/rename":
+        uri = params["textDocument"]["uri"]
+        other = uri.rsplit("/", 1)[0] + "/other%20file.demo"
+        if params["newName"] == "outside":
+            other = "file:///outside/lib.demo"
+        def edit(line, start, end):
+            return {"range": {"start": {"line": line, "character": start},
+                              "end": {"line": line, "character": end}},
+                    "newText": params["newName"]}
+        send({"id": ident, "result": {"changes": {uri: [edit(0, 0, 1)], other: [edit(0, 0, 1)]}}})
     elif method == "textDocument/completion":
         items = [{"label": "beta", "sortText": "2"},
                  {"label": "alpha()", "sortText": "1", "insertText": "alpha", "detail": "fn"}]
@@ -355,6 +365,21 @@ fn a_session_shakes_hands_reports_diagnostics_and_answers_the_server() {
     assert_eq!(reply("ask0")["result"], serde_json::json!([null, null]));
     assert!(reply("ask1")["result"].is_null() && reply("ask2")["result"].is_null());
     assert_eq!(reply("ask3")["error"]["code"], -32601);
+}
+
+#[test]
+fn a_rename_gives_the_new_texts_and_writes_nothing() {
+    let setup = Setup::new("normal");
+    let session = setup.start().unwrap();
+    let file = Path::new("a.demo");
+    session.sync(file, TEXT).unwrap();
+    let changes = session.rename(file, at(1, 0), "zz").unwrap();
+    assert_eq!(changes.len(), 2);
+    for change in &changes {
+        assert!(change.after.starts_with("zz"), "{change:?}");
+        assert!(change.after[2..].chars().eq(change.before.chars().skip(1)));
+    }
+    assert!(session.rename(file, at(1, 0), "outside").is_err());
 }
 
 #[test]

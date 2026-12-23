@@ -10,7 +10,7 @@ use gpui::{
     Animation, AnimationExt, PathBuilder, Pixels, Point, canvas, ease_in_out, point, px, relative,
 };
 use pr00fview_core::{
-    domain::terminal::Session,
+    domain::terminal::Tab,
     ports::terminal::{Fault, Unavailable},
 };
 
@@ -84,7 +84,7 @@ impl ReviewView {
     }
 
     /// The state of the service and of the tab on screen, with what can be done about it.
-    fn terminal_banners(&self, session: &Session, cx: &mut Context<Self>) -> Vec<Div> {
+    fn terminal_banners(&self, tab: Tab, cx: &mut Context<Self>) -> Vec<Div> {
         let mut banners = Vec::new();
         match &self.terminals.link {
             Link::Unavailable(why) => banners.push(banner(unavailable(why), ink::red())),
@@ -101,7 +101,6 @@ impl ReviewView {
         if let Some(problem) = &self.terminals.problem {
             banners.push(banner(fault(problem), ink::red()));
         }
-        let tab = session.active_tab();
         let (text, color) = match tab.state {
             TabState::Live => return banners,
             TabState::Starting => {
@@ -294,6 +293,27 @@ impl ReviewView {
                                 .child(activity_text(a.activity)),
                         )
                 }))
+                // Which tab the panel under the code shows. Pressing another puts it there;
+                // pressing that one leaves none chosen, so the panel opens with a new one.
+                .children((!self.terminals.shown).then(|| {
+                    let there = self.terminals.dock_tab == Some(id);
+                    row()
+                        .id(("dock-tab", id as usize))
+                        .h(zpx(22.))
+                        .min_w(zpx(22.))
+                        .justify_center()
+                        .rounded(zpx(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(ink::hover_strong())))
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            cx.stop_propagation();
+                            v.toggle_dock_tab(id, w, cx);
+                        }))
+                        .child(icon(
+                            Icon::Dock,
+                            if there { ink::blue() } else { ink::disabled() },
+                        ))
+                }))
                 .child(self.pin_button(WindowRef::Tab(id), cx))
                 .children((!pinned).then(|| {
                     row()
@@ -407,6 +427,78 @@ impl ReviewView {
         .into_any_element()
     }
 
+    /// The panel under the code: one tab and its screen.
+    pub(in crate::ui) fn terminal_dock(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !self.terminals.docked || self.terminals.shown {
+            return None;
+        }
+        let tab = self.terminals.current_tab()?;
+        let id = self.terminals.session_of(tab.id)?;
+        let session = self.terminals.sessions.get(id)?;
+        let named = session.tab_name(tab.id).unwrap_or("Terminal");
+        let title = format!("{} · {named}", session.name);
+        let tool = |id: &'static str, mark| {
+            row()
+                .id(id)
+                .justify_center()
+                .size(zpx(24.))
+                .rounded(zpx(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::hover_strong())))
+                .child(icon(mark, ink::muted()))
+        };
+        let header = row()
+            .flex_none()
+            .bg(rgb(ink::panel()))
+            .h(zpx(28.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .px(zpx(12.))
+                    .text_size(zpx(12.))
+                    .text_color(rgb(ink::muted()))
+                    .child(title),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .px(zpx(8.))
+                    .gap(zpx(4.))
+                    .child(
+                        tool("dock-full", Icon::Up).on_click(cx.listener(move |v, _, w, cx| {
+                            v.terminals.docked = false;
+                            v.open_terminal(id, w, cx);
+                            v.select_tab(tab.id, w, cx);
+                        })),
+                    )
+                    .child(
+                        tool("dock-close", Icon::Close)
+                            .on_click(cx.listener(|v, _, w, cx| v.close_dock(w, cx))),
+                    ),
+            );
+        Some(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h(px(self.terminals.dock_height))
+                .min_h_0()
+                .border_t_1()
+                .border_color(rgb(ink::line()))
+                .child(header)
+                .children(self.terminal_banners(tab, cx))
+                .child(self.terminal_screen(window, cx))
+                .child(self.dock_grip("dock-grip", cx)),
+        )
+    }
+
     pub(in crate::ui) fn terminal_view(
         &self,
         available: f32,
@@ -439,7 +531,7 @@ impl ReviewView {
                         .min_h_0()
                         .children(
                             session
-                                .map(|s| self.terminal_banners(s, cx))
+                                .map(|s| self.terminal_banners(s.active_tab(), cx))
                                 .unwrap_or_default(),
                         )
                         .child(self.terminal_screen(window, cx)),

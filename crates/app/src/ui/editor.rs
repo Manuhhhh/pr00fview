@@ -505,6 +505,11 @@ pub struct LinkAsked(pub Range<usize>);
 
 impl EventEmitter<LinkAsked> for Editor {}
 
+/// Emitted on a right press on the text; carries the byte offset and where it was.
+pub struct MenuAsked(pub usize, pub Point<Pixels>);
+
+impl EventEmitter<MenuAsked> for Editor {}
+
 /// Emitted when the gutter is pressed on a row that has a function; carries the row.
 pub struct LineClicked(pub usize);
 
@@ -539,6 +544,7 @@ pub struct Editor {
     align: Align,
     /// Set by the parent on every frame; one entry per line while it applies.
     marks: Vec<Option<Mark>>,
+    squiggles: Vec<Squiggle>,
     /// Whether syntax colors are on (key `c`).
     colored: bool,
     /// Where the gutter was last painted, for presses.
@@ -560,7 +566,12 @@ pub struct Editor {
     suggestions: Suggestions,
     /// The word under the pointer while Ctrl is held, and whether it leads somewhere.
     link: Option<(Range<usize>, bool)>,
+    /// What was just jumped to, and when: its background fades out.
+    flash: Option<(Range<usize>, Instant)>,
 }
+
+/// How long what was jumped to stays lit.
+const FLASH: Duration = Duration::from_millis(600);
 
 /// The list of suggestions for the word being typed.
 #[derive(Default)]
@@ -596,6 +607,7 @@ impl Editor {
             colors: None,
             align: Align::default(),
             marks: Vec::new(),
+            squiggles: Vec::new(),
             colored: true,
             gutter: None,
             diff: None,
@@ -608,6 +620,7 @@ impl Editor {
             pointed: None,
             suggestions: Suggestions::default(),
             link: None,
+            flash: None,
         }
     }
 
@@ -921,6 +934,11 @@ impl Editor {
         self.colored = colored;
     }
 
+    /// The stretches a language server has something to say about; set like `set_view`.
+    pub fn set_squiggles(&mut self, squiggles: Vec<Squiggle>) {
+        self.squiggles = squiggles;
+    }
+
     /// Puts the saved text back, dropping every edit and the undo history.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         self.buffer = Buffer::new(self.buffer.persisted().to_string());
@@ -995,6 +1013,64 @@ impl Editor {
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
         self.apply(cx, |b| b.set_cursor(b.cursor()));
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.mutate(cx, Buffer::delete_backward);
+        }
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            if self.single_line {
+                self.type_text(text.lines().next().unwrap_or(""), cx);
+            } else {
+                self.type_text(&text.replace("\r\n", "\n"), cx);
+            }
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.apply(cx, Buffer::select_all);
+    }
+
+    /// Makes the text read `new` as one undo step, the cursor staying where it was.
+    pub fn rewrite(&mut self, new: &str, cx: &mut Context<Self>) {
+        let cursor = self.buffer.cursor();
+        let end = self.buffer.text().len();
+        self.mutate(cx, |b| {
+            b.select(0..end);
+            b.insert(new);
+            b.set_cursor(cursor.min(new.len()));
+        });
+    }
+
+    /// A right press: the cursor goes there unless it is on the selection.
+    fn on_right_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || self.single_line || self.bare {
+            return;
+        }
+        window.prevent_default();
+        window.focus(&self.focus, cx);
+        let at = self.offset_at(event.position);
+        if !self.buffer.selection().contains(&at) {
+            self.apply(cx, |b| b.set_cursor(at));
+            self.reveal_x = false;
+        }
+        cx.emit(MenuAsked(at, event.position));
     }
 
     /// Types `text` at the cursor, as the keyboard would.
@@ -1192,6 +1268,26 @@ impl Editor {
             .map(|(word, _)| word.clone())
     }
 
+    /// Lights the word at the cursor, or else its line, fading out.
+    pub fn flash(&mut self, cx: &mut Context<Self>) {
+        let text = self.buffer.text();
+        let mut range = completion::word_at(text, self.buffer.cursor());
+        if range.is_empty() {
+            range = self
+                .buffer
+                .line_range(self.buffer.line_of(self.buffer.cursor()));
+        }
+        self.flash = Some((range, Instant::now()));
+        cx.notify();
+    }
+
+    /// What is lit and how strongly, from 1 down to nothing.
+    fn lit(&self) -> Option<(Range<usize>, f32)> {
+        let (range, since) = self.flash.as_ref()?;
+        let left = 1. - since.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+        (left > 0.).then(|| (range.clone(), left))
+    }
+
     fn before_cursor(&self, text: &str) -> bool {
         self.buffer.text()[..self.buffer.cursor()].ends_with(text)
     }
@@ -1285,6 +1381,7 @@ impl Editor {
         edit(&mut self.buffer);
         self.marked = None;
         self.link = None;
+        self.flash = None;
         self.dismiss();
         self.changed(cx);
         self.reveal_cursor();
@@ -1750,26 +1847,10 @@ impl Render for Editor {
                     b.redo();
                 })
             }))
-            .on_action(cx.listener(|e, _: &Copy, _, cx| {
-                if let Some(text) = e.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            }))
-            .on_action(cx.listener(|e, _: &Cut, _, cx| {
-                if let Some(text) = e.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    e.mutate(cx, Buffer::delete_backward);
-                }
-            }))
-            .on_action(cx.listener(|e, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    if e.single_line {
-                        e.type_text(text.lines().next().unwrap_or(""), cx);
-                    } else {
-                        e.type_text(&text.replace("\r\n", "\n"), cx);
-                    }
-                }
-            }))
+            .on_action(cx.listener(|e, _: &Copy, _, cx| e.copy(cx)))
+            .on_action(cx.listener(|e, _: &Cut, _, cx| e.cut(cx)))
+            .on_action(cx.listener(|e, _: &Paste, _, cx| e.paste(cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_hover(cx.listener(|e, over: &bool, _, cx| {
@@ -1888,6 +1969,80 @@ fn slice_runs(runs: &[TextRun], part: &Range<usize>) -> Vec<TextRun> {
             (len > 0).then(|| TextRun { len, ..run.clone() })
         })
         .collect()
+}
+
+/// A wavy underline on one line, counted from 0: `from..to` in UTF-16 units of it.
+#[derive(Debug, Clone, Copy)]
+pub struct Squiggle {
+    pub line: usize,
+    pub from: usize,
+    pub to: usize,
+    pub color: u32,
+}
+
+/// The bytes of `line` a squiggle covers: at least one character, the last one when it
+/// points past the end.
+fn squiggle_bytes(line: &str, from: usize, to: usize) -> std::ops::Range<usize> {
+    let byte = |units: usize| {
+        let mut passed = 0;
+        for (at, c) in line.char_indices() {
+            if passed >= units {
+                return at;
+            }
+            passed += c.len_utf16();
+        }
+        line.len()
+    };
+    let (mut start, mut end) = (byte(from), byte(to.max(from)));
+    if start >= end {
+        match line[start..].chars().next() {
+            Some(c) => end = start + c.len_utf8(),
+            None => start = line.char_indices().next_back().map_or(0, |(at, _)| at),
+        }
+    }
+    start..end
+}
+
+/// `runs` with a wavy underline where `row` has a squiggle; the first one wins.
+fn squiggled(runs: Vec<TextRun>, line: &str, row: usize, all: &[Squiggle]) -> Vec<TextRun> {
+    let marks: Vec<_> = all
+        .iter()
+        .filter(|s| s.line == row)
+        .map(|s| (squiggle_bytes(line, s.from, s.to), s.color))
+        .collect();
+    if marks.is_empty() {
+        return runs;
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let mut edges: Vec<usize> = marks
+            .iter()
+            .flat_map(|(range, _)| [range.start, range.end])
+            .filter(|&at| at > start && at < end)
+            .chain([end])
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for edge in edges {
+            let found = marks.iter().find(|(range, _)| range.contains(&start));
+            out.push(TextRun {
+                len: edge - start,
+                underline: match found {
+                    Some(&(_, color)) => Some(UnderlineStyle {
+                        color: Some(rgb(color).into()),
+                        thickness: zpx(1.),
+                        wavy: true,
+                    }),
+                    None => run.underline,
+                },
+                ..run.clone()
+            });
+            start = edge;
+        }
+    }
+    out
 }
 
 /// `text` in one color, at the size of the text being painted.
@@ -2060,6 +2215,7 @@ impl Element for EditorElement {
                     None => vec![run],
                 },
             };
+            let runs = squiggled(runs, line, row, &editor.squiggles);
             let parts = wrap::segments(line, columns);
             let count = parts.len();
             for (at, part) in parts.into_iter().enumerate() {
@@ -2127,9 +2283,26 @@ impl Element for EditorElement {
         let mut quads = Vec::new();
         let mut caret = None;
         let link = editor.linked();
+        let lit = editor.lit();
         for ((line, &start), place) in lines.iter().zip(&starts).zip(&places) {
             let end = start + line.len();
             let top = bounds.top() + line_height * place.screen as f32;
+            if let Some((range, left)) = &lit
+                && range.start < end
+                && range.end > start
+            {
+                let from = line.x_for_index(range.start.max(start) - start);
+                let to = line.x_for_index(range.end.min(end) - start);
+                let mut color = rgb(ink::matched());
+                color.a = *left;
+                quads.push(fill(
+                    Bounds::new(
+                        point(bounds.left() + from, top),
+                        size(to - from, line_height),
+                    ),
+                    color,
+                ));
+            }
             if selection.start <= end && selection.end >= start {
                 let (lo, hi) = (selection.start.max(start), selection.end.min(end));
                 let spans_break = place.end && selection.end > end;
@@ -2201,6 +2374,9 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        if self.editor.read(cx).lit().is_some() {
+            window.request_animation_frame();
+        }
         // Ctrl may be pressed or let go with the pointer at rest.
         let editor = self.editor.clone();
         window.on_modifiers_changed(move |event, window, cx| {
@@ -3123,5 +3299,19 @@ mod tests {
         // cursor, selection, typed, cursor, typed, undo, undo, saved, typed, discarded, state
         assert_eq!(*seen.borrow(), [0, 0, 1, 1, 2, 3, 4, 4, 5, 6, 30]);
         assert!(summaries.get() > 0);
+    }
+}
+
+#[cfg(test)]
+mod squiggle_tests {
+    #[test]
+    fn a_squiggle_covers_characters_and_never_nothing() {
+        let line = "é = ñame";
+        let at = |from, to| &line[super::squiggle_bytes(line, from, to)];
+        assert_eq!(at(4, 8), "ñame");
+        assert_eq!(at(4, usize::MAX), "ñame");
+        assert_eq!(at(0, 0), "é");
+        assert_eq!(at(20, 20), "e");
+        assert_eq!(super::squiggle_bytes("", 0, 1), 0..0);
     }
 }

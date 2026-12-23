@@ -24,6 +24,13 @@ if [ "${1:-}" != --inside ]; then
     docker run --rm -e OWNER="$(id -u):$(id -g)" -e VERSION="$version" -v "$out:/work" \
         "rust:$rust-bookworm" bash /work/src/ci/appimage.sh --inside
     echo "appimage: $out/Pr00fview-$version-x86_64.AppImage"
+    # The updater installs only releases whose sums are signed.
+    if [ -n "${PR00FVIEW_SIGNING_KEY:-}" ]; then
+        rm -f "$out/SHA256SUMS.sig"
+        ssh-keygen -Y sign -f "$PR00FVIEW_SIGNING_KEY" -n pr00fview-release "$out/SHA256SUMS"
+    else
+        echo 'appimage: PR00FVIEW_SIGNING_KEY is not set, SHA256SUMS is not signed' >&2
+    fi
     exit
 fi
 

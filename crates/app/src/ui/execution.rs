@@ -87,10 +87,13 @@ pub(super) struct State {
 }
 
 impl ReviewView {
-    fn execution_allowed(&self, category: Category, file: &Identity) -> bool {
+    pub(super) fn execution_allowed(&self, category: Category, file: &Identity) -> bool {
         matches!(
             (category, file.provider.as_str()),
-            (Category::Tests, "vitest") | (Category::Properties, "tla-ts")
+            (
+                Category::Tests,
+                "vitest" | "rust-tests" | "blood-tests" | "bun"
+            ) | (Category::Properties, "tla-ts")
         ) && self.services.execution.is_some()
             && self.root.as_ref().is_some_and(|root| root.is_absolute())
             && !self.ext.pending
@@ -100,7 +103,10 @@ impl ReviewView {
             && contained(&file.path)
     }
 
-    fn extension_mode(&self, id: &str) -> Mode {
+    pub(super) fn extension_mode(&self, id: &str) -> Mode {
+        if !self.active(id) {
+            return Mode::Off;
+        }
         self.ext
             .settings
             .get(id)
@@ -562,6 +568,13 @@ impl ReviewView {
         } else {
             format!("{label} · {}", tr("desactualizado", "stale"))
         };
+        let color = match outcome.map(|o| &o.status) {
+            _ if !current => ink::blue(),
+            Some(Status::Passed) => ink::green(),
+            Some(Status::Failed | Status::Counterexample) => ink::red(),
+            Some(Status::Skipped) => ink::amber(),
+            Some(Status::Pending) | None => ink::slate(),
+        };
         Some(
             div()
                 .pl(zpx(40.))
@@ -569,7 +582,12 @@ impl ReviewView {
                 .pb(zpx(6.))
                 .text_size(zpx(12.))
                 .text_color(rgb(ink::muted()))
-                .child(text)
+                .child(
+                    row()
+                        .gap(zpx(6.))
+                        .child(div().size(zpx(8.)).rounded_full().bg(rgb(color)))
+                        .child(div().text_color(rgb(color)).child(text)),
+                )
                 .when_some(outcome, |el, outcome| {
                     el.when(!outcome.detail.is_empty(), |el| {
                         el.child(div().child(outcome.detail.clone()))

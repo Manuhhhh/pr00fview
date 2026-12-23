@@ -2,6 +2,7 @@
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{MouseDownEvent, ScrollHandle, SharedString, Stateful};
+use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::{
     application::panel::Settings,
     domain::panel::{Category, Mode},
@@ -129,6 +130,7 @@ pub type Prefs = HashMap<String, (Mode, Vec<PathBuf>)>;
 #[derive(Default)]
 pub(super) struct Extensions {
     pub settings: Prefs,
+    pub activation: Activation,
     /// What detection found, per provider that ran in the last gather.
     pub detections: HashMap<String, Vec<Detection>>,
     /// Installed providers allowed to run here, as of the last gather.
@@ -173,7 +175,7 @@ const STACKS: [(&str, &str, &[&str]); 4] = [
     (
         "stack-blood",
         "Blood",
-        &["blood", "blood-lsp", "blood-tests"],
+        &["blood", "blood-lsp", "blood-contracts", "blood-tests"],
     ),
 ];
 
@@ -371,12 +373,12 @@ impl ReviewView {
     /// False while the preference is unknown, so an `Off` never flashes, and when it is `Off`.
     /// Contracts linked to Rust belong to another integration and do not depend on this.
     pub(super) fn native_lean_enabled(&self) -> bool {
-        !self.ext.pending && self.ext.settings.get(LEAN).map(|p| p.0) != Some(Mode::Off)
+        !self.ext.pending && self.extension_mode(LEAN) != Mode::Off
     }
 
     /// Whether the contracts linked to Rust are offered in this project.
     pub(super) fn native_contracts_enabled(&self) -> bool {
-        !self.ext.pending && self.ext.settings.get(NATIVE_CONTRACTS).map(|p| p.0) != Some(Mode::Off)
+        !self.ext.pending && self.extension_mode(NATIVE_CONTRACTS) != Mode::Off
     }
 
     /// Files picked by hand for native Lean; they only count in `On`.
@@ -412,6 +414,7 @@ impl ReviewView {
                     "contracts" => tr("contratos", "contracts"),
                     "coloring" => tr("coloreado", "coloring"),
                     "palette" => tr("paleta", "palette"),
+                    "icons" => tr("iconos", "icons"),
                     "tests" => "tests",
                     "compiler" => tr("compilador", "compiler"),
                     _ => tr("integración", "integration"),
@@ -458,6 +461,153 @@ impl ReviewView {
             }
         }
         rows
+    }
+
+    /// Whether the user turned `id` on, here or everywhere.
+    pub(super) fn active(&self, id: &str) -> bool {
+        self.services.activation.is_none() || self.ext.activation.active(id)
+    }
+
+    /// The stored choices, with whatever is not on as `Off`.
+    pub(super) fn effective_prefs(&self) -> Prefs {
+        let mut prefs = self.ext.settings.clone();
+        let natives = self.services.external.natives.iter().map(|n| n.id.clone());
+        for id in self.provider_ids().into_iter().chain(natives) {
+            if !self.active(&id) {
+                prefs.entry(id).or_default().0 = Mode::Off;
+            }
+        }
+        prefs
+    }
+
+    pub(super) fn load_activation(&mut self, cx: &mut Context<Self>) {
+        let Some(activations) = &self.services.activation else {
+            return;
+        };
+        let (load, root, ws) = (activations.load.clone(), self.root.clone(), self.workspace);
+        let job = cx
+            .background_executor()
+            .spawn(async move { load(root.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let (activation, problems) = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != ws {
+                    return;
+                }
+                v.ext.activation = activation;
+                if let Some(problem) = problems.first() {
+                    v.notice = Some(localize!(
+                        "Activación de extensiones ignorada en parte: {problem}",
+                        "Extension activation partly ignored: {problem}"
+                    ));
+                }
+                v.apply_activation(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Turns everything that depends on the activation on or off.
+    fn apply_activation(&mut self, cx: &mut Context<Self>) {
+        for id in settings::COLORED {
+            settings::set_coloring(id, self.active(id));
+        }
+        self.schedule_highlight_after(std::time::Duration::ZERO, cx);
+        self.reload_git(cx);
+        self.cancel_lint();
+        self.invalidate_execution();
+        self.gathered = Default::default();
+        self.reload_catalog(cx);
+        self.load_panel(cx);
+        self.lsp_apply_activation(cx);
+        cx.refresh_windows();
+    }
+
+    pub(super) fn set_activation(
+        &mut self,
+        ids: Vec<String>,
+        scope: Scope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(activations) = &self.services.activation else {
+            return;
+        };
+        if scope == Scope::Project && self.root.is_none() {
+            return;
+        }
+        let (set, root) = (activations.set.clone(), self.root.clone());
+        for id in &ids {
+            self.ext.activation.set(id, scope);
+        }
+        self.apply_activation(cx);
+        let job = cx
+            .background_executor()
+            .spawn(async move { set(root.as_deref(), &ids, scope) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = job.await {
+                this.update(cx, |v, cx| {
+                    v.notice = Some(localize!(
+                        "No se pudo guardar la activación: {e}",
+                        "Could not store the activation: {e}"
+                    ));
+                    // What is stored is what counts.
+                    v.load_activation(cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Off, this project or every project, for one listed entry and all its parts.
+    fn scope_row(&self, ids: Vec<String>, cx: &mut Context<Self>) -> Div {
+        let first = ids
+            .first()
+            .map_or(Scope::Off, |id| self.ext.activation.scope(id));
+        let shared = ids.iter().all(|id| self.ext.activation.scope(id) == first);
+        let key = ids.first().cloned().unwrap_or_default();
+        let choices =
+            [
+                (Scope::Off, tr("Desactivada", "Disabled")),
+                (Scope::Project, tr("Proyecto", "Project")),
+                (Scope::Global, tr("Global", "Global")),
+            ]
+            .into_iter()
+            .map(|(scope, label)| {
+                let (ids, on) = (ids.clone(), shared && first == scope);
+                let offered = scope != Scope::Project || self.root.is_some();
+                div()
+                    .id(SharedString::from(format!("scope-{key}-{label}")))
+                    .px(zpx(8.))
+                    .line_height(zpx(20.))
+                    .rounded(zpx(4.))
+                    .text_size(zpx(11.))
+                    .text_color(rgb(if offered {
+                        ink::text()
+                    } else {
+                        ink::disabled()
+                    }))
+                    .when(on, |el| {
+                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                    })
+                    .when(!on && offered, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(rgb(ink::selected())))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.set_activation(ids.clone(), scope, cx)
+                            }))
+                    })
+                    .child(label)
+            });
+        row().child(
+            row()
+                .p(zpx(2.))
+                .bg(rgb(ink::page()))
+                .rounded(zpx(5.))
+                .children(choices),
+        )
     }
 
     /// Reads the stored preferences off the GPUI thread; the panel waits for them so a
@@ -898,6 +1048,7 @@ impl ReviewView {
                 _ if installed(&r.id) => tr("Proveedor instalado", "Installed provider"),
                 "vitest" => tr("Tests con Vitest", "Vitest tests"),
                 "rust-tests" => tr("Tests de Rust", "Rust tests"),
+                "blood-contracts" => tr("Contratos de Blood", "Blood contracts"),
                 "blood-tests" => tr("Tests de Blood", "Blood tests"),
                 "bun" => tr("Tests con Bun", "Bun tests"),
                 "tla-ts" => tr("Modelos TLA+ en TypeScript", "TLA+ models in TypeScript"),
@@ -915,6 +1066,7 @@ impl ReviewView {
                         if r.id == LEAN { "catalog" } else { "provider" },
                         |p| match p.category() {
                             Category::Tests => "tests",
+                            Category::Contracts => "contracts",
                             Category::Properties => "properties",
                             Category::Theorems => "catalog",
                         },
@@ -955,6 +1107,7 @@ impl ReviewView {
                 "contracts" => tr("Contratos de Lean para Rust", "Lean contracts for Rust"),
                 "coloring" => tr("Coloreado de sintaxis", "Syntax coloring"),
                 "palette" => tr("Paleta de colores", "Color palette"),
+                "icons" => tr("Iconos de archivos", "File icons"),
                 "compiler" => tr("Compila los tests de Rust", "Builds Rust tests"),
                 _ => tr("Integración", "Integration"),
             }
@@ -1218,6 +1371,17 @@ impl ReviewView {
                 cx.notify();
             }))
             .child(icon(Icon::Settings, ink::text()));
+        // A palette is chosen in Settings and an installed pack is only removed.
+        let ids: Option<Vec<String>> = match &kind {
+            Kind::Appearance => None,
+            Kind::Stack(parts) => Some(parts.iter().map(|p| p.id.clone()).collect()),
+            // Palettes are chosen in Settings and the file icons are always on.
+            _ => (!["themes", "monochrome", "file-icons"].contains(&id.as_str()))
+                .then(|| vec![id.clone()]),
+        };
+        let scope = ids
+            .filter(|_| self.services.activation.is_some())
+            .map(|ids| self.scope_row(ids, cx));
         let choices = open.then(|| self.entry_choices(&id, kind, cx));
         div()
             .flex()
@@ -1242,17 +1406,23 @@ impl ReviewView {
                             .child(div().flex_1().min_w_0().child(muted(publisher.into())))
                             .child(gear),
                     )
+                    .children(scope)
                     .children(choices),
             )
     }
 
     /// A built-in integration: its line and, when it can be switched off, its switch.
     fn native_row(&self, id: &str, line: Option<String>, cx: &mut Context<Self>) -> Div {
+        // With activation, coloring and icons have no switch of their own.
+        let colored = settings::coloring_on(id).is_some();
+        if self.services.activation.is_some() && (!self.active(id) || colored) {
+            return div().children(line);
+        }
         let on = match id {
             "aeneas-lean" => self.native_contracts_enabled(),
             "cargo" => !self.flint_chosen(),
             FLINT => self.flint_chosen(),
-            "monochrome" => {
+            "monochrome" | "themes" => {
                 return div().flex().flex_col().gap(zpx(4.)).children(line).child(
                     div()
                         .text_size(zpx(12.))
@@ -1403,11 +1573,15 @@ impl ReviewView {
             let result = job.await;
             this.update(cx, |v, cx| {
                 v.ext.installing.remove(&id);
-                if let Err(e) = result {
-                    v.notice = Some(localize!(
-                        "No se pudo instalar: {e}",
-                        "Could not install: {e}"
-                    ));
+                match result {
+                    // It is there now: the open file gets its server.
+                    Ok(()) => v.lsp_retry(&id, cx),
+                    Err(e) => {
+                        v.notice = Some(localize!(
+                            "No se pudo instalar: {e}",
+                            "Could not install: {e}"
+                        ));
+                    }
                 }
                 v.check_tools(cx);
                 cx.notify();
@@ -1470,7 +1644,7 @@ impl ReviewView {
     }
 
     fn flint_chosen(&self) -> bool {
-        self.ext.settings.get(FLINT).map(|p| p.0) == Some(Mode::On)
+        self.extension_mode(FLINT) == Mode::On
     }
 
     /// Contracts are chosen per project; coloring is an interface preference.

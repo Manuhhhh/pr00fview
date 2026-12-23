@@ -25,7 +25,7 @@ use std::{
 use pr00fview_core::domain::completion::Completion;
 use pr00fview_core::{
     domain::diagnostic::{Diagnostic, Severity},
-    ports::lsp::{LanguageSession, Location, Position, SyncError},
+    ports::lsp::{LanguageSession, Location, Position, Renamed, SyncError},
 };
 use serde_json::{Value, json};
 
@@ -346,7 +346,11 @@ fn findings(source: &str, listed: &Value) -> Option<Vec<Diagnostic>> {
         .map(|item| {
             let line = item["range"]["start"]["line"].as_u64()?;
             let message = item["message"].as_str()?;
+            let at = |end: &str, key: &str| usize::try_from(item["range"][end][key].as_u64()?).ok();
+            let columns = at("start", "character").zip(at("end", "character"));
+            let ends_here = item["range"]["end"]["line"].as_u64() == Some(line);
             Some(Diagnostic {
+                columns: columns.map(|(from, to)| (from, if ends_here { to } else { usize::MAX })),
                 line: usize::try_from(line).ok()?.saturating_add(1),
                 severity: match item["severity"].as_u64() {
                     Some(2) => Severity::Warning,
@@ -458,6 +462,39 @@ fn byte_column(line: &str, unit: usize) -> usize {
     line.len()
 }
 
+/// `text` with the protocol's `edits` made; `None` when they do not fit it.
+fn edited(text: &str, edits: &Value) -> Option<String> {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let offset = |place: &Value| {
+        let line = usize::try_from(place["line"].as_u64()?).ok()?;
+        let unit = usize::try_from(place["character"].as_u64()?).ok()?;
+        let start = *starts.get(line)?;
+        Some(start + byte_column(line_of(text, line), unit))
+    };
+    let mut spans = edits
+        .as_array()?
+        .iter()
+        .map(|edit| {
+            let start = offset(&edit["range"]["start"])?;
+            let end = offset(&edit["range"]["end"])?;
+            Some((start, end, edit["newText"].as_str()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    spans.sort_by_key(|span| (span.0, span.1));
+    let mut out = String::new();
+    let mut done = 0;
+    for (start, end, new) in spans {
+        out.push_str(text.get(done..start)?);
+        text.get(start..end)?;
+        out.push_str(new);
+        done = end;
+    }
+    out.push_str(&text[done..]);
+    Some(out)
+}
+
 /// The suggestions of an answer, in the order the server ranks them.
 fn completions(answer: &Value) -> Vec<Completion> {
     let listed = answer.as_array().or_else(|| answer["items"].as_array());
@@ -509,6 +546,7 @@ pub(crate) struct Session {
     shared: Arc<Shared>,
     language: String,
     request: Duration,
+    renames: bool,
 }
 
 impl Session {
@@ -543,10 +581,11 @@ impl Session {
             silent: AtomicBool::new(false),
         });
         // From here on dropping the session kills what was started.
-        let session = Self {
+        let mut session = Self {
             shared,
             language: launch.language,
             request: launch.request,
+            renames: false,
         };
         let (Some(mut input), Some(output), Some(mut errors)) = pipes else {
             return Err(format!("{name} could not start: no pipes"));
@@ -608,8 +647,13 @@ impl Session {
                 "hover": { "contentFormat": ["plaintext", "markdown"] },
                 "definition": { "linkSupport": true },
                 "completion": { "completionItem": { "snippetSupport": false } },
+                "rename": {},
             },
-            "workspace": { "configuration": true, "workspaceFolders": true },
+            "workspace": {
+                "configuration": true,
+                "workspaceFolders": true,
+                "workspaceEdit": { "documentChanges": true },
+            },
             "window": { "workDoneProgress": true },
         });
         let params = json!({
@@ -618,8 +662,11 @@ impl Session {
             "workspaceFolders": shared.folders(),
             "capabilities": capabilities,
         });
-        shared.request("initialize", params, launch.handshake, cancel)?;
+        let answer = shared.request("initialize", params, launch.handshake, cancel)?;
+        let renames = &answer["capabilities"]["renameProvider"];
+        let renames = renames.as_bool().unwrap_or_else(|| renames.is_object());
         shared.notify("initialized", json!({}))?;
+        session.renames = renames;
         Ok(session)
     }
 
@@ -648,6 +695,54 @@ impl Session {
         let params = self.place(file, at)?;
         self.shared
             .request(method, params, self.request, &AtomicBool::new(false))
+    }
+
+    /// The files of a workspace edit, as they would read. A change outside the workspace,
+    /// or to which files exist, refuses the whole edit.
+    fn renamed(&self, edit: &Value) -> Result<Vec<Renamed>, String> {
+        let refused = |why: &str| format!("{}: {why}", self.shared.name);
+        let mut files: Vec<(&str, &Value)> = Vec::new();
+        if let Some(changes) = edit["documentChanges"].as_array() {
+            for change in changes {
+                let uri = change["textDocument"]["uri"]
+                    .as_str()
+                    .ok_or_else(|| refused("the rename would create or move files"))?;
+                files.push((uri, &change["edits"]));
+            }
+        } else if let Some(changes) = edit["changes"].as_object() {
+            files.extend(changes.iter().map(|(uri, edits)| (uri.as_str(), edits)));
+        }
+        files
+            .into_iter()
+            .map(|(uri, edits)| {
+                let named = path_of(uri).ok_or_else(|| refused("invalid rename answer"))?;
+                let real = fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+                let path = real
+                    .strip_prefix(&self.shared.root)
+                    .ok()
+                    .filter(|p| p.components().all(|c| matches!(c, Component::Normal(_))))
+                    .ok_or_else(|| refused("the rename reaches outside the workspace"))?
+                    .to_owned();
+                let open = lock(&self.shared.state)
+                    .documents
+                    .get(&real)
+                    .map(|d| d.text.clone());
+                let before = open
+                    .or_else(|| {
+                        let small = fs::metadata(&real)
+                            .is_ok_and(|m| m.is_file() && m.len() <= MAX_TEXT_BYTES as u64);
+                        small.then(|| fs::read_to_string(&real).ok()).flatten()
+                    })
+                    .ok_or_else(|| refused("a file to rename in cannot be read"))?;
+                let after =
+                    edited(&before, edits).ok_or_else(|| refused("invalid rename answer"))?;
+                Ok(Renamed {
+                    path,
+                    before,
+                    after,
+                })
+            })
+            .collect()
     }
 
     /// A target in the protocol's terms. Only files inside the workspace are ever read.
@@ -797,6 +892,22 @@ impl LanguageSession for Session {
     fn completion(&self, file: &Path, at: Position) -> Result<Vec<Completion>, String> {
         let answer = self.ask("textDocument/completion", file, at)?;
         Ok(completions(&answer))
+    }
+
+    fn renames(&self) -> bool {
+        self.renames
+    }
+
+    fn rename(&self, file: &Path, at: Position, name: &str) -> Result<Vec<Renamed>, String> {
+        let mut params = self.place(file, at)?;
+        params["newName"] = json!(name);
+        let answer = self.shared.request(
+            "textDocument/rename",
+            params,
+            self.request,
+            &AtomicBool::new(false),
+        )?;
+        self.renamed(&answer)
     }
 
     fn stop(&self) {

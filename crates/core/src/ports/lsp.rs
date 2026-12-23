@@ -25,6 +25,16 @@ pub struct Location {
     pub at: Position,
 }
 
+/// One file as a rename leaves it. Nothing has been written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    /// Relative to the workspace.
+    pub path: PathBuf,
+    /// The text the edits were made on.
+    pub before: String,
+    pub after: String,
+}
+
 pub trait LanguageServer: Send + Sync {
     /// The id its permission is stored under.
     fn id(&self) -> &str;
@@ -74,6 +84,17 @@ pub trait LanguageSession: Send + Sync {
 
     /// What could be written at a position, best first. Blocking, with a time limit.
     fn completion(&self, _file: &Path, _at: Position) -> Result<Vec<Completion>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Whether the server can rename symbols. Never blocks.
+    fn renames(&self) -> bool {
+        false
+    }
+
+    /// The files that change when what is at a position is renamed. Blocking, with a time
+    /// limit. Writes nothing.
+    fn rename(&self, _file: &Path, _at: Position, _name: &str) -> Result<Vec<Renamed>, String> {
         Ok(Vec::new())
     }
 

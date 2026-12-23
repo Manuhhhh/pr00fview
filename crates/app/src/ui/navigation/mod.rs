@@ -21,7 +21,7 @@ use gpui::{KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::ports::navigation::{Change, Hit};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::OnceLock, time::Duration};
 
 /// Files read between two updates of the search results.
 const SEARCH_BATCH: usize = 64;
@@ -109,8 +109,12 @@ struct LeftOut {
     held: Vec<(PathBuf, bool)>,
 }
 
-/// Build output and dependencies are shown whatever was chosen about hidden files.
-const ALWAYS_SHOWN: [&str; 3] = [".blood", "target", "node_modules"];
+/// Folders the extensions declare as shown whatever was chosen about hidden files.
+static ALWAYS_SHOWN: OnceLock<Vec<String>> = OnceLock::new();
+
+pub fn set_always_shown(names: Vec<String>) {
+    let _ = ALWAYS_SHOWN.set(names);
+}
 
 /// Reads the folders left out of the listing, and what the open ones hold. Blocks.
 fn read_left_out(
@@ -121,7 +125,8 @@ fn read_left_out(
 ) -> LeftOut {
     let mut entries = service.hidden(root);
     entries.retain(|(path, folder)| {
-        all || (*folder && ALWAYS_SHOWN.iter().any(|name| path.ends_with(name)))
+        let mut always = ALWAYS_SHOWN.get().into_iter().flatten();
+        all || (*folder && always.any(|name| path.ends_with(name)))
     });
     let mut inside: Vec<&PathBuf> = open
         .iter()
@@ -160,6 +165,8 @@ pub(super) struct Navigator {
     /// The line of the results last clicked, as `(file, line)` of `results`.
     chosen_match: Option<(usize, usize)>,
     /// The word the editor selects when it shows the line of a clicked match.
+    /// The line of a definition being opened, to light it when it shows.
+    flash: Option<usize>,
     word: Option<(usize, std::ops::Range<usize>)>,
     searching: bool,
     git: git::GitState,
@@ -260,6 +267,7 @@ impl Navigator {
             open_hits: HashSet::new(),
             chosen_match: None,
             word: None,
+            flash: None,
             searching: false,
             git: Default::default(),
             files_note: String::new(),
@@ -783,6 +791,18 @@ impl ReviewView {
         }
     }
 
+    /// Opens `path` at a definition, which is lit for a moment.
+    pub(super) fn browse_definition(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        column: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.nav.flash = Some(line);
+        self.browse_match(path, line, column..column, cx);
+    }
+
     /// Opens `path` with the word of a search match selected.
     pub(super) fn browse_match(
         &mut self,
@@ -803,11 +823,15 @@ impl ReviewView {
             && let Some(draft) = &self.editor
         {
             let word = self.nav.word.take().filter(|(at, _)| *at == line);
+            let flash = self.nav.flash.take() == Some(line);
             draft.editor.update(cx, |e, cx| {
                 let row = line.saturating_sub(1);
                 match word {
                     Some((_, column)) => e.go_to_in(row, column, cx),
                     None => e.go_to(row, cx),
+                }
+                if flash {
+                    e.flash(cx);
                 }
             });
         }
@@ -866,6 +890,17 @@ impl ReviewView {
             cx.stop_propagation();
             return;
         }
+        // The field of a rename takes what is typed: Enter and Escape decide.
+        if self.renaming() {
+            match key {
+                "enter" => self.confirm_rename(window, cx),
+                "escape" => self.cancel_rename(window, cx),
+                _ => return,
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.menu_keystroke(event, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
@@ -873,10 +908,12 @@ impl ReviewView {
         }
         // A menu or a preview over a terminal: nothing typed goes to what is behind it.
         let covering = self.terminals.shown && self.nav.preview.is_some();
-        if self.has_file_menu() || self.explorer_menu_open() || covering {
+        if self.has_file_menu() || self.explorer_menu_open() || self.editor_menu_open() || covering
+        {
             if key == "escape" {
                 self.close_file_menu();
                 self.close_explorer_menu();
+                self.close_editor_menu();
                 if self.nav.preview.take().is_some() {
                     self.refocus = true;
                 }

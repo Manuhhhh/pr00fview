@@ -8,13 +8,13 @@ use std::{
 };
 
 use gpui::{
-    Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
+    AnyElement, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
     PathBuilder, Pixels, Point, SharedString, Stateful, Window, anchored, canvas, deferred, div,
     img, point, prelude::*, relative, rgb, rgba,
 };
 use pr00fview_core::domain::{
     highlight::LineSpans,
-    icons::{IconImage, IconKind, Icons},
+    icons::{Art, IconKind, IconSet, Icons},
     standing::{FunctionState, Standing},
     statement::StatementState,
 };
@@ -352,11 +352,6 @@ pub fn marker(state: FunctionState) -> Div {
 pub enum Icon {
     Settings,
     Logo,
-    Source,
-    Rust,
-    Toml,
-    Json,
-    Markdown,
     Theorem,
     Files,
     File,
@@ -379,6 +374,11 @@ pub enum Icon {
     Plus,
     Minus,
     Extensions,
+    Play,
+    Flask,
+    Check,
+    Terminal,
+    Dock,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
@@ -445,40 +445,6 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
             &[(1, 2), (6, 2), (6, 14), (1, 14), (1, 2)],
             &[(10, 2), (15, 2), (15, 10), (10, 10), (10, 2)],
         ],
-        Icon::Rust => &[
-            &[(4, 5), (10, 5), (11, 6), (11, 7), (10, 8), (6, 8)],
-            &[(6, 5), (6, 11)],
-            &[(4, 11), (8, 11)],
-            &[(9, 8), (11, 11), (12, 11)],
-        ],
-        Icon::Toml => &[
-            &[(4, 2), (1, 2), (1, 14), (4, 14)],
-            &[(12, 2), (15, 2), (15, 14), (12, 14)],
-            &[(4, 5), (12, 5)],
-            &[(8, 5), (8, 12)],
-        ],
-        Icon::Json => &[
-            &[(6, 1), (4, 2), (4, 6), (2, 8), (4, 10), (4, 14), (6, 15)],
-            &[
-                (10, 1),
-                (12, 2),
-                (12, 6),
-                (14, 8),
-                (12, 10),
-                (12, 14),
-                (10, 15),
-            ],
-        ],
-        Icon::Markdown => &[
-            &[(1, 12), (1, 4), (5, 9), (8, 4), (8, 12)],
-            &[(13, 4), (13, 12)],
-            &[(10, 9), (13, 12), (16, 9)],
-        ],
-        Icon::Source => &[
-            &[(5, 4), (1, 8), (5, 12)],
-            &[(11, 4), (15, 8), (11, 12)],
-            &[(10, 1), (6, 15)],
-        ],
         Icon::Theorem => &[&[(3, 1), (3, 15)], &[(3, 8), (14, 8)]],
         Icon::Files => &[
             &[(6, 5), (14, 5), (14, 15), (6, 15), (6, 5)],
@@ -543,6 +509,23 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
         ],
         Icon::Plus => &[&[(8, 3), (8, 13)], &[(3, 8), (13, 8)]],
         Icon::Minus => &[&[(3, 8), (13, 8)]],
+        Icon::Play => &[&[(5, 3), (13, 8), (5, 13), (5, 3)]],
+        Icon::Flask => &[
+            &[(5, 2), (11, 2)],
+            &[(6, 2), (6, 7), (3, 13), (13, 13), (10, 7), (10, 2)],
+            &[(5, 10), (11, 10)],
+        ],
+        Icon::Check => &[&[(3, 9), (6, 12), (13, 4)]],
+        Icon::Dock => &[
+            &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
+            &[(2, 9), (14, 9)],
+            &[(4, 11), (12, 11)],
+        ],
+        Icon::Terminal => &[
+            &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
+            &[(4, 6), (6, 8), (4, 10)],
+            &[(8, 10), (11, 10)],
+        ],
         Icon::Refresh => &[
             &[
                 (13, 6),
@@ -571,23 +554,6 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
             let at = |(x, y): (i8, i8)| {
                 bounds.origin + point(zpx(f32::from(x) * scale), zpx(f32::from(y) * scale))
             };
-            if matches!(icon, Icon::Rust) {
-                // The cog and the R share a 16 px grid and need no installed icon font.
-                for i in 0..=32 {
-                    let angle = std::f32::consts::TAU * i as f32 / 32.;
-                    let radius = if i % 2 == 0 { 7.5 } else { 6. };
-                    let p = bounds.origin
-                        + point(
-                            zpx(8. + radius * angle.cos()),
-                            zpx(8. + radius * angle.sin()),
-                        );
-                    if i == 0 {
-                        path.move_to(p);
-                    } else {
-                        path.line_to(p);
-                    }
-                }
-            }
             for line in lines {
                 path.move_to(at(line[0]));
                 for &p in &line[1..] {
@@ -603,147 +569,148 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
     .flex_none()
 }
 
-/// The drop of the Blood logo, at the size of a file icon.
-fn blood_logo() -> gpui::Img {
-    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
-    let logo = LOGO.get_or_init(|| {
-        let bytes = include_bytes!("blood.png").to_vec();
-        Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
-    });
-    img(logo.clone()).h(zpx(16.)).w(zpx(11.5))
+/// What an icon declaration turns into once, ready to draw.
+#[derive(Clone)]
+enum Mark {
+    Image(Arc<Image>),
+    Label(SharedString, u32, u32),
 }
 
-/// The mark of a folder: Blood's build store is outlined in Blood's red.
-pub fn folder_icon(path: &std::path::Path) -> Div {
-    let blood = path.file_name().is_some_and(|name| name == ".blood");
-    let color = if blood { 0xd91f3c } else { ink::muted() };
+struct Shown {
+    files: Icons<Mark>,
+    folders: Icons<Mark>,
+    logo: Option<Mark>,
+    logo_of: Option<String>,
+}
+
+/// Icons of the installed extensions and of each built-in one, set once before the window
+/// opens. None is written here: without a declaration a file or folder gets the plain glyph.
+static ICONS: OnceLock<Registry> = OnceLock::new();
+
+struct Registry {
+    installed: Shown,
+    built_in: Vec<(&'static str, Shown)>,
+}
+
+fn mark(art: &Art) -> Mark {
+    match art {
+        Art::Image(image) => {
+            let format = match image.kind {
+                IconKind::Svg => ImageFormat::Svg,
+                IconKind::Png => ImageFormat::Png,
+            };
+            Mark::Image(Arc::new(Image::from_bytes(format, image.bytes.clone())))
+        }
+        Art::Label {
+            text,
+            background,
+            color,
+        } => Mark::Label(text.clone().into(), *background, *color),
+    }
+}
+
+fn shown(set: IconSet) -> Shown {
+    Shown {
+        files: set.files.map(|art| mark(&art)),
+        folders: set.folders.map(|art| mark(&art)),
+        logo: set.logo.map(|art| mark(&art)),
+        logo_of: set.logo_of,
+    }
+}
+
+pub fn set_file_icons(installed: IconSet, built_in: Vec<(&'static str, IconSet)>) {
+    let built_in = built_in.into_iter().map(|(id, set)| (id, shown(set)));
+    let _ = ICONS.set(Registry {
+        installed: shown(installed),
+        built_in: built_in.collect(),
+    });
+}
+
+/// The first declaration among the installed extensions, then the built-in ones that are on.
+fn declared(find: impl Fn(&Shown) -> Option<&Mark>) -> Option<&'static Mark> {
+    let icons = ICONS.get()?;
+    find(&icons.installed).or_else(|| {
+        icons
+            .built_in
+            .iter()
+            .filter(|(id, _)| super::settings::coloring_on(id) != Some(false))
+            .find_map(|(_, set)| find(set))
+    })
+}
+
+/// `mark` in a square of `size`, or `fallback` where its image cannot be drawn.
+fn drawn(mark: &Mark, size: f32, fallback: impl Fn() -> AnyElement + 'static) -> Div {
+    let square = row().size(zpx(size)).flex_none().justify_center();
+    match mark {
+        Mark::Image(image) => {
+            square.child(img(image.clone()).size(zpx(size)).with_fallback(fallback))
+        }
+        Mark::Label(text, background, color) => {
+            let text_size = match (size > 16., text.len()) {
+                (true, _) => 12.,
+                (false, 1) => 13.,
+                (false, _) => 10.,
+            };
+            square
+                .rounded(zpx(size / 8.))
+                .bg(rgb(*background))
+                .text_color(rgb(*color))
+                .font_weight(FontWeight::BOLD)
+                .text_size(zpx(text_size))
+                .line_height(zpx(size))
+                .child(text.clone())
+        }
+    }
+}
+
+fn plain(glyph: Icon) -> Div {
     row()
         .size(zpx(16.))
         .flex_none()
         .justify_center()
-        .child(icon(Icon::Folder, color))
+        .child(icon(glyph, ink::muted()))
 }
 
-/// The mark of a built-in extension, at the size of the list's icons: the tool's logo, or
-/// its initials where none is shipped. See `logos/README.md`.
-pub fn brand_mark(id: &str) -> Option<Div> {
-    macro_rules! logo {
-        ($file:literal, $format:ident) => {{
-            static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
-            let logo = LOGO.get_or_init(|| {
-                let bytes = include_bytes!($file).to_vec();
-                Arc::new(Image::from_bytes(ImageFormat::$format, bytes))
-            });
-            img(logo.clone())
-        }};
-    }
-    let frame = row().size(zpx(32.)).justify_center();
-    let shown = |logo: gpui::Img| Some(row().size(zpx(32.)).justify_center().child(logo));
-    let initials = |text: &'static str, color: u32| {
-        Some(
-            row().size(zpx(32.)).justify_center().child(
-                row()
-                    .size(zpx(28.))
-                    .justify_center()
-                    .rounded(zpx(6.))
-                    .bg(rgb(color))
-                    .text_color(rgb(0xffffff))
-                    .text_size(zpx(12.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(text),
-            ),
-        )
-    };
-    let square = |logo: gpui::Img| logo.size(zpx(28.));
-    match id {
-        "stack-rust" | "rust" | "rust-lsp" | "rust-tests" => {
-            shown(square(logo!("logos/rust.svg", Svg)))
-        }
-        "stack-typescript" | "typescript" | "typescript-lsp" => {
-            shown(square(logo!("logos/typescript.svg", Svg)))
-        }
-        "vitest" => shown(square(logo!("logos/vitest.svg", Svg))),
-        "bun" => shown(square(logo!("logos/bun.svg", Svg))),
-        "stack-blood" | "blood" | "blood-lsp" | "blood-tests" => {
-            Some(frame.child(logo!("blood.png", Png).h(zpx(32.)).w(zpx(23.))))
-        }
-        "stack-lean" | "lean" | "lean-lsp" | "lean-coloring" => initials("L∀", 0x1f6feb),
-        "aeneas-lean" => initials("Æ", 0x8250df),
-        "tla-ts" => initials("TLA", 0x0e7490),
-        "cargo" => initials("Cg", 0x8b5a2b),
-        "flint" => initials("Fl", 0x57606a),
-        "monochrome" => initials("M", 0x3d444d),
-        _ => None,
+pub fn folder_icon(path: &std::path::Path) -> Div {
+    let name = path.file_name().and_then(|name| name.to_str());
+    match name.and_then(|name| declared(|set| set.folders.named(name))) {
+        Some(mark) => drawn(mark, 16., || plain(Icon::Folder).into_any_element()),
+        None => plain(Icon::Folder),
     }
 }
 
-/// Icons from the installed extensions, set once before the window opens.
-static FILE_ICONS: OnceLock<Icons<Arc<Image>>> = OnceLock::new();
-
-pub fn set_file_icons(icons: Icons<Arc<IconImage>>) {
-    let _ = FILE_ICONS.set(icons.map(|icon| {
-        let format = match icon.kind {
-            IconKind::Svg => ImageFormat::Svg,
-            IconKind::Png => ImageFormat::Png,
-        };
-        Arc::new(Image::from_bytes(format, icon.bytes.clone()))
-    }));
-}
-
-/// The same mark in the tree, quick open, results and file headings. An extension's icon
-/// replaces the built-in mark, which stays if the image cannot be drawn.
+/// The same mark in the tree, quick open, results and file headings.
 pub fn file_icon(path: &std::path::Path) -> Div {
-    let Some(custom) = FILE_ICONS.get().and_then(|icons| icons.find(path)) else {
-        return built_in_icon(path);
-    };
-    let path = path.to_path_buf();
-    row().size(zpx(16.)).flex_none().justify_center().child(
-        img(custom.clone())
-            .size(zpx(16.))
-            .with_fallback(move || built_in_icon(&path).into_any_element()),
-    )
+    match declared(|set| set.files.find(path)) {
+        Some(mark) => drawn(mark, 16., || plain(Icon::File).into_any_element()),
+        None => plain(Icon::File),
+    }
 }
 
-fn built_in_icon(path: &std::path::Path) -> Div {
-    let ext = path
-        .extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    let mark = row().size(zpx(16.)).flex_none().justify_center();
-    let label = |text: &'static str, bg: u32, fg: u32| {
-        row()
-            .size(zpx(16.))
-            .flex_none()
-            .justify_center()
-            .rounded(zpx(2.))
-            .bg(rgb(bg))
-            .text_color(rgb(fg))
-            .font_weight(FontWeight::BOLD)
-            .text_size(zpx(if text.len() == 1 { 13. } else { 10. }))
-            .line_height(zpx(16.))
-            .child(text)
+/// The logo of a built-in extension, at the size of the list's icons. It shows whether the
+/// extension is on or off. See `extensions/native/NOTICE.md`.
+pub fn brand_mark(id: &str) -> Option<Div> {
+    let built_in = &ICONS.get()?.built_in;
+    let set = |id: &str| built_in.iter().find(|(owner, _)| *owner == id);
+    // A language's stack and server go by the name of the language.
+    let name = id.strip_prefix("stack-").unwrap_or(id);
+    let name = name.strip_suffix("-lsp").unwrap_or(name);
+    let (_, found) = set(name)?;
+    let logo = match &found.logo {
+        Some(logo) => logo,
+        None => set(found.logo_of.as_deref()?)?.1.logo.as_ref()?,
     };
-    match ext.as_str() {
-        "rs" => mark.child(icon(Icon::Rust, 0xf3a17e)),
-        "toml" => mark.child(icon(Icon::Toml, 0xf28f79)),
-        "blood" => mark.child(blood_logo()),
-        "js" | "jsx" | "mjs" | "cjs" => label("JS", 0xf7df1e, ink::page()),
-        "ts" | "tsx" | "mts" | "cts" => label("TS", 0x3178c6, ink::white()),
-        "c" | "h" => label("C", 0x5886b2, ink::white()),
-        "cpp" | "hpp" | "cc" | "cxx" => label("C+", 0x346aac, ink::white()),
-        "lean" => mark.child(icon(Icon::Theorem, 0x91bef9)),
-        "json" | "jsonc" => mark.child(icon(Icon::Json, 0xe4c470)),
-        "md" | "mdx" => mark.child(icon(Icon::Markdown, 0x80bfff)),
-        "py" => label("Py", 0x356a98, 0xffdf68),
-        "go" => label("Go", 0x71d7ee, ink::page()),
-        "css" => label("#", 0x7651b0, ink::white()),
-        "html" | "htm" => mark.child(icon(Icon::Source, 0xff8259)),
-        "yml" | "yaml" => label("Y", 0xbd405b, ink::white()),
-        "sh" | "bash" | "zsh" => label("$", 0x408153, ink::white()),
-        "lock" => label("L", 0x565656, ink::white()),
-        _ => mark.child(icon(Icon::File, ink::muted())),
-    }
+    let size = match logo {
+        Mark::Image(_) => 32.,
+        Mark::Label(..) => 28.,
+    };
+    let fallback = || sized_icon(Icon::Extensions, ink::text(), 2.).into_any_element();
+    Some(
+        row()
+            .size(zpx(32.))
+            .justify_center()
+            .child(drawn(logo, size, fallback)),
+    )
 }
 
 /// GPUI highlights for one line. Only color, bold and italic are used.

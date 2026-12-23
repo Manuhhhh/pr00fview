@@ -1,10 +1,11 @@
-//! Icon extensions: an `icons.json` at the top of an extension folder maps whole file names
-//! or suffixes to SVG or PNG files beside it.
-//! Anything broken is reported and skipped; the file keeps its built-in icon.
+//! Icon declarations: an `icons.json` in an extension folder, built-in or installed, maps
+//! whole file names or suffixes (`icons`) and folder names (`folders`) to an SVG or PNG file
+//! beside it, or to a `{"label", "background", "color"}` square. Its `logo` marks the
+//! extension in the list. Anything broken is reported and skipped.
 use std::{ffi::OsStr, fs, path::Path, sync::Arc};
 
-use pr00fview_core::domain::icons::{IconImage, IconKind, Icons};
-use serde_json::Value;
+use pr00fview_core::domain::icons::{Art, IconImage, IconKind, IconSet};
+use serde_json::{Map, Value};
 
 use crate::highlight::{extension_folders, read_capped};
 
@@ -15,44 +16,195 @@ pub const MAX_ICON_BYTES: u64 = 64 * 1024;
 pub const MAX_ICON_SIDE: u32 = 512;
 /// Most entries read from one manifest.
 const MAX_ENTRIES: usize = 1024;
+/// Longest text of a label icon.
+const MAX_LABEL: usize = 3;
 
 /// The icons of every extension below `dir`, later folders winning, and what was ignored.
-pub fn load(dir: Option<&Path>) -> (Icons<Arc<IconImage>>, Vec<String>) {
-    let mut found = Vec::new();
+pub fn load(dir: Option<&Path>) -> (IconSet, Vec<String>) {
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
     let mut problems = Vec::new();
     for folder in dir.map(extension_folders).unwrap_or_default() {
         let manifest = folder.join(MANIFEST);
         if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let entries = read_capped(&manifest).and_then(|text| {
+        let shown = manifest.display();
+        let declared = read_capped(&manifest).and_then(|text| {
             let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            match value.get("icons").and_then(Value::as_object) {
-                Some(icons) if icons.len() <= MAX_ENTRIES => Ok(icons.clone()),
-                Some(_) => Err(format!("more than {MAX_ENTRIES} icons")),
-                None => Err("no \"icons\" object".into()),
+            let (icons, dirs) = (object(&value, "icons"), object(&value, "folders"));
+            if icons.is_none() && dirs.is_none() {
+                return Err("no \"icons\" object".into());
             }
+            let (icons, dirs) = (icons.unwrap_or_default(), dirs.unwrap_or_default());
+            if icons.len() + dirs.len() > MAX_ENTRIES {
+                return Err(format!("more than {MAX_ENTRIES} icons"));
+            }
+            Ok((icons, dirs))
         });
-        let entries = match entries {
-            Ok(entries) => entries,
+        let (icons, dirs) = match declared {
+            Ok(declared) => declared,
             Err(e) => {
-                problems.push(format!("{}: {e}", manifest.display()));
+                problems.push(format!("{shown}: {e}"));
                 continue;
             }
         };
-        for (key, file) in entries {
-            match read_icon(&folder, &file) {
-                Ok(icon) => found.push((key, Arc::new(icon))),
-                Err(e) => problems.push(format!("{}: {key}: {e}", manifest.display())),
+        for (entries, found) in [(icons, &mut files), (dirs, &mut folders)] {
+            for (key, value) in entries {
+                match art(&value, |name| read_icon(&folder, name)) {
+                    Ok(icon) => found.push((key, Arc::new(icon))),
+                    Err(e) => problems.push(format!("{shown}: {key}: {e}")),
+                }
             }
         }
     }
-    (found.into_iter().collect(), problems)
+    let set = IconSet {
+        files: files.into_iter().collect(),
+        folders: folders.into_iter().collect(),
+        ..IconSet::default()
+    };
+    (set, problems)
+}
+
+macro_rules! built_in {
+    ($id:literal $(, $file:literal)*) => {
+        (
+            $id,
+            include_str!(concat!("../../../extensions/native/", $id, "/icons.json")),
+            &[$((
+                $file,
+                include_bytes!(concat!("../../../extensions/native/", $id, "/", $file)).as_slice(),
+            )),*] as &[(&str, &[u8])],
+        )
+    };
+}
+
+/// The icons each built-in extension ships, by its id.
+pub fn built_in() -> Vec<(&'static str, IconSet)> {
+    let shipped = [
+        built_in!("rust", "logo.svg", "file.svg", "target.svg"),
+        built_in!("rust-tests"),
+        built_in!("typescript", "logo.svg", "modules.svg"),
+        built_in!("vitest", "logo.svg"),
+        built_in!("bun", "logo.svg"),
+        built_in!("blood", "logo.png", "store.svg"),
+        built_in!("blood-tests"),
+        built_in!("blood-contracts"),
+        built_in!("lean-coloring", "file.svg", "lake.svg"),
+        built_in!("lean"),
+        built_in!("aeneas-lean"),
+        built_in!("tla-ts"),
+        built_in!("cargo"),
+        built_in!("flint"),
+        built_in!("monochrome"),
+        built_in!("themes"),
+        built_in!(
+            "file-icons",
+            "archive.svg",
+            "audio.svg",
+            "build.svg",
+            "container.svg",
+            "database.svg",
+            "document.svg",
+            "executable.svg",
+            "font.svg",
+            "git.svg",
+            "html.svg",
+            "image.svg",
+            "json.svg",
+            "key.svg",
+            "license.svg",
+            "markdown.svg",
+            "output.svg",
+            "pdf.svg",
+            "settings.svg",
+            "table.svg",
+            "text.svg",
+            "toml.svg",
+            "video.svg"
+        ),
+    ];
+    shipped
+        .into_iter()
+        .map(|(id, manifest, assets)| {
+            let value: Value = serde_json::from_str(manifest).unwrap_or_default();
+            let read = |name: &str| {
+                let (_, bytes) = assets
+                    .iter()
+                    .find(|(file, _)| *file == name)
+                    .ok_or_else(|| format!("{name} is not shipped"))?;
+                let kind = if name.ends_with(".png") {
+                    IconKind::Png
+                } else {
+                    IconKind::Svg
+                };
+                Ok(IconImage {
+                    kind,
+                    bytes: bytes.to_vec(),
+                })
+            };
+            let entries = |key| {
+                let declared = object(&value, key).unwrap_or_default().into_iter();
+                declared
+                    .filter_map(|(k, v)| Some((k, Arc::new(art(&v, read).ok()?))))
+                    .collect()
+            };
+            let set = IconSet {
+                files: entries("icons"),
+                folders: entries("folders"),
+                logo: value
+                    .get("logo")
+                    .and_then(|v| art(v, read).ok())
+                    .map(Arc::new),
+                logo_of: value
+                    .get("logo_of")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                always_shown: value
+                    .get("always_shown")
+                    .and_then(Value::as_array)
+                    .map(|names| names.iter().filter_map(Value::as_str))
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_owned)
+                    .collect(),
+            };
+            (id, set)
+        })
+        .collect()
+}
+
+fn object(value: &Value, key: &str) -> Option<Map<String, Value>> {
+    value.get(key).and_then(Value::as_object).cloned()
+}
+
+/// A file name, read by `file`, or a label.
+fn art(value: &Value, file: impl Fn(&str) -> Result<IconImage, String>) -> Result<Art, String> {
+    if let Some(name) = value.as_str() {
+        return file(name).map(Art::Image);
+    }
+    let color = |key: &str| {
+        value[key]
+            .as_str()
+            .and_then(|c| c.strip_prefix('#'))
+            .filter(|c| c.len() == 6)
+            .and_then(|c| u32::from_str_radix(c, 16).ok())
+    };
+    match (value["label"].as_str(), color("background"), color("color")) {
+        (Some(text), Some(background), Some(color))
+            if (1..=MAX_LABEL).contains(&text.chars().count()) =>
+        {
+            Ok(Art::Label {
+                text: text.to_owned(),
+                background,
+                color,
+            })
+        }
+        _ => Err("not a file name or a label with #rrggbb colors".into()),
+    }
 }
 
 /// A regular file directly inside `folder`, small enough and of a supported kind.
-fn read_icon(folder: &Path, file: &Value) -> Result<IconImage, String> {
-    let name = file.as_str().ok_or("not a file name")?;
+fn read_icon(folder: &Path, name: &str) -> Result<IconImage, String> {
     if Path::new(name).file_name() != Some(OsStr::new(name)) {
         return Err(format!("{name} is not a file in the extension folder"));
     }

@@ -1,5 +1,6 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
 use crate::ui::theme::ink;
+use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::domain::terminal::CloseAnswer;
 mod aligned;
 mod appearance;
@@ -7,6 +8,7 @@ mod backdrop;
 mod catalog;
 mod drafts;
 mod editor;
+mod editor_menu;
 #[cfg(all(test, target_os = "linux"))]
 mod editor_regressions;
 #[cfg(all(test, target_os = "linux"))]
@@ -20,11 +22,13 @@ mod menubar;
 pub use extensions::{AppearanceInfo, External, NativeInfo, Prefs};
 pub use lint::LinterInfo;
 pub use lsp::ServerInfo;
+pub use navigation::set_always_shown;
 pub use settings::colored;
 #[cfg(test)]
 pub use settings::set_coloring;
 pub use style::set_file_icons;
 pub use theme::set_palettes;
+pub use update::Updates;
 mod navigation;
 mod panel;
 mod panes;
@@ -40,6 +44,7 @@ mod summary;
 mod terminal_diff;
 mod terminals;
 mod theme;
+mod update;
 #[cfg(test)]
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
 mod windows;
@@ -136,6 +141,10 @@ pub struct Services {
     pub providers: Arc<Vec<Box<dyn pr00fview_core::ports::extension::Provider>>>,
     /// Stored extension preferences of a project, and the reasons part of them was ignored.
     pub load_prefs: LoadPrefs,
+    /// Which extensions are on. `None` leaves every one on.
+    pub activation: Option<Activations>,
+    /// Looks for and installs newer releases. `None` never looks.
+    pub updates: Option<update::Updates>,
     /// Stores one integration's mode and manual files. Blocking.
     pub save_prefs: SavePrefs,
     /// Why the local tool of a provider cannot run under a package root; `None` when it can.
@@ -144,6 +153,16 @@ pub struct Services {
     /// Reads a workspace-relative file for the providers. Blocking.
     pub read_text: ReadText,
 }
+
+/// Reads and writes the activation of a project; both block.
+pub struct Activations {
+    pub load: LoadActivation,
+    pub set: SetActivation,
+}
+
+pub type LoadActivation = Arc<dyn Fn(Option<&Path>) -> (Activation, Vec<String>) + Send + Sync>;
+pub type SetActivation =
+    Arc<dyn Fn(Option<&Path>, &[String], Scope) -> io::Result<()> + Send + Sync>;
 
 pub type LoadPrefs = Arc<dyn Fn(&Path) -> (extensions::Prefs, Vec<String>) + Send + Sync>;
 pub type SavePrefs = Arc<
@@ -634,6 +653,7 @@ fn accept_failed_notice(reason: &str) -> String {
 type Readings = Vec<Vec<Option<Summary>>>;
 
 struct ReviewView {
+    update: update::Update,
     panel: pr00fview_core::application::panel::PanelState,
     /// What the providers found for the open file, and the epoch that guards its arrival.
     gathered: pr00fview_core::application::panel::Gathered,
@@ -641,6 +661,7 @@ struct ReviewView {
     ext: extensions::Extensions,
     lint: lint::Lint,
     lsp: lsp::Lsp,
+    editing: editor_menu::EditorMenu,
     execution: execution::State,
     saving_language: bool,
     /// Preferences waiting to be written, and whether a write is running.
@@ -1335,6 +1356,7 @@ impl ReviewView {
                         this.gather_epoch += 1;
                         this.gathered = Default::default();
                         this.ext = Default::default();
+                        this.load_activation(cx);
                         this.load_extension_prefs(cx);
                         this.setup_navigation(cx);
                         this.verdict_epoch += 1;
@@ -2027,7 +2049,7 @@ impl ReviewView {
     }
 
     /// Key `v`, the menu entry and the bar button. Never automatic, and never overlaps a save.
-    fn start_verify(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_verify(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -2169,6 +2191,9 @@ impl ReviewView {
             cx.subscribe(&editor, |this, _, event: &editor::LinkAsked, cx| {
                 this.lsp_link(event.0.clone(), cx)
             }),
+            cx.subscribe(&editor, |this, _, event: &editor::MenuAsked, cx| {
+                this.open_editor_menu(event.0, event.1, cx)
+            }),
             cx.subscribe(&editor, |this, _, event: &editor::DefinitionAsked, cx| {
                 this.lsp_definition(event.0, cx)
             }),
@@ -2245,6 +2270,9 @@ impl ReviewView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming() {
+            return;
+        }
         if self.discard.is_none()
             && (self.nav.captures(window, cx)
                 || self.terminals.captures(window, cx)
@@ -2425,39 +2453,11 @@ impl ReviewView {
                                         .child(label)
                                 })),
                         )
-                    })
-                    .when(self.contracts_shown(), |el| {
-                        let button = self.verify_button(cx);
-                        if !self.terminals.shown {
-                            return el.child(button);
-                        }
-                        // It acts on the review on screen: beside a terminal it is not it.
-                        el.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .opacity(0.35)
-                                .child(button)
-                                .child(
-                                    div()
-                                        .id("needs-code")
-                                        .absolute()
-                                        .size_full()
-                                        .top_0()
-                                        .left_0()
-                                        .occlude()
-                                        .tooltip(|_, cx| {
-                                            cx.new(|_| {
-                                                Hint(tr(
-                                                    "Volvé al código para usarlo",
-                                                    "Go back to the code to use it",
-                                                ))
-                                            })
-                                            .into()
-                                        }),
-                                ),
-                        )
                     }),
+            )
+            .children(
+                self.update_button(cx)
+                    .map(|button| row().flex_1().justify_end().child(button)),
             )
     }
 
@@ -2582,35 +2582,6 @@ impl ReviewView {
         )
     }
 
-    fn verify_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = may_start(self.root.is_some(), self.missing.as_deref(), self.activity);
-        let label = if self.activity == Activity::Verifying {
-            tr("Verificando…", "Verifying…")
-        } else {
-            tr("Verificar (v)", "Verify (v)")
-        };
-        div()
-            .id("verify")
-            .flex_none()
-            .px(zpx(13.))
-            .line_height(zpx(22.))
-            .rounded(zpx(4.))
-            .border_1()
-            .border_color(rgb(ink::line()))
-            .text_size(zpx(12.))
-            .text_color(rgb(if enabled {
-                ink::white()
-            } else {
-                ink::disabled()
-            }))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::selected())))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_verify(cx)))
-            })
-            .child(label)
-    }
-
     /// One line for the footer: the run outcome or why there is none.
     fn verification_line(&self, verdicts: &[Verdict]) -> String {
         if self.activity == Activity::Verifying {
@@ -2641,6 +2612,7 @@ impl ReviewView {
         let contracts = self.contracts_shown() && lean;
         let nav = [(-1, Icon::Previous), (1, Icon::Next)];
         row()
+            .relative()
             .flex_none()
             .h(zpx(42.))
             .px(zpx(20.))
@@ -2690,6 +2662,7 @@ impl ReviewView {
                 tr("Sin color (c)", "No color (c)")
             })
             .child(div().flex_1())
+            .child(self.footer_actions(cx))
             .when_some(provider, |el, category| {
                 el.child(counted(
                     self.tab_count(category),
@@ -2746,11 +2719,9 @@ impl ReviewView {
                     )))
                 },
             )
+            .child(self.dock_grip("footer-grip", cx))
     }
-}
 
-impl ReviewView {
-    /// Functions of the open file by state, in footer order.
     fn function_counts(&self) -> [(FunctionState, usize, &'static str); 5] {
         let c = Coverage::of(&self.states.functions);
         [
@@ -2880,10 +2851,12 @@ impl Render for ReviewView {
             }))
             .on_mouse_move(cx.listener(Self::resize))
             .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_move(cx.listener(Self::drag_dock))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
                     v.release_drag(e.position, cx);
+                    v.terminals.dock_grab = None;
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
@@ -2893,6 +2866,7 @@ impl Render for ReviewView {
                 gpui::MouseButton::Left,
                 cx.listener(|v, _, _, cx| {
                     v.cancel_drag(cx);
+                    v.terminals.dock_grab = None;
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
@@ -2905,7 +2879,7 @@ impl Render for ReviewView {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(self.rail(cx))
+                    .child(self.rail(widths.side <= 0., cx))
                     .when(widths.side > 0. && width >= zpx(620.), |el| {
                         el.child(self.sidebar(widths.side, cx))
                             .child(self.divider(Divider::Side, cx))
@@ -2955,7 +2929,8 @@ impl Render for ReviewView {
                                         })
                                 }
                                 None => self.empty_state(),
-                            }),
+                            })
+                            .children(self.terminal_dock(window, cx)),
                     )
                     .when(widths.side > 0. && width < zpx(620.), |el| {
                         el.child(self.narrow_sidebar(widths.side, cx))
@@ -2964,6 +2939,8 @@ impl Render for ReviewView {
             .child(self.footer(width >= zpx(720.), &verdicts, cx))
             .children(self.file_menu(cx))
             .children(self.explorer_menu(cx))
+            .children(self.editor_menu(cx))
+            .children(self.rename_field(cx))
             .children(self.window_menu(cx))
             .children(self.toasts(cx))
             .children(self.font_warning(cx))
@@ -3083,12 +3060,14 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     })
                     .detach();
                     let mut view = ReviewView {
+                        update: Default::default(),
                         panel: Default::default(),
                         gathered: Default::default(),
                         gather_epoch: 0,
                         ext: Default::default(),
                         lint: Default::default(),
                         lsp: Default::default(),
+                        editing: Default::default(),
                         execution: Default::default(),
                         nav: Navigator::new(cx),
                         terminals: terminals::Terminals::new(cx),
@@ -3140,6 +3119,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         visible: Vec::new(),
                         filtered: false,
                     };
+                    view.load_activation(cx);
+                    view.check_update(cx);
                     view.terminals.window_active = window.is_window_active();
                     view.guard_servers(cx);
                     view

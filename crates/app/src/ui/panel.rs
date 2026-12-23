@@ -27,6 +27,7 @@ impl FileReader for ServiceReader {
 fn category_name(category: Category) -> &'static str {
     match category {
         Category::Tests => "Tests",
+        Category::Contracts => tr("Contratos", "Contracts"),
         Category::Properties => tr("Propiedades", "Properties"),
         Category::Theorems => tr("Teoremas", "Theorems"),
     }
@@ -521,7 +522,7 @@ impl ReviewView {
         }
         let root = self.root.clone().unwrap_or_default();
         let files = self.nav.files.clone();
-        let settings = super::extensions::core_settings(&self.ext.settings);
+        let settings = super::extensions::core_settings(&self.effective_prefs());
         let (read, tool_status) = (
             self.services.read_text.clone(),
             self.services.tool_status.clone(),

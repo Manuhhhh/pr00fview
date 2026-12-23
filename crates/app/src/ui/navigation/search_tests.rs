@@ -172,6 +172,7 @@ impl Navigation for Ignoring {
 
 #[test]
 fn build_folders_always_show_and_the_rest_of_the_hidden_only_when_chosen() {
+    super::set_always_shown(vec![".blood".into(), "target".into()]);
     let seen = Rc::new(RefCell::new(vec![]));
     let report = seen.clone();
     gpui_platform::headless().run(move |cx| {

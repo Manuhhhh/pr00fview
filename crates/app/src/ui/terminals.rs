@@ -1,5 +1,6 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
+mod dock;
 mod grid;
 mod host;
 mod list;
@@ -143,6 +144,13 @@ pub(super) struct Terminals {
     pub(super) selected: Option<u64>,
     /// The terminal replaces the editor and the review panel.
     pub(super) shown: bool,
+    /// The terminal is a panel under them; it counts only while not `shown`.
+    pub(super) docked: bool,
+    /// The tab the panel shows, whatever is chosen over it.
+    pub(super) dock_tab: Option<u64>,
+    pub(super) dock_height: f32,
+    /// Pointer height and panel height when its border was grabbed.
+    pub(super) dock_grab: Option<(f32, f32)>,
     /// The window has the desktop's focus.
     pub(super) window_active: bool,
     /// What had the keyboard before the terminal view opened.
@@ -192,6 +200,10 @@ impl Terminals {
             diff: Default::default(),
             selected: None,
             shown: false,
+            docked: false,
+            dock_tab: None,
+            dock_height: zf(260.),
+            dock_grab: None,
             window_active: false,
             return_focus: None,
             focus: cx.focus_handle(),
@@ -217,6 +229,11 @@ impl Terminals {
         }
     }
 
+    /// A shell is on screen, in the whole view or in the panel.
+    pub(super) fn visible(&self) -> bool {
+        self.shown || self.docked
+    }
+
     fn query<'a>(&self, cx: &'a App) -> &'a str {
         self.filter.read(cx).text()
     }
@@ -227,7 +244,7 @@ impl Terminals {
     }
 
     fn target(&self, window: &Window, cx: &App) -> KeyTarget {
-        if self.shown && self.focus.is_focused(window) {
+        if self.visible() && self.focus.is_focused(window) {
             KeyTarget::Terminal
         } else if self.filter.focus_handle(cx).is_focused(window) {
             KeyTarget::Filter
@@ -252,15 +269,26 @@ impl Terminals {
     }
 
     /// The tab of the selected session.
-    fn current_tab(&self) -> Option<pr00fview_core::domain::terminal::Tab> {
+    pub(in crate::ui) fn current_tab(&self) -> Option<pr00fview_core::domain::terminal::Tab> {
+        if self.docked && !self.shown {
+            return self.dock_tab.and_then(|tab| self.sessions.tab(tab));
+        }
         self.selected
             .and_then(|id| self.sessions.get(id))
             .map(|s| s.active_tab())
     }
 
+    /// The terminal that holds `tab`.
+    pub(super) fn session_of(&self, tab: u64) -> Option<u64> {
+        let all = self.sessions.all().iter();
+        all.filter(|s| s.tabs.iter().any(|t| t.id == tab))
+            .map(|s| s.id)
+            .next()
+    }
+
     /// The user is looking at `tab`, so there is nothing to call them for.
     pub(super) fn on_screen(&self, tab: u64) -> bool {
-        self.window_active && self.shown && self.current_tab().is_some_and(|t| t.id == tab)
+        self.window_active && self.visible() && self.current_tab().is_some_and(|t| t.id == tab)
     }
 
     /// The agent that speaks for a session: its most urgent tab, the shown one among equals.
@@ -320,6 +348,14 @@ impl ReviewView {
     }
 
     pub(super) fn add_terminal_in(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
+        let id = self.create_terminal(folder, cx);
+        self.show_terminal(id, cx);
+        self.reveal_terminal(cx);
+        id
+    }
+
+    /// A new session with its shell, not yet on screen.
+    fn create_terminal(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
         let id = self.terminals.sessions.create(folder);
         // A filter that hides the new row is dropped.
         if !self
@@ -336,8 +372,6 @@ impl ReviewView {
         if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
             self.launch(id, tab);
         }
-        self.show_terminal(id, cx);
-        self.reveal_terminal(cx);
         id
     }
 
@@ -745,7 +779,9 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let key = &event.keystroke;
-        match terminal_shortcut(key, self.terminals.shown) {
+        let in_front = self.terminals.shown
+            || (self.terminals.docked && self.terminals.focus.is_focused(window));
+        match terminal_shortcut(key, in_front) {
             Some(Shortcut::Window) => {
                 self.new_window(window, cx);
                 return Some(true);
@@ -755,6 +791,14 @@ impl ReviewView {
                 return Some(true);
             }
             Some(Shortcut::Close) => {
+                // In the panel it is the tab the panel shows that closes.
+                if !self.terminals.shown
+                    && let Some(tab) = self.terminals.dock_tab
+                    && let Some(id) = self.terminals.session_of(tab)
+                {
+                    self.terminals.selected = Some(id);
+                    self.terminals.sessions.select_tab(id, tab);
+                }
                 let tab = self
                     .terminals
                     .selected

@@ -1,0 +1,9 @@
+{
+  "active": [
+    "cargo",
+    "flint",
+    "rust",
+    "rust-lsp",
+    "rust-tests"
+  ]
+}

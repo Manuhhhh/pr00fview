@@ -419,3 +419,28 @@ fn long_texts_of_grammars_sharing_a_display_name_do_not_mix() {
     );
     assert!(colors.highlight("a.two", &text)[0].contains(&span(6, 10, 0xFF0000, true, false)));
 }
+
+#[test]
+fn blood_colors_keywords_types_and_the_use_of_names() {
+    let text = "namespace app\nstruct Point { x: i64 }\nfn f(p: Point) -> u8 { area(p) }\n";
+    let spans = SyntectHighlighter::new(None).highlight("a.blood", text);
+    let colored = |line: usize, word: &str| {
+        let at = text.lines().nth(line).unwrap().find(word).unwrap();
+        let span = spans[line]
+            .iter()
+            .find(|s| s.start <= at && at < s.end)
+            .unwrap_or_else(|| panic!("{word} has no span"));
+        span.color.unwrap_or_else(|| panic!("{word} has no color"))
+    };
+    let plain = colored(2, "p:");
+    for (line, word) in [
+        (0, "namespace"),
+        (1, "Point"),
+        (1, "i64"),
+        (2, "Point"),
+        (2, "u8"),
+        (2, "area"),
+    ] {
+        assert_ne!(colored(line, word), plain, "{word}");
+    }
+}

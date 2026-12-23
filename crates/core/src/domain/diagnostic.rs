@@ -12,6 +12,9 @@ pub enum Severity {
 pub struct Diagnostic {
     /// Counted from 1.
     pub line: usize,
+    /// UTF-16 units of that line the finding covers, the end left out; `usize::MAX` when it
+    /// goes on to another line. `None` when the tool only names the line.
+    pub columns: Option<(usize, usize)>,
     pub severity: Severity,
     pub message: String,
     /// The name of the tool that says so.

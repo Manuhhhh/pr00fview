@@ -76,6 +76,7 @@ impl LanguageSession for Session {
     }
     fn diagnostics(&self, _: &Path) -> Vec<Diagnostic> {
         vec![Diagnostic {
+            columns: None,
             line: 2,
             severity: Severity::Error,
             message: "broken".into(),
@@ -486,6 +487,66 @@ fn the_margin_is_redrawn_once_the_server_has_the_edited_text() {
                     cx.quit();
                 });
             });
+        });
+    });
+}
+
+#[test]
+fn a_rename_leaves_the_files_unsaved_and_is_refused_over_other_text() {
+    use pr00fview_core::ports::lsp::Renamed;
+
+    gpui_platform::headless().run(|cx| {
+        let view = fixture(cx, Arc::new(Log::default()), true, "a.demo");
+        after(cx, 100, move |cx| {
+            let renamed = |path: &str, before: &str| Renamed {
+                path: path.into(),
+                before: before.into(),
+                after: format!("new {before}"),
+            };
+            view.update(cx, |v, cx| {
+                let stale = vec![
+                    renamed("b.demo", "three\n"),
+                    renamed("a.demo", "not this\n"),
+                ];
+                v.apply_rename(stale, cx);
+                assert!(v.windows.parked.is_empty());
+                assert_eq!(editor(v).read(cx).text(), "one\ntwo\n");
+
+                let fresh = vec![
+                    renamed("a.demo", "one\ntwo\n"),
+                    renamed("b.demo", "three\n"),
+                ];
+                v.apply_rename(fresh, cx);
+                let open = editor(v);
+                assert_eq!(open.read(cx).text(), "new one\ntwo\n");
+                assert!(open.read(cx).modified());
+                let other = v.windows.parked[0].editor.read(cx);
+                assert_eq!(
+                    (other.text(), other.persisted()),
+                    ("new three\n", "three\n")
+                );
+            });
+            cx.quit();
+        });
+    });
+}
+
+#[test]
+fn a_missing_server_is_offered_only_when_it_can_be_installed_and_not_declined() {
+    gpui_platform::headless().run(|cx| {
+        let view = fixture(cx, Arc::new(Log::default()), false, "a.demo");
+        // Quitting before the loop runs would leave it running.
+        after(cx, 100, move |cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.lsp_offer(cx).is_none(), "nothing is known to be missing");
+                v.ext.missing = [("fake".to_string(), None)].into();
+                assert!(v.lsp_offer(cx).is_none(), "nothing could install it");
+                v.ext.missing = [("fake".to_string(), Some("install fake".into()))].into();
+                assert!(v.lsp_offer(cx).is_some());
+                v.lsp.declined.insert("fake".into());
+                assert!(v.lsp_offer(cx).is_none());
+            });
+            cx.quit();
         });
     });
 }

@@ -1,0 +1,51 @@
+{
+  "logo": "logo.svg",
+  "icons": {
+    "ts": {
+      "label": "TS",
+      "background": "#3178c6",
+      "color": "#ffffff"
+    },
+    "tsx": {
+      "label": "TS",
+      "background": "#3178c6",
+      "color": "#ffffff"
+    },
+    "mts": {
+      "label": "TS",
+      "background": "#3178c6",
+      "color": "#ffffff"
+    },
+    "cts": {
+      "label": "TS",
+      "background": "#3178c6",
+      "color": "#ffffff"
+    },
+    "js": {
+      "label": "JS",
+      "background": "#f7df1e",
+      "color": "#0f1115"
+    },
+    "jsx": {
+      "label": "JS",
+      "background": "#f7df1e",
+      "color": "#0f1115"
+    },
+    "mjs": {
+      "label": "JS",
+      "background": "#f7df1e",
+      "color": "#0f1115"
+    },
+    "cjs": {
+      "label": "JS",
+      "background": "#f7df1e",
+      "color": "#0f1115"
+    }
+  },
+  "always_shown": [
+    "node_modules"
+  ],
+  "folders": {
+    "node_modules": "modules.svg"
+  }
+}

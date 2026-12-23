@@ -8,6 +8,7 @@ pub(crate) mod language_servers;
 mod lint_runs;
 #[path = "terminals/session_tests.rs"]
 mod terminal_sessions;
+use pr00fview_core::domain::activation::Scope;
 use pr00fview_core::domain::explorer::Done;
 use pr00fview_core::ports::explorer::{Explorer, Failure};
 use pr00fview_core::{
@@ -102,12 +103,14 @@ fn test_view(
     cx: &mut Context<ReviewView>,
 ) -> ReviewView {
     ReviewView {
+        update: Default::default(),
         panel: Default::default(),
         gathered: Default::default(),
         gather_epoch: 0,
         ext: Default::default(),
         lint: Default::default(),
         lsp: Default::default(),
+        editing: Default::default(),
         execution: Default::default(),
         nav: Navigator::new(cx),
         terminals: terminals::Terminals::new(cx),
@@ -413,6 +416,8 @@ fn services_with(
         execution: None,
         providers: Arc::default(),
         load_prefs: Arc::new(|_| Default::default()),
+        activation: None,
+        updates: None,
         save_prefs: Arc::new(|_, _, _, _| Ok(())),
         tool_status: Arc::new(|_, _| None),
         read_text: Arc::new(|_, _| Err(io::ErrorKind::NotFound.into())),
@@ -685,6 +690,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             execution: None,
             providers: Arc::default(),
             load_prefs: Arc::new(|_| Default::default()),
+            activation: None,
+            updates: None,
             save_prefs: Arc::new(|_, _, _, _| Ok(())),
             tool_status: Arc::new(|_, _| None),
             read_text: Arc::new(|_, _| Err(io::ErrorKind::NotFound.into())),
@@ -741,12 +748,14 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             });
             evidence.invalidate_after_save();
             ReviewView {
+                update: Default::default(),
                 panel: Default::default(),
                 gathered: Default::default(),
                 gather_epoch: 0,
                 ext: Default::default(),
                 lint: Default::default(),
                 lsp: Default::default(),
+                editing: Default::default(),
                 execution: Default::default(),
                 nav: Navigator::new(cx),
                 terminals: terminals::Terminals::new(cx),
@@ -2579,6 +2588,8 @@ mod gathered_panel {
         let log = SAVES.with(|s| s.clone());
         Services {
             load_prefs: Arc::new(move |_| (prefs.clone(), vec![])),
+            activation: None,
+            updates: None,
             save_prefs: Arc::new(move |_, id, mode, manual| {
                 log.lock()
                     .unwrap()
@@ -3854,6 +3865,29 @@ mod workspace_selector {
     }
 
     #[test]
+    fn the_collapsed_bar_lists_the_workspaces_without_opening_the_selector() {
+        run(
+            None,
+            |v, cx| v.open_last_workspace(cx),
+            |v, cx| {
+                let roots = |v: &ReviewView| {
+                    v.selector
+                        .rail
+                        .iter()
+                        .map(|r| r.root.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(roots(v), [PathBuf::from("/open"), PathBuf::from("/other")]);
+                assert!(v.selector.rail[0].current);
+                // What the selector changes, the bar shows.
+                listed(v);
+                v.forget_workspace(1, cx);
+                assert_eq!(roots(v), [PathBuf::from("/open")]);
+            },
+        );
+    }
+
+    #[test]
     fn a_folder_chosen_before_the_list_arrives_is_not_replaced() {
         run(
             None,
@@ -4838,4 +4872,82 @@ fn an_outside_change_reloads_the_clean_files_waiting_in_other_windows() {
             }),
         ],
     );
+}
+
+#[test]
+fn an_extension_is_off_until_it_is_turned_on_here_or_everywhere() {
+    gpui_platform::headless().run(|cx| {
+        let mut services = services_with(
+            Arc::new(|_| Ok(empty_review())),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.activation = Some(crate::ui::Activations {
+            load: Arc::new(|_| Default::default()),
+            set: Arc::new(|_, _, _| Ok(())),
+        });
+        let view = cx.new(|cx| test_view(services, Path::new("/activation"), vec![], cx));
+        // Quitting before the loop runs would leave it running.
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(100));
+        cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(move |cx| {
+                view.update(cx, |v, cx| {
+                    assert!(!v.active("bun") && !v.native_contracts_enabled());
+                    v.set_activation(vec!["bun".into()], Scope::Project, cx);
+                    assert_eq!(
+                        v.extension_mode("bun"),
+                        pr00fview_core::domain::panel::Mode::Auto
+                    );
+                    v.set_activation(vec!["bun".into()], Scope::Off, cx);
+                    assert_eq!(
+                        v.extension_mode("bun"),
+                        pr00fview_core::domain::panel::Mode::Off
+                    );
+                });
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn a_later_release_is_offered_then_restart_and_a_refused_one_stays_offered() {
+    gpui_platform::headless().run(|cx| {
+        let mut services = services_with(
+            Arc::new(|_| Ok(empty_review())),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.updates = Some(crate::ui::Updates {
+            check: Arc::new(|| Ok(Some("v9.0.0".into()))),
+            install: Arc::new(|_| Err(std::io::Error::other("unsigned"))),
+        });
+        let view = cx.new(|cx| test_view(services, Path::new("/updates"), vec![], cx));
+        view.update(cx, |v, cx| v.check_update(cx));
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(100));
+        cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(|cx| view.update(cx, |v, cx| v.press_update(cx)));
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(100));
+            timer.await;
+            cx.update(move |cx| {
+                view.update(cx, |v, cx| {
+                    assert!(v.update_button(cx).is_some());
+                    assert!(v.notice.as_ref().is_some_and(|n| n.contains("unsigned")));
+                });
+                cx.quit();
+            });
+        })
+        .detach();
+    });
 }

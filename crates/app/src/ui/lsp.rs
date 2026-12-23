@@ -13,11 +13,12 @@ use std::{
 
 use gpui::{App, Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{
-    domain::{completion, diagnostic::Diagnostic},
+    domain::{completion, diagnostic::Diagnostic, panel::Mode},
     ports::lsp::{LanguageSession, Location, Position, SyncError},
 };
 
 use super::editor::Mark;
+use super::editor::Squiggle;
 use super::lint::severity_mark;
 use super::settings::zpx;
 use super::style::*;
@@ -82,6 +83,8 @@ pub(super) struct Lsp {
     ticket: u64,
     /// Servers whose permission is being written: nothing starts them meanwhile.
     blocked: HashSet<String>,
+    /// Servers the user would not be asked about again while the app runs.
+    pub(super) declined: HashSet<String>,
     pub(super) document: Option<Document>,
     sync_epoch: u64,
     hover_epoch: u64,
@@ -129,7 +132,7 @@ impl ReviewView {
             .external
             .servers
             .iter()
-            .filter(|s| s.handles(file))
+            .filter(|s| s.handles(file) && self.extension_mode(&s.id) != Mode::Off)
             .map(|s| s.id.clone())
             .collect()
     }
@@ -180,11 +183,126 @@ impl ReviewView {
             });
         }
         self.lsp_sync(cx);
+        // Whether a server of this file still has to be installed.
+        self.check_tools(cx);
         for id in self.servers_for(&file) {
             if !self.lsp.slots.contains_key(&id) && !self.lsp.blocked.contains(&id) {
                 self.lsp_start(id, cx);
             }
         }
+    }
+
+    /// Stops the servers that were turned off and starts those of the open file.
+    pub(super) fn lsp_apply_activation(&mut self, cx: &mut Context<Self>) {
+        let off: Vec<String> = self
+            .services
+            .external
+            .servers
+            .iter()
+            .filter(|s| !self.active(&s.id))
+            .map(|s| s.id.clone())
+            .collect();
+        for id in off {
+            if let Some(session) = self.lsp_remove(&id) {
+                cx.background_executor()
+                    .spawn(async move { session.stop() })
+                    .detach();
+            }
+        }
+        self.lsp_open(cx);
+    }
+
+    /// Starts a server again after it was installed.
+    pub(super) fn lsp_retry(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.lsp_remove(id);
+        self.lsp_open(cx);
+    }
+
+    /// The server of the open file that is not installed and can be, if it was not declined.
+    fn lsp_offered(&self) -> Option<(&str, &str, &str)> {
+        let document = self.lsp.document.as_ref()?;
+        let servers = &self.services.external.servers;
+        servers
+            .iter()
+            .filter(|s| s.handles(&document.file))
+            .filter(|s| !self.lsp.declined.contains(&s.id) && !self.lsp.blocked.contains(&s.id))
+            .filter(|s| self.extension_mode(&s.id) != Mode::Off)
+            .find_map(|s| {
+                let command = self.ext.missing.get(&s.id)?.as_deref()?;
+                Some((s.id.as_str(), s.name.as_str(), command))
+            })
+    }
+
+    /// Asks, at the bottom right, whether to install it. The command is shown first, as it
+    /// downloads a program.
+    pub(super) fn lsp_offer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (id, name, command) = self.lsp_offered()?;
+        let installing = self.ext.installing.contains(id);
+        let button = |key: &'static str, label: &'static str| {
+            div()
+                .id(key)
+                .px(zpx(12.))
+                .line_height(zpx(26.))
+                .rounded(zpx(4.))
+                .border_1()
+                .border_color(rgb(ink::line()))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(label)
+        };
+        let (yes, no) = (id.to_owned(), id.to_owned());
+        let title = localize!(
+            "¿Instalar el servidor de lenguaje de {name}?",
+            "Install the {name} language server?"
+        );
+        Some(
+            div()
+                .id("lsp-offer")
+                .w(zpx(380.))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.))
+                .px(zpx(14.))
+                .py(zpx(10.))
+                .bg(rgb(ink::panel()))
+                .border_1()
+                .border_l_4()
+                .border_color(rgb(ink::blue()))
+                .rounded(zpx(6.))
+                .shadow_lg()
+                .occlude()
+                .text_size(zpx(13.))
+                .text_color(rgb(ink::white()))
+                .child(title)
+                .child(
+                    div()
+                        .text_size(zpx(11.))
+                        .text_color(rgb(ink::muted()))
+                        .child(command.to_owned()),
+                )
+                .child(match installing {
+                    true => row().child(tr("Instalando…", "Installing…")),
+                    false => row()
+                        .gap(zpx(8.))
+                        .child(
+                            button("lsp-offer-install", tr("Instalar", "Install")).on_click(
+                                cx.listener(move |v, _, _, cx| {
+                                    // The command was on screen: this press is the second.
+                                    v.ext.confirming = Some(yes.clone());
+                                    v.install_tool(&yes, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("lsp-offer-later", tr("Ahora no", "Not now")).on_click(
+                                cx.listener(move |v, _, _, cx| {
+                                    v.lsp.declined.insert(no.clone());
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                }),
+        )
     }
 
     /// The file on screen is left: the servers forget it and late answers are dropped.
@@ -585,11 +703,28 @@ impl ReviewView {
 
     /// Has the word underlined when going to its definition would lead somewhere.
     pub(super) fn lsp_link(&mut self, word: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        self.lsp_sync(cx);
-        let Some(draft) = self.editor.as_ref() else {
+        let Some(editor) = self.editor.as_ref().map(|draft| draft.editor.clone()) else {
             return;
         };
-        let editor = draft.editor.clone();
+        let leads = self.leads_somewhere(word.clone(), cx);
+        cx.spawn(async move |_, cx| {
+            if leads.await {
+                editor.update(cx, |e, cx| e.link(word, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Whether going to the definition of `word` of the draft would lead somewhere.
+    pub(super) fn leads_somewhere(
+        &mut self,
+        word: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<bool> {
+        self.lsp_sync(cx);
+        let Some(draft) = self.editor.as_ref() else {
+            return gpui::Task::ready(false);
+        };
         let served = self.served().and_then(|(_, document)| {
             let sessions = self.sessions_for(&document.file);
             (!sessions.is_empty() && document.unsent.is_none()).then(|| {
@@ -598,20 +733,56 @@ impl ReviewView {
             })
         });
         let Some((sessions, file, at)) = served else {
-            if completion::declaration(editor.read(cx).text(), word.start).is_some() {
-                editor.update(cx, |e, cx| e.link(word, cx));
-            }
-            return;
+            let text = draft.editor.read(cx).text();
+            return gpui::Task::ready(completion::declaration(text, word.start).is_some());
         };
-        let job = cx.background_executor().spawn(async move {
+        cx.background_executor().spawn(async move {
             sessions
                 .iter()
                 .any(|s| matches!(s.definition(&file, at), Ok(Some(_))))
-        });
-        cx.spawn(async move |_, cx| {
-            if job.await {
-                editor.update(cx, |e, cx| e.link(word, cx));
-            }
+        })
+    }
+
+    /// Whether a running server of the open file can rename.
+    pub(super) fn lsp_renames(&self) -> bool {
+        self.served().is_some_and(|(_, d)| {
+            d.unsent.is_none() && self.sessions_for(&d.file).iter().any(|s| s.renames())
+        })
+    }
+
+    /// Asks the first server that renames for the new texts and puts them in the drafts.
+    pub(super) fn lsp_rename(&mut self, offset: usize, name: String, cx: &mut Context<Self>) {
+        self.lsp_sync(cx);
+        let Some((_, document)) = self.served() else {
+            return;
+        };
+        let session = self
+            .sessions_for(&document.file)
+            .into_iter()
+            .find(|s| s.renames());
+        let (Some(session), None) = (session, &document.unsent) else {
+            return;
+        };
+        let (file, at) = (document.file.clone(), position(&document.synced, offset));
+        let workspace = self.workspace;
+        let job = cx
+            .background_executor()
+            .spawn(async move { session.rename(&file, at, &name) });
+        cx.spawn(async move |this, cx| {
+            let changes = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace != workspace {
+                    return;
+                }
+                match changes {
+                    Ok(changes) => v.apply_rename(changes, cx),
+                    Err(why) => {
+                        v.notice = Some(why);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -626,7 +797,8 @@ impl ReviewView {
             Some(at) => {
                 let at = position(text, at);
                 editor.update(cx, |e, cx| {
-                    e.go_to_in(at.line - 1, at.column..at.column, cx)
+                    e.go_to_in(at.line - 1, at.column..at.column, cx);
+                    e.flash(cx);
                 });
             }
             None => {
@@ -671,7 +843,7 @@ impl ReviewView {
     fn show_definition(&mut self, found: Result<Option<Location>, String>, cx: &mut Context<Self>) {
         match found {
             Ok(Some(Location { path, at })) if path.is_relative() => {
-                self.browse_match(path, at.line, at.column..at.column, cx);
+                self.browse_definition(path, at.line, at.column, cx);
             }
             Ok(Some(Location { path, .. })) => {
                 let path = path.display();
@@ -686,6 +858,33 @@ impl ReviewView {
             Err(error) => self.notice = Some(error),
         }
         cx.notify();
+    }
+
+    /// What to underline in the draft, errors first, while it is the text the server has.
+    pub(super) fn lsp_squiggles(&self, draft: &Draft, cx: &gpui::App) -> Vec<Squiggle> {
+        let editor = draft.editor.read(cx);
+        let Some(document) = self.lsp.document.as_ref().filter(|d| {
+            !d.findings.is_empty()
+                && d.path == draft.path
+                && d.unsent.is_none()
+                && d.synced == editor.text()
+        }) else {
+            return Vec::new();
+        };
+        let mut findings: Vec<_> = document.findings.iter().collect();
+        findings.sort_by_key(|d| d.severity);
+        findings
+            .into_iter()
+            .map(|found| {
+                let (from, to) = found.columns.unwrap_or((0, usize::MAX));
+                Squiggle {
+                    line: found.line.saturating_sub(1),
+                    from,
+                    to,
+                    color: severity_mark(found.severity).1,
+                }
+            })
+            .collect()
     }
 
     /// Adds the findings to the margin while the draft is the text the server has. A line

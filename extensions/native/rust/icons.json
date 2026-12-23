@@ -1,0 +1,12 @@
+{
+  "logo": "logo.svg",
+  "icons": {
+    "rs": "file.svg"
+  },
+  "always_shown": [
+    "target"
+  ],
+  "folders": {
+    "target": "target.svg"
+  }
+}

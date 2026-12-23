@@ -87,7 +87,9 @@ impl ReviewView {
     pub(super) fn lintable(&self, path: &Path) -> bool {
         self.relative(path).is_some_and(|file| {
             let linters = &self.services.external.linters;
-            linters.iter().any(|l| l.handles(&file))
+            linters
+                .iter()
+                .any(|l| l.handles(&file) && self.active(&l.id))
         })
     }
 
@@ -143,10 +145,22 @@ impl ReviewView {
             self.services.external.lint.clone(),
             self.lint.cancel.clone(),
         );
+        let off: Vec<String> = self
+            .services
+            .external
+            .linters
+            .iter()
+            .filter(|l| !self.active(&l.id))
+            .map(|l| l.name.clone())
+            .collect();
         let job = cx.background_executor().spawn(async move {
             let reader = Saved(file.clone(), text.into_bytes());
             let (mut findings, mut errors) = (Vec::new(), Vec::new());
-            for linter in bind(&root).iter().filter(|l| l.handles(&file)) {
+            let linters = bind(&root);
+            let on = linters
+                .iter()
+                .filter(|l| l.handles(&file) && !off.iter().any(|name| name == l.name()));
+            for linter in on {
                 // Cancelled, or the permission is changing: nothing else starts.
                 if cancel.load(Ordering::Relaxed) {
                     break;

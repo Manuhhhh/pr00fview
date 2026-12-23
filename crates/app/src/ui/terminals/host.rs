@@ -145,10 +145,19 @@ impl ReviewView {
     }
 
     /// Tells the service which tab is on screen and stores the list when it changed.
-    pub(super) fn sync_terminals(&mut self) {
+    pub(in crate::ui) fn sync_terminals(&mut self) {
         let terminals = &mut self.terminals;
+        // A tab that is gone is no longer chosen, and its panel closes: nothing takes its
+        // place by itself.
+        if terminals
+            .dock_tab
+            .is_some_and(|tab| terminals.sessions.tab(tab).is_none())
+        {
+            terminals.dock_tab = None;
+        }
+        terminals.docked &= terminals.dock_tab.is_some();
         let visible_tab = terminals
-            .shown
+            .visible()
             .then(|| terminals.current_tab())
             .flatten()
             .map(|t| t.id);

@@ -56,7 +56,6 @@ impl ReviewView {
         detail: String,
         actions: Option<Div>,
     ) -> Div {
-        let source = matches!(glyph, Icon::Source);
         row()
             .flex_none()
             .h(zpx(44.))
@@ -65,11 +64,7 @@ impl ReviewView {
             .bg(rgb(ink::panel()))
             .border_b_1()
             .border_color(rgb(ink::line()))
-            .child(if source {
-                file_icon(Path::new(path))
-            } else {
-                row().child(icon(glyph, ink::text()))
-            })
+            .child(icon(glyph, ink::text()))
             .child(
                 div()
                     .min_w_0()
@@ -84,7 +79,7 @@ impl ReviewView {
                             .font_family(self.mono)
                             .child(filename(path).to_owned()),
                     )
-                    .when(!source && !detail.is_empty(), |el| {
+                    .when(!detail.is_empty(), |el| {
                         el.child(
                             div()
                                 .truncate()
@@ -94,30 +89,7 @@ impl ReviewView {
                         )
                     }),
             )
-            .when(source && self.contracts_shown(), |el| {
-                el.child(
-                    row()
-                        .flex_none()
-                        .gap(zpx(6.))
-                        .font_family(self.mono)
-                        .text_size(zpx(11.))
-                        .children(
-                            super::coverage_parts(&self.states.coverage())
-                                .map(|(label, color)| div().text_color(rgb(color)).child(label)),
-                        ),
-                )
-            })
             .child(div().flex_1())
-            .when(source, |el| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(ink::muted()))
-                        .text_size(zpx(12.))
-                        .child(detail),
-                )
-            })
             .children(actions)
     }
 
@@ -200,10 +172,12 @@ impl ReviewView {
         let mut marks = self.marks(modified);
         self.lint_marks(draft, cx, &mut marks);
         self.lsp_marks(draft, cx, &mut marks);
+        let squiggles = self.lsp_squiggles(draft, cx);
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
         draft.editor.update(cx, |editor, _| {
             editor.set_view(marks, colored);
+            editor.set_squiggles(squiggles);
             editor.set_diff(None);
         });
         div()

@@ -26,6 +26,7 @@ impl Linter for Fake {
         assert_eq!(file, Path::new("a.demo"));
         assert_eq!(reader.read(file).unwrap(), b"one\ntwo\n");
         Ok(vec![Diagnostic {
+            columns: None,
             line: 2,
             severity: Severity::Warning,
             message: "look".into(),

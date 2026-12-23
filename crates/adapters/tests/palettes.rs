@@ -2,7 +2,10 @@
 use std::{fs, path::Path};
 
 use tempfile::TempDir;
-use verify_core::{highlight::install, palettes::load};
+use verify_core::{
+    highlight::install,
+    palettes::{all, load},
+};
 
 fn put(dir: &Path, text: &str) {
     fs::create_dir_all(dir).unwrap();
@@ -54,4 +57,26 @@ fn a_folder_with_only_palettes_can_be_installed() {
     let ext = tmp.path().join("ext");
     install(&source, &ext).unwrap();
     assert_eq!(load(Some(&ext)).0.len(), 1);
+}
+
+#[test]
+fn built_in_themes_are_always_offered_and_an_installed_name_replaces_one() {
+    let names = |palettes: &[pr00fview_core::domain::palette::Palette]| {
+        palettes.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+    };
+    let (palettes, problems) = all(None);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(names(&palettes), ["Blood", "Ocean"]);
+
+    let tmp = TempDir::new().unwrap();
+    put(
+        &tmp.path().join("mine"),
+        r#"{"palettes":{"Ocean":{"ui.page":"111111"},"Zen":{}}}"#,
+    );
+    let (palettes, _) = all(Some(tmp.path()));
+    assert_eq!(names(&palettes), ["Blood", "Ocean", "Zen"]);
+    assert_eq!(
+        palettes[1].colors,
+        [("ui.page".to_string(), "111111".to_string())]
+    );
 }

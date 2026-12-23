@@ -1,12 +1,19 @@
 //! Icon extensions loaded through the public adapter API, on disposable folders.
 use std::{fs, os::unix::fs::symlink, path::Path};
 
-use pr00fview_core::domain::icons::IconKind;
+use pr00fview_core::domain::icons::{Art, IconImage, IconKind};
 use tempfile::TempDir;
 use verify_core::{
     highlight::install,
     icons::{MAX_ICON_BYTES, MAX_ICON_SIDE, load},
 };
+
+fn image(art: &Art) -> &IconImage {
+    match art {
+        Art::Image(image) => image,
+        Art::Label { text, .. } => panic!("a label: {text}"),
+    }
+}
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#;
 
@@ -38,12 +45,13 @@ fn declared_svg_and_png_icons_load_and_the_later_folder_wins() {
     put(&b, "icons.json", r#"{"icons":{"nix":"two.PNG"}}"#);
     let (icons, problems) = load(Some(tmp.path()));
     assert!(problems.is_empty(), "{problems:?}");
-    let make = icons.find("Makefile".as_ref()).unwrap();
+    let make = image(icons.files.find("Makefile".as_ref()).unwrap());
     assert_eq!(
         (make.kind, make.bytes.as_slice()),
         (IconKind::Svg, SVG.as_bytes())
     );
-    assert_eq!(icons.find("x.nix".as_ref()).unwrap().kind, IconKind::Png);
+    let nix = icons.files.find("x.nix".as_ref()).unwrap();
+    assert_eq!(image(nix).kind, IconKind::Png);
 }
 
 #[test]
@@ -65,9 +73,12 @@ fn bad_icons_are_reported_and_the_rest_still_load() {
             "wide":"wide.png","fake":"fake.png","gif":"picture.gif","link":"link.svg","n":1}}"#,
     );
     let (icons, problems) = load(Some(tmp.path()));
-    assert!(icons.find("a.ok".as_ref()).is_some());
+    assert!(icons.files.find("a.ok".as_ref()).is_some());
     for bad in ["up", "gone", "big", "wide", "fake", "gif", "link", "n"] {
-        assert!(icons.find(format!("a.{bad}").as_ref()).is_none(), "{bad}");
+        assert!(
+            icons.files.find(format!("a.{bad}").as_ref()).is_none(),
+            "{bad}"
+        );
     }
     assert_eq!(problems.len(), 9, "{problems:#?}");
 }
@@ -77,7 +88,7 @@ fn without_a_directory_there_are_no_icons_and_no_problems() {
     let tmp = TempDir::new().unwrap();
     for dir in [None, Some(tmp.path().join("absent"))] {
         let (icons, problems) = load(dir.as_deref());
-        assert!(icons.find("lib.rs".as_ref()).is_none());
+        assert!(icons.files.find("lib.rs".as_ref()).is_none());
         assert!(problems.is_empty());
     }
 }
@@ -90,22 +101,64 @@ fn a_folder_with_only_icons_can_be_installed() {
     put(&source, "one.svg", SVG);
     let ext = tmp.path().join("ext");
     install(&source, &ext).unwrap();
-    assert!(load(Some(&ext)).0.find("a.nix".as_ref()).is_some());
+    assert!(load(Some(&ext)).0.files.find("a.nix".as_ref()).is_some());
 }
 
 #[test]
-fn the_file_icons_shipped_in_the_repository_load_without_problems() {
-    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-    let (icons, problems) = verify_core::icons::load(Some(&shipped));
-    assert_eq!(problems, Vec::<String>::new());
-    for name in [
-        "a.txt",
-        "README.md",
-        "setup.exe",
-        ".env",
-        "LICENSE-MIT",
-        "Makefile",
+fn folders_and_labels_can_be_declared_and_a_bad_label_is_reported() {
+    let tmp = TempDir::new().unwrap();
+    let ext = tmp.path().join("labels");
+    put(&ext, "store.svg", SVG);
+    put(
+        &ext,
+        "icons.json",
+        r##"{"folders":{".store":"store.svg"},
+            "icons":{"nix":{"label":"Nx","background":"#102030","color":"#ffffff"},
+                     "bad":{"label":"Long label","background":"#102030","color":"#ffffff"}}}"##,
+    );
+    let (icons, problems) = load(Some(tmp.path()));
+    assert!(icons.folders.named(".store").is_some());
+    assert!(matches!(
+        icons.files.find("a.nix".as_ref()).map(|a| &**a),
+        Some(Art::Label {
+            background: 0x102030,
+            ..
+        })
+    ));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+}
+
+#[test]
+fn every_built_in_declaration_reads_whole() {
+    let shipped = verify_core::icons::built_in();
+    for (id, set) in &shipped {
+        assert!(set.logo.is_some() || set.logo_of.is_some(), "{id}");
+    }
+    let has = |owner: &str, name: &str| {
+        let set = &shipped.iter().find(|(id, _)| *id == owner).unwrap().1;
+        set.files.find(name.as_ref()).is_some()
+    };
+    for (owner, name) in [
+        ("rust", "a.rs"),
+        ("typescript", "a.js"),
+        ("blood", "a.blood"),
+        ("lean-coloring", "a.lean"),
+        ("file-icons", "a.toml"),
+        ("file-icons", "a.sh"),
+        ("file-icons", "README.md"),
+        ("file-icons", "LICENSE-MIT"),
     ] {
-        assert!(icons.find(std::path::Path::new(name)).is_some(), "{name}");
+        assert!(has(owner, name), "{owner} {name}");
+    }
+    for (owner, folder) in [
+        ("rust", "target"),
+        ("typescript", "node_modules"),
+        ("blood", ".blood"),
+        ("lean-coloring", ".lake"),
+        ("file-icons", "dist"),
+        ("file-icons", "build"),
+    ] {
+        let set = &shipped.iter().find(|(id, _)| *id == owner).unwrap().1;
+        assert!(set.folders.named(folder).is_some(), "{owner} {folder}");
     }
 }

@@ -162,7 +162,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(in crate::ui) fn rail(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn rail(&self, collapsed: bool, cx: &mut Context<Self>) -> Div {
         div()
             .flex_none()
             .flex()
@@ -207,7 +207,10 @@ impl ReviewView {
                         ))
                 }),
             )
-            .child(div().flex_1())
+            .map(|el| match collapsed {
+                true => el.child(self.workspace_rail(cx)),
+                false => el.child(div().flex_1()),
+            })
             .child(self.settings_button(cx))
     }
 

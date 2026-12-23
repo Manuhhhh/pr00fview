@@ -90,14 +90,21 @@ fn walk(
                 && name != "node_modules"
             {
                 walk(root, &path, out, skipped)?;
-            } else if name != ".git" {
+            } else if name != ".git" && name != OWN {
                 skipped.push(path);
             }
-        } else if kind.is_file() && name != ".git" {
+        } else if kind.is_file() && name != ".git" && name != OWN {
             out.push(path);
         }
     }
     Ok(())
+}
+
+/// Pr00fview's own folder or file in a project: never listed.
+const OWN: &str = ".pr00fview";
+
+fn own(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == OWN)
 }
 
 pub(crate) fn git(root: &Path) -> Command {
@@ -226,7 +233,7 @@ impl Navigation for Project {
             files.extend(
                 list.split_terminator('\0')
                     .map(PathBuf::from)
-                    .filter(|p| checked(root, p).is_ok_and(|f| f.is_file())),
+                    .filter(|p| !own(p) && checked(root, p).is_ok_and(|f| f.is_file())),
             );
         } else {
             walk(root, Path::new(""), &mut files, &mut Vec::new())?;
@@ -263,6 +270,7 @@ impl Navigation for Project {
                 skipped.into_iter().map(|p| (p, true)).collect()
             }
         };
+        hidden.retain(|(path, _)| !own(path));
         hidden.sort();
         hidden
     }
@@ -273,7 +281,7 @@ impl Navigation for Project {
         };
         let mut held: Vec<_> = entries
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name() != ".git")
+            .filter(|entry| entry.file_name() != ".git" && entry.file_name() != OWN)
             .filter_map(|entry| {
                 // A link is neither: it could lead out of the workspace.
                 let kind = entry.file_type().ok()?;

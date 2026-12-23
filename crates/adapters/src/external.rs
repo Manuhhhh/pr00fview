@@ -50,14 +50,17 @@ const MAX_DIAGNOSTICS: usize = 1_000;
 const MAX_MESSAGE_CHARS: usize = 2_000;
 /// A server may index the project before it answers the handshake.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
-const RESERVED: [&str; 11] = [
+const RESERVED: [&str; 14] = [
+    "themes",
     "vitest",
+    "file-icons",
     "tla-ts",
     "lean",
     "rust-tests",
     "cargo",
     "flint",
     "blood",
+    "blood-contracts",
     "blood-tests",
     "bun",
     "typescript",
@@ -173,11 +176,14 @@ pub fn natives() -> Vec<Native> {
         "cargo",
         "flint",
         "blood",
+        "blood-contracts",
         "blood-tests",
         "bun",
         "typescript",
         "lean-coloring",
-        "monochrome"
+        "file-icons",
+        "monochrome",
+        "themes"
     )
     .into_iter()
     .filter_map(|manifest| {
@@ -691,6 +697,7 @@ fn findings(source: &str, bytes: &[u8]) -> Result<Vec<Diagnostic>, String> {
             .filter(|m| !m.is_empty())
             .ok_or("invalid answer: message is missing")?;
         found.push(Diagnostic {
+            columns: None,
             line: line as usize,
             severity,
             message: message.chars().take(MAX_MESSAGE_CHARS).collect(),

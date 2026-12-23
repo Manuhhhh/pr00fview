@@ -57,6 +57,22 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 
 `COMPILER=cargo` also works with `build`, `check`, `test` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, `make lint`, `make release` and `make ci` always use standard Cargo.
 
+### Updates
+
+At start Pr00fview asks GitHub for the latest release. When it is newer, the header offers
+**Update**, then **Restart**. It downloads the release's AppImage over the program in use, only
+if `SHA256SUMS.sig` was made with a key listed in [`ci/release-signers`](ci/release-signers)
+and the AppImage matches the sums. It needs `curl` and `ssh-keygen`.
+
+To publish releases that can be installed, make a key once, add its public line to
+`ci/release-signers` as `pr00fview ssh-ed25519 …`, and keep the private key out of the
+repository:
+
+    ssh-keygen -t ed25519 -f ~/.config/pr00fview-release-key
+    PR00FVIEW_SIGNING_KEY=~/.config/pr00fview-release-key make appimage
+
+Attach the AppImage, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
+
 ### Linux AppImage
 
     make appimage            # writes target/appimage/Pr00fview-<version>-x86_64.AppImage and SHA256SUMS
@@ -84,6 +100,9 @@ otherwise the `name` in its `package.json`, otherwise the folder name. Reading i
 from the project. It lists up to 10 recently opened workspaces, with name and
 path: a new one goes first, and dragging an entry onto another moves it there for good. It marks the current one and offers **Open folder…**. The **×** of an entry takes it off the list; the folder itself is not touched. **↑/↓** choose, **Enter** or **Space**
 open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
+
+While the side bar is closed, the same workspaces show above the settings button as their
+initials: the open one is marked, resting the pointer names one and a press switches to it.
 
 Without an argument Pr00fview reopens the last workspace whose folder still exists; an argument
 always wins. The list is `pr00fview/workspaces.json` under `$XDG_CONFIG_HOME` (or
@@ -263,7 +282,35 @@ Right click a file, a folder or the empty area (the project root) for **New file
 
 Folders that hold no file are listed unless they are hidden, `target`, `node_modules` or ignored by Git. Linux is the only platform checked.
 
+## Errors and test results
+
+Opening a file whose language server is missing and can be installed asks, at the bottom right,
+whether to install it, showing the command first.
+
+A language server extension that is on underlines what it reports, red for errors and amber for
+warnings, while the file is the text it was sent. A test or property that ran shows a colored
+mark: green passed, red failed, amber skipped, blue when the result is out of date.
+
+## Turning extensions on
+
+Every extension starts disabled, except palettes and **File icons**. In **Extensions** each entry is **Disabled**, **Project** (this
+workspace only) or **Global** (every workspace, until disabled or uninstalled). The global list
+is in the user configuration and the project's in `.pr00fview/extensions.json`, hidden from the
+explorer. That file travels with a checkout, so it only says what is on: permission to run a
+language server or a linter is kept in the user configuration and is still asked for.
+
 ## Terminals
+
+Dragging the top border of the footer up opens a terminal panel under the code; dragging it
+down closes the panel, which ends no process. Each tab of the bar over the code has a panel
+icon: press it to show that terminal in the panel; it is lit on the chosen one, and pressing
+it again leaves none chosen and closes the panel. With none chosen, the panel opens with a new
+terminal. Pressing the tab itself opens it over the whole window. The panel has a button to fill
+the window and one to close it. The footer also offers **Verify** where the Aeneas + Lean extension can
+check the project, **Run** (`cargo run`, or Flint when it is
+On, for a Cargo package; `blood run` for a `.blood` file with a `fn main`; `bun run` in a Bun
+package), typed into a new terminal, **Tests** when the open file has tests that can run, after
+the usual confirmation, **Lint** when an installed linter checks the file, and **Terminal**.
 
 The lower part of the sidebar lists **workspaces**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A workspace row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 
@@ -373,6 +420,11 @@ press `v` or **Verificar** to check again. Saving never starts a run. A save and
 overlap: requests made while the other operation is in progress are ignored, not queued.
 
 ### Long lines
+
+**Right-click menu.** A file being edited offers Go to Definition (F12) when the name leads
+somewhere, Rename Symbol when its language server can, and Cut, Copy and Paste. A rename
+writes nothing: every changed file is left open and unsaved, to read and save. It is refused
+when one of them already has unsaved changes or the edit reaches outside the workspace.
 
 **Completion and definitions.** Suggestions open while you type in a file, or with
 Ctrl+Space; the arrows move along them, Tab writes the chosen one and Escape closes them. They
@@ -510,7 +562,7 @@ In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood
 
 **Bun** lists the cases of packages whose tests are Bun's (a `bunfig.toml`, a `bun test` script or an import of `bun:test`) and runs one file with `bun test`, after the same confirmation as other tests. Results are not marked current.
 
-**Blood** (`.blood`, [blood-lang.org](https://blood-lang.org/)) is colored, and its language server (`blood lsp`) is offered when `blood` is in `PATH` or `~/.blood/bin`. Pr00fview does not install Blood. **Blood tests** lists the `test "…"` blocks of each package and runs those of one file with `blood test --release` (the development build fails to link with recent GNU ld), after the same confirmation as other tests. Blood keeps its build store in the package's `.blood` folder.
+**Blood** (`.blood`, [blood-lang.org](https://blood-lang.org/)) is colored, and its language server (`blood lsp`) is offered when `blood` is in `PATH` or `~/.blood/bin`. Pr00fview does not install Blood. **Blood contracts** lists in a **Contracts** tab the `requires`, `ensures`, `needs` and `fails` of each function and the refinement types (`type … where …`); they are declarations, not results of Pr00fview: the compiler checks effects, and the rest is checked as the program runs. **Blood tests** lists the `test "…"` blocks of each package and runs those of one file with `blood test --release` (the development build fails to link with recent GNU ld), after the same confirmation as other tests. Blood keeps its build store in the package's `.blood` folder.
 
 **Rust tests** lists the `#[test]` functions of each Cargo package and runs those of one file, after the same confirmation as other tests. They build with Cargo, or with Flint (`./flint` or the one in `PATH`) once **Flint** is switched on for the project; it never falls back from Flint to Cargo. Results are not marked current, as the toolchain and dependencies are not pinned. Tests written by macros are not listed.
 
@@ -518,16 +570,21 @@ Test extensions are **On** or **Off**, and on unless switched off.
 
 rust-analyzer, TypeScript Language Server (`.ts`, `.tsx`) and the Lean server (`lake serve`) are built-in language servers. Pr00fview ships none of them: it uses the one in the project's `node_modules/.bin` (TypeScript), in `PATH`, in `~/.local/share/pr00fview/tools` or in Mason's `bin`, and each needs **Allow…** per project before it runs. A missing one can be installed from its gear, after a second press, with `rustup component add rust-analyzer` or `npm install --prefix ~/.local/share/pr00fview/tools typescript-language-server typescript`, which changes nothing global; Lean comes with elan.
 
-What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring and the monochrome palette. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
+What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring, the monochrome palette and the Ocean and Blood themes. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
 
 The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Palettes are presets chosen in Settings and are never switched off: an installed palette or icon extension can only be uninstalled, which deletes its folder after a second press (icons change at the next start), and the built-in monochrome palette cannot be removed. A category select filters the list.
 
-[`extensions/file-icons`](extensions/file-icons/NOTICE.md) adds icons for common types (text,
-Markdown, executables, archives, images, audio, video, PDF, tables, keys, licenses and more):
+**File icons** is built in: it gives common types (text, Markdown, executables, archives, media,
+documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be
+uninstalled. Rust outlines `target`, TypeScript `node_modules`, Lean `.lake` and Blood `.blood`.
 
-    pr00fview --install extensions/file-icons
+Every icon of a file or folder comes from an extension, including the built-in ones
+(`extensions/native/<id>/icons.json`): switching a language's coloring off takes its icons with
+it, and **File icons** switches off those of common formats. Folders that are always listed
+stay listed.
 
 An extension folder can also give files their own icons, with an `icons.json` at its top
+(`folders` names folders the same way, and `{"label", "background", "color"}` stands for a file)
 that maps whole file names or lowercase suffixes to SVG or PNG files beside it:
 
     { "icons": { "Makefile": "make.svg", "nix": "nix.svg", "test.ts": "test.png" } }
@@ -542,6 +599,9 @@ Settings under «Palette»; the monochrome one stays the default:
 
     { "palettes": { "Ocean": { "ui.page": "0b1e2d", "ui.text": "d6e4f0",
                                "editor.syntax.keyword": "7fdbca" } } }
+
+The built-in **Themes** extension ships two, **Ocean** and **Blood** (black and dark red with
+white text); an installed palette with the same name replaces it.
 
 Keys are `ui.<role>` for the interface, `ui.variable1` to `ui.variable8` for the variables
 of a statement, and the editor, syntax and terminal colors by their stored names
@@ -700,7 +760,7 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
 
-Third-party material keeps its own terms: the Lean 4 grammar in [`extensions/lean4`](extensions/lean4/NOTICE.md) and the [tool logos](crates/app/src/ui/logos/README.md). Names and logos belong to their owners.
+Third-party material keeps its own terms: the Lean 4 grammar in [`extensions/lean4`](extensions/lean4/NOTICE.md) and the [tool logos](extensions/native/NOTICE.md). Names and logos belong to their owners.
 
 ### Contributing
 

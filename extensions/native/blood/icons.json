@@ -1,0 +1,12 @@
+{
+  "logo": "logo.png",
+  "icons": {
+    "blood": "logo.png"
+  },
+  "folders": {
+    ".blood": "store.svg"
+  },
+  "always_shown": [
+    ".blood"
+  ]
+}
