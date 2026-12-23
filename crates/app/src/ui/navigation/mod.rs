@@ -351,6 +351,11 @@ impl Navigator {
         self.panel = None;
     }
 
+    /// Opens the side bar on the files when it is closed.
+    pub(super) fn ensure_panel(&mut self) {
+        self.panel.get_or_insert(Panel::Files);
+    }
+
     pub(super) fn forget_space(&mut self) {
         self.space = None;
     }

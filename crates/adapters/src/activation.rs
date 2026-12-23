@@ -8,8 +8,12 @@ use std::{collections::BTreeSet, fs, io, io::Read, path::Path, path::PathBuf};
 use pr00fview_core::domain::activation::{Activation, Scope};
 use serde_json::Value;
 
+use crate::blood_contracts::{EFFECTS_ID, REFINEMENTS_ID};
+
 const FILE: &str = "extensions.json";
 const MAX_BYTES: u64 = 64 * 1024;
+/// The format written now. A list without it predates the split of the Blood contracts.
+const VERSION: u64 = 2;
 
 fn project_file(root: &Path) -> io::Result<PathBuf> {
     let folder = root.join(".pr00fview");
@@ -34,17 +38,23 @@ fn read(path: &Path) -> io::Result<BTreeSet<String>> {
     let listed = value["active"]
         .as_array()
         .ok_or_else(|| io::Error::other("no \"active\" list"))?;
-    Ok(listed
+    let mut ids: BTreeSet<String> = listed
         .iter()
         .filter_map(Value::as_str)
         .map(str::to_owned)
-        .collect())
+        .collect();
+    // What showed both kinds of clause keeps showing them.
+    if value.get("version").is_none() && ids.contains(EFFECTS_ID) {
+        ids.insert(REFINEMENTS_ID.to_owned());
+    }
+    Ok(ids)
 }
 
 fn write(path: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "active": ids }))?;
+    let text =
+        serde_json::to_string_pretty(&serde_json::json!({ "active": ids, "version": VERSION }))?;
     let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
     io::Write::write_all(&mut temporary, format!("{text}\n").as_bytes())?;
     temporary.persist(path).map_err(|e| e.error)?;
@@ -106,6 +116,19 @@ pub fn set(root: Option<&Path>, ids: &[String], scope: Scope) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_from_before_the_blood_split_keeps_its_refinements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path();
+        fs::write(config.join(FILE), r#"{"active":["blood-contracts"]}"#).unwrap();
+        assert!(load_in(config, None).0.active("blood-refinements"));
+        // Turned off afterwards, it stays off.
+        let off = ["blood-refinements".to_owned()];
+        set_in(config, None, &off, Scope::Off).unwrap();
+        let (kept, _) = load_in(config, None);
+        assert!(kept.active("blood-contracts") && !kept.active("blood-refinements"));
+    }
 
     #[test]
     fn each_scope_is_kept_apart_and_a_link_is_not_written_through() {

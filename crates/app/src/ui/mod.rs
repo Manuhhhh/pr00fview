@@ -2759,6 +2759,58 @@ impl ReviewView {
         Some(review_states(analysed, verdicts).coverage())
     }
 
+    /// The view on show. Without something beside the code it is only the code.
+    fn shown_view(&self) -> View {
+        if self.panel_offered() || (self.editor.is_none() && self.checks_enabled()) {
+            self.view
+        } else {
+            View::Rust
+        }
+    }
+
+    /// No file is open: the invitation to choose one, and the checks beside it.
+    fn without_file(&self, view: View, stacked: bool, width: f32, cx: &mut Context<Self>) -> Div {
+        if view == View::Rust {
+            return self.empty_state();
+        }
+        let checks = if self.has_theorems() || self.current_category().is_some() {
+            self.lean(stacked, width, cx)
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_h_0()
+                .min_w_0()
+                .p(zpx(20.))
+                .when(view == View::Both && !stacked, |el| {
+                    el.w(gpui::px(width)).flex_none()
+                })
+                .when(view == View::Both && stacked, |el| {
+                    el.h(gpui::relative(0.50)).border_t_1()
+                })
+                .when(view == View::Lean, |el| el.flex_1())
+                .border_color(rgb(ink::line()))
+                .bg(rgb(ink::card()))
+                .text_color(rgb(ink::muted()))
+                .child(tr(
+                    "No hay pruebas en este proyecto.",
+                    "No checks in this project.",
+                ))
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(stacked, |el| el.flex_col())
+            .when(view == View::Both, |el| el.child(self.empty_state()))
+            .when(view == View::Both && !stacked, |el| {
+                el.child(self.divider(Divider::Lean, cx))
+            })
+            .child(checks)
+    }
+
     fn empty_state(&self) -> Div {
         let message = self.notice.clone().unwrap_or_else(|| {
             if self.root.is_some() {
@@ -2806,13 +2858,10 @@ impl Render for ReviewView {
                 cx,
             );
         }
-        let view = if self.panel_offered() {
-            self.view
-        } else {
-            View::Rust
-        };
+        let view = self.shown_view();
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
+        self.nav.look.window = window.viewport_size();
         let width = window.viewport_size().width;
         self.follow_side(cx);
         let widths = self.widths(window);
@@ -2927,7 +2976,7 @@ impl Render for ReviewView {
                                             .child(self.lean(stacked, widths.lean, cx))
                                         })
                                 }
-                                None => self.empty_state(),
+                                None => self.without_file(view, stacked, widths.lean, cx),
                             })
                             .children(self.terminal_dock(window, cx)),
                     )

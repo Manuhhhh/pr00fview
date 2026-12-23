@@ -2,9 +2,9 @@
 //! agent to create one.
 use std::path::PathBuf;
 
-use gpui::{ClipboardItem, Context, Div, PathPromptOptions, div, prelude::*};
+use gpui::{ClipboardItem, Context, Div, MouseDownEvent, PathPromptOptions, div, prelude::*, rgb};
 
-use super::{ReviewView, settings::zpx, style::*};
+use super::{ReviewView, settings::zpx, style::*, theme::ink};
 use crate::language::{localize, tr};
 
 /// The skill as published, so any agent can read it without this repository.
@@ -21,22 +21,53 @@ pub(super) fn prompt() -> String {
 }
 
 impl ReviewView {
-    pub(super) fn own_extension_buttons(&self, cx: &mut Context<Self>) -> Div {
-        row()
-            .flex_none()
-            .flex_wrap()
-            .gap(zpx(6.))
-            .px(zpx(12.))
-            .py(zpx(6.))
-            .child(
-                small_button("add-extension", tr("Instalar…", "Install…").into(), true)
-                    .on_click(cx.listener(|v, _, _, cx| v.pick_extension(cx))),
+    /// The «+» beside the categories, and the two ways of getting an extension of one's own.
+    pub(super) fn add_menu(&self, cx: &mut Context<Self>) -> Div {
+        let open = self.ext.adding;
+        let button = plus_button("own-extension", tr("Agregar extensión", "Add extension"))
+            .size(zpx(26.))
+            .border_1()
+            .border_color(rgb(ink::line()))
+            .track_scroll(&self.ext.plus)
+            .when(open, |el| el.bg(rgb(ink::selected())))
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.ext.adding = !v.ext.adding;
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let entry = |id, label| menu_entry(id, label, true);
+            dropdown(
+                menu_panel("own-extension-menu")
+                    .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                        // The «+» opens and closes by itself.
+                        if !v.ext.plus.bounds().contains(&e.position) {
+                            v.ext.adding = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        entry(
+                            "add-extension",
+                            tr("Instalar desde una carpeta…", "Install from a folder…"),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.ext.adding = false;
+                            v.pick_extension(cx);
+                        })),
+                    )
+                    .child(
+                        entry(
+                            "create-extension",
+                            tr("Crear con un agente", "Create with an agent"),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.ext.adding = false;
+                            v.copy_extension_prompt(cx);
+                        })),
+                    ),
             )
-            .child(
-                small_button("create-extension", tr("Crear", "Create").into(), true)
-                    .on_click(cx.listener(|v, _, _, cx| v.copy_extension_prompt(cx))),
-            )
-            .child(div().flex_1())
+        });
+        div().relative().flex_none().child(button).children(menu)
     }
 
     fn pick_extension(&mut self, cx: &mut Context<Self>) {
@@ -47,13 +78,35 @@ impl ReviewView {
             prompt: Some(tr("Instalar extensión", "Install extension").into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(folder) = paths.into_iter().next()
-            {
-                this.update(cx, |v, cx| v.add_extension(folder, cx)).ok();
-            }
+            let picked = match picked.await {
+                Ok(picked) => picked.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            this.update(cx, |v, cx| v.picked_extension(picked, cx)).ok();
         })
         .detach();
+    }
+
+    /// What the folder picker answered; closing it without choosing does nothing.
+    pub(super) fn picked_extension(
+        &mut self,
+        picked: Result<Option<Vec<PathBuf>>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match picked {
+            Ok(paths) => {
+                if let Some(folder) = paths.into_iter().flatten().next() {
+                    self.add_extension(folder, cx);
+                }
+            }
+            Err(e) => {
+                self.notice = Some(localize!(
+                    "No se pudo abrir el explorador: {e}",
+                    "Could not open the file picker: {e}"
+                ));
+                cx.notify();
+            }
+        }
     }
 
     /// Copies the folder where extensions live. Nothing of it runs, and a program still

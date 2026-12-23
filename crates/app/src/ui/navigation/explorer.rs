@@ -945,7 +945,7 @@ impl ReviewView {
             self.windows.files.retain(|w| match w {
                 WindowRef::File(file) => !file.starts_with(&gone),
                 WindowRef::Diff((_, relative)) => !relative.starts_with(path),
-                WindowRef::Tab(_) | WindowRef::Settings => true,
+                WindowRef::Tab(_) | WindowRef::Settings | WindowRef::Workspace(_) => true,
             });
             self.windows.parked.retain(|d| !d.path.starts_with(&gone));
         }
@@ -959,6 +959,7 @@ impl ReviewView {
             self.current = None;
             self.show_review(None, empty_review());
             self.gathered = Default::default();
+            self.load_panel(cx);
             self.request_statements(cx);
         }
     }

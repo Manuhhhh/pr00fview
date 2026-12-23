@@ -464,6 +464,15 @@ impl ReviewView {
     }
 
     /// Reads again while the panel is the one shown.
+    /// Has the comparisons on show read again, and so colored again.
+    pub(in crate::ui) fn git_recolor(&mut self) {
+        if let Some(view) = &mut self.nav.git.view {
+            for section in &mut view.sections {
+                section.stale = true;
+            }
+        }
+    }
+
     pub(in crate::ui) fn reload_git(&mut self, cx: &mut Context<Self>) {
         if self.nav.shows(Panel::Git) {
             self.load_changes(cx);

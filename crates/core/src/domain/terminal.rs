@@ -355,6 +355,18 @@ impl Sessions {
         }
     }
 
+    /// Takes a row to the end of the list, or to its start. False, changing nothing, for
+    /// an unknown session.
+    pub fn move_session(&mut self, id: u64, to_end: bool) -> bool {
+        let Some(at) = self.list.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        let session = self.list.remove(at);
+        let place = if to_end { self.list.len() } else { 0 };
+        self.list.insert(place, session);
+        true
+    }
+
     /// Puts `tab` at `place`, and what was there where `tab` was. False, changing nothing,
     /// for a tab or a place the session does not have.
     pub fn swap_tab(&mut self, session: u64, tab: u64, place: usize) -> bool {
