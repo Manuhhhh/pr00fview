@@ -144,23 +144,43 @@ pub(super) fn drag_steps(from: usize, to: usize) -> Vec<usize> {
 pub(super) struct Dragged<const BAR: u8> {
     pub(super) window: WindowRef,
     pub(super) name: String,
+    /// Where in its box the drag started: the preview is drawn from that box's corner.
+    pub(super) grabbed: gpui::Point<gpui::Pixels>,
+}
+
+impl<const BAR: u8> Dragged<BAR> {
+    /// The preview of a drag started at `grabbed`.
+    pub(super) fn preview(&self, grabbed: gpui::Point<gpui::Pixels>) -> Self {
+        Self {
+            grabbed,
+            ..self.clone()
+        }
+    }
 }
 
 pub(super) type DraggedFile = Dragged<0>;
 pub(super) type DraggedTab = Dragged<1>;
 
 impl<const BAR: u8> Render for Dragged<BAR> {
+    /// The label, centered on the pointer: an empty box under it, which the label
+    /// overflows evenly on every side.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(zpx(10.))
-            .py(zpx(6.))
-            .rounded(zpx(4.))
-            .border_1()
-            .border_color(rgb(ink::line()))
-            .bg(rgb(ink::selected()))
-            .text_color(rgb(ink::white()))
-            .text_size(zpx(12.))
-            .child(self.name.clone())
+        div().pl(self.grabbed.x).pt(self.grabbed.y).child(
+            div().size_0().flex().items_center().justify_center().child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .px(zpx(10.))
+                    .py(zpx(6.))
+                    .rounded(zpx(4.))
+                    .border_1()
+                    .border_color(rgb(ink::line()))
+                    .bg(rgb(ink::selected()))
+                    .text_color(rgb(ink::white()))
+                    .text_size(zpx(12.))
+                    .child(self.name.clone()),
+            ),
+        )
     }
 }
 
@@ -806,6 +826,7 @@ impl ReviewView {
         let dragged = DraggedFile {
             window: window.clone(),
             name: name.clone(),
+            grabbed: Default::default(),
         };
         window_tab(("file-window", place), place, active == Some(&window))
             .flex_1()
@@ -817,7 +838,9 @@ impl ReviewView {
                 }),
             )
             .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(dragged, |dragged, at, _, cx| {
+                cx.new(|_| dragged.preview(at))
+            })
             .drag_over::<DraggedFile>(|s, _, _, _| s.bg(rgb(ink::hover_strong())))
             .on_drop(cx.listener(|v, dragged: &DraggedFile, _, cx| {
                 v.drop_file_window(&dragged.window, &WindowRef::Settings, cx)
@@ -898,6 +921,7 @@ impl ReviewView {
             let dragged = DraggedFile {
                 window: window.clone(),
                 name: name.clone(),
+                grabbed: Default::default(),
             };
             let onto = window.clone();
             tabs = tabs.child(
@@ -916,7 +940,9 @@ impl ReviewView {
                     }),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| v.show_window(open.clone(), cx)))
-                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .on_drag(dragged, |dragged, at, _, cx| {
+                    cx.new(|_| dragged.preview(at))
+                })
                 .drag_over::<DraggedFile>(|s, _, _, _| s.bg(rgb(ink::hover_strong())))
                 .on_drop(cx.listener(move |v, dragged: &DraggedFile, _, cx| {
                     v.drop_file_window(&dragged.window, &onto, cx)

@@ -218,6 +218,7 @@ impl ReviewView {
             let dragged = windows::DraggedTab {
                 window: WindowRef::Tab(id),
                 name: session.tab_name(id).unwrap_or("Terminal").to_string(),
+                grabbed: Default::default(),
             };
             strip = strip.child(
                 windows::window_tab(
@@ -244,7 +245,9 @@ impl ReviewView {
                         }
                     }),
                 )
-                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .on_drag(dragged, |dragged, at, _, cx| {
+                    cx.new(|_| dragged.preview(at))
+                })
                 .drag_over::<windows::DraggedTab>(|s, _, _, _| s.bg(rgb(ink::hover_strong())))
                 .on_drop(cx.listener(move |v, dragged: &windows::DraggedTab, _, cx| {
                     if let WindowRef::Tab(tab) = dragged.window {
