@@ -45,11 +45,25 @@ pub(super) struct Offer {
     in_panel: bool,
 }
 
-/// What `sources` offer for `file`. `package` gives the package of an extension holding it.
+/// Where Cargo runs something for a file of `package`: there, or in the project's only
+/// program when it is a library.
+fn program_of(package: &Path, programs: &[PathBuf]) -> Option<PathBuf> {
+    if programs.iter().any(|p| p == package) {
+        return Some(package.to_path_buf());
+    }
+    match programs {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+/// What `sources` offer for `file`. `package` gives the package of an extension holding it,
+/// and `programs` are the Cargo packages that can be run.
 fn offers(
     sources: &[Source],
     file: &str,
     text: &str,
+    programs: &[PathBuf],
     package: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<Offer> {
     let mut out: Vec<Offer> = Vec::new();
@@ -67,10 +81,18 @@ fn offers(
             else {
                 continue;
             };
+            let line = action.line(&quoted(inside), source.cargo);
+            let runs = action.in_package && action.command.starts_with("{cargo} run");
+            let Some(folder) = (match runs {
+                true => program_of(&folder, programs),
+                false => Some(folder),
+            }) else {
+                continue;
+            };
             let offer = Offer {
                 kind: action.kind,
                 label: action.label.clone(),
-                line: action.line(&quoted(inside), source.cargo),
+                line,
                 folder,
                 built_in: source.built_in,
                 // The panel may run them with Cargo, which says nothing of Flint.
@@ -169,7 +191,7 @@ impl ReviewView {
             return Vec::new();
         }
         let text = draft.editor.read(cx).text();
-        offers(&sources, file, text, |id| {
+        offers(&sources, file, text, &self.ext.programs, |id| {
             let found = self.ext.detections.get(id)?;
             found
                 .iter()
@@ -346,15 +368,45 @@ mod tests {
             actions: &actions,
             cargo: "cargo",
         }];
-        let inside = offers(&sources, "app/src/a b.rs", "", |_| Some("app".into()));
+        let inside = offers(&sources, "app/src/a b.rs", "", &["app".into()], |_| {
+            Some("app".into())
+        });
         let lines: Vec<_> = inside.iter().map(|o| o.line.as_str()).collect();
         assert_eq!(
             lines,
             ["cargo run", "cargo run --release", "rustc 'src/a b.rs'"]
         );
         assert!(inside.iter().all(|o| o.folder == Path::new("app")));
-        let outside = offers(&sources, "a.rs", "", |_| None);
+        let outside = offers(&sources, "a.rs", "", &[], |_| None);
         assert_eq!(outside.len(), 1);
+    }
+
+    #[test]
+    fn a_library_runs_the_only_program_of_the_project_or_nothing() {
+        let actions = [
+            action(ActionKind::Run, "Dev", "{cargo} run", true),
+            action(ActionKind::Test, "All tests", "{cargo} test", true),
+        ];
+        let sources = [Source {
+            id: "rust-tests",
+            built_in: true,
+            actions: &actions,
+            cargo: "cargo",
+        }];
+        let shown = |programs: &[&str]| -> Vec<(String, PathBuf)> {
+            let programs: Vec<PathBuf> = programs.iter().map(PathBuf::from).collect();
+            let found = offers(&sources, "lib/src/a.rs", "", &programs, |_| {
+                Some("lib".into())
+            });
+            found.into_iter().map(|o| (o.line, o.folder)).collect()
+        };
+        let run = |folder: &str| ("cargo run".to_owned(), PathBuf::from(folder));
+        let test = ("cargo test".to_owned(), PathBuf::from("lib"));
+        assert_eq!(shown(&["app"]), [run("app"), test.clone()]);
+        assert_eq!(shown(&["app", "lib"]), [run("lib"), test.clone()]);
+        // Which of several is meant cannot be told.
+        assert_eq!(shown(&["app", "tool"]), shown(&[]));
+        assert_eq!(shown(&[]), [test]);
     }
 
     #[test]
@@ -372,7 +424,7 @@ mod tests {
                 source("rust-tests", &rust, compiler),
                 source(FLINT, &flint, "flint"),
             ];
-            let found = offers(&sources, "a.rs", "", |_| Some("".into()));
+            let found = offers(&sources, "a.rs", "", &[], |_| Some("".into()));
             found
                 .into_iter()
                 .map(|o| (o.line, o.in_panel))
@@ -399,7 +451,7 @@ mod tests {
                 actions: &actions,
                 cargo: "cargo",
             }];
-            offers(&sources, "a.rs", "", |_| Some("".into()))
+            offers(&sources, "a.rs", "", &[], |_| Some("".into()))
         };
         let [plain, release] = <[Offer; 2]>::try_from(typed(true)).unwrap();
         let both = || vec![plain.clone(), release.clone()].into_iter();

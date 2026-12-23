@@ -158,6 +158,8 @@ pub(super) struct Extensions {
     pub activation: Activation,
     /// What detection found, per provider that ran in the last gather.
     pub detections: HashMap<String, Vec<Detection>>,
+    /// The Cargo packages with something to run, as of the last gather.
+    pub programs: Vec<PathBuf>,
     /// Installed providers allowed to run here, as of the last gather.
     pub allowed: HashSet<String>,
     /// The provider whose permission waits for a second press.

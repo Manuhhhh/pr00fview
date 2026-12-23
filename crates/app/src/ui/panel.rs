@@ -65,6 +65,39 @@ fn cargo_packages(files: &[PathBuf]) -> Vec<Detection> {
         .collect()
 }
 
+/// The Cargo packages with a program to run: Cargo's usual files, or a `[[bin]]`.
+fn cargo_programs(files: &[PathBuf], reader: &dyn FileReader) -> Vec<PathBuf> {
+    let named: HashSet<PathBuf> = files
+        .iter()
+        .filter_map(|file| {
+            let folder = file.parent()?;
+            if file.ends_with("src/main.rs") {
+                return folder.parent();
+            }
+            // `src/bin/a.rs` and `src/bin/a/main.rs`.
+            let bin = match file.file_name()?.to_str()? {
+                "main.rs" if !folder.ends_with("src/bin") => folder.parent()?,
+                name if name.ends_with(".rs") => folder,
+                _ => return None,
+            };
+            bin.ends_with("src/bin").then(|| bin.ancestors().nth(2))?
+        })
+        .map(Path::to_path_buf)
+        .collect();
+    let declared = |root: &Path| {
+        reader.read(&root.join("Cargo.toml")).is_ok_and(|text| {
+            String::from_utf8_lossy(&text)
+                .lines()
+                .any(|line| line.trim_start().starts_with("[[bin]]"))
+        })
+    };
+    cargo_packages(files)
+        .into_iter()
+        .map(|package| package.root)
+        .filter(|root| named.contains(root) || declared(root))
+        .collect()
+}
+
 /// The kind of code a declaration's name is written as: Vitest and Bun name a test with a
 /// string, the others with an identifier.
 fn name_kind(declaration: &Declaration) -> &'static str {
@@ -619,15 +652,17 @@ impl ReviewView {
             let mut detections = std::mem::take(&mut gathered.detections);
             // Flint lists no tests, so no provider finds the packages its commands run in.
             detections.push((super::extensions::FLINT.to_owned(), cargo_packages(&files)));
-            (gathered, detections, tools, allowed)
+            let programs = cargo_programs(&files, &reader);
+            (gathered, detections, programs, tools, allowed)
         });
         cx.spawn(async move |this, cx| {
-            let (gathered, detections, tools, allowed) = job.await;
+            let (gathered, detections, programs, tools, allowed) = job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.gather_epoch != epoch {
                     return;
                 }
                 v.ext.detections = detections.into_iter().collect();
+                v.ext.programs = programs;
                 v.ext.tools = tools;
                 v.ext.allowed = allowed;
                 v.gathered = gathered;
@@ -650,6 +685,37 @@ mod tests {
         let files = ["Cargo.toml", "app/Cargo.toml", "app/src/main.rs"].map(PathBuf::from);
         let roots: Vec<_> = cargo_packages(&files).into_iter().map(|d| d.root).collect();
         assert_eq!(roots, [PathBuf::new(), PathBuf::from("app")]);
+    }
+
+    #[test]
+    fn a_package_has_a_program_by_its_files_or_its_manifest() {
+        struct Manifests;
+        impl FileReader for Manifests {
+            fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+                Ok(match path.starts_with("declared") {
+                    true => b"[package]\n[[bin]]\npath = \"x.rs\"\n".to_vec(),
+                    false => b"[package]\n".to_vec(),
+                })
+            }
+        }
+        let files = [
+            "Cargo.toml",
+            "app/Cargo.toml",
+            "app/src/main.rs",
+            "lib/Cargo.toml",
+            "lib/src/lib.rs",
+            "lib/tests/main.rs",
+            "one/Cargo.toml",
+            "one/src/bin/tool.rs",
+            "two/Cargo.toml",
+            "two/src/bin/tool/main.rs",
+            "declared/Cargo.toml",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(
+            cargo_programs(&files, &Manifests),
+            ["app", "one", "two", "declared"].map(PathBuf::from)
+        );
     }
 
     #[test]

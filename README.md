@@ -350,7 +350,7 @@ A button with one way to do something does it at once; with several, marked **â–
 | Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | |
 | Lean (`.lean`) | | `lake build` | | |
 
-Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
+Running from a library runs the project's only program; with several, or none, **Run** is not offered there. Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
 
 An extension of your own adds commands with an `actions.json` in its folder, installed like a palette or icons:
 
