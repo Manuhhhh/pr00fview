@@ -7,7 +7,8 @@ mod publish;
 #[path = "git_write.rs"]
 mod write;
 use crate::navigation::{
-    MAX_SEARCH_BYTES, Project, ensure_repository, git, output, refuse_filters,
+    MAX_SEARCH_BYTES, Project, ensure_repository, git, output, path_of, raw, records,
+    refuse_filters,
 };
 use pr00fview_core::ports::{
     git::{
@@ -48,11 +49,11 @@ fn diff(root: &Path, group: Group) -> Command {
 
 /// Added and removed lines of every tracked change of a `diff` command, by current path.
 fn counts(mut cmd: Command) -> io::Result<HashMap<PathBuf, (u32, u32)>> {
-    let out = output(cmd.args(["--numstat", "-z"]))?;
-    let mut fields = out.split_terminator('\0');
+    let out = raw(cmd.args(["--numstat", "-z"]))?;
+    let mut fields = records(&out);
     let mut counts = HashMap::new();
     while let Some(record) = fields.next() {
-        let mut parts = record.splitn(3, '\t');
+        let mut parts = record.splitn(3, |b| *b == b'\t');
         let (Some(added), Some(removed), Some(mut path)) =
             (parts.next(), parts.next(), parts.next())
         else {
@@ -63,9 +64,10 @@ fn counts(mut cmd: Command) -> io::Result<HashMap<PathBuf, (u32, u32)>> {
             fields.next();
             path = fields.next().unwrap_or_default();
         }
+        let number = |digits| std::str::from_utf8(digits).ok()?.parse().ok();
         // A binary file reports `-`.
-        if let (Ok(added), Ok(removed)) = (added.parse(), removed.parse()) {
-            counts.insert(PathBuf::from(path), (added, removed));
+        if let (Some(added), Some(removed)) = (number(added), number(removed)) {
+            counts.insert(path_of(path), (added, removed));
         }
     }
     Ok(counts)
@@ -125,10 +127,13 @@ fn tracked_sides(
     cmd.args(["--raw", "--no-abbrev", "-z", "--"]);
     cmd.args(&entry.old_path);
     cmd.arg(&entry.path);
-    let out = output(&mut cmd)?;
-    let mut fields = out.split_terminator('\0');
+    let out = raw(&mut cmd)?;
+    let mut fields = records(&out);
     while let Some(record) = fields.next() {
         // `:<mode> <mode> <id> <id> <status>`, then the path, twice for a rename.
+        let Ok(record) = std::str::from_utf8(record) else {
+            break;
+        };
         let parts: Vec<&str> = record.trim_start_matches(':').split(' ').collect();
         let [old_mode, new_mode, old_id, new_id, status] = parts[..] else {
             break;
@@ -137,7 +142,7 @@ fn tracked_sides(
         if status.starts_with(['R', 'C']) {
             path = fields.next();
         }
-        if path.map(Path::new) != Some(entry.path.as_path()) {
+        if path.map(path_of).as_ref() != Some(&entry.path) {
             continue;
         }
         // A submodule or a link is not a text.
@@ -167,15 +172,25 @@ fn tracked_sides(
     Ok(None)
 }
 
+/// Where `root` is inside its repository: empty, or a path ending in a slash.
+fn repository_prefix(root: &Path) -> io::Result<Vec<u8>> {
+    let mut prefix = raw(git(root)
+        .env("LC_ALL", "C")
+        .args(["rev-parse", "--show-prefix"]))
+    .or_else(|error| ensure_repository(root).and(Err(error)))?;
+    if prefix.last() == Some(&b'\n') {
+        prefix.pop();
+    }
+    Ok(prefix)
+}
+
 impl GitRead for Project {
     fn status(&self, root: &Path) -> io::Result<Status> {
-        ensure_repository(root)?;
-        refuse_filters(root)?;
         // Porcelain paths start at the repository root, not at the workspace.
-        let prefix = output(git(root).args(["rev-parse", "--show-prefix"]))?;
-        let prefix = prefix.trim_end_matches(['\n', '\r']);
-        let relative = |path: &str| PathBuf::from(path.strip_prefix(prefix).unwrap_or(path));
-        let out = output(git(root).args([
+        let prefix = repository_prefix(root)?;
+        refuse_filters(root)?;
+        let relative = |path: &[u8]| path_of(path.strip_prefix(&prefix[..]).unwrap_or(path));
+        let out = raw(git(root).args([
             "status",
             "--porcelain=v2",
             "-z",
@@ -187,6 +202,7 @@ impl GitRead for Project {
             ".",
         ]))?;
         let mut branch = None;
+        let mut head = None;
         let mut entries = Vec::new();
         let mut add = |group, path: PathBuf, old_path, status| {
             entries.push(Entry {
@@ -197,28 +213,38 @@ impl GitRead for Project {
                 lines: None,
             })
         };
-        let mut fields = out.split_terminator('\0');
+        let mut fields = records(&out);
+        let space = |b: &u8| *b == b' ';
         while let Some(record) = fields.next() {
-            match record.split_once(' ') {
-                Some(("#", header)) => {
+            let mut halves = record.splitn(2, space);
+            let (Some(kind), Some(rest)) = (halves.next(), halves.next()) else {
+                continue;
+            };
+            match kind {
+                b"#" => {
+                    let header = String::from_utf8_lossy(rest);
                     if let Some(name) = header.strip_prefix("branch.head ") {
                         branch = (name != "(detached)").then(|| name.to_owned());
+                    } else if let Some(id) = header.strip_prefix("branch.oid ") {
+                        head = (id != "(initial)").then(|| id.to_owned());
                     }
                 }
-                Some(("?", path)) => add(Group::Untracked, relative(path), None, '?'),
-                Some(("u", rest)) => {
-                    if let Some(path) = rest.splitn(10, ' ').nth(9) {
+                b"?" => add(Group::Untracked, relative(rest), None, '?'),
+                b"u" => {
+                    if let Some(path) = rest.splitn(10, space).nth(9) {
                         add(Group::Conflict, relative(path), None, 'U');
                     }
                 }
-                Some((kind @ ("1" | "2"), rest)) => {
-                    let parts = if kind == "1" { 8 } else { 9 };
-                    let Some(path) = rest.splitn(parts, ' ').nth(parts - 1) else {
+                b"1" | b"2" => {
+                    let parts = if kind == b"1" { 8 } else { 9 };
+                    let Some(path) = rest.splitn(parts, space).nth(parts - 1) else {
                         continue;
                     };
                     // A rename or copy is followed by the path it came from.
-                    let old = (kind == "2").then(|| fields.next().map(relative)).flatten();
-                    let mut letters = rest.chars();
+                    let old = (kind == b"2")
+                        .then(|| fields.next().map(relative))
+                        .flatten();
+                    let mut letters = rest.iter().map(|b| char::from(*b));
                     for (group, letter) in [
                         (Group::Staged, letters.next()),
                         (Group::Unstaged, letters.next()),
@@ -232,8 +258,11 @@ impl GitRead for Project {
                 _ => {}
             }
         }
-        let staged = counts(diff(root, Group::Staged))?;
-        let unstaged = counts(diff(root, Group::Unstaged))?;
+        let lines = |group| match entries.iter().any(|e| e.group == group) {
+            true => counts(diff(root, group)),
+            false => Ok(HashMap::new()),
+        };
+        let (staged, unstaged) = (lines(Group::Staged)?, lines(Group::Unstaged)?);
         for entry in &mut entries {
             entry.lines = match entry.group {
                 Group::Staged => staged.get(&entry.path).copied(),
@@ -243,8 +272,8 @@ impl GitRead for Project {
             };
         }
         entries.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
-        let outside = write::outside(root, prefix)?;
-        let revision = write::revision(root, &entries)?;
+        let outside = write::outside(root, &prefix)?;
+        let revision = write::revision(root, head, &entries)?;
         let upstream = branch.as_deref().and_then(|b| publish::upstream(root, b));
         Ok(Status {
             branch,
@@ -266,7 +295,8 @@ impl GitRead for Project {
         // Both sides of a rename, or Git shows the new one as added.
         cmd.args(&entry.old_path);
         cmd.arg(&entry.path);
-        output(&mut cmd)
+        // A file in another encoding is still worth showing.
+        Ok(String::from_utf8_lossy(&raw(&mut cmd)?).into_owned())
     }
 
     fn sides(&self, root: &Path, entry: &Entry) -> io::Result<Option<Sides>> {
@@ -301,14 +331,7 @@ impl GitRead for Project {
         cmd.args(["--patch", "--"]);
         cmd.args(&entry.old_path);
         cmd.arg(&entry.path);
-        // A file in another encoding is still worth showing.
-        let out = cmd.output()?;
-        if !out.status.success() {
-            return Err(io::Error::other(
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&raw(&mut cmd)?).into_owned())
     }
 
     fn commit_sides(

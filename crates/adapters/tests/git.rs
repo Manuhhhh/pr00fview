@@ -1,6 +1,11 @@
-use pr00fview_core::ports::git::{Entry, GitRead, Group, Sides, Status};
+use pr00fview_core::{
+    domain::compare::{align, runs},
+    ports::git::{Block, Entry, GitRead, GitWrite, Group, Sides, Status, WriteError},
+};
 use std::{
+    ffi::OsStr,
     fs,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -162,6 +167,76 @@ fn a_status_never_runs_a_configured_filter_and_a_plain_folder_says_so() {
         &["config", "filter.example.clean", "false"]
     ));
     assert!(Project.status(dir.path()).is_err());
+}
+
+#[test]
+fn only_a_filter_of_the_repository_is_refused() {
+    // The configuration of the user cannot be replaced for this process, so another runs.
+    if std::env::var_os("PR00FVIEW_FILTER_TEST").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        fs::write(&config, "[filter \"up\"]\n\tclean = tr a-z A-Z\n").unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "only_a_filter_of_the_repository_is_refused"])
+            .env("PR00FVIEW_FILTER_TEST", "1")
+            .env("GIT_CONFIG_GLOBAL", config)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        return;
+    }
+    let dir = repository();
+    let root = dir.path();
+    fs::write(root.join(".gitattributes"), "*.txt filter=up\n").unwrap();
+    fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+    commit_all(root);
+    fs::write(root.join("a.txt"), "one\nthree\n").unwrap();
+    let status = Project.status(root).unwrap();
+    let change = entry(&status, Group::Unstaged, "a.txt");
+    assert!(Project.patch(root, change).unwrap().contains("+THREE"));
+
+    // Its lines are not the stored ones, so a part of it is never staged.
+    let (old, new) = ("ONE\nTWO\n", "one\nthree\n");
+    let run = runs(&align(old, new)).remove(0);
+    let block = Block {
+        old: old.into(),
+        new: new.into(),
+        run,
+    };
+    let refused = Project.stage_block(root, &status, change, &block);
+    assert!(
+        matches!(&refused, Err(WriteError::Git(why)) if why.contains("filter")),
+        "{refused:?}"
+    );
+
+    // Git LFS would run this one.
+    // Git keeps the case of the middle of a key, and Git LFS does not look at it.
+    for key in ["lfs.extension.x.clean", "lfs.Extension.x.clean"] {
+        assert!(git(root, &["config", key, "false"]));
+        assert!(Project.status(root).is_err(), "{key}");
+        assert!(git(root, &["config", "--unset", key]));
+        assert!(Project.status(root).is_ok(), "{key}");
+    }
+}
+
+#[test]
+fn a_file_name_that_is_not_text_is_listed_like_any_other() {
+    let dir = repository();
+    let root = dir.path();
+    let name = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+    let (tracked, new) = (name(b"caf\xe9.txt"), name(b"\xff.txt"));
+    fs::write(root.join(&tracked), "one\n").unwrap();
+    commit_all(root);
+    fs::write(root.join(&tracked), "two\n").unwrap();
+    fs::write(root.join(&new), "new\n").unwrap();
+    let status = Project.status(root).unwrap();
+    let paths: Vec<_> = status.entries.iter().map(|e| (&e.path, e.lines)).collect();
+    assert_eq!(paths, [(&tracked, Some((1, 1))), (&new, Some((1, 0)))]);
+    assert!(Project.sides(root, &status.entries[0]).unwrap().is_some());
+    Project.stage(root, &status, &status.entries).unwrap();
+    let staged = Project.status(root).unwrap();
+    assert!(staged.entries.iter().all(|e| e.group == Group::Staged));
+    assert_eq!(staged.entries.len(), 2);
 }
 
 fn sides(root: &Path, group: Group, path: &str) -> Option<Sides> {

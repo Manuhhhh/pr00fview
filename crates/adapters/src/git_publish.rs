@@ -20,13 +20,28 @@ fn setting(root: &Path, key: &str) -> Option<String> {
     Some(value.trim_end_matches(['\n', '\r']).to_owned())
 }
 
+/// The settings that choose where a push goes. The last value of a key is the one in force.
+fn push_settings(root: &Path) -> HashMap<String, String> {
+    let keys = r"^(branch\..*\.(pushremote|remote)|remote\.pushdefault)$";
+    let listed = raw(git(root).args(["config", "-z", "--get-regexp", keys])).unwrap_or_default();
+    records(&listed)
+        .filter_map(|record| std::str::from_utf8(record).ok()?.split_once('\n'))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
 /// The remote a push of `branch` goes to, as Git would choose it.
 pub(super) fn remote_of(root: &Path, branch: &str) -> Option<String> {
     let listed = output(git(root).arg("remote")).ok()?;
     let listed: Vec<&str> = listed.lines().collect();
-    let chosen = setting(root, &format!("branch.{branch}.pushRemote"))
-        .or_else(|| setting(root, "remote.pushDefault"))
-        .or_else(|| setting(root, &format!("branch.{branch}.remote")).filter(|r| r != "."));
+    let mut settings = push_settings(root);
+    let chosen = settings
+        .remove(&format!("branch.{branch}.pushremote"))
+        .or_else(|| settings.remove("remote.pushdefault"))
+        .or_else(|| {
+            let followed = settings.remove(&format!("branch.{branch}.remote"));
+            followed.filter(|r| r != ".")
+        });
     match chosen {
         // Naming a remote that does not exist is how pushing is turned off: no fallback.
         Some(name) => listed.contains(&name.as_str()).then_some(name),

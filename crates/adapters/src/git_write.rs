@@ -32,11 +32,11 @@ pub(super) fn writer(root: &Path) -> Command {
 }
 
 /// Staged paths that are not under `prefix`, from the repository root.
-pub(super) fn outside(root: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+pub(super) fn outside(root: &Path, prefix: &[u8]) -> io::Result<Vec<PathBuf>> {
     if prefix.is_empty() {
         return Ok(Vec::new());
     }
-    let out = output(git(root).args([
+    let out = raw(git(root).args([
         "diff",
         "--cached",
         "--name-only",
@@ -46,10 +46,9 @@ pub(super) fn outside(root: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
         "--ignore-submodules=dirty",
         "-z",
     ]))?;
-    Ok(out
-        .split_terminator('\0')
+    Ok(records(&out)
         .filter(|path| !path.starts_with(prefix))
-        .map(PathBuf::from)
+        .map(path_of)
         .collect())
 }
 
@@ -71,7 +70,7 @@ fn top(root: &Path) -> io::Result<PathBuf> {
 fn index(root: &Path) -> io::Result<u64> {
     // Listed from the top: the index is the whole repository's, not the folder's.
     let top = top(root)?;
-    let listing = output(git(&top).args(["ls-files", "--stage", "-z"]))?;
+    let listing = raw(git(&top).args(["ls-files", "--stage", "-z"]))?;
     let mut hasher = DefaultHasher::new();
     listing.hash(&mut hasher);
     Ok(hasher.finish())
@@ -140,14 +139,18 @@ fn fingerprints(root: &Path, paths: &[&Path]) -> io::Result<BTreeMap<PathBuf, St
     Ok(all)
 }
 
-pub(super) fn revision(root: &Path, entries: &[Entry]) -> io::Result<Revision> {
+pub(super) fn revision(
+    root: &Path,
+    head: Option<String>,
+    entries: &[Entry],
+) -> io::Result<Revision> {
     let working: Vec<&Path> = entries
         .iter()
         .filter(|e| matches!(e.group, Group::Unstaged | Group::Untracked))
         .map(|e| e.path.as_path())
         .collect();
     Ok(Revision {
-        head: head(root)?,
+        head,
         index: index(root)?,
         files: fingerprints(root, &working)?,
     })
@@ -285,6 +288,15 @@ fn move_block(
     unchanged(root, seen)?;
     if !part {
         return Err(WriteError::Changed);
+    }
+    // Blocks are cut from the stored text, which such a filter replaces with something else.
+    let mut attribute = git(root);
+    attribute.args(["check-attr", "-z", "filter", "--"]);
+    let attribute = raw(attribute.arg(&entry.path)).map_err(failed)?;
+    if !matches!(records(&attribute).nth(2), Some(b"unspecified" | b"unset")) {
+        return Err(WriteError::Git(
+            "a Git filter converts this file: stage it whole".into(),
+        ));
     }
     // Read as the comparison read them: a text, neither a link nor a submodule.
     let sides = Project.sides(root, entry).map_err(failed)?;

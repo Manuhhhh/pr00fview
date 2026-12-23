@@ -1,6 +1,8 @@
 use pr00fview_core::ports::navigation::Navigation;
 use std::{
+    ffi::OsStr,
     fs,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -159,4 +161,93 @@ fn without_git_the_folders_the_listing_skips_are_the_hidden_ones() {
         Project.hidden(root),
         listed(&[(".cache", true), ("a/node_modules", true)])
     );
+}
+
+fn run_git(root: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(done.success(), "{args:?}");
+}
+
+#[test]
+fn the_diffs_read_together_are_the_ones_read_one_by_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run_git(root, &["init", "--quiet"]);
+    let odd = PathBuf::from(OsStr::from_bytes(b"caf\xe9 b/x.txt"));
+    fs::create_dir(root.join(odd.parent().unwrap())).unwrap();
+    let names = [
+        "a b/c.rs",
+        "ñandú.rs",
+        "ta\tb.rs",
+        "gone.rs",
+        "link",
+        "same.rs",
+    ]
+    .map(PathBuf::from);
+    fs::create_dir(root.join("a b")).unwrap();
+    for name in names.iter().chain([&odd]) {
+        fs::write(root.join(name), "one\ndiff --git a/x b/x\n").unwrap();
+    }
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-qm", "initial"]);
+    for name in names[..3].iter().chain([&odd]) {
+        fs::write(
+            root.join(name),
+            "two\ndiff --git a/x b/x\n* Unmerged path x\n",
+        )
+        .unwrap();
+    }
+    fs::remove_file(root.join("gone.rs")).unwrap();
+    fs::remove_file(root.join("link")).unwrap();
+    std::os::unix::fs::symlink("same.rs", root.join("link")).unwrap();
+    fs::write(root.join("new.rs"), "new\n").unwrap();
+
+    let changes = Project.changes(root).unwrap();
+    assert_eq!(changes.len(), 7, "{changes:?}");
+    assert!(changes.iter().any(|c| c.path == odd));
+    let together = Project.diffs(root, &changes);
+    assert_eq!(together.len(), changes.len());
+    for (change, patch) in changes.iter().zip(together) {
+        let alone = Project.diff(root, change).unwrap();
+        assert!(!alone.is_empty());
+        assert_eq!(patch.unwrap(), alone, "{change:?}");
+    }
+}
+
+#[test]
+fn a_folder_in_place_of_a_file_is_not_counted_in_the_diff_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run_git(root, &["init", "--quiet"]);
+    fs::write(root.join("thing"), "old\n").unwrap();
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-qm", "initial"]);
+    fs::remove_file(root.join("thing")).unwrap();
+    fs::create_dir(root.join("thing")).unwrap();
+    fs::write(root.join("thing/in"), "new\n").unwrap();
+    run_git(root, &["add", "thing/in"]);
+
+    let changes = Project.changes(root).unwrap();
+    let patches = Project.diffs(root, &changes);
+    let shown: Vec<_> = changes
+        .iter()
+        .zip(&patches)
+        .map(|(change, patch)| {
+            let patch = patch.as_ref().unwrap();
+            let (gone, came) = (patch.contains("\n-old"), patch.contains("\n+new"));
+            (change.path.to_str().unwrap(), gone, came)
+        })
+        .collect();
+    assert_eq!(shown, [("thing", true, false), ("thing/in", false, true)]);
 }

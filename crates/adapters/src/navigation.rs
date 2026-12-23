@@ -1,8 +1,11 @@
 //! Workspace browsing never changes a file or the Git index.
 use pr00fview_core::ports::navigation::{Change, Hit, Match, Navigation};
 use std::{
+    collections::HashMap,
+    ffi::OsStr,
     fs, io,
     ops::Range,
+    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -120,26 +123,53 @@ pub(crate) fn git(root: &Path) -> Command {
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "core.quotePath=false",
         ]);
     cmd
 }
 
 pub(crate) fn output(cmd: &mut Command) -> io::Result<String> {
+    String::from_utf8(raw(cmd)?).map_err(io::Error::other)
+}
+
+/// What `cmd` printed, byte for byte: a file name need not be UTF-8.
+pub(crate) fn raw(cmd: &mut Command) -> io::Result<Vec<u8>> {
     let out = cmd.output()?;
     if !out.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         ));
     }
-    String::from_utf8(out.stdout).map_err(io::Error::other)
+    Ok(out.stdout)
 }
 
-/// A configured clean/process filter could otherwise run a program on a working-tree file.
+/// The fields of a `-z` listing.
+pub(crate) fn records(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+    list.split_inclusive(|b| *b == 0)
+        .map(|field| field.strip_suffix(b"\0").unwrap_or(field))
+}
+
+pub(crate) fn path_of(name: &[u8]) -> PathBuf {
+    OsStr::from_bytes(name).into()
+}
+
+/// A clean/process filter configured by the repository could otherwise run its program on a
+/// working-tree file. One the user or the machine configured, such as Git LFS, is theirs.
+/// Git LFS runs in turn the extensions it finds configured, so those are looked at too.
 pub(crate) fn refuse_filters(root: &Path) -> io::Result<()> {
     let filters = git(root)
-        .args(["config", "--get-regexp", r"^filter\..*\.(clean|process)$"])
+        .args(["config", "--show-scope", "-z", "--get-regexp"])
+        .arg(r"^(filter\..*\.(clean|process)|lfs\.[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]\..*)$")
         .output()?;
-    if filters.status.code() != Some(1) {
+    let theirs = match filters.status.code() {
+        Some(0) => records(&filters.stdout)
+            .step_by(2)
+            .all(|scope| matches!(scope, b"system" | b"global" | b"command")),
+        Some(1) => true,
+        _ => false,
+    };
+    if !theirs {
         return Err(io::Error::other(
             "No se puede comparar sin ejecutar filtros de Git",
         ));
@@ -175,6 +205,9 @@ fn diff_command(root: &Path) -> io::Result<Command> {
         // Whatever `diff.submodule` says: a diff inside one runs the programs it configures.
         "--submodule=short",
         "--relative",
+        // Whatever `diff.mnemonicPrefix` says: `split_patch` reads them.
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
     ]);
     if git(root)
         .args(["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -188,6 +221,35 @@ fn diff_command(root: &Path) -> io::Result<Command> {
         cmd.arg("--cached");
     }
     Ok(cmd)
+}
+
+/// The patch of each file in the answer of one `diff` without renames. A name Git had to
+/// quote is left out.
+fn split_patch(all: &[u8]) -> HashMap<PathBuf, Vec<u8>> {
+    let mut patches: HashMap<PathBuf, Vec<u8>> = HashMap::new();
+    let mut current = None;
+    // Lines of a file always start with a space or a sign, so these are Git's own.
+    for line in all.split_inclusive(|b| *b == b'\n') {
+        if let Some(names) = line.strip_prefix(b"diff --git ") {
+            // `a/<path> b/<path>`, with the same path on both sides.
+            let names = names.strip_suffix(b"\n").unwrap_or(names);
+            let (old, new) = names.split_at(names.len() / 2);
+            current = match (old.strip_prefix(b"a/"), new.strip_prefix(b" b/")) {
+                (Some(old), Some(new)) if old == new => Some(path_of(old)),
+                _ => None,
+            };
+        } else if line.starts_with(b"diff ") || line.starts_with(b"* Unmerged path ") {
+            current = None;
+        }
+        if let Some(path) = &current {
+            // A file that became a link has two parts.
+            match patches.get_mut(path) {
+                Some(patch) => patch.extend_from_slice(line),
+                None => drop(patches.insert(path.clone(), line.to_vec())),
+            }
+        }
+    }
+    patches
 }
 
 fn search_file(root: &Path, path: &Path, needle: &str) -> Option<Hit> {
@@ -221,7 +283,7 @@ fn search_file(root: &Path, path: &Path, needle: &str) -> Option<Hit> {
 impl Navigation for Project {
     fn files(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
         let mut files = Vec::new();
-        if let Ok(list) = output(git(root).args([
+        if let Ok(list) = raw(git(root).args([
             "ls-files",
             "-z",
             "--cached",
@@ -231,8 +293,8 @@ impl Navigation for Project {
             ".",
         ])) {
             files.extend(
-                list.split_terminator('\0')
-                    .map(PathBuf::from)
+                records(&list)
+                    .map(path_of)
                     .filter(|p| !own(p) && checked(root, p).is_ok_and(|f| f.is_file())),
             );
         } else {
@@ -244,7 +306,7 @@ impl Navigation for Project {
     }
 
     fn hidden(&self, root: &Path) -> Vec<(PathBuf, bool)> {
-        let ignored = output(git(root).args([
+        let ignored = raw(git(root).args([
             "ls-files",
             "-z",
             "--others",
@@ -256,11 +318,10 @@ impl Navigation for Project {
         ]));
         let mut hidden: Vec<_> = match ignored {
             // Git marks a folder with a trailing slash and does not look inside it.
-            Ok(list) => list
-                .split_terminator('\0')
-                .map(|p| match p.strip_suffix('/') {
-                    Some(folder) => (PathBuf::from(folder), true),
-                    None => (PathBuf::from(p), false),
+            Ok(list) => records(&list)
+                .map(|p| match p.strip_suffix(b"/") {
+                    Some(folder) => (path_of(folder), true),
+                    None => (path_of(p), false),
                 })
                 .collect(),
             Err(_) => {
@@ -338,16 +399,16 @@ impl Navigation for Project {
 
     fn changes(&self, root: &Path) -> io::Result<Vec<Change>> {
         ensure_repository(root)?;
-        let list = output(diff_command(root)?.args(["--name-status", "-z", "--", "."]))?;
-        let mut fields = list.split_terminator('\0');
+        let list = raw(diff_command(root)?.args(["--name-status", "-z", "--", "."]))?;
+        let mut fields = records(&list);
         let mut changes = vec![];
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
             changes.push(Change {
-                path: path.into(),
-                status: status.chars().next().unwrap_or('M'),
+                path: path_of(path),
+                status: status.first().map_or('M', |s| char::from(*s)),
             });
         }
-        let new = output(git(root).args([
+        let new = raw(git(root).args([
             "ls-files",
             "-z",
             "--others",
@@ -355,8 +416,8 @@ impl Navigation for Project {
             "--",
             ".",
         ]))?;
-        changes.extend(new.split_terminator('\0').map(|path| Change {
-            path: path.into(),
+        changes.extend(records(&new).map(|path| Change {
+            path: path_of(path),
             status: '?',
         }));
         Ok(changes)
@@ -367,10 +428,29 @@ impl Navigation for Project {
             let text = self.read(root, &change.path)?;
             return Ok(text.lines().map(|l| format!("+{l}\n")).collect());
         }
-        output(
-            diff_command(root)?
-                .args(["--patch", "--"])
-                .arg(&change.path),
-        )
+        // A file in another encoding is still worth showing.
+        let patch = raw(diff_command(root)?
+            .args(["--patch", "--"])
+            .arg(&change.path))?;
+        Ok(String::from_utf8_lossy(&patch).into_owned())
+    }
+
+    fn diffs(&self, root: &Path, changes: &[Change]) -> Vec<io::Result<String>> {
+        // A conflicted file is listed apart from its patch.
+        let tracked = |change: &Change| !matches!(change.status, '?' | 'U');
+        let mut patches = HashMap::new();
+        if changes.iter().filter(|c| tracked(c)).count() > 1
+            && let Ok(mut cmd) = diff_command(root)
+            && let Ok(all) = raw(cmd.args(["--patch", "--", "."]))
+        {
+            patches = split_patch(&all);
+        }
+        changes
+            .iter()
+            .map(|change| match patches.get(&change.path) {
+                Some(patch) if tracked(change) => Ok(String::from_utf8_lossy(patch).into_owned()),
+                _ => self.diff(root, change),
+            })
+            .collect()
     }
 }

@@ -275,19 +275,19 @@ pub(super) fn between(root: &Path, compared: &Compared) -> io::Result<Command> {
 pub(super) fn files(root: &Path, compared: &Compared) -> io::Result<CommitFiles> {
     let prefix = line(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
     let lines = counts(between(root, compared)?)?;
-    let out = output(between(root, compared)?.args(["--name-status", "-z", "--"]))?;
-    let mut fields = out.split_terminator('\0');
+    let out = raw(between(root, compared)?.args(["--name-status", "-z", "--"]))?;
+    let mut fields = records(&out);
     let mut entries = Vec::new();
     while let (Some(status), Some(mut path)) = (fields.next(), fields.next()) {
-        let Some(letter) = status.chars().next() else {
+        let Some(letter) = status.first().map(|s| char::from(*s)) else {
             continue;
         };
         let mut old_path = None;
         if matches!(letter, 'R' | 'C') {
-            old_path = Some(PathBuf::from(path));
+            old_path = Some(path_of(path));
             path = fields.next().unwrap_or_default();
         }
-        let path = PathBuf::from(path);
+        let path = path_of(path);
         entries.push(Entry {
             group: Group::Committed,
             lines: lines.get(&path).copied(),
@@ -300,10 +300,9 @@ pub(super) fn files(root: &Path, compared: &Compared) -> io::Result<CommitFiles>
     let mut outside = 0;
     if !prefix.is_empty() {
         let mut all = between(root, compared)?;
-        let all = output(all.args(["--no-relative", "--name-only", "-z", "--"]))?;
-        outside = all
-            .split_terminator('\0')
-            .filter(|p| !p.starts_with(&prefix))
+        let all = raw(all.args(["--no-relative", "--name-only", "-z", "--"]))?;
+        outside = records(&all)
+            .filter(|p| !p.starts_with(prefix.as_bytes()))
             .count();
     }
     Ok(CommitFiles { entries, outside })

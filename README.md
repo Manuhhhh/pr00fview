@@ -238,7 +238,9 @@ and GitLab are not. Without `gh`, everything local keeps working.
 
 
 Git must be installed. External diff commands and text conversion are disabled, and the
-view is unavailable when Git has clean or process filters configured, to avoid running them.
+view is unavailable when the repository itself configures clean or process filters, or Git LFS
+extensions, to avoid running them. Those of your own Git configuration, such as Git LFS, run
+as in any Git command; a file they convert is staged whole, not by blocks.
 
 ### Contracts and theorems
 

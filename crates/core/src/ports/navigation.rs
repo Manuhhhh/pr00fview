@@ -78,4 +78,9 @@ pub trait Navigation: Send + Sync {
     /// Fails with `ErrorKind::Unsupported` when `root` is not under version control.
     fn changes(&self, root: &Path) -> io::Result<Vec<Change>>;
     fn diff(&self, root: &Path, change: &Change) -> io::Result<String>;
+    /// The patch of each of `changes`, in their order. Unlike `diff`, one never includes what
+    /// is below its path, which is a change of its own.
+    fn diffs(&self, root: &Path, changes: &[Change]) -> Vec<io::Result<String>> {
+        changes.iter().map(|c| self.diff(root, c)).collect()
+    }
 }

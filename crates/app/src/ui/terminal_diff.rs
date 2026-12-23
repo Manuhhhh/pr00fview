@@ -157,13 +157,8 @@ fn ask_git(git: &dyn Navigation, folder: &Path) -> Answer {
     let mut changes = git.changes(folder)?;
     // Sources first: they get the room for lines.
     changes.sort_by_key(|c| is_generated(&c.path.to_string_lossy()));
-    Ok(changes
-        .into_iter()
-        .map(|change| {
-            let patch = git.diff(folder, &change);
-            (change, patch)
-        })
-        .collect())
+    let patches = git.diffs(folder, &changes);
+    Ok(changes.into_iter().zip(patches).collect())
 }
 
 fn fingerprint(answer: &Answer) -> u64 {
