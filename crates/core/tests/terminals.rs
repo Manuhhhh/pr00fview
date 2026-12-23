@@ -133,3 +133,17 @@ fn a_tab_trades_places_with_another_and_stays_the_one_shown() {
     assert!(!sessions.swap_tab(id, 999, 0));
     assert_eq!(order(&sessions), [third, second, first]);
 }
+
+#[test]
+fn a_session_moves_to_the_start_or_the_end_of_the_list() {
+    let mut sessions = Sessions::default();
+    let ids = ["a", "b", "c"].map(|name| sessions.create(std::path::Path::new(name)));
+    let order = |sessions: &Sessions| sessions.all().iter().map(|s| s.id).collect::<Vec<_>>();
+
+    assert!(sessions.move_session(ids[0], true));
+    assert_eq!(order(&sessions), [ids[1], ids[2], ids[0]]);
+    assert!(sessions.move_session(ids[2], false));
+    assert_eq!(order(&sessions), [ids[2], ids[1], ids[0]]);
+    assert!(!sessions.move_session(99, true));
+    assert_eq!(order(&sessions), [ids[2], ids[1], ids[0]]);
+}

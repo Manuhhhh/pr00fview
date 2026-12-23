@@ -306,6 +306,12 @@ impl ReviewView {
                     v.rename_terminal(id, window, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                    v.open_window_menu(WindowRef::Workspace(id), e.position, cx)
+                }),
+            )
             .child(if self.terminals.renaming == Some(Renaming::Session(id)) {
                 // A click places the cursor; it must not reach the row and move the focus.
                 div()
@@ -330,15 +336,6 @@ impl ReviewView {
                             .text_color(rgb(ink::muted()))
                             .child(a.agent.name())
                     }))
-                    .when(selected, |el| {
-                        el.child(
-                            small_button("rename-terminal", tr("Renombrar", "Rename").into(), true)
-                                .on_click(cx.listener(move |v, _, window, cx| {
-                                    cx.stop_propagation();
-                                    v.rename_terminal(id, window, cx);
-                                })),
-                        )
-                    })
                     .child(
                         row()
                             .id(("close-row", id as usize))

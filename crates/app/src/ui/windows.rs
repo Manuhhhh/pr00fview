@@ -50,6 +50,8 @@ pub(super) enum WindowRef {
     Tab(u64),
     /// Settings, open like one more file.
     Settings,
+    /// A terminal of the side list, which is no window: it only has the menu.
+    Workspace(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -59,6 +61,8 @@ enum Entry {
     CopyPath,
     Close,
     CloseOthers,
+    MoveFirst,
+    MoveLast,
 }
 
 /// Which bar a chord speaks to: Ctrl the files, Alt the terminal's tabs.
@@ -275,7 +279,7 @@ impl ReviewView {
         match window {
             WindowRef::File(path) => Some(path.clone()),
             WindowRef::Diff((_, relative)) => self.root.as_ref().map(|r| r.join(relative)),
-            WindowRef::Tab(_) | WindowRef::Settings => None,
+            WindowRef::Tab(_) | WindowRef::Settings | WindowRef::Workspace(_) => None,
         }
     }
 
@@ -477,7 +481,7 @@ impl ReviewView {
                 self.refocus = true;
                 self.show_change(key, cx);
             }
-            WindowRef::Tab(_) => {}
+            WindowRef::Tab(_) | WindowRef::Workspace(_) => {}
         }
     }
 
@@ -680,6 +684,7 @@ impl ReviewView {
                     .collect();
                 self.close_tabs(others, cx);
             }
+            WindowRef::Workspace(_) => {}
         }
     }
 
@@ -748,6 +753,9 @@ impl ReviewView {
 
     pub(super) fn window_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (at, window) = self.windows.menu.clone()?;
+        if let WindowRef::Workspace(id) = window {
+            return Some(context_menu(at, self.workspace_menu(id, cx)));
+        }
         let pinned = self.pinned(&window);
         let pin = if pinned {
             tr("Desanclar", "Unpin")
@@ -774,6 +782,52 @@ impl ReviewView {
                 true,
             ),
         ]);
+        Some(context_menu(at, self.menu_of(entries, cx)))
+    }
+
+    /// The menu of a terminal in the side list.
+    fn workspace_menu(&self, id: u64, cx: &mut Context<Self>) -> Stateful<Div> {
+        // A pinned tab keeps its terminal.
+        let closable = self.terminals.sessions.get(id).is_some_and(|session| {
+            !session
+                .tabs
+                .iter()
+                .any(|t| self.pinned(&WindowRef::Tab(t.id)))
+        });
+        let entries = [
+            (
+                Entry::Rename,
+                "window-rename",
+                tr("Renombrar", "Rename"),
+                true,
+            ),
+            (
+                Entry::MoveFirst,
+                "workspace-first",
+                tr("Mover al principio", "Move to start"),
+                true,
+            ),
+            (
+                Entry::MoveLast,
+                "workspace-last",
+                tr("Mover al final", "Move to end"),
+                true,
+            ),
+            (
+                Entry::Close,
+                "window-close",
+                tr("Cerrar", "Close"),
+                closable,
+            ),
+        ];
+        self.menu_of(entries, cx)
+    }
+
+    fn menu_of(
+        &self,
+        entries: impl IntoIterator<Item = (Entry, &'static str, &'static str, bool)>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let mut panel = menu_panel("window-menu").on_mouse_down_out(cx.listener(|v, _, _, cx| {
             v.close_window_menu();
             cx.notify();
@@ -785,7 +839,7 @@ impl ReviewView {
                 )
             }));
         }
-        Some(context_menu(at, panel))
+        panel
     }
 
     fn choose_window_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -797,21 +851,17 @@ impl ReviewView {
             (Entry::Pin, target) => self.toggle_pin(target, cx),
             (Entry::CloseOthers, target) => self.close_others(target, cx),
             (Entry::Close, WindowRef::Tab(tab)) => self.close_tab(tab, cx),
+            (Entry::Close, WindowRef::Workspace(id)) => self.request_close_terminal(id, cx),
             (Entry::Close, file) => self.close_file(file, cx),
             (Entry::CopyPath, file) => {
                 if let Some(path) = self.window_path(&file) {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
                 }
             }
-            (Entry::Rename, WindowRef::Tab(tab)) => {
-                if let Some(session) = self.terminals.selected
-                    && !self.terminals.shown
-                {
-                    self.open_terminal(session, window, cx);
-                }
-                self.select_tab(tab, window, cx);
-                self.rename_tab(tab, window, cx);
-            }
+            (Entry::Rename, WindowRef::Tab(tab)) => self.name_tab(tab, window, cx),
+            (Entry::Rename, WindowRef::Workspace(id)) => self.name_terminal(id, window, cx),
+            (Entry::MoveFirst, WindowRef::Workspace(id)) => self.move_terminal(id, false, cx),
+            (Entry::MoveLast, WindowRef::Workspace(id)) => self.move_terminal(id, true, cx),
             _ => {}
         }
     }
@@ -1009,7 +1059,7 @@ impl ReviewView {
 pub(super) fn close_body(window: &WindowRef) -> String {
     let file = match window {
         WindowRef::File(path) | WindowRef::Diff((_, path)) => path.display().to_string(),
-        WindowRef::Tab(_) | WindowRef::Settings => String::new(),
+        WindowRef::Tab(_) | WindowRef::Settings | WindowRef::Workspace(_) => String::new(),
     };
     localize!(
         "Se perderán los cambios sin guardar de {file}.",

@@ -79,6 +79,10 @@ pub(super) enum Shortcut {
     New,
     /// The tab on screen; the only one closes its terminal.
     Close,
+    /// Name the selected tab.
+    RenameTab,
+    /// Name the selected terminal.
+    RenameTerminal,
 }
 
 fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> {
@@ -86,6 +90,18 @@ fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> 
         shift: true,
         ..gpui::Modifiers::control()
     };
+    if stroke.key == "r" {
+        if stroke.modifiers == gpui::Modifiers::alt() {
+            return Some(Shortcut::RenameTab);
+        }
+        let alt_shift = gpui::Modifiers {
+            shift: true,
+            ..gpui::Modifiers::alt()
+        };
+        if stroke.modifiers == alt_shift {
+            return Some(Shortcut::RenameTerminal);
+        }
+    }
     if stroke.modifiers == shifted {
         return (stroke.key == "t").then_some(Shortcut::New);
     }
@@ -469,6 +485,44 @@ impl ReviewView {
         }
     }
 
+    fn selected_terminal(&self) -> Option<(u64, &Session)> {
+        let id = self.terminals.selected?;
+        Some((id, self.terminals.sessions.get(id)?))
+    }
+
+    /// Edits the name of a tab of the selected terminal, whose view carries the input.
+    pub(super) fn name_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.terminals.selected
+            && !self.terminals.shown
+        {
+            self.open_terminal(session, window, cx);
+        }
+        self.select_tab(tab, window, cx);
+        self.rename_tab(tab, window, cx);
+    }
+
+    /// Edits the name of a terminal in the list, bringing its row into sight.
+    pub(super) fn name_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav.ensure_panel();
+        self.terminals.collapsed = false;
+        let query = self.terminals.query(cx);
+        if !self.terminals.sessions.matching(query).any(|s| s.id == id) {
+            self.terminals
+                .filter
+                .update(cx, |input, cx| input.clear_query(cx));
+        }
+        self.reveal_terminal(cx);
+        self.rename_terminal(id, window, cx);
+    }
+
+    /// Takes a terminal to the end of the list, or to its start.
+    pub(super) fn move_terminal(&mut self, id: u64, to_end: bool, cx: &mut Context<Self>) {
+        if self.terminals.sessions.move_session(id, to_end) {
+            self.sync_terminals();
+            cx.notify();
+        }
+    }
+
     pub(super) fn rename_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.terminals.selected;
         if let Some(session) = selected.and_then(|id| self.terminals.sessions.get(id)) {
@@ -809,6 +863,22 @@ impl ReviewView {
                     self.close_tab(tab, cx);
                 }
                 return Some(true);
+            }
+            // Without a terminal the chord is not taken.
+            Some(Shortcut::RenameTab) => {
+                if let Some(tab) = self
+                    .selected_terminal()
+                    .map(|(_, session)| session.active_tab().id)
+                {
+                    self.name_tab(tab, window, cx);
+                    return Some(true);
+                }
+            }
+            Some(Shortcut::RenameTerminal) => {
+                if let Some(id) = self.selected_terminal().map(|(id, _)| id) {
+                    self.name_terminal(id, window, cx);
+                    return Some(true);
+                }
             }
             None => {}
         }

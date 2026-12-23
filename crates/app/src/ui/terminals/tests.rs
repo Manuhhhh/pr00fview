@@ -71,6 +71,13 @@ fn control_t_and_control_shift_t_open_anywhere_and_control_w_closes_only_on_the_
         assert_eq!(shortcut("ctrl-shift-t", shown), Some(Shortcut::New));
     }
     assert_eq!(shortcut("ctrl-w", true), Some(Shortcut::Close));
+    for shown in [false, true] {
+        assert_eq!(shortcut("alt-r", shown), Some(Shortcut::RenameTab));
+        assert_eq!(
+            shortcut("alt-shift-r", shown),
+            Some(Shortcut::RenameTerminal)
+        );
+    }
     assert_eq!(shortcut("ctrl-w", false), None);
     assert_eq!(shortcut("ctrl-1", true), None);
     for keys in ["t", "w", "ctrl-shift-w", "alt-w", "ctrl-c"] {
