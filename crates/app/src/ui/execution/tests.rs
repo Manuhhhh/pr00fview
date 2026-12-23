@@ -682,6 +682,7 @@ fn commands_of_a_package_are_offered_once_the_gathered_packages_are_kept() {
                     suffixes: vec![".ts".into()],
                     contains: None,
                     in_package: true,
+                    project: false,
                 }],
             )];
             // As the gathering leaves them: the packages move to the extensions' state.
@@ -714,6 +715,7 @@ fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
                 suffixes: vec![".ts".into()],
                 contains: None,
                 in_package: true,
+                project: false,
             };
             services.external.actions = ["rust-tests", "flint"]
                 .map(|id| (id.into(), vec![run.clone()]))
@@ -738,6 +740,10 @@ fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
             v.ext.activation.set("flint", Scope::Project);
             assert_eq!(lines(v, cx), ["flint run"]);
             v.ext.activation.set("rust-tests", Scope::Project);
+            assert_eq!(lines(v, cx), ["cargo run", "flint run"]);
+            // Nor is a file needed.
+            v.drop_draft(cx);
+            assert!(v.editor.is_none());
             assert_eq!(lines(v, cx), ["cargo run", "flint run"]);
         });
         until(cx, view, |_| true, |cx| cx.quit());

@@ -65,6 +65,51 @@ fn cargo_packages(files: &[PathBuf]) -> Vec<Detection> {
         .collect()
 }
 
+/// The folders with one of `manifests`, without those inside another: a workspace answers for
+/// its members.
+fn outermost(files: &[PathBuf], manifests: &[&str]) -> Vec<PathBuf> {
+    let all: HashSet<&Path> = files
+        .iter()
+        .filter(|f| {
+            manifests
+                .iter()
+                .any(|m| f.file_name().is_some_and(|n| n == *m))
+        })
+        .filter_map(|f| f.parent())
+        .collect();
+    let mut found: Vec<PathBuf> = all
+        .iter()
+        .filter(|folder| !folder.ancestors().skip(1).any(|above| all.contains(above)))
+        .map(|folder| folder.to_path_buf())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Where each extension's commands run with no file to tell: its packages, or for the tools
+/// with workspaces of their own, only the outer ones.
+fn project_folders(
+    files: &[PathBuf],
+    detections: &[(String, Vec<Detection>)],
+) -> HashMap<String, Vec<PathBuf>> {
+    let mut folders: HashMap<String, Vec<PathBuf>> = detections
+        .iter()
+        .map(|(id, found)| (id.clone(), found.iter().map(|d| d.root.clone()).collect()))
+        .collect();
+    let cargo = outermost(files, &["Cargo.toml"]);
+    folders.insert("rust-tests".into(), cargo.clone());
+    folders.insert(super::extensions::FLINT.into(), cargo);
+    folders.insert(
+        "blood-tests".into(),
+        outermost(files, &["workspace.blood", "package.blood"]),
+    );
+    folders.insert(
+        super::extensions::LEAN.into(),
+        outermost(files, &["lakefile.lean", "lakefile.toml"]),
+    );
+    folders
+}
+
 /// The Cargo packages with a program to run: Cargo's usual files, or a `[[bin]]`.
 fn cargo_programs(files: &[PathBuf], reader: &dyn FileReader) -> Vec<PathBuf> {
     let named: HashSet<PathBuf> = files
@@ -724,6 +769,12 @@ impl ReviewView {
             self.services.read_text.clone(),
             self.services.tool_status.clone(),
         );
+        let built_in = external.actions.iter().flat_map(|(_, actions)| actions);
+        let installed = external.appearances.iter().flat_map(|p| &p.actions);
+        let suffixes: HashSet<String> = built_in
+            .chain(installed)
+            .flat_map(|a| a.suffixes.clone())
+            .collect();
         let job = cx.background_executor().spawn(async move {
             let inventory = Inventory {
                 root: &root,
@@ -759,15 +810,26 @@ impl ReviewView {
                 cargo: cargo_programs(&files, &reader),
                 blood: blood_programs(&files, &reader),
             };
+            let folders = project_folders(&files, &detections);
+            let suffixes: HashSet<String> = suffixes
+                .into_iter()
+                .filter(|s| {
+                    let named = |f: &PathBuf| f.to_str().is_some_and(|f| f.ends_with(s.as_str()));
+                    files.iter().any(named)
+                })
+                .collect();
             let listed = gathered
                 .categories()
                 .into_iter()
                 .flat_map(|category| gathered.declarations(category));
             let colors = code_colors(listed, &highlight);
-            (gathered, detections, programs, tools, allowed, colors)
+            (
+                gathered, detections, programs, tools, allowed, colors, folders, suffixes,
+            )
         });
         cx.spawn(async move |this, cx| {
-            let (gathered, detections, programs, tools, allowed, colors) = job.await;
+            let (gathered, detections, programs, tools, allowed, colors, folders, suffixes) =
+                job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.gather_epoch != epoch {
                     return;
@@ -775,6 +837,8 @@ impl ReviewView {
                 v.ext.detections = detections.into_iter().collect();
                 v.ext.programs = programs;
                 v.ext.code_colors = colors;
+                v.ext.folders = folders;
+                v.ext.suffixes = suffixes;
                 v.ext.tools = tools;
                 v.ext.allowed = allowed;
                 v.gathered = gathered;
@@ -797,6 +861,42 @@ mod tests {
         let files = ["Cargo.toml", "app/Cargo.toml", "app/src/main.rs"].map(PathBuf::from);
         let roots: Vec<_> = cargo_packages(&files).into_iter().map(|d| d.root).collect();
         assert_eq!(roots, [PathBuf::new(), PathBuf::from("app")]);
+    }
+
+    #[test]
+    fn a_project_is_checked_from_its_outer_packages() {
+        let files = [
+            "app/Cargo.toml",
+            "tool/Cargo.toml",
+            "tool/inner/Cargo.toml",
+            "tools/Cargo.toml",
+            "workspace.blood",
+            "pkg/package.blood",
+            "proofs/lakefile.toml",
+        ]
+        .map(PathBuf::from);
+        let detected = |root: &str| Detection {
+            root: root.into(),
+            reason: "".into(),
+            files: vec![],
+        };
+        let found = [
+            ("bun".to_owned(), vec![detected("web"), detected("web/lib")]),
+            ("blood-tests".to_owned(), vec![detected("pkg")]),
+        ];
+        let folders = project_folders(&files, &found);
+        let of = |id: &str| {
+            folders[id]
+                .iter()
+                .map(|f| f.to_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("rust-tests"), ["app", "tool", "tools"]);
+        assert_eq!(of("flint"), of("rust-tests"));
+        assert_eq!(of("blood-tests"), [""]);
+        assert_eq!(of("lean"), ["proofs"]);
+        // Its own packages do not answer for the ones inside.
+        assert_eq!(of("bun"), ["web", "web/lib"]);
     }
 
     #[test]

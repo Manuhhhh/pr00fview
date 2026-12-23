@@ -167,6 +167,10 @@ pub(super) struct Extensions {
     pub detections: HashMap<String, Vec<Detection>>,
     /// The packages with something to run, as of the last gather.
     pub programs: Programs,
+    /// Where each extension's commands run for the project as a whole.
+    pub folders: HashMap<String, Vec<PathBuf>>,
+    /// The file name endings of the commands that some file of the project has.
+    pub suffixes: HashSet<String>,
     /// The colors of the code quoted in the panel's rows, by their text.
     pub code_colors: HashMap<String, super::style::Highlights>,
     /// Installed providers allowed to run here, as of the last gather.

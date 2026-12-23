@@ -24,12 +24,19 @@ pub struct Action {
     pub contains: Option<String>,
     /// Offered only inside a package the extension found, and run there.
     pub in_package: bool,
+    /// Offered only for the project as a whole, when the open file has no command.
+    pub project: bool,
 }
 
 impl Action {
     pub fn handles(&self, name: &str, text: &str) -> bool {
         self.suffixes.iter().any(|s| name.ends_with(s.as_str()))
             && self.contains.as_deref().is_none_or(|c| text.contains(c))
+    }
+
+    /// Whether it can be typed with no file open.
+    pub fn needs_file(&self) -> bool {
+        self.contains.is_some() || self.command.contains("{file}")
     }
 
     /// The line to type, with `file` and `cargo` already quoted for a shell.
@@ -54,6 +61,7 @@ mod tests {
             suffixes: vec![".rs".into()],
             contains: Some("fn main(".into()),
             in_package: false,
+            project: false,
         };
         assert_eq!(
             action.line("'{cargo}.rs'", "flint"),

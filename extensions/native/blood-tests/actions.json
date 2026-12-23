@@ -6,6 +6,9 @@
     {"kind": "run", "label": "This file, release", "command": "blood run --release {file}", "suffixes": [".blood"], "contains": "fn main("},
     {"kind": "check", "label": "Check", "command": "blood check {file}", "suffixes": [".blood"]},
     {"kind": "test", "label": "This file", "command": "blood test {file}", "suffixes": [".blood"]},
-    {"kind": "lint", "label": "Blood lint", "command": "blood lint {file}", "suffixes": [".blood"]}
+    {"kind": "lint", "label": "Blood lint", "command": "blood lint {file}", "suffixes": [".blood"]},
+    {"kind": "check", "label": "Check", "command": "blood check", "suffixes": [".blood"], "in_package": true, "project": true},
+    {"kind": "test", "label": "All tests", "command": "blood test", "suffixes": [".blood"], "in_package": true, "project": true},
+    {"kind": "lint", "label": "Blood lint", "command": "blood lint", "suffixes": [".blood"], "in_package": true, "project": true}
   ]
 }

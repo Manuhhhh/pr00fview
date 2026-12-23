@@ -75,6 +75,7 @@ fn action(value: &Value) -> Option<Action> {
         suffixes: suffixes.filter(|s| !s.is_empty())?,
         contains: value["contains"].as_str().map(str::to_owned),
         in_package: value["in_package"].as_bool().unwrap_or(false),
+        project: value["project"].as_bool().unwrap_or(false),
     })
 }
 

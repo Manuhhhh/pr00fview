@@ -345,12 +345,12 @@ A button with one way to do something does it at once; with several, marked **â–
 | --- | --- | --- | --- | --- |
 | Rust tests (in a Cargo package) | `cargo run`, `--release` | `cargo check`, `--all-targets` | `cargo test`, `--release` | `cargo clippy`, and failing on warnings |
 | Flint (in a Cargo package) | `flint run`, `--release` | `flint check`, `--all-targets` | `flint test`, `--release` | |
-| Blood tests (`.blood`) | `blood run`, `--release` (in a package with an `entry`, or in the project's only one), and this file (with a `fn main`) | `blood check` | `blood test` | `blood lint` |
+| Blood tests (`.blood`) | `blood run`, `--release` (in a package with an `entry`), and this file (with a `fn main`) | `blood check` | `blood test` | `blood lint` |
 | Bun (in a Bun package, `.ts`) | `bun run`, watching | `bunx --no-install tsc --noEmit` | `bun test`, watching | |
 | Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | |
 | Lean (`.lean`) | | `lake build` | | |
 
-Running from a library runs the project's only program; with several, or none, **Run** is not offered there. Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
+No file has to be open. Without one, or with one that has no commands, such as a README, the buttons act on the project: **Run** offers each of its programs, and the others run in its outer packages (the Cargo or Blood workspace, or each package when there are several), so `blood check`, `blood test` and `blood lint` cover the whole project. When there is more than one place, each entry of the list says its folder. Commands with `{file}` still need a file. Running from a library offers every program of the project. Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
 
 An extension of your own adds commands with an `actions.json` in its folder, installed like a palette or icons:
 
@@ -363,7 +363,7 @@ An extension of your own adds commands with an `actions.json` in its folder, ins
 }
 ```
 
-`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
+`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command for when no file with commands is open. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
 
 The lower part of the sidebar lists **workspaces**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A workspace row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 
