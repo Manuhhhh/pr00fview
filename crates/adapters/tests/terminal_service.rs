@@ -267,7 +267,7 @@ fn a_shell_survives_the_window_and_the_service_exits_once_idle() {
     // The program that is interrupted prints it, so it already has the terminal by then.
     run(
         &host,
-        "printf '\\033[?1049h\\033[H%s\\n' alt-$((1+2)); sleep 30",
+        "sh -c \"printf '\\033[?1049h\\033[H%s\\n' alt-$((1+2)); exec sleep 30\"",
     );
     seen.shows(&host, "alt-3");
     press(&host, "c", true);

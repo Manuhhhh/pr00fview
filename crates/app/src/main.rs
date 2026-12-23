@@ -590,6 +590,18 @@ mod tests {
     /// The colors Settings offers to replace are the ones the built-in theme really emits.
     #[test]
     fn switched_off_rust_coloring_leaves_rust_plain_and_lean_colored() {
+        // The switches belong to the process and other tests move them, so another runs.
+        if std::env::var_os("PR00FVIEW_COLORING_TEST").is_none() {
+            let name = "tests::switched_off_rust_coloring_leaves_rust_plain_and_lean_colored";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env("PR00FVIEW_COLORING_TEST", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
         let colors = Switched(Arc::new(SyntectHighlighter::new(None)));
         let colored = |name, text| colors.highlight(name, text).iter().any(|l| !l.is_empty());
         assert!(colored("a.rs", "fn a() {}"));
