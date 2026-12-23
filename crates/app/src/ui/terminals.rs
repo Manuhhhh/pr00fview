@@ -363,9 +363,12 @@ impl ReviewView {
 
     /// Asks for the user's shell in the session's folder.
     fn launch(&mut self, session: u64, tab: u64) {
-        let Some(cwd) = self.terminals.sessions.get(session).map(|s| s.cwd.clone()) else {
-            return;
-        };
+        if let Some(cwd) = self.terminals.sessions.get(session).map(|s| s.cwd.clone()) {
+            self.launch_in(tab, cwd);
+        }
+    }
+
+    fn launch_in(&mut self, tab: u64, cwd: PathBuf) {
         self.terminals.problem = None;
         self.terminals.sessions.set_state(tab, TabState::Starting);
         self.terminals.command(Command::Launch { tab, cwd });
@@ -384,6 +387,15 @@ impl ReviewView {
 
     /// A new session with its shell, not yet on screen.
     fn create_terminal(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
+        let id = self.list_terminal(folder, cx);
+        if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
+            self.launch(id, tab);
+        }
+        id
+    }
+
+    /// A new session in the list, its shell still to be launched.
+    fn list_terminal(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
         let id = self.terminals.sessions.create(folder);
         // A filter that hides the new row is dropped.
         if !self
@@ -397,9 +409,6 @@ impl ReviewView {
                 .update(cx, |input, cx| input.clear_query(cx));
         }
         self.terminals.collapsed = false;
-        if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
-            self.launch(id, tab);
-        }
         id
     }
 

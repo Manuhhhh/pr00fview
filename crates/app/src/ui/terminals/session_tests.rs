@@ -146,6 +146,48 @@ fn a_terminal_that_no_longer_runs_is_not_returned_to() {
 }
 
 #[test]
+fn every_command_of_a_project_opens_in_one_workspace() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        host.answer([Update::Link(Link::Connected)]);
+        v.poll_terminals(cx);
+        v.root = Some("/work/app".into());
+        // One of the user's own in the same folder is left alone.
+        let own = v.add_terminal_in(Path::new("/work/app"), cx);
+        host.asked();
+
+        let run = v.command_tab(Path::new("/work/app/lib"), "cargo run", cx);
+        let test = v.command_tab(Path::new("/work/app"), "cargo test", cx);
+        assert_eq!(v.terminals.sessions.len(), 2);
+        assert_eq!(v.terminals.sessions.get(own).unwrap().tabs.len(), 1);
+        let shared = v.terminals.sessions.get(v.terminals.selected.unwrap());
+        let shared = shared.unwrap().clone();
+        assert_eq!(shared.name, "app · run");
+        assert_eq!(shared.tab_name(run.unwrap()), Some("cargo run"));
+        assert_eq!(shared.tab_name(test.unwrap()), Some("cargo test"));
+        assert_eq!(v.terminals.dock_tab, test);
+        // Each runs in its own folder, whatever the workspace's is.
+        let folders: Vec<_> = host
+            .asked()
+            .into_iter()
+            .filter_map(|asked| match asked {
+                Command::Launch { tab, cwd } => Some((Some(tab), cwd)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            folders,
+            [(run, "/work/app/lib".into()), (test, "/work/app".into())]
+        );
+
+        v.root = Some("/work/other".into());
+        v.command_tab(Path::new("/work/other"), "cargo run", cx);
+        assert_eq!(v.terminals.sessions.len(), 3);
+    });
+}
+
+#[test]
 fn the_panel_shows_a_shell_under_the_code_and_closing_it_ends_nothing() {
     with_view(|v, cx| {
         let host = FakeHost::default();

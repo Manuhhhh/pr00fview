@@ -153,6 +153,39 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// A new shell in `folder` for `command`, as a tab of the project's one workspace for
+    /// commands, which is listed the first time.
+    pub(in crate::ui) fn command_tab(
+        &mut self,
+        folder: &Path,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let root = self.root.clone().unwrap_or_else(|| folder.to_path_buf());
+        let project = root.file_name().unwrap_or(root.as_os_str());
+        let name = format!("{} · run", project.to_string_lossy());
+        let sessions = &mut self.terminals.sessions;
+        // Found by what is stored of it, so it is still the one after a restart.
+        let listed = sessions
+            .all()
+            .iter()
+            .find(|s| s.cwd == root && s.name == name)
+            .map(|s| s.id);
+        let (id, tab) = match listed {
+            Some(id) => (id, sessions.open_tab(id)?),
+            None => {
+                let id = self.list_terminal(&root, cx);
+                self.terminals.sessions.rename(id, &name);
+                (id, self.terminals.sessions.get(id)?.active_tab().id)
+            }
+        };
+        self.terminals.sessions.rename_tab(tab, command);
+        self.launch_in(tab, folder.to_path_buf());
+        self.terminals.selected = Some(id);
+        self.terminals.dock_tab = Some(tab);
+        Some(tab)
+    }
+
     /// Types `command` in a shell of its own, where it can be read and stopped.
     pub(in crate::ui) fn run_line(
         &mut self,
@@ -161,10 +194,9 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.create_terminal(folder, cx);
-        self.terminals.selected = Some(id);
-        let session = self.terminals.sessions.get(id);
-        self.terminals.dock_tab = session.map(|s| s.active_tab().id);
+        if self.command_tab(folder, &command, cx).is_none() {
+            return;
+        }
         self.open_dock(window, cx);
         self.terminals.command(Command::Paste(command));
         self.terminals.command(Command::Key(KeyPress {

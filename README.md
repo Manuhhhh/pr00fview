@@ -339,7 +339,7 @@ keep their own permission per folder.
 
 ### Commands
 
-A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a new terminal. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
+A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a new terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
 | Extension | Run | Check | Tests | Lint |
 | --- | --- | --- | --- | --- |
