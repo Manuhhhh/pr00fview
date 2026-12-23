@@ -28,6 +28,8 @@ Pr00fview helps people compare Rust code with Lean contracts. Preserve the disti
 
 Use the existing Cargo workspace and inherited version. Prefer a module over a new crate unless the change needs a separate dependency boundary.
 
+To create or change an extension, follow [`skills/pr00fview-extension/SKILL.md`](skills/pr00fview-extension/SKILL.md).
+
 ## Protect verification evidence
 
 - A name match is not a proof. A successful process exit alone is not proof evidence. Never turn missing, contradictory or malformed evidence into `Proved`.
