@@ -959,6 +959,7 @@ impl ReviewView {
             self.current = None;
             self.show_review(None, empty_review());
             self.gathered = Default::default();
+            self.load_panel(cx);
             self.request_statements(cx);
         }
     }

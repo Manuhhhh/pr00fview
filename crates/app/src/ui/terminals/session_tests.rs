@@ -921,3 +921,45 @@ fn returning_to_a_terminal_workspace_shows_its_diff_at_once() {
     });
     assert!(done.get(), "the script did not finish");
 }
+
+#[test]
+fn switching_extensions_colors_the_diff_again() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let patch = Edited::default();
+        *patch.0.lock().unwrap() = "+one\n";
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.navigation = Arc::new(patch);
+        let colored = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = colored.clone();
+        services.highlight = Arc::new(move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![]
+        });
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let (list, [(first, _), _]) = stored();
+            v.adopt_terminals(list, Box::new(FakeHost::default()), cx);
+            v.show_terminal(first, cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
+            wait(200).await;
+            let before = colored.load(std::sync::atomic::Ordering::SeqCst);
+            view.update(cx, |v, cx| v.apply_activation(cx));
+            wait(200).await;
+            assert!(colored.load(std::sync::atomic::Ordering::SeqCst) > before);
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}

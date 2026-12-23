@@ -1853,6 +1853,36 @@ mod gathered_panel {
         }
     }
 
+    #[test]
+    fn without_an_open_file_the_project_is_still_listed() {
+        let seen = Rc::new(RefCell::new(None));
+        let report = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let services = with_providers(vec![found("tests", Category::Tests)]);
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                v.ext.pending = false;
+                v.load_panel(cx);
+            });
+            let after = view.clone();
+            later(cx, 300, move |cx| {
+                after.update(cx, |v, cx| {
+                    let in_file = v.rows(Category::Tests).len();
+                    v.choose_scope(Scope::Project, cx);
+                    let in_project = v.rows(Category::Tests).len();
+                    *report.borrow_mut() = Some((v.current_category(), in_file, in_project));
+                });
+            });
+            stop_after(cx, 500, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        assert_eq!(*seen.borrow(), Some((Some(Category::Tests), 0, 1)));
+    }
+
     /// Opens a file in a view, gathers, and reports the layout once the answer had time to land.
     /// `meanwhile` runs right after `load_panel`, before any answer.
     fn layout_after(
@@ -4757,6 +4787,71 @@ mod native_switches {
             .detach();
         });
         assert_eq!(*chosen.lock().unwrap(), [PathBuf::from("/mine")]);
+    }
+
+    #[test]
+    fn without_an_open_file_the_checks_stay_beside_when_something_checks() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let report = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let services = |external: super::super::extensions::External| {
+                let mut services = services_with(
+                    Arc::new(|_| Err(io::Error::other("unused"))),
+                    Arc::new(|_, _| Err("unused".into())),
+                    Arc::new(|_, _, _| Ok(())),
+                    Arc::new(|_, _| Ok(())),
+                );
+                services.external = external;
+                services
+            };
+            let checker = super::super::extensions::External {
+                names: vec![("tests".into(), "Tests".into())],
+                ..Default::default()
+            };
+            let nothing =
+                cx.new(|cx| test_view(services(Default::default()), Path::new("demo"), vec![], cx));
+            let checked = cx.new(|cx| test_view(services(checker), Path::new("demo"), vec![], cx));
+            for view in [&nothing, &checked] {
+                view.update(cx, |v, _| {
+                    v.ext.pending = false;
+                    report.borrow_mut().push(v.shown_view() == View::Both);
+                });
+            }
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = (&nothing, &checked);
+                async {}
+            })
+            .detach();
+        });
+        assert_eq!(*seen.borrow(), [false, true]);
+    }
+
+    #[test]
+    fn a_folder_picker_that_fails_says_so() {
+        let done = Rc::new(std::cell::Cell::new(false));
+        let finished = done.clone();
+        gpui_platform::headless().run(move |cx| {
+            let services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                v.picked_extension(Err("no portal".into()), cx);
+                assert!(v.notice.as_deref().is_some_and(|n| n.contains("no portal")));
+            });
+            finished.set(true);
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        assert!(done.get());
     }
 
     #[test]

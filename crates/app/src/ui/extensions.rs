@@ -70,10 +70,10 @@ pub type Missing = Arc<dyn Fn(&Path) -> HashMap<String, Option<String>> + Send +
 /// Installs a built-in tool. Blocking, and it goes to the network.
 pub type Install = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>;
 
-/// Installed providers and their per-project permission to run.
 /// Installs the extension in a folder and returns where it went. Blocking.
 pub type Add = Arc<dyn Fn(&Path) -> std::io::Result<PathBuf> + Send + Sync>;
 
+/// Installed providers and their per-project permission to run.
 #[derive(Clone)]
 pub struct External {
     /// What ships with Pr00fview; listed in Settings, never asking for permission.
@@ -161,6 +161,10 @@ pub(super) struct Extensions {
     pub picking_category: bool,
     /// Where the select is: a press there is not a press outside its list.
     select: ScrollHandle,
+    /// The menu of the «+», which installs or creates an extension, is open.
+    pub adding: bool,
+    /// Where the «+» is, like `select`.
+    pub plus: ScrollHandle,
     /// Appearance extensions removed since the start.
     pub removed: HashSet<String>,
     /// Built-in tools not found, as of the last look.
@@ -481,6 +485,24 @@ impl ReviewView {
         self.services.activation.is_none() || self.ext.activation.active(id)
     }
 
+    /// Whether something here checks code, with or without an open file.
+    pub(super) fn checks_enabled(&self) -> bool {
+        const CHECKS: [&str; 5] = ["contracts", "effects", "refinements", "tests", "properties"];
+        if self.has_theorems() {
+            return true;
+        }
+        let natives = self.services.external.natives.iter();
+        let natives = natives
+            .filter(|n| CHECKS.contains(&n.category.as_str()))
+            .map(|n| n.id.clone());
+        !self.ext.pending
+            && self
+                .provider_ids()
+                .into_iter()
+                .chain(natives)
+                .any(|id| self.active(&id) && self.extension_mode(&id) != Mode::Off)
+    }
+
     /// The stored choices, with whatever is not on as `Off`.
     pub(super) fn effective_prefs(&self) -> Prefs {
         let mut prefs = self.ext.settings.clone();
@@ -522,12 +544,15 @@ impl ReviewView {
     }
 
     /// Turns everything that depends on the activation on or off.
-    fn apply_activation(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn apply_activation(&mut self, cx: &mut Context<Self>) {
         for id in settings::COLORED {
             settings::set_coloring(id, self.active(id));
         }
         self.schedule_highlight_after(std::time::Duration::ZERO, cx);
         self.reload_git(cx);
+        // Both diffs keep the colors they were read with.
+        self.git_recolor();
+        self.load_terminal_diff(cx);
         self.cancel_lint();
         self.invalidate_execution();
         self.gathered = Default::default();
@@ -1244,14 +1269,22 @@ impl ReviewView {
             }
             dropdown(panel)
         });
-        div().flex_none().px(zpx(10.)).pb(zpx(8.)).child(
-            div()
-                .id("extension-category-anchor")
-                .relative()
-                .track_scroll(&self.ext.select)
-                .child(button)
-                .children(list),
-        )
+        row()
+            .flex_none()
+            .px(zpx(10.))
+            .pb(zpx(8.))
+            .gap(zpx(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .id("extension-category-anchor")
+                    .relative()
+                    .track_scroll(&self.ext.select)
+                    .child(button)
+                    .children(list),
+            )
+            .child(self.add_menu(cx))
     }
 
     /// The side panel: a foldable list, each extension with a gear for its choices.
@@ -1306,7 +1339,6 @@ impl ReviewView {
             .flex()
             .flex_col()
             .child(self.category_select(cx))
-            .child(self.own_extension_buttons(cx))
             .child(header)
             .child(
                 div()

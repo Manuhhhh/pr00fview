@@ -95,6 +95,8 @@ Lean specs. Use the workspace selector in the top bar or **Archivo › Abrir…*
 
 The side bar slides closed and open, and the initials fade in and out with it.
 
+With no file open, the Checks pane stays beside the invitation to choose one while something that checks code is on: **Project** lists everything, and **This file only** asks for a file. Turning a coloring on or off also recolors the diffs on show.
+
 While the side bar is closed, the terminal workspaces show above the settings button as their
 initials: a press opens one, resting the pointer names it, its border takes the color of what
 waits for you and a charge running around the
@@ -627,8 +629,8 @@ backend: it is about 4x faster than the pure-Rust one and needs a C compiler to 
 
     pr00fview --install extensions/lean4
 
-The **Extensions** side panel does the same with **Install…**, which asks for the folder.
-**Create** copies a prompt that sends your agent to the
+In the **Extensions** side panel, the **+** beside the categories does the same: **Install from a folder…**
+asks for the folder, and **Create with an agent** copies a prompt that sends your agent to the
 [extension skill](skills/pr00fview-extension/SKILL.md); it asks what you want before writing.
 
 copies the folder into the extensions directory, prints where it went and exits with 0.

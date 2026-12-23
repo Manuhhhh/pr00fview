@@ -104,9 +104,12 @@ impl ReviewView {
 
     fn rows_in(&self, category: Category, scope: Scope) -> Vec<&Declaration> {
         let query = self.panel.query(category);
+        // No declaration belongs to "this file" while none is open.
+        let nothing = scope == Scope::File && self.editor.is_none();
         self.gathered
             .declarations(category)
             .iter()
+            .filter(move |_| !nothing)
             .filter(|d| d.in_scope(scope) && matches_query(d, query))
             .collect()
     }
@@ -419,6 +422,11 @@ impl ReviewView {
                         .child(failure.unwrap_or_else(|| {
                             if searching {
                                 tr("No hay coincidencias.", "No matches.")
+                            } else if self.editor.is_none() && self.panel.scope() == Scope::File {
+                                tr(
+                                    "Abrí un archivo para ver sus pruebas.",
+                                    "Open a file to see its checks.",
+                                )
                             } else {
                                 tr(
                                     "No hay declaraciones en este archivo.",
@@ -499,11 +507,13 @@ impl ReviewView {
         self.ext.cancel.store(true, Ordering::Relaxed);
         self.ext.cancel = Arc::default();
         let cancel = self.ext.cancel.clone();
-        let Some(file) = self.editor.as_ref().map(|d| d.path.clone()) else {
+        // With no file open the project is still listed, under an empty path that is no file's.
+        let file = self.editor.as_ref().map(|d| d.path.clone());
+        if file.is_none() && self.root.is_none() {
             self.gathered = Gathered::default();
             self.sync_search(cx);
             return;
-        };
+        }
         if providers.is_empty()
             && external.names.is_empty()
             && external.linters.is_empty()
@@ -512,6 +522,7 @@ impl ReviewView {
             self.gathered = Gathered::default();
             return;
         }
+        let file = file.unwrap_or_default();
         let file = match &self.root {
             Some(root) => file.strip_prefix(root).map_or(file.clone(), Path::to_owned),
             None => file,
