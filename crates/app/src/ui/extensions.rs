@@ -1,7 +1,7 @@
 //! Settings → Extensions: one row per integration and the preference behind it.
 use super::*;
 use crate::ui::theme::ink;
-use gpui::{SharedString, Stateful};
+use gpui::{MouseDownEvent, ScrollHandle, SharedString, Stateful};
 use pr00fview_core::{
     application::panel::Settings,
     domain::panel::{Category, Mode},
@@ -150,6 +150,10 @@ pub(super) struct Extensions {
     pub opened: Option<String>,
     /// The only category the side panel lists; all of them when none.
     pub category: Option<String>,
+    /// The list of categories is open.
+    pub picking_category: bool,
+    /// Where the select is: a press there is not a press outside its list.
+    select: ScrollHandle,
     /// Appearance extensions removed since the start.
     pub removed: HashSet<String>,
     /// Built-in tools not found, as of the last look.
@@ -1000,31 +1004,84 @@ impl ReviewView {
         categories
     }
 
-    /// One chip per category and one for all of them.
-    fn category_chips(&self, cx: &mut Context<Self>) -> Div {
-        let chosen = self.ext.category.clone();
-        let choices = std::iter::once(None).chain(self.listed_categories().into_iter().map(Some));
-        row()
-            .flex_none()
-            .flex_wrap()
-            .gap(zpx(4.))
-            .px(zpx(10.))
-            .pb(zpx(8.))
-            .children(choices.enumerate().map(|(at, category)| {
-                let label = match &category {
-                    Some(category) => category_label(category),
-                    None => tr("Todas", "All"),
-                };
-                let on = category == chosen;
-                small_button(("extension-category", at), label.into(), true)
-                    .when(on, |el| {
-                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                    })
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.ext.category = category.clone();
+    /// The category the list is narrowed to, chosen from a drop-down.
+    fn category_select(&self, cx: &mut Context<Self>) -> Div {
+        let open = self.ext.picking_category;
+        let name = |category: &Option<String>| match category {
+            Some(category) => category_label(category),
+            None => tr("Todas las categorías", "All categories"),
+        };
+        let button = row()
+            .id("extension-category")
+            .h(zpx(26.))
+            .px(zpx(8.))
+            .gap(zpx(8.))
+            .rounded(zpx(4.))
+            .border_1()
+            .border_color(rgb(ink::line()))
+            .text_size(zpx(12.))
+            .text_color(rgb(ink::text()))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .when(open, |el| el.bg(rgb(ink::selected())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(name(&self.ext.category)),
+            )
+            .child(icon(Icon::Down, ink::muted()))
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.ext.picking_category = !v.ext.picking_category;
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let choices =
+                std::iter::once(None).chain(self.listed_categories().into_iter().map(Some));
+            let mut panel = menu_panel("extension-categories")
+                .max_h(zpx(300.))
+                .overflow_y_scroll()
+                .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                    // The select opens and closes by itself.
+                    if !v.ext.select.bounds().contains(&e.position) {
+                        v.ext.picking_category = false;
                         cx.notify();
-                    }))
-            }))
+                    }
+                }));
+            for (at, category) in choices.enumerate() {
+                let mark = if category == self.ext.category {
+                    "✓ "
+                } else {
+                    ""
+                };
+                panel = panel.child(
+                    div()
+                        .id(("extension-category-choice", at))
+                        .flex_none()
+                        .px(zpx(14.))
+                        .py(zpx(5.))
+                        .text_color(rgb(ink::white()))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(ink::selected())))
+                        .child(format!("{mark}{}", name(&category)))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.ext.category = category.clone();
+                            v.ext.picking_category = false;
+                            cx.notify();
+                        })),
+                );
+            }
+            dropdown(panel)
+        });
+        div().flex_none().px(zpx(10.)).pb(zpx(8.)).child(
+            div()
+                .id("extension-category-anchor")
+                .relative()
+                .track_scroll(&self.ext.select)
+                .child(button)
+                .children(list),
+        )
     }
 
     /// The side panel: a foldable list, each extension with a gear for its choices.
@@ -1078,7 +1135,7 @@ impl ReviewView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.category_chips(cx))
+            .child(self.category_select(cx))
             .child(header)
             .child(
                 div()
