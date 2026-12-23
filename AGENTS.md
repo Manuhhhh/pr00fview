@@ -38,8 +38,8 @@ Use the existing Cargo workspace and inherited version. Prefer a module over a n
 ## Validate a change
 
 1. Read the affected public API and tests. Reproduce behavior changes with a focused failing test; use preservation checks for refactors.
-2. Run `make test` or a focused suite, e.g. `./flint test --locked -p pr00fview-core` or `./flint test --locked -p verify-core`. Test domain rules with fakes and adapter behavior through public entry points.
-3. Before handoff, run `make ci` (calls `bash ci/quality.sh`) from the workspace root. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
+2. Test incrementally: run only the tests the change affects, e.g. `./flint test --locked -p pr00fview-core` or `./flint test --locked -p verify-core <filter>`, and do not repeat a passing run whose inputs have not changed. Test domain rules with fakes and adapter behavior through public entry points.
+3. Run every test only when merging into `develop`: `make ci` (calls `bash ci/quality.sh`) from the workspace root. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
 4. For performance claims, run `cargo bench --locked -p verify-core --bench contracts` before and after on the same machine. Record the toolchain, workload and results; do not compare a debug run with a release run.
 
 The normal suite skips the real Lean fixture. Only run the [opt-in integration check](README.md#contract-verification-verify) with a trusted, explicitly authorized checkout. Report skipped checks and their reasons separately from passing tests.
