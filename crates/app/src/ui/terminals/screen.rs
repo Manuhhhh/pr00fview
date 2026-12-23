@@ -1,4 +1,5 @@
 //! Draws the emulator's grid and turns the pointer into cells.
+use super::links::existing;
 use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
@@ -13,11 +14,7 @@ use pr00fview_core::{
     },
     ports::terminal::{MouseAction, MouseButton as Button, SelectPoint, Selecting},
 };
-use std::{
-    cell::Cell,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 const PADDING: f32 = 8.;
 
@@ -209,6 +206,17 @@ impl Painter {
         }
     }
 
+    /// Underlines the cells of `link` that `run` draws, in its color.
+    fn link(&self, link: &Range<usize>, run: &Run, row: f32, window: &mut Window) {
+        let start = link.start.max(usize::from(run.column));
+        let end = link.end.min(usize::from(run.column + run.cells));
+        if start < end {
+            let top = self.y(row + 1.) - 2.;
+            let area = Self::area(self.x(start as f32), top, self.x(end as f32), top + 1.);
+            window.paint_quad(fill(area, rgb(colors(run.style).0)));
+        }
+    }
+
     fn run(&self, run: &Run, row: f32, mono: &Font, window: &mut Window, cx: &mut App) {
         let (fg, bg) = colors(run.style);
         let column = f32::from(run.column);
@@ -288,19 +296,6 @@ fn reported(button: MouseButton) -> Option<Button> {
     }
 }
 
-/// The file or folder a printed path names, from the folder it was printed in.
-fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
-    let path = match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(path),
-    };
-    // Joining an absolute path keeps it as it is.
-    folder
-        .map_or(path.clone(), |f| f.join(&path))
-        .canonicalize()
-        .ok()
-}
-
 impl ReviewView {
     fn pointed_cell(&self, position: Point<Pixels>) -> SelectPoint {
         let geometry = self.terminals.surface.geometry.get();
@@ -364,15 +359,7 @@ impl ReviewView {
         match pointed(&cells, usize::from(at.column)) {
             Some(Pointed::Url(url)) if open => cx.open_url(&url),
             Some(Pointed::Path { path, line }) => {
-                let session = self
-                    .terminals
-                    .selected
-                    .and_then(|id| self.terminals.sessions.get(id));
-                let folder = screen
-                    .cwd
-                    .clone()
-                    .or_else(|| session.map(|s| s.cwd.clone()));
-                let Some(path) = existing(&path, folder.as_deref()) else {
+                let Some(path) = existing(&path, self.printed_from().as_deref()) else {
                     return false;
                 };
                 if !open {
@@ -475,6 +462,7 @@ impl ReviewView {
         let view = cx.entity().downgrade();
         let sliding = self.terminals.diff.sliding || self.side.sliding;
         let screen = self.terminals.screen.as_ref().map(|s| s.1.clone());
+        let links = self.terminals.links.underlined();
         let mono = font(family.clone());
         let grid = canvas(
             move |bounds, _, cx| {
@@ -525,6 +513,9 @@ impl ReviewView {
                     }
                     for run in line {
                         painter.run(run, row as f32, &mono, window, cx);
+                        for link in links.get(row).into_iter().flatten() {
+                            painter.link(link, run, row as f32, window);
+                        }
                     }
                 }
             },

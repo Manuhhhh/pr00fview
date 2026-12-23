@@ -4,6 +4,7 @@ use crate::ui::windows::WindowRef;
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
+        screen::{Run, Screen, Style},
         terminal::{CloseAnswer, Sessions, TabState},
     },
     ports::terminal::{Command, Link, SavedList, TerminalHost, Update},
@@ -956,6 +957,56 @@ fn switching_extensions_colors_the_diff_again() {
             view.update(cx, |v, cx| v.apply_activation(cx));
             wait(200).await;
             assert!(colored.load(std::sync::atomic::Ordering::SeqCst) > before);
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}
+
+#[test]
+fn what_a_ctrl_click_opens_is_underlined_on_the_terminal() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        let host = view.update(cx, |v, cx| {
+            let (host, [_, (session, tab)]) = connected(v, cx);
+            v.show_terminal(session, cx);
+            let text = "see Cargo.toml:3, missing.rs https://x.dev.";
+            let screen = Screen {
+                columns: 80,
+                rows: 1,
+                lines: vec![vec![Run {
+                    column: 2,
+                    cells: text.len() as u16,
+                    text: text.into(),
+                    style: Style::default(),
+                }]],
+                cwd: Some(env!("CARGO_MANIFEST_DIR").into()),
+                ..Screen::default()
+            };
+            host.answer([Update::Screen(tab, Arc::new(screen))]);
+            v.poll_terminals(cx);
+            // The URL needs no look at the disk.
+            let url = 31..44;
+            assert_eq!(v.terminals.links.underlined()[0], [url]);
+            host
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(std::time::Duration::from_millis(300)).await;
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.terminals.links.underlined()[0], [6..18, 31..44]);
+            });
+            drop(host);
             finished.set(true);
             cx.update(|cx| cx.quit());
         })

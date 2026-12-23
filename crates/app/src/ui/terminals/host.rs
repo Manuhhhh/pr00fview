@@ -109,6 +109,7 @@ impl ReviewView {
             Update::Screen(tab, screen) => {
                 if self.terminals.streaming == Some(tab) {
                     self.terminals.screen = Some((tab, screen));
+                    self.find_links(cx);
                 }
             }
             Update::Copied(text) => {

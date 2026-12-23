@@ -5,6 +5,7 @@ pub(in crate::ui) use dock::{footer_button, quoted};
 mod energy;
 mod grid;
 mod host;
+mod links;
 mod list;
 mod screen;
 mod view;
@@ -208,6 +209,7 @@ pub(super) struct Terminals {
     /// The tabs that question is about; empty when it is about the whole session.
     pub(super) closing_tabs: Vec<u64>,
     surface: screen::Surface,
+    pub(super) links: links::Links,
 }
 
 impl Terminals {
@@ -251,6 +253,7 @@ impl Terminals {
             closing: None,
             closing_tabs: Vec::new(),
             surface: Default::default(),
+            links: Default::default(),
         }
     }
 
