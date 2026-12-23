@@ -1,20 +1,92 @@
 //! The fonts, colors and backgrounds of Settings: choosing them, applying them at once, and
 //! saying when a font or an image is gone.
 use super::backdrop::{FACES, Loaded};
+use super::framing::Grab;
 use super::navigation::Field;
 use super::settings::{remeasure, zpx};
+use super::slider::Slider;
 use super::style::*;
-use super::theme::{
-    self, Appearance, Face, MAX_BRIGHTNESS, MAX_LEADING, MAX_OPACITY, MAX_SIZE, MIN_LEADING,
-    MIN_OPACITY, MIN_SIZE, Typeface,
-};
+use super::theme::{self, Appearance, Face, Typeface};
 use super::{Context, ReviewView, localize, tr};
 use crate::ui::theme::ink;
 use gpui::{
-    Div, Focusable, FontWeight, MouseButton, PathPromptOptions, Stateful, TextSystem, Window, div,
-    font, prelude::*, px, rgb, rgba,
+    Div, Focusable, FontWeight, MouseButton, PathPromptOptions, ScrollHandle, Stateful, TextSystem,
+    Window, div, font, prelude::*, px, rgb, rgba,
 };
-use std::cell::Cell;
+use pr00fview_core::domain::crop::Crop;
+use pr00fview_core::ports::picture::{BUILT_IN, BUILT_IN_PREFIX};
+use std::cell::{Cell, RefCell};
+
+/// Name under which the images added to the lists are stored.
+pub(super) const IMAGES: &str = "background-images";
+const IMAGE_FACES: [&str; 2] = ["text", "terminal"];
+
+/// An image added to a list: where it is and what it was named.
+type Added = (String, String);
+
+thread_local! {
+    /// The images added for each face. Read and written on the GPUI thread only.
+    static ADDED: RefCell<[Vec<Added>; 2]> = RefCell::default();
+}
+
+fn added(face: Face) -> Vec<Added> {
+    ADDED.with_borrow(|added| added[face as usize].clone())
+}
+
+pub(super) fn set_added_images(stored: &str) {
+    let mut read: [Vec<Added>; 2] = Default::default();
+    for (face, rest) in stored.lines().filter_map(|line| line.split_once('=')) {
+        if let Some(at) = IMAGE_FACES.iter().position(|f| *f == face) {
+            // One stored before images had names goes by its file's.
+            let (path, name) = match rest.rsplit_once('\t') {
+                Some((path, name)) => (path, name.to_owned()),
+                None => (rest, file_name(rest)),
+            };
+            read[at].push((path.to_owned(), name));
+        }
+    }
+    ADDED.set(read);
+}
+
+fn added_to_stored() -> String {
+    ADDED.with_borrow(|added| {
+        let faces = IMAGE_FACES.iter().zip(added);
+        let lines = faces.flat_map(|(face, images)| {
+            images
+                .iter()
+                .map(move |(path, name)| format!("{face}={path}\t{name}"))
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    })
+}
+
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// How an image is listed: those that come with the app say so.
+fn image_name(face: Face, path: &str) -> String {
+    if let Some(name) = path.strip_prefix(BUILT_IN_PREFIX) {
+        return format!("{name} (built-in)");
+    }
+    let named = added(face).into_iter().find(|(p, _)| p == path);
+    named.map_or_else(|| file_name(path), |(_, name)| name)
+}
+
+/// The name an image can be added under, or why not.
+fn image_name_for(face: Face, typed: &str) -> Result<String, &'static str> {
+    let name = typed.trim().replace('\t', " ");
+    if name.is_empty() {
+        return Err(tr("Ponele un nombre.", "Give it a name."));
+    }
+    let taken = |other: &str| other.eq_ignore_ascii_case(&name);
+    if BUILT_IN[face as usize].iter().any(|n| taken(n)) || added(face).iter().any(|a| taken(&a.1)) {
+        return Err(tr("Ese nombre ya existe.", "That name is taken."));
+    }
+    Ok(name)
+}
 
 /// The list of installed fonts open under one face, and the last family it refused.
 pub(super) struct FontList {
@@ -39,6 +111,29 @@ pub(super) struct Look {
     editing: Option<String>,
     /// What was typed last is not a color.
     invalid: bool,
+    /// The colors before a new palette was started; its editor is open while kept.
+    draft: Option<Box<Appearance>>,
+    /// Why the new palette could not be saved.
+    name_error: Option<theme::NameError>,
+    /// The slider whose number is being typed, and the wheel travel not yet a step.
+    pub(super) typing: Option<Slider>,
+    pub(super) wheel: f32,
+    /// The frame held on an image.
+    pub(super) framing: Option<Grab>,
+    /// The slider held down and the value under the pointer.
+    pub(super) slider: Option<(Slider, i32)>,
+    /// The image being added, until it has a name, and what was wrong with the one typed.
+    naming: Option<(Face, String)>,
+    image_error: Option<&'static str>,
+    /// The palette list is open.
+    picking: bool,
+    /// The face whose list of images is open, and where those selects are.
+    image_pick: Option<usize>,
+    image_selects: [ScrollHandle; 2],
+    /// Where the palette select is: a press there is not a press outside its list.
+    select: ScrollHandle,
+    /// The deletion of a palette waits for a second press.
+    deleting: bool,
     pub(super) backdrops: [Loaded; 2],
     /// The window as last drawn, which sizes the file text's image.
     pub(super) window: gpui::Size<gpui::Pixels>,
@@ -243,10 +338,6 @@ impl ReviewView {
 
     fn face_settings(&self, face: Face, title: &'static str, cx: &mut Context<Self>) -> Div {
         let chosen = theme::current().face(face).clone();
-        let default = match face {
-            Face::Text => Typeface::TEXT,
-            Face::Terminal => Typeface::TERMINAL,
-        };
         let name = theme::family(face, self.mono);
         let at = face as usize;
         let list = self.nav.font_list.as_ref().filter(|l| l.face == face);
@@ -285,74 +376,11 @@ impl ReviewView {
                 })
                 .child(self.font_list(face, cx))
             })
-            .child(
-                setting(tr("Tamaño", "Size"))
-                    .child(self.step_button(
-                        ("font-size-less", at),
-                        "−",
-                        chosen.size > MIN_SIZE,
-                        face,
-                        |t| t.size -= 1,
-                        cx,
-                    ))
-                    .child(format!("{} px", chosen.size))
-                    .child(self.step_button(
-                        ("font-size-more", at),
-                        "+",
-                        chosen.size < MAX_SIZE,
-                        face,
-                        |t| t.size += 1,
-                        cx,
-                    ))
-                    .child(self.reset_button(
-                        ("font-size-reset", at),
-                        chosen.size != default.size,
-                        face,
-                        |t| t.size = theme::DEFAULT_SIZE,
-                        cx,
-                    )),
-            )
+            .child(setting(tr("Tamaño", "Size")).child(self.slider(Slider::Size(face), cx)))
             .child(
                 setting(tr("Interlineado", "Line height"))
-                    .child(self.step_button(
-                        ("font-line-less", at),
-                        "−",
-                        chosen.leading > MIN_LEADING,
-                        face,
-                        |t| t.leading -= 1,
-                        cx,
-                    ))
-                    .child(format!("{} px", chosen.line()))
-                    .child(self.step_button(
-                        ("font-line-more", at),
-                        "+",
-                        chosen.leading < MAX_LEADING,
-                        face,
-                        |t| t.leading += 1,
-                        cx,
-                    ))
-                    .child(self.reset_button(
-                        ("font-line-reset", at),
-                        chosen.leading != default.leading,
-                        face,
-                        move |t| t.leading = default.leading,
-                        cx,
-                    )),
+                    .child(self.slider(Slider::Leading(face), cx)),
             )
-    }
-
-    fn step_button(
-        &self,
-        id: (&'static str, usize),
-        label: &'static str,
-        enabled: bool,
-        face: Face,
-        change: impl Fn(&mut Typeface) + 'static,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        small_button(id, label.into(), enabled).when(enabled, |el| {
-            el.on_click(cx.listener(move |v, _, _, cx| v.change_typeface(face, &change, cx)))
-        })
     }
 
     fn reset_button(
@@ -443,22 +471,110 @@ impl ReviewView {
         }
     }
 
-    fn pick_image(&mut self, face: Face, cx: &mut Context<Self>) {
+    fn pick_image(&mut self, face: Face, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(tr("Elegir imagen", "Choose image").into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await
                 && let Some(path) = paths.into_iter().next()
             {
-                this.update(cx, |v, cx| v.choose_image(face, &path, cx))
+                this.update_in(cx, |v, window, cx| v.name_image(face, &path, window, cx))
                     .ok();
             }
         })
         .detach();
+    }
+
+    /// Asks what to call the image at `path` before adding it to `face`'s list.
+    fn name_image(
+        &mut self,
+        face: Face,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Stored as one line of text, the path first and a tab before the name.
+        let Some(path) = path
+            .to_str()
+            .filter(|p| !p.contains(['\n', '\r', '\t']) && p.trim() == *p)
+        else {
+            self.notice = Some(
+                tr(
+                    "Esa ruta de imagen no se puede guardar.",
+                    "That image path cannot be stored.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        };
+        if added(face).iter().any(|(p, _)| p == path) {
+            return self.choose_image(face, path.as_ref(), cx);
+        }
+        self.nav.look.naming = Some((face, path.to_owned()));
+        self.nav.look.image_error = None;
+        let input = self.nav.field(Field::ImageName).clone();
+        input.update(cx, |input, cx| input.clear_query(cx));
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn save_image(&mut self, cx: &mut Context<Self>) {
+        let Some((face, path)) = self.nav.look.naming.clone() else {
+            return;
+        };
+        let typed = self.nav.field(Field::ImageName).read(cx).text().to_owned();
+        match image_name_for(face, &typed) {
+            Ok(name) => {
+                ADDED.with_borrow_mut(|added| added[face as usize].push((path.clone(), name)));
+                self.persist(IMAGES, added_to_stored(), cx);
+                self.nav.look.naming = None;
+                self.choose_image(face, path.as_ref(), cx);
+            }
+            Err(error) => self.nav.look.image_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_image(&mut self, cx: &mut Context<Self>) {
+        self.nav.look.naming = None;
+        cx.notify();
+    }
+
+    /// The name of the image being added to `face`, and what was wrong with it.
+    fn image_naming(&self, face: Face, cx: &mut Context<Self>) -> Option<Div> {
+        self.nav.look.naming.as_ref().filter(|(f, _)| *f == face)?;
+        let buttons = row()
+            .flex_wrap()
+            .gap(zpx(8.))
+            .child(div().w(zpx(200.)).flex().child(self.search_box(
+                Field::ImageName,
+                tr("Nombre de la imagen", "Image name"),
+                cx,
+            )))
+            .child(
+                small_button("image-save", tr("Guardar", "Save").into(), true)
+                    .on_click(cx.listener(|v, _, _, cx| v.save_image(cx))),
+            )
+            .child(
+                small_button("image-cancel", tr("Cancelar", "Cancel").into(), true)
+                    .on_click(cx.listener(|v, _, _, cx| v.cancel_image(cx))),
+            );
+        let error = self.nav.look.image_error;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(4.))
+                .child(buttons)
+                .when_some(error, |el, error| {
+                    el.child(div().text_color(rgb(ink::amber())).child(error))
+                }),
+        )
     }
 
     /// Puts the image at `path` behind `face`; it is read off the GPUI thread.
@@ -485,9 +601,93 @@ impl ReviewView {
         };
         let path = path.to_owned();
         self.forget_backdrop(face);
-        self.change_appearance(|a| a.backdrop_mut(face).image = Some(path), cx);
+        self.change_appearance(
+            |a| {
+                let backdrop = a.backdrop_mut(face);
+                // Another image starts whole.
+                if backdrop.image.as_ref() != Some(&path) {
+                    backdrop.crop = Crop::FULL;
+                }
+                backdrop.image = Some(path);
+                backdrop.hidden = false;
+            },
+            cx,
+        );
         // The same path again changes nothing above and is still read.
         self.refresh_backdrops(cx);
+    }
+
+    /// Takes the chosen image out of the list; the file stays where it is.
+    fn forget_image(&mut self, face: Face, path: &str, cx: &mut Context<Self>) {
+        ADDED.with_borrow_mut(|added| added[face as usize].retain(|(p, _)| p != path));
+        self.persist(IMAGES, added_to_stored(), cx);
+        self.change_appearance(|a| a.backdrop_mut(face).image = None, cx);
+    }
+
+    /// Turns the image of `face` on or off; the first time, one of those that come with
+    /// the app.
+    fn switch_image(&mut self, face: Face, on: bool, cx: &mut Context<Self>) {
+        self.nav.look.naming = None;
+        self.nav.look.image_pick = None;
+        let chosen = theme::current().backdrop(face).image.clone();
+        match chosen {
+            None if on => {
+                let first = format!("{BUILT_IN_PREFIX}{}", BUILT_IN[face as usize][0]);
+                self.choose_image(face, first.as_ref(), cx);
+            }
+            _ => self.change_appearance(|a| a.backdrop_mut(face).hidden = !on, cx),
+        }
+    }
+
+    fn image_select(
+        &self,
+        face: Face,
+        chosen: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let at = face as usize;
+        let built_in = BUILT_IN[at].iter().map(|n| format!("{BUILT_IN_PREFIX}{n}"));
+        let own = added(face).into_iter().map(|(path, _)| path);
+        let mut paths: Vec<String> = built_in.chain(own).collect();
+        // One chosen before there was a list.
+        if let Some(path) = chosen.clone().filter(|p| !paths.contains(p)) {
+            paths.push(path);
+        }
+        let choices = (self.nav.look.image_pick == Some(at)).then(|| {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let current = chosen.as_ref() == Some(&path);
+                    let name = image_name(face, &path);
+                    let pick: Press = Box::new(cx.listener(move |v, _, _, cx| {
+                        v.nav.look.image_pick = None;
+                        v.choose_image(face, path.as_ref(), cx);
+                        cx.notify();
+                    }));
+                    (name, current, pick)
+                })
+                .collect()
+        });
+        let view = cx.entity().downgrade();
+        select_box(
+            ["image-text", "image-terminal"][at],
+            chosen
+                .as_deref()
+                .map_or_else(String::new, |p| image_name(face, p)),
+            &self.nav.look.image_selects[at],
+            choices,
+            Box::new(cx.listener(move |v, _, _, cx| {
+                v.nav.look.image_pick = (v.nav.look.image_pick != Some(at)).then_some(at);
+                cx.notify();
+            })),
+            Box::new(move |_, cx| {
+                view.update(cx, |v, cx| {
+                    v.nav.look.image_pick = None;
+                    cx.notify();
+                })
+                .ok();
+            }),
+        )
     }
 
     /// Draws with another palette, keeping the colors chosen by hand on top of it.
@@ -499,21 +699,76 @@ impl ReviewView {
         cx.refresh_windows();
     }
 
-    /// The palette presets: the designed one and the installed ones.
+    fn new_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav.look.draft = Some(Box::new(theme::current()));
+        self.nav.look.name_error = None;
+        self.nav.look.group = None;
+        self.nav.look.picking = false;
+        self.nav.look.deleting = false;
+        let input = self.nav.field(Field::PaletteName).clone();
+        input.update(cx, |input, cx| input.clear_query(cx));
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.nav.look.draft.take() {
+            self.change_appearance(
+                |a| {
+                    a.editor = before.editor;
+                    a.terminal = before.terminal;
+                },
+                cx,
+            );
+        }
+        self.close_color_input(window, cx);
+    }
+
+    pub(super) fn save_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self
+            .nav
+            .field(Field::PaletteName)
+            .read(cx)
+            .text()
+            .to_owned();
+        match theme::add_custom(&typed) {
+            Ok(name) => {
+                self.nav.look.draft = None;
+                self.persist(theme::CUSTOM_PALETTES, theme::custom_to_stored(), cx);
+                // The palette holds them now: nothing is left on top of it.
+                self.change_appearance(Appearance::reset_colors, cx);
+                self.choose_palette(Some(name), cx);
+                self.close_color_input(window, cx);
+            }
+            Err(error) => {
+                self.nav.look.name_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn delete_palette(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.nav.look.deleting, true) {
+            cx.notify();
+            return;
+        }
+        self.nav.look.deleting = false;
+        theme::remove_custom(name);
+        self.persist(theme::CUSTOM_PALETTES, theme::custom_to_stored(), cx);
+        self.choose_palette(None, cx);
+    }
+
+    /// The select of palettes, and the editor of a new one while it is being made.
     pub(super) fn palette_settings(&self, cx: &mut Context<Self>) -> Div {
+        let column = div().flex().flex_col().gap(zpx(8.));
+        if self.nav.look.draft.is_some() {
+            return column.child(self.palette_editor(cx));
+        }
         let (names, chosen) = theme::palettes();
         let gone = chosen.clone().filter(|chosen| !names.contains(chosen));
-        let designed = tr("Monocroma (predeterminada)", "Monochrome (default)");
-        let entries = std::iter::once(None).chain(names.into_iter().map(Some));
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(8.))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Paleta", "Palette")),
-            )
+        let custom = chosen.clone().filter(|name| theme::is_custom(name));
+        let deleting = self.nav.look.deleting;
+        column
             .when_some(gone, |el, name| {
                 el.child(div().text_color(rgb(ink::amber())).child(localize!(
                     "La paleta «{name}» no está instalada; se usa la predeterminada.",
@@ -524,18 +779,182 @@ impl ReviewView {
                 row()
                     .flex_wrap()
                     .gap(zpx(8.))
-                    .children(entries.enumerate().map(|(at, name)| {
-                        let label = name.clone().unwrap_or_else(|| designed.into());
-                        let on = name == chosen;
-                        small_button(("palette", at), label, true)
-                            .when(on, |el| {
-                                el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                            })
-                            .on_click(
-                                cx.listener(move |v, _, _, cx| v.choose_palette(name.clone(), cx)),
-                            )
-                    })),
+                    .child(self.palette_select(names, chosen, cx))
+                    .child(
+                        small_button(
+                            "palette-new",
+                            tr("Crear nueva paleta", "Create new palette").into(),
+                            true,
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.new_palette(w, cx))),
+                    )
+                    .when_some(custom, |el, name| {
+                        let label = if deleting {
+                            tr("Confirmar borrado", "Confirm deletion")
+                        } else {
+                            tr("Borrar", "Delete")
+                        };
+                        el.child(
+                            small_button("palette-delete", label.into(), true)
+                                .when(deleting, |el| el.text_color(rgb(ink::red())))
+                                .on_click(
+                                    cx.listener(move |v, _, _, cx| v.delete_palette(&name, cx)),
+                                ),
+                        )
+                    }),
             )
+            .when(theme::current().has_hand_colors(), |el| {
+                el.child(
+                    row()
+                        .flex_wrap()
+                        .gap(zpx(8.))
+                        .child(div().text_color(rgb(ink::muted())).child(tr(
+                            "Hay colores sueltos sobre esta paleta.",
+                            "Some colors are changed on top of this palette.",
+                        )))
+                        .child(
+                            small_button("palette-discard", tr("Quitar", "Discard").into(), true)
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.change_appearance(Appearance::reset_colors, cx)
+                                })),
+                        ),
+                )
+            })
+    }
+
+    fn palette_select(
+        &self,
+        names: Vec<String>,
+        chosen: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let open = self.nav.look.picking;
+        let designed = tr("Monocroma (predeterminada)", "Monochrome (default)");
+        let shown = |name: &Option<String>| name.clone().unwrap_or_else(|| designed.into());
+        let current = chosen.clone().filter(|chosen| names.contains(chosen));
+        let choices = open.then(|| {
+            std::iter::once(None)
+                .chain(names.into_iter().map(Some))
+                .map(|name| {
+                    let label = shown(&name);
+                    let is_current = name == current;
+                    let pick: Press = Box::new(cx.listener(move |v, _, _, cx| {
+                        v.nav.look.picking = false;
+                        v.choose_palette(name.clone(), cx);
+                    }));
+                    (label, is_current, pick)
+                })
+                .collect()
+        });
+        let view = cx.entity().downgrade();
+        select_box(
+            "palette-select",
+            shown(&current),
+            &self.nav.look.select,
+            choices,
+            Box::new(cx.listener(|v, _, _, cx| {
+                v.nav.look.picking = !v.nav.look.picking;
+                v.nav.look.deleting = false;
+                cx.notify();
+            })),
+            Box::new(move |_, cx| {
+                view.update(cx, |v, cx| {
+                    v.nav.look.picking = false;
+                    cx.notify();
+                })
+                .ok();
+            }),
+        )
+    }
+
+    fn palette_editor(&self, cx: &mut Context<Self>) -> Div {
+        let error = self.nav.look.name_error.map(|error| match error {
+            theme::NameError::Empty => tr("Poné un nombre.", "Type a name."),
+            theme::NameError::Taken => tr(
+                "Ya hay una paleta con ese nombre.",
+                "A palette already has that name.",
+            ),
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(8.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(zpx(8.))
+                    .child(div().w(zpx(260.)).flex().child(self.search_box(
+                        Field::PaletteName,
+                        tr("Nombre de la paleta", "Palette name"),
+                        cx,
+                    )))
+                    .child(
+                        small_button("palette-save", tr("Guardar", "Save").into(), true)
+                            .on_click(cx.listener(|v, _, w, cx| v.save_palette(w, cx))),
+                    )
+                    .child(
+                        small_button("palette-cancel", tr("Cancelar", "Cancel").into(), true)
+                            .on_click(cx.listener(|v, _, w, cx| v.cancel_palette(w, cx))),
+                    ),
+            )
+            .when_some(error, |el, error| {
+                el.child(div().text_color(rgb(ink::amber())).child(error))
+            })
+            .child(self.color_settings(cx))
+    }
+
+    /// The image behind a face and how strong it and the background color are.
+    /// A card for the file text and one for the terminal: how it looks, its image and
+    /// its color.
+    pub(super) fn background_settings(&self, cx: &mut Context<Self>) -> Div {
+        let faces = [
+            (FACES[0], tr("Editor", "Editor")),
+            (FACES[1], tr("Terminal", "Terminal")),
+        ];
+        let heading = |title: &'static str| {
+            div()
+                .pt(zpx(4.))
+                .text_size(zpx(11.))
+                .text_color(rgb(ink::muted()))
+                .child(title)
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(zpx(12.))
+            .children(faces.map(|(face, title)| {
+                let backdrop = theme::current().backdrop(face).clone();
+                let on = backdrop.image.is_some() && !backdrop.hidden;
+                div()
+                    .flex_1()
+                    .min_w(zpx(300.))
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(8.))
+                    .p(zpx(12.))
+                    .border_1()
+                    .border_color(rgb(ink::line()))
+                    .rounded(zpx(8.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(self.backdrop_preview(face))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading(tr("IMAGEN", "IMAGE")))
+                            .child(
+                                switch(format!("image-on-{}", face as usize).into(), on).on_click(
+                                    cx.listener(move |v, _, _, cx| v.switch_image(face, !on, cx)),
+                                ),
+                            ),
+                    )
+                    .when(on, |el| {
+                        el.children(self.image_rows(face, cx))
+                            .children(self.framing(face, cx))
+                    })
+                    .child(heading(tr("COLOR DE FONDO", "BACKGROUND COLOR")))
+                    .children(self.shade_rows(face, cx))
+            }))
     }
 
     pub(super) fn color_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -583,16 +1002,6 @@ impl ReviewView {
                             group_keys(group)
                                 .into_iter()
                                 .map(|key| self.color_row(key, cx)),
-                        )
-                        .when_some(
-                            match group {
-                                Group::Background(face) => Some(face),
-                                _ => None,
-                            },
-                            |el, face| {
-                                el.children(self.shade_rows(face, cx))
-                                    .children(self.image_rows(face, cx))
-                            },
                         )
                     })
             }))
@@ -685,127 +1094,48 @@ impl ReviewView {
             .child(input.clone())
     }
 
+    fn slider_row(&self, label: &'static str, slider: Slider, cx: &mut Context<Self>) -> Div {
+        setting(label).child(self.slider(slider, cx))
+    }
+
     fn shade_rows(&self, face: Face, cx: &mut Context<Self>) -> [Div; 2] {
-        let backdrop = theme::current().backdrop(face).clone();
-        let at = face as usize;
-        let brightness = backdrop.brightness;
-        let opacity = backdrop.color_opacity;
-        let light = |id: &'static str, label: &'static str, enabled: bool, to: i16| {
-            small_button((id, at), label.into(), enabled).when(enabled, |el| {
-                el.on_click(cx.listener(move |v, _, _, cx| {
-                    v.change_appearance(|a| a.backdrop_mut(face).brightness = to, cx)
-                }))
-            })
-        };
-        let brightness_row = setting(tr("Brillo del color", "Color brightness"))
-            .child(light(
-                "brightness-less",
-                "−",
-                brightness > -MAX_BRIGHTNESS,
-                (brightness - 5).max(-MAX_BRIGHTNESS),
-            ))
-            .child(format!("{brightness:+} %"))
-            .child(light(
-                "brightness-more",
-                "+",
-                brightness < MAX_BRIGHTNESS,
-                (brightness + 5).min(MAX_BRIGHTNESS),
-            ))
-            .child(light(
-                "brightness-reset",
-                tr("Restablecer", "Reset"),
-                brightness != 0,
-                0,
-            ));
-        let cover = |id: &'static str, label: &'static str, enabled: bool, to: u16| {
-            small_button((id, at), label.into(), enabled).when(enabled, |el| {
-                el.on_click(cx.listener(move |v, _, _, cx| {
-                    v.change_appearance(|a| a.backdrop_mut(face).color_opacity = to, cx)
-                }))
-            })
-        };
-        let opacity_row = setting(tr("Opacidad del color", "Color opacity"))
-            .child(cover(
-                "color-opacity-less",
-                "−",
-                opacity > 0,
-                opacity.saturating_sub(10),
-            ))
-            .child(format!("{opacity} %"))
-            .child(cover(
-                "color-opacity-more",
-                "+",
-                opacity < 100,
-                (opacity + 10).min(100),
-            ))
-            .child(cover(
-                "color-opacity-reset",
-                tr("Restablecer", "Reset"),
-                opacity != 100,
-                100,
-            ));
-        [brightness_row, opacity_row]
+        let brightness = Slider::Brightness(face);
+        let opacity = Slider::ColorOpacity(face);
+        [
+            self.slider_row(tr("Brillo", "Brightness"), brightness, cx),
+            self.slider_row(tr("Opacidad", "Opacity"), opacity, cx),
+        ]
     }
 
     fn image_rows(&self, face: Face, cx: &mut Context<Self>) -> [Div; 2] {
         let backdrop = theme::current().backdrop(face).clone();
         let at = face as usize;
-        let chosen = backdrop.image.is_some();
-        let opacity = backdrop.opacity;
-        let step = |id: &'static str, label: &'static str, enabled: bool, to: u16| {
-            small_button((id, at), label.into(), enabled).when(enabled, |el| {
-                el.on_click(cx.listener(move |v, _, _, cx| {
-                    v.change_appearance(|a| a.backdrop_mut(face).opacity = to, cx)
-                }))
-            })
-        };
-        let strength = setting(tr("Opacidad de la imagen", "Image opacity"))
-            .child(step(
-                "opacity-less",
-                "−",
-                opacity > MIN_OPACITY,
-                opacity.saturating_sub(5).max(MIN_OPACITY),
-            ))
-            .child(format!("{opacity} %"))
-            .child(step(
-                "opacity-more",
-                "+",
-                opacity < MAX_OPACITY,
-                (opacity + 5).min(MAX_OPACITY),
-            ))
-            .child(step(
-                "opacity-reset",
-                tr("Restablecer", "Reset"),
-                opacity != theme::Backdrop::NONE.opacity,
-                theme::Backdrop::NONE.opacity,
-            ));
-        let name = match &backdrop.image {
-            Some(path) => std::path::Path::new(path)
-                .file_name()
-                .map_or(path.as_str(), |n| n.to_str().unwrap_or(path))
-                .to_string(),
-            None => tr("Ninguna", "None").into(),
-        };
+        let slider = Slider::ImageOpacity(face);
+        let strength = self.slider_row(tr("Opacidad", "Opacity"), slider, cx);
+        // Anything but what comes with the app can be taken off the list.
+        let listed = backdrop.image.clone();
+        let listed = listed.filter(|p| !p.starts_with(BUILT_IN_PREFIX));
         let image = div()
             .flex()
             .flex_col()
             .gap(zpx(4.))
             .child(
                 setting(tr("Imagen", "Image"))
-                    .child(div().max_w(zpx(160.)).truncate().child(name))
+                    .child(self.image_select(face, backdrop.image.clone(), cx))
                     .child(
-                        small_button(("image-choose", at), tr("Elegir…", "Choose…").into(), true)
-                            .on_click(cx.listener(move |v, _, _, cx| v.pick_image(face, cx))),
+                        small_button(("image-add", at), "+".into(), true)
+                            .on_click(cx.listener(move |v, _, w, cx| v.pick_image(face, w, cx))),
                     )
-                    .child(
-                        small_button(("image-remove", at), tr("Quitar", "Remove").into(), chosen)
-                            .when(chosen, |el| {
-                                el.on_click(cx.listener(move |v, _, _, cx| {
-                                    v.change_appearance(|a| a.backdrop_mut(face).image = None, cx)
-                                }))
-                            }),
-                    ),
+                    .when_some(listed, |el, path| {
+                        el.child(
+                            small_button(("image-forget", at), tr("Quitar", "Remove").into(), true)
+                                .on_click(
+                                    cx.listener(move |v, _, _, cx| v.forget_image(face, &path, cx)),
+                                ),
+                        )
+                    }),
             )
+            .children(self.image_naming(face, cx))
             .when_some(self.nav.look.backdrops[at].error.clone(), |el, error| {
                 el.child(div().text_color(rgb(ink::amber())).child(error))
             });
@@ -888,5 +1218,27 @@ mod tests {
             offered(names.map(String::from).to_vec()),
             ["DejaVu Sans Mono", "Fira Code", "Arial", "Zed Sans"]
         );
+    }
+}
+
+#[cfg(test)]
+mod image_list_tests {
+    use super::*;
+
+    #[test]
+    fn added_images_keep_their_names_and_built_in_ones_say_so() {
+        set_added_images("text=/a b=c.png\tSea\nterminal=/old/t.png\nother=/x\n");
+        assert_eq!(image_name(Face::Text, "/a b=c.png"), "Sea");
+        assert_eq!(image_name(Face::Terminal, "/old/t.png"), "t.png");
+        assert_eq!(image_name(Face::Text, "builtin:Flora"), "Flora (built-in)");
+        assert_eq!(
+            added_to_stored(),
+            "text=/a b=c.png\tSea\nterminal=/old/t.png\tt.png"
+        );
+        assert!(image_name_for(Face::Text, "  ").is_err());
+        assert!(image_name_for(Face::Text, "sea").is_err());
+        assert!(image_name_for(Face::Text, "flora").is_err());
+        assert_eq!(image_name_for(Face::Text, " Rain "), Ok("Rain".to_owned()));
+        set_added_images("");
     }
 }

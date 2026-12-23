@@ -3,9 +3,11 @@
 //! Fixed colors are constants. What the user may choose lives in [`Appearance`], read on the
 //! GPUI thread by whatever draws, like the zoom, and stored as `name=value` lines.
 use gpui::{HighlightStyle, Hsla, SharedString, rgb};
+use pr00fview_core::domain::crop::{self, Crop};
 use pr00fview_core::domain::palette::Palette;
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     ops::Range,
 };
 
@@ -143,6 +145,8 @@ const STATES: [&str; 5] = ["green", "amber", "red", "blue", "slate"];
 #[derive(Default)]
 struct Palettes {
     installed: Vec<Palette>,
+    /// Made by the user, who can delete them.
+    custom: Vec<Palette>,
     chosen: Option<String>,
 }
 
@@ -178,9 +182,124 @@ pub fn set_palettes(palettes: Vec<Palette>) -> Vec<String> {
 /// The names of the installed palettes, and the chosen one, installed or not.
 pub fn palettes() -> (Vec<String>, Option<String>) {
     PALETTES.with_borrow(|p| {
-        let names = p.installed.iter().map(|p| p.name.clone()).collect();
+        let all = p.installed.iter().chain(&p.custom);
+        let names = all.map(|p| p.name.clone()).collect();
         (names, p.chosen.clone())
     })
+}
+
+/// Name under which the user's palettes are stored.
+pub const CUSTOM_PALETTES: &str = "custom-palettes";
+
+/// Name under which the choice of high contrast is stored.
+pub const HIGH_CONTRAST: &str = "high-contrast";
+
+thread_local! {
+    static STRONG: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn high_contrast() -> bool {
+    STRONG.get()
+}
+
+/// Takes effect when the palette is chosen again.
+pub fn set_high_contrast(on: bool) {
+    STRONG.set(on);
+}
+
+/// `color` taken `percent` of the way to `to`.
+fn toward(color: u32, to: u32, percent: u32) -> u32 {
+    let part = |shift: u32| {
+        let (a, b) = ((color >> shift) & 0xff, (to >> shift) & 0xff);
+        (a * (100 - percent) + b * percent) / 100
+    };
+    part(16) << 16 | part(8) << 8 | part(0)
+}
+
+/// Black or white, whichever reads better on `page`.
+fn strongest(page: u32) -> u32 {
+    if contrast(0xffffff, page) >= contrast(0, page) {
+        0xffffff
+    } else {
+        0
+    }
+}
+
+pub fn is_custom(name: &str) -> bool {
+    PALETTES.with_borrow(|p| p.custom.iter().any(|p| p.name == name))
+}
+
+/// Why a palette cannot be saved under a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    Taken,
+}
+
+/// Keeps what is on screen as a new palette: the chosen one with the colors chosen by
+/// hand on top. Returns the name it was saved under.
+pub fn add_custom(name: &str) -> Result<String, NameError> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    let lower = name.to_lowercase();
+    if palettes().0.iter().any(|n| n.to_lowercase() == lower) {
+        return Err(NameError::Taken);
+    }
+    let (mut look, mut base) = (current(), base());
+    PALETTES.with_borrow_mut(|p| {
+        let chosen = p.installed.iter().chain(&p.custom);
+        let mut colors: BTreeMap<String, String> = chosen
+            .filter(|c| Some(&c.name) == p.chosen.as_ref())
+            .flat_map(|c| c.colors.clone())
+            .collect();
+        for ((key, digits, color), plain) in look.colors().into_iter().zip(base.colors()) {
+            if *color != *plain.2 {
+                colors.insert(key, format!("{:0digits$x}", *color));
+            }
+        }
+        let colors = colors.into_iter().collect();
+        p.custom.push(Palette {
+            name: name.clone(),
+            colors,
+        });
+    });
+    Ok(name)
+}
+
+pub fn remove_custom(name: &str) {
+    PALETTES.with_borrow_mut(|p| p.custom.retain(|p| p.name != name));
+}
+
+/// The user's palettes as stored: a `[name]` line followed by its `key=color` lines.
+pub fn custom_to_stored() -> String {
+    PALETTES.with_borrow(|p| {
+        let mut lines = Vec::new();
+        for palette in &p.custom {
+            lines.push(format!("[{}]", palette.name));
+            lines.extend(palette.colors.iter().map(|(k, v)| format!("{k}={v}")));
+        }
+        lines.join("\n")
+    })
+}
+
+pub fn load_custom(stored: &str) {
+    let mut custom: Vec<Palette> = Vec::new();
+    for line in stored.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            custom.push(Palette {
+                name: name.to_owned(),
+                colors: Vec::new(),
+            });
+        } else if let (Some(palette), Some((key, value))) =
+            (custom.last_mut(), line.split_once('='))
+        {
+            palette.colors.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    PALETTES.with_borrow_mut(|p| p.custom = custom);
 }
 
 /// Draws with the palette `name`; the designed one when there is none or it is gone. The
@@ -191,6 +310,7 @@ pub fn choose_palette(name: Option<&str>) {
         p.chosen = chosen.clone();
         p.installed
             .iter()
+            .chain(&p.custom)
             .find(|p| Some(&p.name) == chosen.as_ref())
             .cloned()
     });
@@ -201,6 +321,19 @@ pub fn choose_palette(name: Option<&str>) {
     // Roles first: the editor and the terminal start from them.
     for (key, value) in &colors {
         recolor(&mut roles, &mut variables, &mut ignored, key, value);
+    }
+    let strong = high_contrast().then(|| strongest(roles[Role::page as usize]));
+    if let Some(ink) = strong {
+        for (role, percent) in [
+            (Role::text, 100),
+            (Role::white, 100),
+            (Role::muted, 70),
+            (Role::line, 55),
+            (Role::border, 60),
+        ] {
+            let color = &mut roles[role as usize];
+            *color = toward(*color, ink, percent);
+        }
     }
     let role = |role: Role| roles[role as usize];
     let page = role(Role::page);
@@ -220,6 +353,11 @@ pub fn choose_palette(name: Option<&str>) {
             key,
             value,
         );
+    }
+    if let Some(ink) = strong {
+        for color in &mut base.editor.syntax {
+            *color = toward(*color, ink, 30);
+        }
     }
     for (name, color) in ROLES.iter().zip(roles.iter_mut()) {
         if STATES.contains(&name.0) {
@@ -288,7 +426,7 @@ const TEXT_LEADING: u16 = 10;
 const TERMINAL_LEADING: u16 = 5;
 
 /// Which of the two monospace faces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Face {
     /// File text: the editor, comparisons, patches and statements.
     Text,
@@ -347,9 +485,9 @@ const fn designed_syntax() -> [u32; 9] {
 /// A terminal cursor color left alone: the cell under the cursor is inverted.
 const INVERTED: u32 = u32::MAX;
 
-// Strength of a background image, in percent. The top keeps text readable over any image.
+// Strength of a background image, in percent. It starts low, so text reads over any image.
 pub const MIN_OPACITY: u16 = 5;
-pub const MAX_OPACITY: u16 = 40;
+pub const MAX_OPACITY: u16 = 100;
 const DEFAULT_OPACITY: u16 = 20;
 /// How far the background color can be darkened or lightened, in percent.
 pub const MAX_BRIGHTNESS: i16 = 50;
@@ -358,6 +496,10 @@ pub const MAX_BRIGHTNESS: i16 = 50;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backdrop {
     pub image: Option<String>,
+    /// The image is switched off; which one it was is kept.
+    pub hidden: bool,
+    /// The part of the image that is shown.
+    pub crop: Crop,
     pub opacity: u16,
     /// Negative darkens the background color and positive lightens it.
     pub brightness: i16,
@@ -368,6 +510,8 @@ pub struct Backdrop {
 impl Backdrop {
     pub const NONE: Self = Self {
         image: None,
+        hidden: false,
+        crop: Crop::FULL,
         opacity: DEFAULT_OPACITY,
         brightness: 0,
         color_opacity: 100,
@@ -569,6 +713,19 @@ impl Appearance {
             .is_some_and(|(_, digits, color)| set_hex(color, digits, input))
     }
 
+    /// Whether any color differs from what the palette gives.
+    pub fn has_hand_colors(&self) -> bool {
+        let keys = Self::color_keys();
+        keys.iter().any(|key| !self.is_default_color(key))
+    }
+
+    /// Gives every color back to the palette; fonts and images stay.
+    pub fn reset_colors(&mut self) {
+        for key in Self::color_keys() {
+            self.reset_color(&key);
+        }
+    }
+
     pub fn reset_color(&mut self, key: &str) {
         let Some(default) = base().raw_color(key) else {
             return;
@@ -604,6 +761,21 @@ impl Appearance {
             "terminal" => (&mut self.terminal_face, &mut self.terminal_backdrop),
             _ => return,
         };
+        if what == "image-off" {
+            backdrop.hidden = value == "true";
+        }
+        if what == "image-frame" {
+            let mut parts = value.split(',').map(|n| n.parse::<u16>().ok());
+            if let (Some(Some(left)), Some(Some(top)), Some(Some(size))) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                backdrop.crop = Crop {
+                    left: left.min(1000),
+                    top: top.min(1000),
+                    size: size.clamp(crop::MIN_SIZE, 1000),
+                };
+            }
+        }
         if what == "brightness"
             && let Ok(brightness) = value.parse::<i16>()
         {
@@ -645,6 +817,13 @@ impl Appearance {
         ] {
             if let Some(image) = &backdrop.image {
                 lines.push(format!("{name}.image={image}"));
+            }
+            if backdrop.hidden {
+                lines.push(format!("{name}.image-off=true"));
+            }
+            if backdrop.crop != Crop::FULL {
+                let Crop { left, top, size } = backdrop.crop;
+                lines.push(format!("{name}.image-frame={left},{top},{size}"));
             }
             if backdrop.opacity != DEFAULT_OPACITY {
                 lines.push(format!("{name}.image-opacity={}", backdrop.opacity));
@@ -932,6 +1111,53 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_strengthens_text_and_lines_until_switched_off() {
+        set_high_contrast(true);
+        choose_palette(None);
+        assert_eq!((ink::text(), base().editor.text), (0xffffff, 0xffffff));
+        assert!(contrast(ink::muted(), ink::page()) > contrast(MUTED, PAGE));
+        set_high_contrast(false);
+        choose_palette(None);
+        assert_eq!(ink::text(), TEXT);
+    }
+
+    #[test]
+    fn a_saved_palette_keeps_the_hand_chosen_colors_and_can_be_deleted() {
+        set_palettes(vec![Palette {
+            name: "Day".into(),
+            colors: vec![("ui.page".into(), "ffffff".into())],
+        }]);
+        load_custom("");
+        choose_palette(Some("Day"));
+        let mut mine = base();
+        assert!(mine.set_color("editor.cursor", "00ff00"));
+        set(mine);
+        assert!(current().has_hand_colors());
+
+        assert_eq!(add_custom("  "), Err(NameError::Empty));
+        assert_eq!(add_custom("day"), Err(NameError::Taken));
+        assert_eq!(add_custom(" Mine "), Ok("Mine".into()));
+        let stored = custom_to_stored();
+        load_custom(&stored);
+        assert_eq!(custom_to_stored(), stored);
+
+        set(base());
+        choose_palette(Some("Mine"));
+        set(Appearance::from_stored(""));
+        assert!(is_custom("Mine") && !is_custom("Day"));
+        // It carries the palette it started from and the color chosen by hand.
+        assert_eq!(ink::page(), 0xffffff);
+        assert_eq!(current().editor.cursor, 0x00ff00);
+        assert!(!current().has_hand_colors());
+
+        remove_custom("Mine");
+        assert_eq!(palettes().0, ["Day"]);
+        choose_palette(None);
+        set_palettes(Vec::new());
+        set(Appearance::DEFAULT);
+    }
+
+    #[test]
     fn a_palette_recolors_the_interface_and_hand_chosen_colors_stay_on_top() {
         let palette = |colors: &[(&str, &str)]| Palette {
             name: "Day".into(),
@@ -1102,7 +1328,7 @@ mod tests {
             "text.image=/tmp/a b=c.png\nterminal.image-opacity=30"
         );
         assert_eq!(Appearance::from_stored(&stored), chosen);
-        let read = Appearance::from_stored("text.image-opacity=100\nterminal.image-opacity=0");
+        let read = Appearance::from_stored("text.image-opacity=250\nterminal.image-opacity=0");
         assert_eq!(read.backdrop(Face::Text).opacity, MAX_OPACITY);
         assert_eq!(read.backdrop(Face::Terminal).opacity, MIN_OPACITY);
     }

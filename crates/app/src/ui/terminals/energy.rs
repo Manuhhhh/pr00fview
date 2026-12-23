@@ -58,8 +58,12 @@ fn paint(turn: f32, bounds: Bounds<Pixels>, window: &mut Window) {
 }
 
 /// Laid over the initial of `id`, on its border.
-pub(super) fn charge(id: u64) -> impl IntoElement {
-    div().absolute().inset(px(-1.)).with_animation(
+pub(super) fn charge(id: u64) -> gpui::AnyElement {
+    let room = div().absolute().inset(px(-1.));
+    if crate::ui::settings::reduced_motion() {
+        return room.into_any_element();
+    }
+    room.with_animation(
         ("rail-charge", id as usize),
         Animation::new(Duration::from_millis(1100)).repeat(),
         |el, turn| {
@@ -72,6 +76,7 @@ pub(super) fn charge(id: u64) -> impl IntoElement {
             )
         },
     )
+    .into_any_element()
 }
 
 #[cfg(test)]

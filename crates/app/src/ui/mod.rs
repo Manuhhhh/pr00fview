@@ -2,6 +2,7 @@
 use crate::ui::theme::ink;
 use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::domain::terminal::CloseAnswer;
+mod actions;
 mod aligned;
 mod appearance;
 mod backdrop;
@@ -16,6 +17,8 @@ pub(crate) use editor_regressions::language_servers::close_window;
 mod execution;
 mod extensions;
 mod find;
+mod flash;
+mod framing;
 mod lint;
 mod lsp;
 mod menubar;
@@ -33,10 +36,13 @@ mod navigation;
 mod own_extensions;
 mod panel;
 mod panes;
+mod preferences_view;
 mod recheck;
 mod scrollbar;
 mod settings;
 mod side_slide;
+mod slider;
+mod sound_modal;
 mod sounds;
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use pr00fview_core::ports::navigation::Navigation;
@@ -46,6 +52,7 @@ mod summary;
 mod terminal_diff;
 mod terminals;
 mod theme;
+mod trust;
 mod update;
 #[cfg(test)]
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
@@ -726,6 +733,8 @@ struct ReviewView {
     highlight_epoch: u64,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
+    /// The user trusts the open folder to run its code.
+    folder_trusted: bool,
     /// Statement states of the open file, precomputed; render only reads them.
     statements: StatementsView,
     /// Bumped by every statement check or accept so a slow answer cannot replace a newer one.
@@ -795,8 +804,10 @@ enum Pending {
     CloseFile(windows::WindowRef),
     /// Opening this workspace would drop the draft.
     OpenWorkspace(PathBuf),
-    /// Trust is granted to a single run, never persisted.
+    /// Confirmation of one run in a folder that is not trusted.
     Run(execution::Trust),
+    /// Trusting the open folder.
+    Trust(trust::Ask),
     /// Sending an entry of the explorer to the trash. `unsaved`: the draft is under it.
     Delete {
         path: PathBuf,
@@ -815,6 +826,7 @@ impl Pending {
             Self::Discard => tr("¿Descartar los cambios?", "Discard changes?"),
             Self::CloseFile(_) => tr("Hay cambios sin guardar", "Unsaved changes"),
             Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
+            Self::Trust(_) => trust::title(),
             Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
             Self::Overwrite(_) => tr(
                 "El archivo cambió mientras lo editabas",
@@ -829,6 +841,7 @@ impl Pending {
     fn body(&self, file: &str) -> String {
         match self {
             Self::Run(trust) => trust.prompt(),
+            Self::Trust(ask) => trust::body(ask),
             Self::Delete {
                 path,
                 folder,
@@ -878,6 +891,8 @@ impl Pending {
             Self::Discard => tr("Descartar", "Discard"),
             Self::CloseFile(_) => windows::close_label(),
             Self::Run(_) => tr("Confiar y ejecutar", "Trust and run"),
+            Self::Trust(ask) if ask.then.is_none() => tr("Confiar", "Trust"),
+            Self::Trust(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
             Self::Overwrite(_) => tr("Guardar igual", "Save anyway"),
             Self::OpenWorkspace(_) | Self::Compare(_) => {
@@ -1280,7 +1295,13 @@ impl ReviewView {
 
     /// «Cancelar» or `Escape`: the draft stays as it is.
     fn cancel_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.discard.take().is_some() {
+        if let Some(pending) = self.discard.take() {
+            // The first answer is kept, so the folder is not asked about on every opening.
+            if let Pending::Trust(ask) = &pending
+                && ask.then.is_none()
+            {
+                self.remember_trust(ask, false, cx);
+            }
             if let Some(draft) = &self.editor {
                 window.focus(&draft.editor.focus_handle(cx), cx);
             }
@@ -1307,6 +1328,8 @@ impl ReviewView {
             Pending::CloseFile(window) => self.drop_file(&window, cx),
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
             Pending::Run(trust) => self.confirm_execution(trust, cx),
+            // Needs the window: `confirm_modal` handles it.
+            Pending::Trust(_) => {}
             Pending::Delete { path, .. } => self.trash_entry(path, cx),
             Pending::Compare(change) => self.git_replace_draft(change, cx),
             Pending::Overwrite(seen) => self.save_over(Some(seen), cx),
@@ -1327,12 +1350,18 @@ impl ReviewView {
         let searched = root.clone();
         let availability = self.services.availability.clone();
         let kept = self.services.drafts.clone();
+        let trust = self.services.external.trust.clone();
         let found = cx.background_executor().spawn(async move {
             let found = discover(&searched);
-            (found, availability(&searched), kept.load(&searched))
+            (
+                found,
+                availability(&searched),
+                kept.load(&searched),
+                trust(&searched),
+            )
         });
         cx.spawn(async move |this, cx| {
-            let (found, missing, drafts) = found.await;
+            let (found, missing, drafts, trusted) = found.await;
             this.update(cx, |this, cx| {
                 if this.epoch != epoch {
                     return;
@@ -1352,6 +1381,11 @@ impl ReviewView {
                         }
                         this.evidence = this.invalidated_evidence.remove(&root).unwrap_or_default();
                         this.root = Some(root);
+                        this.folder_trusted = trusted == Some(true);
+                        // A question about the folder being left has no answer any more.
+                        if matches!(this.discard, Some(Pending::Trust(_))) {
+                            this.discard = None;
+                        }
                         this.targets = targets;
                         this.missing = missing;
                         this.workspace += 1;
@@ -1387,6 +1421,12 @@ impl ReviewView {
                             }
                         }
                         this.open_target(0, cx);
+                        if trusted.is_none()
+                            && this.discard.is_none()
+                            && let Some(root) = this.root.clone()
+                        {
+                            this.ask(Pending::Trust(trust::Ask { root, then: None }), cx);
+                        }
                         this.remember_workspace(cx);
                         cx.notify();
                     }
@@ -2060,6 +2100,11 @@ impl ReviewView {
             return;
         }
         self.confirm_clear = false;
+        if may_start(true, self.missing.as_deref(), self.activity)
+            && !self.trusted_for(trust::Then::Verify, cx)
+        {
+            return;
+        }
         if !may_start(true, self.missing.as_deref(), self.activity)
             || !self.activity.start(Activity::Verifying)
         {
@@ -2344,11 +2389,6 @@ impl ReviewView {
                 self.start_undo(cx);
                 return;
             }
-            "c" => {
-                self.colors = !self.colors;
-                cx.notify();
-                return;
-            }
             "1" | "2" | "3" if self.panel_offered() => {
                 self.view = match event.keystroke.key.as_str() {
                     "1" => View::Rust,
@@ -2542,7 +2582,7 @@ impl ReviewView {
                 cx.notify();
             }
             ModalKey::Press if closing => self.answer_close(answers[self.modal_choice], cx),
-            ModalKey::Press if self.modal_choice == 1 => self.confirm_discard(cx),
+            ModalKey::Press if self.modal_choice == 1 => self.confirm_modal(window, cx),
             ModalKey::Press => self.cancel_discard(window, cx),
             ModalKey::Cancel if closing => self.answer_close(CloseAnswer::Cancel, cx),
             ModalKey::Cancel => self.cancel_discard(window, cx),
@@ -2564,7 +2604,12 @@ impl ReviewView {
             [
                 modal_button(
                     "discard-cancel",
-                    tr("Cancelar", "Cancel"),
+                    match pending {
+                        Pending::Trust(ask) if ask.then.is_none() => {
+                            tr("No confiar", "Don't trust")
+                        }
+                        _ => tr("Cancelar", "Cancel"),
+                    },
                     self.modal_choice == 0,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.cancel_discard(window, cx))),
@@ -2573,7 +2618,7 @@ impl ReviewView {
                     pending.confirm_label(),
                     self.modal_choice == 1,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.confirm_discard(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_modal(window, cx))),
             ],
         )
     }
@@ -2651,21 +2696,8 @@ impl ReviewView {
                     "A proved contract may still be insufficient",
                 )))
             })
-            .child(separator())
-            .child(if self.colors {
-                "Color (c)"
-            } else {
-                tr("Sin color (c)", "No color (c)")
-            })
             .child(div().flex_1())
             .child(self.footer_actions(cx))
-            .when_some(provider, |el, category| {
-                el.child(counted(
-                    self.tab_count(category),
-                    tr("declaración", "declaration"),
-                    tr("declaraciones", "declarations"),
-                ))
-            })
             .when(lean && self.using_catalog() && self.has_theorems(), |el| {
                 el.child(counted(
                     self.nav.catalog.visible.len(),
@@ -2715,6 +2747,8 @@ impl ReviewView {
                     )))
                 },
             )
+            .child(separator())
+            .child(self.terminal_button(cx))
             .child(self.dock_grip("footer-grip", cx))
     }
 
@@ -2901,10 +2935,16 @@ impl Render for ReviewView {
             .on_mouse_move(cx.listener(Self::resize))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_move(cx.listener(Self::drag_dock))
+            .on_mouse_move(cx.listener(Self::slide_switch))
+            .on_mouse_move(cx.listener(Self::drag_slider))
+            .on_mouse_move(cx.listener(Self::drag_frame))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
                     v.release_drag(e.position, cx);
+                    v.settle_switch(cx);
+                    v.release_slider(cx);
+                    v.release_frame(cx);
                     v.terminals.dock_grab = None;
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
@@ -2915,6 +2955,9 @@ impl Render for ReviewView {
                 gpui::MouseButton::Left,
                 cx.listener(|v, _, _, cx| {
                     v.cancel_drag(cx);
+                    v.settle_switch(cx);
+                    v.release_slider(cx);
+                    v.release_frame(cx);
                     v.terminals.dock_grab = None;
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
@@ -2990,7 +3033,9 @@ impl Render for ReviewView {
             .children(self.editor_menu(cx))
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))
+            .children(self.sound_modal(window, cx))
             .children(self.toasts(cx))
+            .children(self.flash_message())
             .children(self.font_warning(cx))
             .children(self.drag_label())
             .children(self.lsp_popup())
@@ -3012,6 +3057,21 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     settings::set_hidden_files(
         stored(settings::HIDDEN_FILES).is_ok_and(|code| code.trim() == settings::wrap_code(true)),
     );
+    if let Ok(images) = stored(appearance::IMAGES) {
+        appearance::set_added_images(&images);
+    }
+    if let Ok(custom) = stored(theme::CUSTOM_PALETTES) {
+        theme::load_custom(&custom);
+    }
+    let chosen = |name| stored(name).is_ok_and(|code| code.trim() == settings::wrap_code(true));
+    settings::set_reduced_motion(chosen(settings::REDUCED_MOTION));
+    theme::set_high_contrast(chosen(theme::HIGH_CONTRAST));
+    // On unless it was switched off.
+    let copies = stored(settings::COPY_ON_SELECT_NAME);
+    settings::set_copy_on_select(
+        !copies.is_ok_and(|code| code.trim() == settings::wrap_code(false)),
+    );
+    theme::choose_palette(None);
     // Before the appearance, which is stored as what differs from the palette.
     if let Ok(name) = stored(theme::PALETTE) {
         theme::choose_palette(Some(name.trim()));
@@ -3156,6 +3216,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         discard: None,
                         highlight_epoch: 0,
                         refocus: false,
+                        folder_trusted: false,
                         contracts: ListState::new(0, ListAlignment::Top, zpx(300.)).measure_all(),
                         function_at: Vec::new(),
                         statements: StatementsView::default(),

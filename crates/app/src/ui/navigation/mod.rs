@@ -34,6 +34,7 @@ pub(super) enum Panel {
     Git,
     Search,
     Extensions,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,18 @@ pub(super) enum Field {
     /// The hex digits of a color being chosen in Settings.
     Color,
     Extensions,
+    /// The search over the settings.
+    Settings,
+    /// The name of a new palette.
+    PaletteName,
+    /// The name of a new sound.
+    SoundName,
+    /// The name of an image being added.
+    ImageName,
+    /// The number of a slider, typed.
+    SliderValue,
+    /// The search over the extension cards.
+    ExtensionSettings,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -72,7 +85,7 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 20] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -87,6 +100,12 @@ impl Field {
         Self::PrBody,
         Self::Color,
         Self::Extensions,
+        Self::Settings,
+        Self::PaletteName,
+        Self::SoundName,
+        Self::ImageName,
+        Self::SliderValue,
+        Self::ExtensionSettings,
     ];
 }
 
@@ -146,8 +165,16 @@ fn read_left_out(
 
 pub(super) struct Navigator {
     pub(in crate::ui) settings: bool,
-    panel: Option<Panel>,
-    inputs: [Entity<Editor>; 14],
+    pub(in crate::ui) panel: Option<Panel>,
+    /// The panel the settings categories took the place of.
+    pub(in crate::ui) before_settings: Option<Panel>,
+    /// The page of settings on screen.
+    pub(in crate::ui) category: super::preferences_view::Category,
+    pub(in crate::ui) audio: super::sounds::Audio,
+    /// The brief message at the bottom, and how many have been shown.
+    pub(in crate::ui) banner: Option<String>,
+    pub(in crate::ui) banners: u64,
+    inputs: [Entity<Editor>; 20],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -225,7 +252,12 @@ impl Navigator {
                 let query = input.read(cx).text().to_string();
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
-                    Field::Changes | Field::Commit => cx.notify(),
+                    Field::Changes | Field::Commit | Field::Settings => cx.notify(),
+                    Field::PaletteName
+                    | Field::SoundName
+                    | Field::ImageName
+                    | Field::SliderValue
+                    | Field::ExtensionSettings => cx.notify(),
                     Field::PrBase => view.pull_base_changed(cx),
                     Field::History | Field::HistoryFile => view.search_history(cx),
                     Field::Code => view.search_code(query, cx),
@@ -252,6 +284,11 @@ impl Navigator {
         Self {
             settings: false,
             panel: Some(Panel::Files),
+            before_settings: None,
+            category: Default::default(),
+            audio: Default::default(),
+            banner: None,
+            banners: 0,
             inputs,
             files: Arc::default(),
             catalog: catalog::Catalog::default(),
@@ -984,6 +1021,35 @@ impl ReviewView {
             } else {
                 self.close_color_input(window, cx);
             }
+        } else if self.settings_shown()
+            && field == Some(Field::PaletteName)
+            && matches!(key, "enter" | "escape")
+        {
+            if key == "enter" {
+                self.save_palette(window, cx);
+            } else {
+                self.cancel_palette(window, cx);
+            }
+        } else if self.settings_shown()
+            && field == Some(Field::ImageName)
+            && matches!(key, "enter" | "escape")
+        {
+            if key == "enter" {
+                self.save_image(cx);
+            } else {
+                self.cancel_image(cx);
+            }
+        } else if self.settings_shown()
+            && field == Some(Field::SliderValue)
+            && matches!(key, "enter" | "escape")
+        {
+            self.finish_typing(key == "enter", cx);
+        } else if self.nav.audio.cutting.is_some() && matches!(key, "enter" | "escape") {
+            if key == "enter" {
+                self.save_clip(window, cx);
+            } else {
+                self.cancel_clip(window, cx);
+            }
         } else if self.nav.quick.is_some() && matches!(key, "up" | "down" | "enter" | "escape") {
             let files = self.nav.quick.as_ref().unwrap();
             match key {
@@ -1054,7 +1120,13 @@ impl ReviewView {
                     | Field::PrTitle
                     | Field::PrBody
                     | Field::Color
-                    | Field::Extensions => {}
+                    | Field::Extensions
+                    | Field::Settings
+                    | Field::PaletteName
+                    | Field::SoundName
+                    | Field::ImageName
+                    | Field::SliderValue
+                    | Field::ExtensionSettings => {}
                 },
                 _ => return,
             }

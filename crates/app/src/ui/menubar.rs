@@ -315,7 +315,6 @@ impl Item {
             Self::Rust => "1",
             Self::Both => "2",
             Self::Lean => "3",
-            Self::Colors => "c",
             Self::ZoomIn => "Ctrl++",
             Self::ZoomOut => "Ctrl+-",
             Self::ZoomReset => "Ctrl+0",
@@ -475,7 +474,10 @@ impl ReviewView {
             Item::GoToFile => self.show_picker(window, cx),
             Item::Save => self.save(cx),
             Item::Discard => self.ask(Pending::Discard, cx),
-            Item::Settings => self.open_settings(window, cx),
+            Item::Settings => {
+                window.focus(&self.focus, cx);
+                self.show_settings_bar(cx);
+            }
             Item::Undo => self.edit(&editor::Undo, window, cx),
             Item::Redo => self.edit(&editor::Redo, window, cx),
             Item::Cut => self.edit(&editor::Cut, window, cx),

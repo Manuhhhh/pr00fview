@@ -1,0 +1,6 @@
+{
+  "actions": [
+    {"kind": "test", "label": "Vitest, this file", "command": "npx --no-install vitest run {file}", "suffixes": [".ts", ".tsx", ".js", ".jsx"], "in_package": true},
+    {"kind": "test", "label": "Vitest, watch", "command": "npx --no-install vitest", "suffixes": [".ts", ".tsx", ".js", ".jsx"], "in_package": true}
+  ]
+}

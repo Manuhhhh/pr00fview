@@ -151,6 +151,7 @@ fn test_view(
         discard: None,
         highlight_epoch: 0,
         refocus: false,
+        folder_trusted: true,
         contracts: ListState::new(0, ListAlignment::Top, px(300.)),
         function_at: Vec::new(),
         statements: StatementsView::default(),
@@ -686,7 +687,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 ..empty_review()
             })
         });
-        let services = Arc::new(Services {
+        let mut services = Arc::new(Services {
             external: Default::default(),
             execution: None,
             providers: Arc::default(),
@@ -741,6 +742,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             highlight: Arc::new(|_, _| Vec::new()),
             statements: no_statements(),
         });
+        Arc::get_mut(&mut services).unwrap().external.trust = Arc::new(|_| Some(true));
         let view = cx.new(|cx| {
             let mut evidence = Evidence::default();
             evidence.record_run(Verification {
@@ -797,6 +799,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 discard: None,
                 highlight_epoch: 0,
                 refocus: false,
+                folder_trusted: true,
                 contracts: ListState::new(0, ListAlignment::Top, px(300.)),
                 function_at: Vec::new(),
                 statements: StatementsView::default(),
@@ -2881,7 +2884,7 @@ mod gathered_panel {
             700,
             move |view, cx| {
                 *report.borrow_mut() =
-                    Some(view.update(cx, |v, cx| v.extensions_section(cx).is_some()));
+                    Some(view.update(cx, |v, _| !v.listed_extensions("").is_empty()));
             },
         );
         assert_eq!(seen.borrow_mut().take(), Some(true));
@@ -3677,7 +3680,10 @@ mod installed_providers {
         let granted = |log: &Log| log.lock().unwrap().last().is_some_and(|l| l.1);
         services.external = External {
             natives: Vec::new(),
+            trust: Arc::new(|_| Some(false)),
+            remember_trust: Arc::new(|_, _| Ok(())),
             appearances: Vec::new(),
+            actions: Vec::new(),
             uninstall: Arc::new(|_| Ok(Vec::new())),
             add: Arc::new(|_| Ok(PathBuf::new())),
             bundled: Default::default(),
@@ -4717,7 +4723,7 @@ fn drafts_discarded_during_their_first_write_stay_discarded() {
 
 mod native_switches {
     use super::*;
-    use crate::ui::windows::WindowRef;
+    use crate::ui::{navigation::Panel, preferences_view::Category, windows::WindowRef};
     use pr00fview_core::domain::panel::Mode;
 
     #[test]
@@ -4750,6 +4756,42 @@ mod native_switches {
     }
 
     #[test]
+    fn the_settings_button_shows_the_categories_and_a_category_opens_the_window() {
+        gpui_platform::headless().run(move |cx| {
+            let services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                v.toggle_settings(cx);
+                assert!(v.nav.shows(Panel::Settings));
+                assert!(v.windows.files.is_empty(), "no page until a category");
+                v.choose_category(Category::Sounds, cx);
+                assert!(v.settings_shown());
+                assert!(v.nav.category == Category::Sounds);
+                // Pressed again, only the bar goes away.
+                v.toggle_settings(cx);
+                assert!(v.settings_shown());
+                assert!(v.nav.open_panel().is_none());
+                v.toggle_settings(cx);
+                assert!(v.nav.shows(Panel::Settings));
+                // Closing the window brings the bar of before back.
+                v.close_file(WindowRef::Settings, cx);
+                assert!(v.nav.shows(Panel::Files));
+            });
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    #[test]
     fn an_own_extension_is_installed_from_its_folder_and_a_prompt_creates_one() {
         let chosen: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
         let installed = chosen.clone();
@@ -4767,7 +4809,7 @@ mod native_switches {
             let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
             view.update(cx, |v, cx| {
                 v.copy_extension_prompt(cx);
-                assert!(v.notice.is_some());
+                assert!(v.nav.banner.is_some());
                 assert!(crate::ui::own_extensions::prompt().contains(
                     "https://raw.githubusercontent.com/Manuhhhh/pr00fview/main/skills/\
                      pr00fview-extension/SKILL.md"
@@ -5053,6 +5095,10 @@ fn an_extension_is_off_until_it_is_turned_on_here_or_everywhere() {
                         pr00fview_core::domain::panel::Mode::Auto
                     );
                     v.set_activation(vec!["bun".into()], Scope::Off, cx);
+                    // Dragged or right-clicked to another list it is on there.
+                    v.place(vec!["bun".into()], Scope::Global, cx);
+                    assert!(v.active("bun"));
+                    v.place(vec!["bun".into()], Scope::Off, cx);
                     assert_eq!(
                         v.extension_mode("bun"),
                         pr00fview_core::domain::panel::Mode::Off

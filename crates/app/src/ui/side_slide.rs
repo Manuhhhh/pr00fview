@@ -30,7 +30,7 @@ impl ReviewView {
         if self.side.seen.replace(open).is_none_or(|was| was == open) {
             return;
         }
-        self.side.sliding = true;
+        self.side.sliding = !super::settings::reduced_motion();
         self.side.slides += 1;
         let slide = self.side.slides;
         let arrived = cx.background_executor().timer(SLIDE);

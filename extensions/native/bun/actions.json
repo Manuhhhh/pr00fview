@@ -1,0 +1,9 @@
+{
+  "actions": [
+    {"kind": "run", "label": "Once", "command": "bun run {file}", "suffixes": [".ts", ".tsx"], "in_package": true},
+    {"kind": "run", "label": "Watch", "command": "bun --watch run {file}", "suffixes": [".ts", ".tsx"], "in_package": true},
+    {"kind": "check", "label": "TypeScript (tsc)", "command": "bunx --no-install tsc --noEmit", "suffixes": [".ts", ".tsx"], "in_package": true},
+    {"kind": "test", "label": "Bun, all tests", "command": "bun test", "suffixes": [".ts", ".tsx"], "in_package": true},
+    {"kind": "test", "label": "Bun, watch", "command": "bun test --watch", "suffixes": [".ts", ".tsx"], "in_package": true}
+  ]
+}

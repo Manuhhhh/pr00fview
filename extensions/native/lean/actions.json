@@ -1,0 +1,5 @@
+{
+  "actions": [
+    {"kind": "check", "label": "lake build", "command": "lake build", "suffixes": [".lean"]}
+  ]
+}

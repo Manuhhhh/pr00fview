@@ -22,7 +22,7 @@ Use when adding or changing a Pr00fview extension, installable or built in.
 
 Ask these one at a time, wait for each answer and skip those already answered. Write nothing until they are settled.
 
-1. What should the extension do? List tests or properties, lint, serve a language (LSP), color syntax, give files icons, or add a color palette.
+1. What should the extension do? List tests or properties, lint, serve a language (LSP), run, check, test or lint commands, color syntax, give files icons, or add a color palette.
 2. Which files is it for? Suffixes or whole names, such as `.py` or `Makefile`.
 3. Which tool does it rely on, if any, and is it installed? Programs only.
 4. Install it for yourself, or ship it built into Pr00fview?
@@ -37,6 +37,7 @@ Then summarize the kind, files and behavior and get a yes.
 |------|------|-------|-------------|
 | List tests or properties | Provider | manifest + executable | `providers/<id>/` |
 | Lint or language server | Provider | manifest + executable | `providers/<id>/` |
+| Commands in the footer | Data | `actions.json` | `extensions/<folder>/` |
 | Colors, icons, palettes | Data | `*.sublime-syntax`, `*.tmTheme`, `icons.json`, `palettes.json` | `extensions/<folder>/` |
 | Ships with the app | Built-in | `extensions/native/<id>/` + Rust wiring | compiled in |
 
@@ -50,7 +51,9 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - `command[0]` is an executable file of the folder.
    - Flat folder: regular files only, max 64 files, 2 MiB each. The install folder name equals `id`.
 3. Data extension: put the files at the folder top level. `extensions/lean4` is the grammar example.
+   - `actions.json`: see README "Commands"; `extensions/native/rust-tests/actions.json` is the example. Show the user every command line before installing.
 4. Built-in: create the manifest (no `command`) and `icons.json`, then wire:
+   - `actions.json`, if it offers commands, and `built_in()` in `crates/adapters/src/actions.rs`
    - `natives()` and `RESERVED` in `crates/adapters/src/external.rs`
    - `built_in()` in `crates/adapters/src/icons.rs`, listing every icon file
    - description, and `STACKS` for a language part, in `crates/app/src/ui/extensions.rs`

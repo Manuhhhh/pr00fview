@@ -302,7 +302,7 @@ impl ReviewView {
     pub(super) fn toggle_diff(&mut self, cx: &mut Context<Self>) {
         let diff = &mut self.terminals.diff;
         diff.open = !diff.open;
-        diff.sliding = true;
+        diff.sliding = !crate::ui::settings::reduced_motion();
         diff.slides += 1;
         let slide = diff.slides;
         let arrived = cx.background_executor().timer(SLIDE);

@@ -133,6 +133,7 @@ fn main() {
         external: ui::External {
             natives: native_extensions(),
             appearances: appearance_extensions(),
+            actions: verify_core::actions::built_in(),
             add: Arc::new(add_extension),
             uninstall: Arc::new(|folder| {
                 let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
@@ -366,6 +367,7 @@ fn appearance_extensions() -> Vec<ui::AppearanceInfo> {
             folder: p.folder,
             palettes: p.palettes,
             icons: p.icons,
+            actions: p.actions,
         })
         .collect()
 }
@@ -440,6 +442,7 @@ fn external_services() -> ui::External {
     );
     ui::External {
         natives: Vec::new(),
+        actions: Vec::new(),
         names,
         linters,
         servers,
@@ -529,6 +532,8 @@ fn external_services() -> ui::External {
             };
             external::set_grant(root, id, digest.as_deref())
         }),
+        trust: Arc::new(verify_core::trust::answer),
+        remember_trust: Arc::new(verify_core::trust::remember),
         ..ui::External::default()
     }
 }

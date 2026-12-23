@@ -135,6 +135,7 @@ fn fixture(
     let file = view.update(cx, |v, cx| {
         let open = Path::new("pkg/counter.ts");
         v.new_draft(root.join(open), cx);
+        v.folder_trusted = false;
         let inventory = Inventory { root, files: &[] };
         v.gathered = gather(
             &v.services.providers,
@@ -429,6 +430,7 @@ fn t3_acceptance(category: Category, query: &'static str, path: &'static str) {
     gpui_platform::headless().run(move |cx| {
         let view = cx.new(|cx| test_view(services, &root, vec![], cx));
         view.update(cx, |v, cx| {
+            v.folder_trusted = false;
             v.nav.files = Arc::new(files);
             v.load_extension_prefs(cx);
             v.open_document(None, root.join("src/counter.ts"), None, cx);
@@ -524,4 +526,58 @@ fn t3_acceptance_vitest_runs_the_entire_filtered_file_after_confirmation() {
 #[test]
 fn t3_acceptance_tla_attributes_only_the_violated_invariant() {
     t3_acceptance(Category::Properties, "tiny", "src/two.tla.ts");
+}
+
+#[test]
+fn commands_of_a_package_are_offered_once_the_gathered_packages_are_kept() {
+    gpui_platform::headless().run(|cx| {
+        let (view, _) = fixture(cx, Arc::default(), "vitest", Category::Tests);
+        view.update(cx, |v, cx| {
+            Arc::get_mut(&mut v.services).unwrap().external.actions = vec![(
+                "vitest".into(),
+                vec![pr00fview_core::domain::actions::Action {
+                    kind: pr00fview_core::domain::actions::ActionKind::Run,
+                    label: "Once".into(),
+                    command: "bun run {file}".into(),
+                    suffixes: vec![".ts".into()],
+                    contains: None,
+                    in_package: true,
+                }],
+            )];
+            // As the gathering leaves them: the packages move to the extensions' state.
+            v.ext.detections = std::mem::take(&mut v.gathered.detections)
+                .into_iter()
+                .collect();
+            let offered = v.offered(cx);
+            let ran: Vec<_> = offered
+                .iter()
+                .map(|o| (o.folder.as_path(), o.line.as_str()))
+                .collect();
+            assert_eq!(ran, [(Path::new("pkg"), "bun run 'counter.ts'")]);
+        });
+        // Quitting from inside `run` leaves the loop waiting: it is asked from a task.
+        until(cx, view, |_| true, |cx| cx.quit());
+    });
+}
+
+#[test]
+fn an_untrusted_folder_asks_before_verifying_and_a_trusted_one_does_not_ask() {
+    gpui_platform::headless().run(|cx| {
+        let (view, file) = fixture(cx, Arc::default(), "vitest", Category::Tests);
+        view.update(cx, |v, cx| {
+            let then = || super::super::trust::Then::Verify;
+            assert!(!v.trusted_for(then(), cx));
+            assert!(matches!(&v.discard, Some(super::super::Pending::Trust(_))));
+            v.discard = None;
+            // Refusing an action is not an answer: the next one asks again.
+            assert!(!v.trusted_for(then(), cx));
+            v.discard = None;
+            v.folder_trusted = true;
+            assert!(v.trusted_for(then(), cx));
+            v.request_execution(Category::Tests, &file, cx);
+            assert!(v.discard.is_none());
+            assert!(v.activity == Activity::Executing);
+        });
+        until(cx, view, |v| v.activity == Activity::Idle, |cx| cx.quit());
+    });
 }

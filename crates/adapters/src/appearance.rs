@@ -1,5 +1,6 @@
-//! Installed appearance extensions: folders declaring palettes or file icons. They can only
-//! be listed and removed.
+//! Installed data extensions: folders declaring palettes, file icons or commands. They can
+//! only be listed and removed.
+use pr00fview_core::domain::actions::Action;
 use std::{fs, io, path::Path};
 
 use crate::highlight::extension_folders;
@@ -10,6 +11,8 @@ pub struct Pack {
     pub folder: String,
     pub palettes: bool,
     pub icons: bool,
+    /// The commands it offers.
+    pub actions: Vec<Action>,
 }
 
 pub fn installed(dir: Option<&Path>) -> Vec<Pack> {
@@ -24,8 +27,9 @@ pub fn installed(dir: Option<&Path>) -> Vec<Pack> {
                 folder: path.file_name()?.to_str()?.to_owned(),
                 palettes: declares(&path, crate::palettes::MANIFEST),
                 icons: declares(&path, crate::icons::MANIFEST),
+                actions: crate::actions::read(&path),
             };
-            (pack.palettes || pack.icons).then_some(pack)
+            (pack.palettes || pack.icons || !pack.actions.is_empty()).then_some(pack)
         })
         .collect()
 }

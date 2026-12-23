@@ -492,18 +492,25 @@ pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
     };
     let mut files = Vec::new();
     collect(&source, Path::new(""), &mut files)?;
+    // Refused here rather than ignored later, so its author hears why.
+    let declared = source.join(crate::actions::MANIFEST);
+    if fs::symlink_metadata(&declared).is_ok_and(|m| m.is_file()) {
+        crate::actions::parse(&fs::read(&declared)?)?;
+    }
     let has_extension = files.iter().any(|f| {
         f.parent() == Some(Path::new(""))
             && (f.extension().is_some_and(|e| e == SYNTAX || e == THEME)
                 || f == Path::new(crate::icons::MANIFEST)
-                || f == Path::new(crate::palettes::MANIFEST))
+                || f == Path::new(crate::palettes::MANIFEST)
+                || f == Path::new(crate::actions::MANIFEST))
     });
     if !has_extension {
         return refuse(format!(
-            "{} has no .{SYNTAX}, .{THEME}, {} or {} file",
+            "{} has no .{SYNTAX}, .{THEME}, {}, {} or {} file",
             source.display(),
             crate::icons::MANIFEST,
-            crate::palettes::MANIFEST
+            crate::palettes::MANIFEST,
+            crate::actions::MANIFEST
         ));
     }
     for file in &files {

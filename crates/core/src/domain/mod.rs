@@ -1,9 +1,12 @@
 //! Rules over symbols, contracts and evidence. Pure: no I/O, no processes.
+pub mod actions;
 pub mod activation;
 pub mod agent;
 pub mod buffer;
+pub mod clip;
 pub mod compare;
 pub mod completion;
+pub mod crop;
 pub mod diagnostic;
 pub mod diff;
 pub mod drift;

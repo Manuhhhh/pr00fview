@@ -136,13 +136,13 @@ impl ReviewView {
 
     pub(super) fn copy_extension_prompt(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(prompt()));
-        self.notice = Some(
+        self.flash(
             tr(
                 "Prompt copiado: pegalo en tu agente.",
                 "Prompt copied: paste it into your agent.",
             )
             .into(),
+            cx,
         );
-        cx.notify();
     }
 }

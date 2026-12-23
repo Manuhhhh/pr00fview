@@ -105,7 +105,9 @@ fn remember_git_view(root: &Path, tab: GitTab, filter: PrFilter) -> String {
 thread_local! {
     static PERCENT: Cell<u16> = const { Cell::new(DEFAULT_ZOOM) };
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
+    static REDUCED: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    static COPY_ON_SELECT: Cell<bool> = const { Cell::new(true) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +260,30 @@ pub fn wrapped() -> bool {
 pub fn set_wrapped(on: bool) {
     WRAPPED.set(on);
 }
+
+/// Whether things move at once instead of sliding, spinning or glowing.
+pub fn reduced_motion() -> bool {
+    REDUCED.get()
+}
+
+pub fn set_reduced_motion(on: bool) {
+    REDUCED.set(on);
+}
+
+/// Name under which the choice about movement is stored.
+pub const REDUCED_MOTION: &str = "reduced-motion";
+
+/// Whether text selected in a terminal goes to the clipboard when the button is let go.
+pub fn copy_on_select() -> bool {
+    COPY_ON_SELECT.get()
+}
+
+pub fn set_copy_on_select(on: bool) {
+    COPY_ON_SELECT.set(on);
+}
+
+/// Name under which that choice is stored.
+pub const COPY_ON_SELECT_NAME: &str = "copy-on-select";
 
 pub fn wrap_code(on: bool) -> &'static str {
     if on { "on" } else { "off" }

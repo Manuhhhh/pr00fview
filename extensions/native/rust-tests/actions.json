@@ -1,0 +1,12 @@
+{
+  "actions": [
+    {"kind": "run", "label": "Dev", "command": "{cargo} run", "suffixes": [".rs"], "in_package": true},
+    {"kind": "run", "label": "Release", "command": "{cargo} run --release", "suffixes": [".rs"], "in_package": true},
+    {"kind": "check", "label": "Check", "command": "{cargo} check", "suffixes": [".rs"], "in_package": true},
+    {"kind": "check", "label": "All targets", "command": "{cargo} check --all-targets", "suffixes": [".rs"], "in_package": true},
+    {"kind": "test", "label": "All tests", "command": "{cargo} test", "suffixes": [".rs"], "in_package": true},
+    {"kind": "test", "label": "All tests, release", "command": "{cargo} test --release", "suffixes": [".rs"], "in_package": true},
+    {"kind": "lint", "label": "Clippy", "command": "cargo clippy", "suffixes": [".rs"], "in_package": true},
+    {"kind": "lint", "label": "Clippy, warnings fail", "command": "cargo clippy --all-targets -- -D warnings", "suffixes": [".rs"], "in_package": true}
+  ]
+}

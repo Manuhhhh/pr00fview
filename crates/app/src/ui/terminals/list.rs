@@ -46,13 +46,18 @@ pub(super) fn activity_text(activity: Option<Activity>) -> &'static str {
 }
 
 /// A mark that turns for as long as it is on screen.
-fn spinner(id: (&'static str, usize)) -> impl IntoElement {
+fn spinner(id: (&'static str, usize)) -> gpui::AnyElement {
     const FRAMES: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
-    div().w(zpx(10.)).with_animation(
+    let mark = div().w(zpx(10.));
+    if crate::ui::settings::reduced_motion() {
+        return mark.child(FRAMES[0]).into_any_element();
+    }
+    mark.with_animation(
         id,
         Animation::new(Duration::from_millis(800)).repeat(),
         |el, turn| el.child(FRAMES[((turn * 8.) as usize).min(7)]),
     )
+    .into_any_element()
 }
 
 pub(super) fn activity_color(activity: Option<Activity>) -> u32 {

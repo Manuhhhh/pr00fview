@@ -3,14 +3,17 @@ use super::settings::zpx;
 use super::tr;
 use crate::ui::theme::ink;
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     ops::Range,
     sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
-    PathBuilder, Pixels, Point, SharedString, Stateful, Window, anchored, canvas, deferred, div,
-    img, point, prelude::*, relative, rgb, rgba,
+    Animation, AnimationExt as _, AnyElement, Context, Div, ElementId, FontStyle, FontWeight,
+    HighlightStyle, Image, ImageFormat, PathBuilder, Pixels, Point, SharedString, Stateful, Window,
+    anchored, canvas, deferred, div, ease_in_out, img, point, prelude::*, relative, rgb, rgba,
 };
 use pr00fview_core::domain::{
     highlight::LineSpans,
@@ -220,6 +223,128 @@ pub fn dropdown(panel: impl IntoElement) -> impl IntoElement {
 }
 
 /// A question over the whole window, which nothing behind it can be clicked through.
+/// How long the knob of a switch takes to cross.
+const FLICK: Duration = Duration::from_millis(160);
+
+/// Where a knob was and is, how often it has moved and when it last did.
+type Knob = (f32, f32, u32, Instant);
+
+thread_local! {
+    static KNOBS: RefCell<HashMap<SharedString, Knob>> = RefCell::default();
+}
+
+/// Where the knob of `id` comes from and which move is still being shown, if it has just
+/// moved to `to`.
+fn glided(id: &SharedString, to: f32) -> Option<(f32, u32)> {
+    KNOBS.with_borrow_mut(|knobs| {
+        let now = Instant::now();
+        let seen = knobs.entry(id.clone()).or_insert((to, to, 0, now));
+        if seen.1 != to {
+            *seen = (seen.1, to, seen.2 + 1, now);
+        }
+        (seen.2 > 0 && now - seen.3 < FLICK * 2).then_some((seen.0, seen.2))
+    })
+}
+
+/// The knob of a switch `to` pixels along its track, sliding there when it has just moved.
+/// `place` puts it at a distance from the start.
+pub fn knob(id: &SharedString, to: f32, place: fn(Div, Pixels) -> Div) -> AnyElement {
+    let knob = div().size(zpx(14.)).rounded_full().bg(rgb(ink::white()));
+    match glided(id, to).filter(|_| !crate::ui::settings::reduced_motion()) {
+        Some((from, change)) => knob
+            .with_animation(
+                SharedString::from(format!("{id}-{change}")),
+                Animation::new(FLICK).with_easing(ease_in_out),
+                move |knob, done| place(knob, zpx(from + (to - from) * done)),
+            )
+            .into_any_element(),
+        None => place(knob, zpx(to)).into_any_element(),
+    }
+}
+
+/// A switch; `on` puts its knob to the right, sliding there when it has just changed.
+pub fn switch(id: SharedString, on: bool) -> Stateful<Div> {
+    let knob = knob(&id, if on { 14. } else { 0. }, |knob, at| knob.ml(at));
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .w(zpx(32.))
+        .h(zpx(18.))
+        .p(zpx(2.))
+        .rounded_full()
+        .bg(rgb(if on { ink::green() } else { ink::switch_off() }))
+        .cursor_pointer()
+        .child(knob)
+}
+
+/// What a click or a press outside does.
+pub type Press = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)>;
+
+/// What closes a list when a press lands outside it.
+pub type Dismiss = Box<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
+
+/// A select: the chosen name and, while `choices` are given, the list to pick from. Each
+/// choice says whether it is the chosen one. `handle` is where the select is, so that a
+/// press there is not taken for one outside the list.
+pub fn select_box(
+    id: &'static str,
+    label: String,
+    handle: &gpui::ScrollHandle,
+    choices: Option<Vec<(String, bool, Press)>>,
+    toggle: Press,
+    dismiss: Dismiss,
+) -> Stateful<Div> {
+    let button = row()
+        .id(id)
+        .h(zpx(28.))
+        .px(zpx(10.))
+        .gap(zpx(8.))
+        .rounded(zpx(4.))
+        .border_1()
+        .border_color(rgb(ink::border()))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::selected())))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(icon(Icon::Down, ink::muted()))
+        .on_click(toggle);
+    let list = choices.map(|choices| {
+        let at = handle.clone();
+        let mut panel = menu_panel("select-choices")
+            .max_h(zpx(300.))
+            .overflow_y_scroll()
+            .on_mouse_down_out(move |e: &gpui::MouseDownEvent, window, cx| {
+                // The select opens and closes by itself.
+                if !at.bounds().contains(&e.position) {
+                    dismiss(window, cx);
+                }
+            });
+        for (i, (name, chosen, pick)) in choices.into_iter().enumerate() {
+            let mark = if chosen { "✓ " } else { "" };
+            panel = panel.child(
+                div()
+                    .id(("select-choice", i))
+                    .flex_none()
+                    .px(zpx(14.))
+                    .py(zpx(5.))
+                    .text_color(rgb(ink::white()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .child(format!("{mark}{name}"))
+                    .on_click(pick),
+            );
+        }
+        dropdown(panel)
+    });
+    div()
+        .id((id, 1usize))
+        .relative()
+        .w(zpx(260.))
+        .track_scroll(handle)
+        .child(button)
+        .children(list)
+}
+
 pub fn modal_box(
     id: &'static str,
     title: &'static str,

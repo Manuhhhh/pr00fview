@@ -1,6 +1,7 @@
 //! The numbered window bars: one for the open files and one for the terminal's tabs.
 use super::{
     Draft, Pending, ReviewView, empty_review,
+    navigation::Panel,
     navigation::{Field, Key},
     panes::filename,
     style::*,
@@ -516,6 +517,10 @@ impl ReviewView {
         self.windows.files.remove(at);
         if *window == WindowRef::Settings {
             self.nav.settings = false;
+            let before = self.nav.before_settings.take();
+            if self.nav.shows(Panel::Settings) {
+                self.nav.panel = before;
+            }
         }
         cx.notify();
         if let Some(path) = path.filter(|p| !self.listed(p, None)) {

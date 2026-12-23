@@ -137,14 +137,16 @@ impl ReviewView {
             && self.may_run_file(category, file)
             && let Some(workspace) = self.root.clone()
         {
-            self.ask(
-                Pending::Run(Trust {
-                    category,
-                    file: file_identity(file),
-                    workspace,
-                }),
-                cx,
-            );
+            let trust = Trust {
+                category,
+                file: file_identity(file),
+                workspace,
+            };
+            if self.folder_trusted {
+                self.confirm_execution(trust, cx);
+            } else {
+                self.ask(Pending::Run(trust), cx);
+            }
         }
     }
 

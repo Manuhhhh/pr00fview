@@ -407,8 +407,12 @@ impl ReviewView {
     }
 
     fn release_terminal(&mut self, event: &gpui::MouseUpEvent) {
-        if event.button == MouseButton::Left {
-            self.terminals.surface.selecting = false;
+        if event.button == MouseButton::Left
+            && std::mem::replace(&mut self.terminals.surface.selecting, false)
+            && super::super::settings::copy_on_select()
+        {
+            // Nothing comes back when nothing was selected, as after a plain click.
+            self.terminals.command(Command::Copy);
         }
         if let Some((button, _)) = self.terminals.surface.pressed
             && reported(event.button) == Some(button)

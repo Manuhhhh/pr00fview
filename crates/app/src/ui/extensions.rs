@@ -1,7 +1,9 @@
 //! Settings → Extensions: one row per integration and the preference behind it.
+use super::preferences_view::Category as Page;
 use super::*;
 use crate::ui::theme::ink;
-use gpui::{MouseDownEvent, ScrollHandle, SharedString, Stateful};
+use gpui::{MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful};
+use pr00fview_core::domain::actions::Action;
 use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::{
     application::panel::Settings,
@@ -19,6 +21,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+mod board;
 
 /// The native Lean integration. It has no provider: the theorem catalog is its reader.
 pub(super) const LEAN: &str = "lean";
@@ -49,6 +53,7 @@ pub struct NativeInfo {
     pub id: String,
     pub name: String,
     pub category: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub suffixes: Vec<String>,
 }
 
@@ -58,6 +63,7 @@ pub struct AppearanceInfo {
     pub folder: String,
     pub palettes: bool,
     pub icons: bool,
+    pub actions: Vec<Action>,
 }
 
 /// Removes an appearance extension and returns the palettes that remain. Blocking.
@@ -74,12 +80,17 @@ pub type Install = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>
 pub type Add = Arc<dyn Fn(&Path) -> std::io::Result<PathBuf> + Send + Sync>;
 
 /// Installed providers and their per-project permission to run.
+type Trusted = Arc<dyn Fn(&Path) -> Option<bool> + Send + Sync>;
+type RememberTrust = Arc<dyn Fn(&Path, bool) -> std::io::Result<()> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct External {
     /// What ships with Pr00fview; listed in Settings, never asking for permission.
     pub natives: Vec<NativeInfo>,
     /// Installed palettes and icons.
     pub appearances: Vec<AppearanceInfo>,
+    /// What the built-in extensions offer to run, by their id.
+    pub actions: Vec<(String, Vec<Action>)>,
     pub uninstall: Uninstall,
     pub add: Add,
     /// Ids of the linters and servers that ship with Pr00fview.
@@ -93,6 +104,9 @@ pub struct External {
     /// Ids allowed to run their current files in a workspace.
     pub allowed: Allowed,
     pub allow: Allow,
+    /// Whether the user trusts a folder to run its code; `None` when never asked.
+    pub trust: Trusted,
+    pub remember_trust: RememberTrust,
     /// Installed linters; they are not providers and have no panel.
     pub linters: Vec<LinterInfo>,
     /// The linters for a workspace.
@@ -110,6 +124,7 @@ impl Default for External {
         Self {
             natives: Vec::new(),
             appearances: Vec::new(),
+            actions: Vec::new(),
             uninstall: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             add: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             bundled: HashSet::new(),
@@ -118,6 +133,9 @@ impl Default for External {
             names: Vec::new(),
             bind: Arc::new(|_, _| Vec::new()),
             allowed: Arc::new(|_| HashSet::new()),
+            // Unwired: nothing is trusted, and no folder is asked about on opening.
+            trust: Arc::new(|_| Some(false)),
+            remember_trust: Arc::new(|_, _| Ok(())),
             allow: Arc::new(|_, _, _| Ok(())),
             linters: Vec::new(),
             lint: Arc::new(|_| Vec::new()),
@@ -151,10 +169,14 @@ pub(super) struct Extensions {
     pub saving: bool,
     /// Integrations changed while a save was running: saved again with the latest choice.
     pub resave: Vec<String>,
-    /// The side panel's list is folded away.
-    pub folded: bool,
-    /// The extension whose gear is open in the side panel.
-    pub opened: Option<String>,
+    /// The switch being dragged.
+    sliding: Option<board::Sliding>,
+    /// The entry whose right-click menu is open, and where.
+    menu: Option<(String, Point<Pixels>)>,
+    /// The extension whose gear was pressed: its card is marked in Settings.
+    pub marked: Option<String>,
+    /// The scroll of the cards in Settings.
+    pub page: ScrollHandle,
     /// The only category the side panel lists; all of them when none.
     pub category: Option<String>,
     /// The list of categories is open.
@@ -288,12 +310,14 @@ pub(super) fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn built_in() -> &'static str {
     tr("Extensión nativa", "Built-in extension")
 }
 
 fn category_label(category: &str) -> &'static str {
     match category {
+        "actions" => tr("Comandos", "Commands"),
         "compiler" => tr("Compiladores", "Compilers"),
         "tests" => "Tests",
         "properties" => tr("Propiedades", "Properties"),
@@ -424,6 +448,7 @@ impl ReviewView {
     }
 
     /// What each of them is, as one line.
+    #[cfg(test)]
     pub(super) fn native_lines(&self) -> Vec<String> {
         self.natives_without_row()
             .map(|n| {
@@ -597,55 +622,6 @@ impl ReviewView {
             }
         })
         .detach();
-    }
-
-    /// Off, this project or every project, for one listed entry and all its parts.
-    fn scope_row(&self, ids: Vec<String>, cx: &mut Context<Self>) -> Div {
-        let first = ids
-            .first()
-            .map_or(Scope::Off, |id| self.ext.activation.scope(id));
-        let shared = ids.iter().all(|id| self.ext.activation.scope(id) == first);
-        let key = ids.first().cloned().unwrap_or_default();
-        let choices =
-            [
-                (Scope::Off, tr("Desactivada", "Disabled")),
-                (Scope::Project, tr("Proyecto", "Project")),
-                (Scope::Global, tr("Global", "Global")),
-            ]
-            .into_iter()
-            .map(|(scope, label)| {
-                let (ids, on) = (ids.clone(), shared && first == scope);
-                let offered = scope != Scope::Project || self.root.is_some();
-                div()
-                    .id(SharedString::from(format!("scope-{key}-{label}")))
-                    .px(zpx(8.))
-                    .line_height(zpx(20.))
-                    .rounded(zpx(4.))
-                    .text_size(zpx(11.))
-                    .text_color(rgb(if offered {
-                        ink::text()
-                    } else {
-                        ink::disabled()
-                    }))
-                    .when(on, |el| {
-                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                    })
-                    .when(!on && offered, |el| {
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(rgb(ink::selected())))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.set_activation(ids.clone(), scope, cx)
-                            }))
-                    })
-                    .child(label)
-            });
-        row().child(
-            row()
-                .p(zpx(2.))
-                .bg(rgb(ink::page()))
-                .rounded(zpx(5.))
-                .children(choices),
-        )
     }
 
     /// Reads the stored preferences off the GPUI thread; the panel waits for them so a
@@ -822,6 +798,7 @@ impl ReviewView {
     }
 
     /// The open file, relative to the workspace, becomes one of the integration's files.
+    #[cfg(test)]
     pub(super) fn use_open_file(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(root), Some(open)) = (&self.root, self.editor.as_ref().map(|d| &d.path)) else {
             return;
@@ -894,63 +871,29 @@ impl ReviewView {
             .child(label)
     }
 
-    fn extension_row(&self, row_model: IntegrationRow, named: bool, cx: &mut Context<Self>) -> Div {
-        let open = self.editor.is_some();
+    /// What an integration says about itself; `part` adds its own switch.
+    fn extension_row(&self, row_model: IntegrationRow, part: bool, cx: &mut Context<Self>) -> Div {
         let id = row_model.id.clone();
-        let modes: &[Mode] = match self.runs_tests(&id) {
-            true => &[Mode::On, Mode::Off],
-            false => &[Mode::Auto, Mode::On, Mode::Off],
-        };
+        let on = row_model.mode != Mode::Off;
         let muted = |text: String| {
             div()
                 .text_size(zpx(12.))
                 .text_color(rgb(ink::muted()))
                 .child(text)
         };
+        let own = part.then(|| {
+            let id = id.clone();
+            let name = SharedString::from(format!("ext-part-{id}"));
+            row().child(switch(name, on).on_click(cx.listener(move |v, _, _, cx| {
+                let next = if on { Mode::Off } else { Mode::Auto };
+                v.set_extension_mode(&id, next, cx)
+            })))
+        });
         div()
             .flex()
             .flex_col()
             .gap(zpx(4.))
-            .child(
-                row()
-                    .gap(zpx(12.))
-                    .flex_wrap()
-                    .when(named, |el| {
-                        el.child(div().flex_1().child(row_model.name.clone()))
-                    })
-                    .child(
-                        row()
-                            .p(zpx(3.))
-                            .bg(rgb(ink::page()))
-                            .rounded(zpx(5.))
-                            .children(modes.iter().map(|&mode| {
-                                let selected = row_model.mode == mode;
-                                let id = id.clone();
-                                div()
-                                    .id(SharedString::from(format!("ext-{id}-{mode:?}")))
-                                    .px(zpx(10.))
-                                    .line_height(zpx(26.))
-                                    .rounded(zpx(4.))
-                                    .text_size(zpx(12.))
-                                    .when(selected, |el| {
-                                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                    })
-                                    .when(!selected, |el| {
-                                        el.cursor_pointer()
-                                            .hover(|s| s.bg(rgb(ink::selected())))
-                                            .on_click(cx.listener(move |v, _, _, cx| {
-                                                v.set_extension_mode(&id, mode, cx)
-                                            }))
-                                    })
-                                    .child(mode_label(mode))
-                            })),
-                    ),
-            )
-            .children(
-                self.native(&row_model.id)
-                    .filter(|_| named)
-                    .map(|_| muted(built_in().to_owned())),
-            )
+            .children(own)
             .children(row_model.reason.clone().map(muted))
             .children(row_model.tool_missing.clone().map(muted))
             .children(
@@ -961,7 +904,7 @@ impl ReviewView {
                         self.permission_line(&row_model.id, allowed, Runs::Provider, cx)
                     }),
             )
-            .when(row_model.mode == Mode::On, |el| {
+            .when(on, |el| {
                 el.children(row_model.manual.iter().enumerate().map(|(i, file)| {
                     let id = id.clone();
                     row()
@@ -988,94 +931,7 @@ impl ReviewView {
                                 .child(icon(Icon::Close, ink::muted())),
                         )
                 }))
-                .when(open, |el| {
-                    let id = id.clone();
-                    el.child(
-                        self.small_button(
-                            SharedString::from(format!("ext-use-{id}")),
-                            tr("Usar este archivo", "Use this file"),
-                        )
-                        .on_click(cx.listener(move |v, _, _, cx| v.use_open_file(&id, cx))),
-                    )
-                })
             })
-    }
-
-    fn linter_row(&self, linter: &LinterInfo, cx: &mut Context<Self>) -> Div {
-        let allowed = self.ext.allowed.contains(&linter.id);
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(4.))
-            .child(div().child(format!(
-                "{} · linter {}",
-                linter.name,
-                linter.suffixes.join(", ")
-            )))
-            .child(self.permission_line(&linter.id, allowed, Runs::Linter, cx))
-    }
-
-    fn server_row(&self, server: &ServerInfo, cx: &mut Context<Self>) -> Div {
-        let allowed = self.ext.allowed.contains(&server.id);
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(4.))
-            .child(div().child(format!(
-                "{} · LSP {}",
-                server.name,
-                server.suffixes.join(", ")
-            )))
-            .child(self.permission_line(&server.id, allowed, Runs::Server, cx))
-    }
-
-    /// The «Extensiones» block of the settings overlay; empty without integrations.
-    pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.extensions_list(cx).map(|list| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(zpx(14.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("Extensiones", "Extensions")),
-                )
-                .child(list)
-        })
-    }
-
-    /// Every integration with what can be chosen about it.
-    pub(super) fn extensions_list(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let linters = &self.services.external.linters;
-        let servers = &self.services.external.servers;
-        let natives: Vec<(String, String)> = self
-            .natives_without_row()
-            .map(|n| n.id.clone())
-            .zip(self.native_lines())
-            .collect();
-        if self.provider_ids().is_empty()
-            && linters.is_empty()
-            && servers.is_empty()
-            && natives.is_empty()
-        {
-            return None;
-        }
-        let rows = self.extension_rows();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(zpx(14.))
-                .children(rows.into_iter().map(|r| self.extension_row(r, true, cx)))
-                .children(linters.iter().map(|l| self.linter_row(l, cx)))
-                .children(servers.iter().map(|s| self.server_row(s, cx)))
-                .children(
-                    natives
-                        .into_iter()
-                        .map(|(id, line)| self.native_row(&id, Some(line), cx)),
-                ),
-        )
     }
 
     /// What is installed that matches `query` in its name or description.
@@ -1167,10 +1023,16 @@ impl ReviewView {
                 description: match (p.palettes, p.icons) {
                     (true, true) => tr("Paleta e iconos", "Palette and icons"),
                     (true, false) => tr("Paleta de colores", "Color palette"),
-                    _ => tr("Iconos de archivos", "File icons"),
+                    (false, true) => tr("Iconos de archivos", "File icons"),
+                    _ => tr("Comandos", "Commands"),
                 }
                 .into(),
-                category: if p.palettes { "palette" } else { "icons" }.into(),
+                category: match (p.palettes, p.icons) {
+                    (true, _) => "palette",
+                    (_, true) => "icons",
+                    _ => "actions",
+                }
+                .into(),
                 built_in: false,
                 kind: Kind::Appearance,
             });
@@ -1294,59 +1156,30 @@ impl ReviewView {
         if let Some(category) = &self.ext.category {
             listed.retain(|e| e.categories().contains(&category.as_str()));
         }
-        let folded = self.ext.folded;
-        let header = row()
-            .id("extensions-installed")
-            .flex_none()
-            .h(zpx(26.))
-            .px(zpx(8.))
-            .gap(zpx(4.))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(ink::hover())))
-            .on_click(cx.listener(|v, _, _, cx| {
-                v.ext.folded = !v.ext.folded;
-                cx.notify();
-            }))
-            .child(icon(
-                if folded { Icon::Right } else { Icon::Down },
-                ink::text(),
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Instaladas", "Installed")),
-            )
-            .child(
-                row()
-                    .justify_center()
-                    .min_w(zpx(20.))
-                    .h(zpx(20.))
-                    .px(zpx(5.))
-                    .rounded_full()
-                    .bg(rgb(ink::selected()))
-                    .text_size(zpx(11.))
-                    .child(listed.len().to_string()),
-            );
-        let entries: Vec<_> = listed
-            .into_iter()
-            .filter(|_| !folded)
-            .map(|e| self.listed_entry(e, cx))
-            .collect();
+        // Without activation there is nothing to sort them by.
+        let lists = match self.services.activation.is_some() {
+            true => self.scope_lists(listed, cx),
+            false => {
+                let entries: Vec<Div> = listed
+                    .into_iter()
+                    .map(|e| self.listed_entry(e, false, cx))
+                    .collect();
+                div().flex_1().min_h_0().child(
+                    div()
+                        .id("extensions-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .children(entries),
+                )
+            }
+        };
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(self.category_select(cx))
-            .child(header)
-            .child(
-                div()
-                    .id("extensions-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(entries),
-            )
+            .child(lists)
     }
 
     /// What can be chosen about an entry; for a language, about each of its parts.
@@ -1366,7 +1199,10 @@ impl ReviewView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(category_label(&part.category)),
                             )
-                            .child(self.entry_choices(&part.id, part.kind, cx))
+                            .child(match part.kind {
+                                Kind::Row(model) => self.extension_row(model, true, cx),
+                                kind => self.entry_choices(&part.id, kind, cx),
+                            })
                     })
                     .collect::<Vec<_>>(),
             ),
@@ -1381,7 +1217,77 @@ impl ReviewView {
         }
     }
 
-    fn listed_entry(&self, entry: Listed, cx: &mut Context<Self>) -> Div {
+    /// Opens the page of extensions in Settings at the card of `id`.
+    fn configure_extension(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        // The card is looked for among all of them.
+        let search = self.nav.field(Field::ExtensionSettings).clone();
+        search.update(cx, |input, cx| input.clear_query(cx));
+        let at = self.listed_extensions("").iter().position(|e| e.id == id);
+        if let Some(at) = at {
+            self.ext.page.scroll_to_top_of_item(at);
+        }
+        self.ext.marked = Some(id);
+        self.ext.confirming = None;
+        self.nav.category = Page::Extensions;
+        self.show_settings_window(cx);
+        self.check_tools(cx);
+        // A narrow window has the bar over the page: it makes way.
+        if window.viewport_size().width < zpx(620.) {
+            self.nav.panel = None;
+        }
+        cx.notify();
+    }
+
+    /// The page of extensions: a search over one card for each.
+    pub(super) fn extension_cards(&self, cx: &mut Context<Self>) -> Div {
+        let query = self
+            .nav
+            .field(Field::ExtensionSettings)
+            .read(cx)
+            .text()
+            .to_owned();
+        let cards: Vec<Div> = self
+            .listed_extensions(&query)
+            .into_iter()
+            .map(|e| self.listed_entry(e, true, cx))
+            .collect();
+        let nothing = cards.is_empty();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(zpx(10.))
+            .child(row().flex_none().child(self.search_box(
+                Field::ExtensionSettings,
+                tr("Buscar extensiones", "Search extensions"),
+                cx,
+            )))
+            .when(nothing, |el| {
+                el.child(
+                    div()
+                        .text_color(rgb(ink::muted()))
+                        .child(tr("Sin resultados.", "No results.")),
+                )
+            })
+            .child(
+                div()
+                    .id("extension-cards")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(10.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.ext.page)
+                    .children(cards),
+            )
+    }
+
+    /// One extension: in the side panel, or as a card with its choices in Settings.
+    fn listed_entry(&self, entry: Listed, card: bool, cx: &mut Context<Self>) -> Div {
+        let switch = card.then(|| self.entry_switch(&entry, cx)).flatten();
         let Listed {
             id,
             name,
@@ -1390,7 +1296,7 @@ impl ReviewView {
             kind,
             category: _,
         } = entry;
-        let open = self.ext.opened.as_ref() == Some(&id);
+        let marked = self.ext.marked.as_ref() == Some(&id);
         let mark = brand_mark(&id);
         let muted = |text: String| {
             div()
@@ -1403,41 +1309,35 @@ impl ReviewView {
             true => tr("nativa", "built-in"),
             false => tr("local", "local"),
         };
-        let toggled = id.clone();
-        let gear = row()
-            .id(SharedString::from(format!("ext-gear-{id}")))
-            .size(zpx(22.))
-            .flex_none()
-            .justify_center()
-            .rounded(zpx(4.))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(ink::selected())))
-            .when(open, |el| el.bg(rgb(ink::selected())))
-            .on_click(cx.listener(move |v, _, _, cx| {
-                let same = v.ext.opened.as_ref() == Some(&toggled);
-                v.ext.opened = (!same).then(|| toggled.clone());
-                v.ext.confirming = None;
-                v.check_tools(cx);
-                cx.notify();
-            }))
-            .child(icon(Icon::Settings, ink::text()));
-        // A palette is chosen in Settings and an installed pack is only removed.
-        let ids: Option<Vec<String>> = match &kind {
-            Kind::Appearance => None,
-            Kind::Stack(parts) => Some(parts.iter().map(|p| p.id.clone()).collect()),
-            // Palettes are chosen in Settings and the file icons are always on.
-            _ => (!["themes", "monochrome", "file-icons"].contains(&id.as_str()))
-                .then(|| vec![id.clone()]),
-        };
-        let scope = ids
-            .filter(|_| self.services.activation.is_some())
-            .map(|ids| self.scope_row(ids, cx));
-        let choices = open.then(|| self.entry_choices(&id, kind, cx));
+        let configured = id.clone();
+        let gear =
+            (!card).then(|| {
+                row()
+                    .id(SharedString::from(format!("ext-gear-{id}")))
+                    .size(zpx(22.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded(zpx(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .tooltip(|_, cx| cx.new(|_| Hint(tr("Configurar", "Configure"))).into())
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.configure_extension(configured.clone(), w, cx)
+                    }))
+                    .child(icon(Icon::Settings, ink::text()))
+            });
+        let choices = card.then(|| self.card_choices(&id, kind, cx)).flatten();
         div()
+            .flex_none()
+            .when(card, |el| {
+                let edge = if marked { ink::white() } else { ink::border() };
+                el.border_1().border_color(rgb(edge)).rounded(zpx(6.))
+            })
             .flex()
             .gap(zpx(12.))
             .px(zpx(12.))
             .py(zpx(10.))
+            .children(switch.map(|switch| div().flex_none().pt(zpx(4.)).child(switch)))
             .child(div().flex_none().pt(zpx(4.)).child(match mark {
                 Some(mark) => mark.into_any_element(),
                 None => sized_icon(Icon::Extensions, ink::text(), 2.).into_any_element(),
@@ -1454,9 +1354,8 @@ impl ReviewView {
                     .child(
                         row()
                             .child(div().flex_1().min_w_0().child(muted(publisher.into())))
-                            .child(gear),
+                            .children(gear),
                     )
-                    .children(scope)
                     .children(choices),
             )
     }

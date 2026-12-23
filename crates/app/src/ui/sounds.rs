@@ -1,13 +1,47 @@
 //! The sounds of the agents: which file each event plays, chosen in Settings.
+use super::navigation::Field;
 use super::settings::zpx;
-use super::style::small_button;
+use super::style::{Press, row, select_box, small_button};
+use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
-use gpui::{Div, PathPromptOptions, div, prelude::*};
-use pr00fview_core::domain::agent::Chime;
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
+use gpui::{Bounds, Div, PathPromptOptions, Pixels, ScrollHandle, Window, div, prelude::*, rgb};
+use pr00fview_core::{
+    domain::{agent::Chime, clip::Clip},
+    ports::sound::Library,
 };
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+/// The file being cut in the modal.
+pub(super) struct Cutting {
+    source: PathBuf,
+    pub(super) clip: Clip,
+    pub(super) peaks: Arc<[f32]>,
+    /// Where the waveform was last drawn.
+    pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) dragging: bool,
+    pub(super) saving: bool,
+    pub(super) error: Option<String>,
+}
+
+/// What the sound settings are showing.
+#[derive(Default)]
+pub(super) struct Audio {
+    library: Library,
+    /// The event whose select is open.
+    picking: Option<usize>,
+    selects: [ScrollHandle; 2],
+    deleting: Option<PathBuf>,
+    reading: bool,
+    pub(super) cutting: Option<Cutting>,
+    /// The name in the modal takes the keyboard at the next draw.
+    pub(super) focus: bool,
+}
 
 /// The stored preference.
 pub(super) const SOUNDS: &str = "sounds";
@@ -73,7 +107,7 @@ impl ReviewView {
         }
     }
 
-    fn play_sound(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn play_sound(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let sounds = self.services.sounds.clone();
         let file = path.clone();
         let job = cx
@@ -95,6 +129,14 @@ impl ReviewView {
         .detach();
     }
 
+    fn store_sound(&mut self, at: usize, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let mut next = chosen();
+        next[at] = path;
+        let stored = to_stored(&next);
+        CHOSEN.set(next);
+        self.persist(SOUNDS, stored, cx);
+    }
+
     /// Chooses, stores and plays once the file of the event at `at`.
     fn choose_sound(&mut self, at: usize, path: Option<PathBuf>, cx: &mut Context<Self>) {
         // Stored as one line of text.
@@ -113,98 +155,358 @@ impl ReviewView {
             cx.notify();
             return;
         }
-        let mut next = chosen();
-        next[at] = path.clone();
-        let stored = to_stored(&next);
-        CHOSEN.set(next);
-        self.persist(SOUNDS, stored, cx);
+        self.store_sound(at, path.clone(), cx);
         if let Some(path) = path {
             self.play_sound(path, cx);
         }
     }
 
-    fn pick_sound(&mut self, at: usize, cx: &mut Context<Self>) {
+    /// Reads what there is to choose from.
+    pub(super) fn load_sounds(&mut self, cx: &mut Context<Self>) {
+        let sounds = self.services.sounds.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { sounds.library() });
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            this.update(cx, |v, cx| {
+                match found {
+                    Ok(library) => v.nav.audio.library = library,
+                    Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+                    Err(e) => v.sound_failed(&e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn sound_failed(&mut self, e: &io::Error) {
+        self.notice = Some(localize!(
+            "No se pudo con el sonido: {e}",
+            "Sound failed: {e}"
+        ));
+    }
+
+    /// Asks for an audio file and opens it to be cut.
+    fn pick_sound(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(tr("Elegir sonido", "Choose sound").into()),
+            prompt: Some(tr("Elegir audio", "Choose audio").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await
                 && let Some(path) = paths.into_iter().next()
             {
-                this.update(cx, |v, cx| v.choose_sound(at, Some(path), cx))
-                    .ok();
+                this.update(cx, |v, cx| v.open_clip(path, cx)).ok();
             }
         })
         .detach();
     }
 
+    pub(super) fn open_clip(&mut self, source: PathBuf, cx: &mut Context<Self>) {
+        self.nav.audio.reading = true;
+        let sounds = self.services.sounds.clone();
+        let file = source.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { sounds.waveform(&file) });
+        cx.spawn(async move |this, cx| {
+            let read = job.await;
+            this.update(cx, |v, cx| {
+                v.nav.audio.reading = false;
+                match read {
+                    Ok(wave) => {
+                        let stem = source.file_stem().unwrap_or_default();
+                        let stem = stem.to_string_lossy().into_owned();
+                        let input = v.nav.field(Field::SoundName).clone();
+                        input.update(cx, |input, cx| {
+                            input.clear_query(cx);
+                            input.type_text(&stem, cx);
+                        });
+                        v.nav.audio.cutting = Some(Cutting {
+                            source,
+                            clip: Clip::new(wave.millis),
+                            peaks: wave.peaks.into(),
+                            bounds: Rc::default(),
+                            dragging: false,
+                            saving: false,
+                            error: None,
+                        });
+                        v.nav.audio.focus = true;
+                    }
+                    Err(e) => v.sound_failed(&e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn cancel_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav.audio.cutting = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Plays the selection, without keeping it.
+    pub(super) fn preview_clip(&mut self, cx: &mut Context<Self>) {
+        let Some(cutting) = &self.nav.audio.cutting else {
+            return;
+        };
+        let (source, (start, end)) = (cutting.source.clone(), cutting.clip.selection());
+        let sounds = self.services.sounds.clone();
+        let job = cx.background_executor().spawn(async move {
+            let piece = sounds.cut(&source, start, end, None)?;
+            sounds.play(&piece)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = job.await {
+                this.update(cx, |v, cx| {
+                    v.sound_failed(&e);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn save_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.nav.field(Field::SoundName).read(cx).text().to_owned();
+        let Some(cutting) = &mut self.nav.audio.cutting else {
+            return;
+        };
+        if std::mem::replace(&mut cutting.saving, true) {
+            return;
+        }
+        let (source, (start, end)) = (cutting.source.clone(), cutting.clip.selection());
+        let sounds = self.services.sounds.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { sounds.cut(&source, start, end, Some(&name)) });
+        window.focus(&self.focus, cx);
+        cx.spawn(async move |this, cx| {
+            let saved = job.await;
+            this.update(cx, |v, cx| {
+                match saved {
+                    Ok(_) => {
+                        v.nav.audio.cutting = None;
+                        v.load_sounds(cx);
+                    }
+                    Err(e) => {
+                        if let Some(cutting) = &mut v.nav.audio.cutting {
+                            cutting.saving = false;
+                            cutting.error = Some(match e.kind() {
+                                io::ErrorKind::AlreadyExists => tr(
+                                    "Ya hay un sonido con ese nombre.",
+                                    "A sound already has that name.",
+                                )
+                                .into(),
+                                _ => e.to_string(),
+                            });
+                            v.nav.audio.focus = true;
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_sound(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.nav.audio.deleting.as_ref() != Some(&path) {
+            self.nav.audio.deleting = Some(path);
+            cx.notify();
+            return;
+        }
+        self.nav.audio.deleting = None;
+        // What played it goes silent.
+        for (at, chosen) in chosen().into_iter().enumerate() {
+            if chosen.as_ref() == Some(&path) {
+                self.store_sound(at, None, cx);
+            }
+        }
+        let sounds = self.services.sounds.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { sounds.remove(&path) });
+        cx.spawn(async move |this, cx| {
+            let removed = job.await;
+            this.update(cx, |v, cx| {
+                if let Err(e) = removed {
+                    v.sound_failed(&e);
+                }
+                v.load_sounds(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// One select per event, then the user's own sounds.
     pub(super) fn sound_settings(&self, cx: &mut Context<Self>) -> Div {
-        let rows = EVENTS
+        let chosen = chosen();
+        let events: Vec<Div> = EVENTS
             .iter()
-            .zip(chosen())
+            .zip(chosen)
             .enumerate()
             .map(|(at, (event, path))| {
                 let title = match event.0 {
                     Chime::Finished => tr("Cuando termina", "When it finishes"),
                     Chime::Question => tr("Cuando tiene una duda", "When it asks"),
                 };
-                let name = path.as_deref().and_then(Path::file_name).map_or_else(
-                    || tr("Ninguno", "None").into(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                let set = path.is_some();
-                div()
-                    .flex()
+                row()
                     .flex_wrap()
-                    .items_center()
                     .gap(zpx(8.))
-                    .child(title)
-                    .child(div().max_w(zpx(160.)).truncate().child(name))
+                    .child(div().w(zpx(180.)).child(title))
+                    .child(self.sound_select(at, path.clone(), cx))
                     .child(
                         small_button(
-                            ("sound-default", at),
-                            tr("Del sistema", "System").into(),
-                            true,
+                            ("sound-test", at),
+                            tr("Probar", "Play").into(),
+                            path.is_some(),
                         )
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.choose_sound(at, Some(EVENTS[at].2.into()), cx)
-                        })),
+                        .when_some(path, |el, path| {
+                            el.on_click(
+                                cx.listener(move |v, _, _, cx| v.play_sound(path.clone(), cx)),
+                            )
+                        }),
+                    )
+            })
+            .collect();
+        let own: Vec<Div> = self
+            .nav
+            .audio
+            .library
+            .custom
+            .iter()
+            .enumerate()
+            .map(|(at, path)| {
+                let deleting = self.nav.audio.deleting.as_ref() == Some(path);
+                let label = if deleting {
+                    tr("Confirmar borrado", "Confirm deletion")
+                } else {
+                    tr("Borrar", "Delete")
+                };
+                let (play, remove) = (path.clone(), path.clone());
+                row()
+                    .gap(zpx(8.))
+                    .child(div().flex_1().min_w_0().truncate().child(stem(path)))
+                    .child(
+                        small_button(("own-play", at), tr("Probar", "Play").into(), true).on_click(
+                            cx.listener(move |v, _, _, cx| v.play_sound(play.clone(), cx)),
+                        ),
                     )
                     .child(
-                        small_button(("sound-choose", at), tr("Elegir…", "Choose…").into(), true)
-                            .on_click(cx.listener(move |v, _, _, cx| v.pick_sound(at, cx))),
+                        small_button(("own-delete", at), label.into(), true)
+                            .when(deleting, |el| el.text_color(rgb(ink::red())))
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| v.delete_sound(remove.clone(), cx)),
+                            ),
                     )
-                    .child(
-                        small_button(("sound-test", at), tr("Probar", "Play").into(), set)
-                            .when_some(path, |el, path| {
-                                el.on_click(
-                                    cx.listener(move |v, _, _, cx| v.play_sound(path.clone(), cx)),
-                                )
-                            }),
-                    )
-                    .child(
-                        small_button(("sound-remove", at), tr("Quitar", "Remove").into(), set)
-                            .when(set, |el| {
-                                el.on_click(
-                                    cx.listener(move |v, _, _, cx| v.choose_sound(at, None, cx)),
-                                )
-                            }),
-                    )
-            });
+            })
+            .collect();
+        let reading = self.nav.audio.reading;
+        let add = if reading {
+            tr("Leyendo el audio…", "Reading the audio…")
+        } else {
+            tr("Agregar sonido propio…", "Add your own sound…")
+        };
         div()
             .flex()
             .flex_col()
             .gap(zpx(8.))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(tr("Sonidos de los agentes", "Agent sounds")),
-            )
-            .children(rows)
+            .children(events)
+            .children(own)
+            .child(row().child(
+                small_button("sound-add", add.into(), !reading).when(!reading, |el| {
+                    el.on_click(cx.listener(|v, _, _, cx| v.pick_sound(cx)))
+                }),
+            ))
     }
+
+    fn sound_select(
+        &self,
+        at: usize,
+        chosen: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let library = &self.nav.audio.library;
+        let mut options: Vec<(String, Option<PathBuf>)> = vec![
+            (tr("Ninguno", "None").into(), None),
+            (
+                tr("Del sistema", "System").into(),
+                Some(EVENTS[at].2.into()),
+            ),
+        ];
+        options
+            .extend((library.built_in.iter()).map(|p| (built_in_name(&stem(p)), Some(p.clone()))));
+        options.extend((library.custom.iter()).map(|p| (stem(p), Some(p.clone()))));
+        let label = options.iter().find(|o| o.1 == chosen).map_or_else(
+            // A file chosen before there was a list.
+            || chosen.as_deref().map(stem).unwrap_or_default(),
+            |o| o.0.clone(),
+        );
+        let choices = (self.nav.audio.picking == Some(at)).then(|| {
+            options
+                .into_iter()
+                .map(|(name, path)| {
+                    let current = path == chosen;
+                    let pick: Press = Box::new(cx.listener(move |v, _, _, cx| {
+                        v.nav.audio.picking = None;
+                        v.choose_sound(at, path.clone(), cx);
+                    }));
+                    (name, current, pick)
+                })
+                .collect()
+        });
+        let view = cx.entity().downgrade();
+        select_box(
+            ["sound-finished", "sound-question"][at],
+            label,
+            &self.nav.audio.selects[at],
+            choices,
+            Box::new(cx.listener(move |v, _, _, cx| {
+                v.nav.audio.picking = (v.nav.audio.picking != Some(at)).then_some(at);
+                cx.notify();
+            })),
+            Box::new(move |_, cx| {
+                view.update(cx, |v, cx| {
+                    v.nav.audio.picking = None;
+                    cx.notify();
+                })
+                .ok();
+            }),
+        )
+    }
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn built_in_name(stem: &str) -> String {
+    match stem {
+        "bell" => tr("Campana", "Bell"),
+        "drop" => tr("Gota", "Drop"),
+        "rise" => tr("Ascenso", "Rise"),
+        "double" => tr("Doble", "Double"),
+        _ => return stem.into(),
+    }
+    .into()
 }
 
 #[cfg(test)]

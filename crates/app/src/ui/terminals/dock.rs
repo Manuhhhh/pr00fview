@@ -1,13 +1,14 @@
 //! The terminal as a panel under the code, and the footer buttons that act on the open file.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, rgb,
+    Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful, Window, div, prelude::*,
+    rgb,
 };
 use pr00fview_core::{
     domain::{
         keys::KeyPress,
-        panel::{Category, Identity, Mode, Relation},
+        panel::{Category, Identity, Relation},
     },
     ports::terminal::Command,
 };
@@ -26,7 +27,7 @@ const CLOSES_BELOW: f32 = 60.;
 const MIN_HEIGHT: f32 = 120.;
 
 /// `text` as one word of a shell command.
-fn quoted(text: &str) -> String {
+pub(in crate::ui) fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -152,60 +153,15 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The command that runs the open file, and the folder it is run in. Only for a language
-    /// whose extension is on.
-    fn run_command(&self, cx: &gpui::App) -> Option<(PathBuf, String)> {
-        let root = self.root.as_ref()?;
-        let draft = self.editor.as_ref()?;
-        let file = draft.path.strip_prefix(root).ok()?;
-        let name = file.to_str()?;
-        // A name with a line break would be typed as another command.
-        if name.chars().any(char::is_control) {
-            return None;
-        }
-        let on = |id: &str| self.extension_mode(id) != Mode::Off;
-        let package = |id: &str| {
-            let (_, found) = self.gathered.detections.iter().find(|(p, _)| p == id)?;
-            found
-                .iter()
-                .filter(|d| file.starts_with(&d.root))
-                .max_by_key(|d| d.root.components().count())
-                .filter(|_| on(id))
-                .map(|d| d.root.clone())
-        };
-        let inside = |package: &Path| file.strip_prefix(package).ok()?.to_str().map(quoted);
-        match file.extension()?.to_str()? {
-            "rs" => {
-                let package = package("rust-tests")?;
-                let tool = match self.ext.settings.get("flint").map(|p| p.0) {
-                    Some(Mode::On) if root.join("flint").is_file() => {
-                        quoted(root.join("flint").to_str()?)
-                    }
-                    Some(Mode::On) => "flint".to_owned(),
-                    _ => "cargo".to_owned(),
-                };
-                Some((root.join(package), format!("{tool} run")))
-            }
-            "blood" if draft.editor.read(cx).text().contains("fn main(") => {
-                let package = package("blood-tests").unwrap_or_default();
-                let file = inside(&package)?;
-                on("blood-tests").then(|| (root.join(package), format!("blood run {file}")))
-            }
-            "ts" | "tsx" => {
-                let package = package("bun")?;
-                let file = inside(&package)?;
-                Some((root.join(package), format!("bun run {file}")))
-            }
-            _ => None,
-        }
-    }
-
-    /// Types the run command in a shell of its own, where it can be read and stopped.
-    fn run_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((folder, command)) = self.run_command(cx) else {
-            return;
-        };
-        let id = self.create_terminal(&folder, cx);
+    /// Types `command` in a shell of its own, where it can be read and stopped.
+    pub(in crate::ui) fn run_line(
+        &mut self,
+        folder: &Path,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.create_terminal(folder, cx);
         self.terminals.selected = Some(id);
         let session = self.terminals.sessions.get(id);
         self.terminals.dock_tab = session.map(|s| s.active_tab().id);
@@ -222,7 +178,7 @@ impl ReviewView {
     }
 
     /// The tests of the open file that can be run from here.
-    fn file_tests(&self) -> Option<Identity> {
+    pub(in crate::ui) fn file_tests(&self) -> Option<Identity> {
         self.gathered
             .declarations(Category::Tests)
             .iter()
@@ -231,7 +187,7 @@ impl ReviewView {
             .find(|file| self.execution_allowed(Category::Tests, file))
     }
 
-    fn run_file_tests(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn run_file_tests(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.file_tests() else {
             return;
         };
@@ -243,27 +199,14 @@ impl ReviewView {
         self.request_execution(Category::Tests, &file, cx);
     }
 
-    /// Verify, run, test, lint and terminal: each only where something installed can do it.
+    /// Verify, run, check, test, lint and terminal: each only where something installed
+    /// can do it.
     pub(in crate::ui) fn footer_actions(&self, cx: &mut Context<Self>) -> Div {
-        let lintable = self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
-        let button = |id: &'static str, mark: Icon, label: &'static str, color: u32| {
-            row()
-                .id(id)
-                .flex_none()
-                .h(zpx(26.))
-                .px(zpx(8.))
-                .gap(zpx(6.))
-                .rounded(zpx(4.))
-                .border_1()
-                .border_color(rgb(ink::line()))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(ink::selected())))
-                .text_color(rgb(ink::text()))
-                .child(icon(mark, color))
-                .child(label)
-        };
-        // Offered where the contracts extension can check this project.
-        let verifies = self.contracts_shown() && self.root.is_some() && self.missing.is_none();
+        let button = footer_button;
+        // Offered where the project can be checked, whichever file is open: the check
+        // runs over the whole project.
+        let verifies =
+            self.native_contracts_enabled() && self.root.is_some() && self.missing.is_none();
         let verifying = self.activity == Activity::Verifying;
         row()
             .flex_none()
@@ -282,28 +225,48 @@ impl ReviewView {
                     },
                 ))
             }))
-            .children(self.run_command(cx).map(|_| {
-                button(
-                    "footer-run",
-                    Icon::Play,
-                    tr("Ejecutar", "Run"),
-                    ink::green(),
-                )
-                .on_click(cx.listener(|v, _, w, cx| v.run_file(w, cx)))
-            }))
-            .children(self.file_tests().map(|_| {
-                button("footer-test", Icon::Flask, "Tests", ink::blue())
-                    .on_click(cx.listener(|v, _, _, cx| v.run_file_tests(cx)))
-            }))
-            .children(lintable.then(|| {
-                button("footer-lint", Icon::Check, "Lint", ink::amber())
-                    .on_click(cx.listener(|v, _, _, cx| v.lint_open(cx)))
-            }))
-            .child(
-                button("footer-terminal", Icon::Terminal, "Terminal", ink::muted())
-                    .on_click(cx.listener(|v, _, w, cx| v.toggle_dock(w, cx))),
-            )
+            .children(self.action_buttons(cx))
     }
+}
+
+impl ReviewView {
+    /// The square at the end of the footer that shows and hides the terminal panel.
+    pub(in crate::ui) fn terminal_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        row()
+            .id("footer-terminal")
+            .flex_none()
+            .size(zpx(26.))
+            .justify_center()
+            .rounded(zpx(4.))
+            .border_1()
+            .border_color(rgb(ink::line()))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .child(icon(Icon::Terminal, ink::muted()))
+            .on_click(cx.listener(|v, _, w, cx| v.toggle_dock(w, cx)))
+    }
+}
+
+pub(in crate::ui) fn footer_button(
+    id: &'static str,
+    mark: Icon,
+    label: &'static str,
+    color: u32,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_none()
+        .h(zpx(26.))
+        .px(zpx(8.))
+        .gap(zpx(6.))
+        .rounded(zpx(4.))
+        .border_1()
+        .border_color(rgb(ink::line()))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::selected())))
+        .text_color(rgb(ink::text()))
+        .child(icon(mark, color))
+        .child(label)
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
 mod dock;
+pub(in crate::ui) use dock::{footer_button, quoted};
 mod energy;
 mod grid;
 mod host;
@@ -12,6 +13,7 @@ use super::windows;
 use super::windows::WindowRef;
 use super::*;
 use gpui::ScrollHandle;
+use pr00fview_core::domain::actions::ActionKind;
 use pr00fview_core::{
     domain::{
         agent::{Activity, Presence, most_urgent, working},
@@ -176,6 +178,10 @@ pub(super) struct Terminals {
     pub(super) filter: Entity<Editor>,
     rename: Entity<Editor>,
     renaming: Option<Renaming>,
+    /// The footer action whose list of ways is open.
+    pub(super) actions_menu: Option<ActionKind>,
+    /// Where the button of the open list is: a press there closes it by itself.
+    pub(super) actions_button: ScrollHandle,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
@@ -227,6 +233,8 @@ impl Terminals {
             filter,
             rename,
             renaming: None,
+            actions_menu: None,
+            actions_button: ScrollHandle::new(),
             collapsed: false,
             scroll: ScrollHandle::new(),
             height: zf(220.),

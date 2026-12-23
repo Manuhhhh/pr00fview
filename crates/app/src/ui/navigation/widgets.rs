@@ -1,7 +1,6 @@
 use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
-use crate::ui::windows::WindowRef;
 use gpui::{AnyElement, relative};
 
 /// One line of a patch, colored by its sign; plain when `patch` is off.
@@ -155,11 +154,7 @@ impl ReviewView {
 
     pub(in crate::ui) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.show_settings_window(cx);
-        self.nav.font_list = None;
-        self.nav.look.close();
-        self.confirm_clear = false;
-        cx.notify();
+        self.show_settings(cx);
     }
 
     pub(in crate::ui) fn rail(&self, collapsed: bool, cx: &mut Context<Self>) -> Div {
@@ -223,198 +218,14 @@ impl ReviewView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
             .tooltip(|_, cx| cx.new(|_| Hint(tr("Configuración", "Settings"))).into())
-            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
-            .child(icon(Icon::Settings, ink::text()))
-    }
-
-    /// Settings, where a file would be.
-    pub(in crate::ui) fn settings_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .id("settings-scroll")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                div().flex().justify_center().child(
-                    div()
-                        .w_full()
-                        .max_w(zpx(720.))
-                        .child(self.language_settings(cx)),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn language_settings(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .p(zpx(18.))
-            .gap(zpx(20.))
-            .child(
-                row()
-                    .gap(zpx(10.))
-                    .child(icon(Icon::Settings, ink::text()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("Configuración", "Settings")),
-                    )
-                    .child(
-                        row()
-                            .id("close-settings")
-                            .size(zpx(24.))
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(ink::selected())))
-                            .on_click(cx.listener(|v, _, w, cx| {
-                                v.close_file(WindowRef::Settings, cx);
-                                v.close_color_input(w, cx);
-                            }))
-                            .child(icon(Icon::Close, ink::muted())),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(zpx(12.))
-                    .child(div().flex_1().child(tr("Idioma", "Language")))
-                    .child(
-                        row()
-                            .p(zpx(3.))
-                            .bg(rgb(ink::page()))
-                            .rounded(zpx(5.))
-                            .children(
-                                [
-                                    (Language::Spanish, "Español"),
-                                    (Language::English, "English"),
-                                ]
-                                .map(|(lang, name)| {
-                                    let selected = Language::current() == lang;
-                                    div()
-                                        .id(lang.code())
-                                        .px(zpx(12.))
-                                        .line_height(zpx(28.))
-                                        .rounded(zpx(4.))
-                                        .when(selected, |el| {
-                                            el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                        })
-                                        .when(!selected && !self.saving_language, |el| {
-                                            el.cursor_pointer()
-                                                .hover(|s| s.bg(rgb(ink::selected())))
-                                                .on_click(cx.listener(move |v, _, _, cx| {
-                                                    v.choose_language(lang, cx)
-                                                }))
-                                        })
-                                        .child(name)
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(zpx(12.))
-                    .child(div().flex_1().child(tr("Líneas largas", "Long lines")))
-                    .child(
-                        row()
-                            .p(zpx(3.))
-                            .bg(rgb(ink::page()))
-                            .rounded(zpx(5.))
-                            .children(
-                                [
-                                    (false, "lines-scroll", tr("Desplazar", "Scroll")),
-                                    (true, "lines-wrap", tr("Ajustar", "Wrap")),
-                                ]
-                                .map(|(wrap, id, name)| {
-                                    let selected = settings::wrapped() == wrap;
-                                    div()
-                                        .id(id)
-                                        .px(zpx(12.))
-                                        .line_height(zpx(28.))
-                                        .rounded(zpx(4.))
-                                        .when(selected, |el| {
-                                            el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                        })
-                                        .when(!selected, |el| {
-                                            el.cursor_pointer()
-                                                .hover(|s| s.bg(rgb(ink::selected())))
-                                                .on_click(cx.listener(move |v, _, _, cx| {
-                                                    v.choose_wrap(wrap, cx)
-                                                }))
-                                        })
-                                        .child(name)
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(zpx(12.))
-                    .child(div().flex_1().child(tr("Archivos ocultos", "Hidden files")))
-                    .child(
-                        row()
-                            .p(zpx(3.))
-                            .bg(rgb(ink::page()))
-                            .rounded(zpx(5.))
-                            .children(
-                                [
-                                    (false, "hidden-hide", tr("Ocultar", "Hide")),
-                                    (true, "hidden-show", tr("Mostrar", "Show")),
-                                ]
-                                .map(|(show, id, name)| {
-                                    let selected = settings::hidden_files() == show;
-                                    div()
-                                        .id(id)
-                                        .px(zpx(12.))
-                                        .line_height(zpx(28.))
-                                        .rounded(zpx(4.))
-                                        .when(selected, |el| {
-                                            el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                        })
-                                        .when(!selected, |el| {
-                                            el.cursor_pointer()
-                                                .hover(|s| s.bg(rgb(ink::selected())))
-                                                .on_click(cx.listener(move |v, _, _, cx| {
-                                                    v.choose_hidden_files(show, cx)
-                                                }))
-                                        })
-                                        .child(name)
-                                }),
-                            ),
-                    ),
-            )
-            .child(self.font_settings(cx))
-            .child(self.palette_settings(cx))
-            .child(self.color_settings(cx))
-            .child(self.sound_settings(cx))
-            .children(self.extensions_section(cx))
-    }
-
-    fn choose_language(&mut self, lang: Language, cx: &mut Context<Self>) {
-        lang.select();
-        self.remeasure_theorems();
-        self.saving_language = true;
-        let save = self.services.save_language;
-        let job = cx
-            .background_executor()
-            .spawn(async move { save(lang.code()) });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            this.update(cx, |v, cx| {
-                v.saving_language = false;
-                if let Err(e) = result {
-                    v.notice = Some(localize!(
-                        "No se pudo guardar el idioma: {e}",
-                        "Could not save language: {e}"
-                    ));
-                }
-                cx.notify();
+            .when(self.nav.shows(Panel::Settings), |el| {
+                el.bg(rgb(ink::selected()))
             })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+            .on_click(cx.listener(|v, _, w, cx| {
+                w.focus(&v.focus, cx);
+                v.toggle_settings(cx);
+            }))
+            .child(icon(Icon::Settings, ink::text()))
     }
 
     pub(in crate::ui) fn narrow_sidebar(
@@ -449,6 +260,7 @@ impl ReviewView {
             Panel::Git => tr("Cambios de Git", "Git changes"),
             Panel::Search => tr("Buscar", "Search"),
             Panel::Extensions => tr("Extensiones", "Extensions"),
+            Panel::Settings => tr("Configuración", "Settings"),
         };
         div()
             .flex_none()
@@ -476,7 +288,25 @@ impl ReviewView {
                                 .on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
                         )
                     })
-                    .when(panel != Panel::Files, |el| {
+                    .when(panel == Panel::Settings, |el| {
+                        el.child(
+                            div()
+                                .id("hide-settings-bar")
+                                .p(zpx(4.))
+                                .rounded(zpx(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(ink::selected())))
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| Hint(tr("Ocultar barra", "Hide sidebar"))).into()
+                                })
+                                .child(icon(Icon::Left, ink::muted()))
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    w.focus(&v.focus, cx);
+                                    v.toggle_settings(cx);
+                                })),
+                        )
+                    })
+                    .when(!matches!(panel, Panel::Files | Panel::Settings), |el| {
                         // The changes follow the disk by themselves: an icon is enough.
                         let button = match panel {
                             Panel::Git | Panel::Extensions => div()
@@ -505,6 +335,7 @@ impl ReviewView {
                         Field::Extensions,
                         tr("Buscar extensiones", "Search extensions"),
                     ),
+                    Panel::Settings => (Field::Settings, tr("Buscar ajustes", "Search settings")),
                     _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
                 };
                 el.child(
@@ -520,6 +351,7 @@ impl ReviewView {
                 Panel::Git => self.changes(cx),
                 Panel::Search => self.hits(cx),
                 Panel::Extensions => self.extensions_panel(cx),
+                Panel::Settings => self.settings_categories(cx),
             })
             .child(self.terminal_block(cx))
     }
