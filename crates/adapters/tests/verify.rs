@@ -323,6 +323,25 @@ fn hung_check_times_out_fails_every_theorem_and_kills_its_children() {
 }
 
 #[test]
+fn a_program_left_holding_the_output_neither_hangs_the_run_nor_proves_anything() {
+    let evidence = depends(STANDARD);
+    for (left, limit, said) in [
+        // Within the limit of the run.
+        ("sleep 60 &", Some(Duration::from_millis(500)), "timed out"),
+        // Without one, and also out of the reach of its group.
+        ("setsid sleep 15 &", None, "holding its output"),
+    ] {
+        let fx = Fixture::with(LEAN, &format!("{left}\n{evidence}"));
+        let started = Instant::now();
+        let run = verify::check_blocking_with(fx.root(), limit);
+        assert!(started.elapsed() < Duration::from_secs(20), "{left}");
+        assert_eq!(run.verdicts[0].status, Status::Failed, "{left}");
+        let error = run.diagnostics.error.unwrap();
+        assert!(error.contains(said), "{error}");
+    }
+}
+
+#[test]
 fn generous_timeout_does_not_change_a_passing_run() {
     let fx = passing(&depends(STANDARD));
     let run = verify::check_blocking_with(fx.root(), Some(Duration::from_secs(60)));

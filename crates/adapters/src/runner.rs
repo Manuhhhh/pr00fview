@@ -75,9 +75,15 @@ fn run_staged(
     let (staging, mut child) = start_check(inputs, names, &aeneas)?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let status =
-        wait(&mut child, timeout).map_err(|e| format!("waiting for {CHECK_SCRIPT} failed: {e}"))?;
-    let Some(status) = status else {
+    let ended = wait(&mut child, timeout, &[&stdout, &stderr])
+        .map_err(|e| format!("waiting for {CHECK_SCRIPT} failed: {e}"))?;
+    if let Ended::Held = ended {
+        drop(staging);
+        return Err(format!(
+            "{CHECK_SCRIPT} ended but left a program holding its output, which is incomplete"
+        ));
+    }
+    let Ended::Exited(status) = ended else {
         // The pipes may still be held open by a process that escaped the group, so the
         // readers are left to finish on their own rather than joined.
         drop(staging);
@@ -107,23 +113,59 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>
     })
 }
 
-/// Waits for the child. `None` means the deadline passed and its whole process group was killed.
-fn wait(child: &mut Child, timeout: Option<Duration>) -> io::Result<Option<ExitStatus>> {
-    let Some(timeout) = timeout else {
-        return child.wait().map(Some);
-    };
-    let deadline = Instant::now() + timeout;
+/// How long the output may stay open once the script itself has ended.
+const OUTPUT_GRACE: Duration = Duration::from_secs(5);
+
+enum Ended {
+    /// The script ended and all of its output was read.
+    Exited(ExitStatus),
+    /// The deadline passed and its whole process group was killed.
+    TimedOut,
+    /// The script ended, but something it started kept its output open. It was killed.
+    Held,
+}
+
+/// Waits for the child and for `readers` to reach the end of its output.
+fn wait(
+    child: &mut Child,
+    timeout: Option<Duration>,
+    readers: &[&thread::JoinHandle<Vec<u8>>],
+) -> io::Result<Ended> {
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let mut held_until = None;
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
+        // Not reaped until the end: its group id stays its own while it may be killed.
+        if held_until.is_none() && exited(child)? {
+            held_until = Some(Instant::now() + OUTPUT_GRACE);
         }
-        if Instant::now() >= deadline {
+        if held_until.is_some() && readers.iter().all(|r| r.is_finished()) {
+            return child.wait().map(Ended::Exited);
+        }
+        let now = Instant::now();
+        let held = held_until.is_some_and(|at| now >= at);
+        if held || deadline.is_some_and(|at| now >= at) {
             kill_group(child);
             child.wait()?;
-            return Ok(None);
+            return Ok(if held { Ended::Held } else { Ended::TimedOut });
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Whether the child ended, leaving it unreaped.
+fn exited(child: &Child) -> io::Result<bool> {
+    // SAFETY: an all-zero `siginfo_t` is valid, and `waitid` only writes to it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` outlives the call and the id is a child not reaped yet.
+    while unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    // SAFETY: `waitid` filled `info`, or left it zeroed when nothing ended.
+    Ok(unsafe { info.si_pid() } != 0)
 }
 
 /// The child leads its own process group (see `start_check`), so one signal reaches

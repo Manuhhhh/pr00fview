@@ -827,7 +827,7 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 - Checks the declared contract against the pinned toolchain. It does not check that the contract is sufficient or that the T1 link is semantically correct.
 - Uncached runs do not detect changes to the toolchain in `.aeneas`; re-run after them. Cached runs detect the changes listed above.
 - Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
-- No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
+- No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. With or without one, a script that ends but leaves a program holding its output open for 5 more seconds fails the run, because the output may be incomplete. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
 - Unix only (the staging uses a symlink).
 
 ### Checklist for reviewers
