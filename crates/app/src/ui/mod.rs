@@ -807,6 +807,12 @@ enum Pending {
     CloseFile(windows::WindowRef),
     /// Opening this workspace would drop the draft.
     OpenWorkspace(PathBuf),
+    /// Closing the open workspace and taking it off the recent list.
+    CloseWorkspace {
+        root: PathBuf,
+        name: String,
+        unsaved: bool,
+    },
     /// Confirmation of one run in a folder that is not trusted.
     Run(execution::Trust),
     /// Trusting the open folder.
@@ -831,6 +837,7 @@ impl Pending {
             Self::Run(_) => tr("¿Confiás en este proyecto?", "Trust this project?"),
             Self::Trust(_) => trust::title(),
             Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
+            Self::CloseWorkspace { .. } => tr("¿Quitar este proyecto?", "Remove this project?"),
             Self::Overwrite(_) => tr(
                 "El archivo cambió mientras lo editabas",
                 "The file changed while you were editing it",
@@ -869,6 +876,22 @@ impl Pending {
                 }
                 body
             }
+            Self::CloseWorkspace { name, unsaved, .. } => {
+                let mut body = localize!(
+                    "{name} se cerrará y saldrá de la lista. La carpeta no se toca y las \
+                     terminales siguen abiertas.",
+                    "{name} will be closed and taken off the list. The folder is not touched and \
+                     the terminals stay open."
+                );
+                if *unsaved {
+                    body.push(' ');
+                    body.push_str(tr(
+                        "Se perderán los cambios sin guardar.",
+                        "Unsaved changes will be lost.",
+                    ));
+                }
+                body
+            }
             Self::Overwrite(_) => localize!(
                 "Otro proceso modificó {file} mientras lo editabas. Si guardás igual, se pierden \
                  esos cambios.",
@@ -897,6 +920,7 @@ impl Pending {
             Self::Trust(ask) if ask.then.is_none() => tr("Confiar", "Trust"),
             Self::Trust(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
+            Self::CloseWorkspace { .. } => tr("Quitar", "Remove"),
             Self::Overwrite(_) => tr("Guardar igual", "Save anyway"),
             Self::OpenWorkspace(_) | Self::Compare(_) => {
                 tr("Descartar y abrir", "Discard and open")
@@ -1330,6 +1354,7 @@ impl ReviewView {
             }
             Pending::CloseFile(window) => self.drop_file(&window, cx),
             Pending::OpenWorkspace(root) => self.open_workspace(root, cx),
+            Pending::CloseWorkspace { root, .. } => self.close_workspace(root, cx),
             Pending::Run(trust) => self.confirm_execution(trust, cx),
             // Needs the window: `confirm_modal` handles it.
             Pending::Trust(_) => {}
@@ -1371,44 +1396,9 @@ impl ReviewView {
                 }
                 match found {
                     Ok(targets) => {
-                        let changed_root = this.root.as_ref() != Some(&root);
-                        this.execution_opened(changed_root);
-                        let previous = this.root.clone();
-                        // Restore after parking the old evidence so even reopening this
-                        // same root cannot clear its pending manual recheck.
-                        let evidence = std::mem::take(&mut this.evidence);
-                        if evidence.needs_run
-                            && let Some(previous) = this.root.take()
-                        {
-                            this.invalidated_evidence.insert(previous, evidence);
-                        }
-                        this.evidence = this.invalidated_evidence.remove(&root).unwrap_or_default();
-                        this.root = Some(root);
-                        this.folder_trusted = trusted == Some(true);
-                        // A question about the folder being left has no answer any more.
-                        if matches!(this.discard, Some(Pending::Trust(_))) {
-                            this.discard = None;
-                        }
-                        this.targets = targets;
+                        let previous = this.enter_workspace(Some(root), targets, cx);
                         this.missing = missing;
-                        this.workspace += 1;
-                        // Late answers for the old project must not reach the new one.
-                        this.gather_epoch += 1;
-                        this.gathered = Default::default();
-                        this.ext = Default::default();
-                        this.load_activation(cx);
-                        this.load_extension_prefs(cx);
-                        this.setup_navigation(cx);
-                        this.verdict_epoch += 1;
-                        this.analysed.clear();
-                        this.notice = None;
-                        this.current = None;
-                        this.stop_servers(cx);
-                        this.review = empty_review();
-                        this.review_outdated = false;
-                        // Never leave a previous root's draft editable in the new workspace.
-                        this.drop_draft(cx);
-                        this.windows.leave_project();
+                        this.folder_trusted = trusted == Some(true);
                         // Leaving with edits was confirmed: they do not come back.
                         let reopened = previous.as_ref() == this.root.as_ref();
                         if let Some(previous) = previous {
@@ -1448,6 +1438,79 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Puts away everything of the project being left, returned here, and makes `root` the
+    /// open one; `None` leaves the window without a project.
+    fn enter_workspace(
+        &mut self,
+        root: Option<PathBuf>,
+        targets: Vec<Target>,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        self.execution_opened(self.root != root);
+        let previous = self.root.clone();
+        // Restore after parking the old evidence so even reopening this
+        // same root cannot clear its pending manual recheck.
+        let evidence = std::mem::take(&mut self.evidence);
+        if evidence.needs_run
+            && let Some(previous) = self.root.take()
+        {
+            self.invalidated_evidence.insert(previous, evidence);
+        }
+        self.evidence = root
+            .as_ref()
+            .and_then(|root| self.invalidated_evidence.remove(root))
+            .unwrap_or_default();
+        self.root = root;
+        self.folder_trusted = false;
+        // A question about the folder being left has no answer any more.
+        if matches!(self.discard, Some(Pending::Trust(_))) {
+            self.discard = None;
+        }
+        self.targets = targets;
+        self.missing = None;
+        self.workspace += 1;
+        // Late answers for the old project must not reach the new one.
+        self.gather_epoch += 1;
+        self.gathered = Default::default();
+        self.ext = Default::default();
+        self.load_activation(cx);
+        self.load_extension_prefs(cx);
+        self.setup_navigation(cx);
+        self.verdict_epoch += 1;
+        self.analysed.clear();
+        self.notice = None;
+        self.current = None;
+        self.stop_servers(cx);
+        self.review = empty_review();
+        self.review_outdated = false;
+        // Never leave a previous root's draft editable in the new workspace.
+        self.drop_draft(cx);
+        self.windows.leave_project();
+        previous
+    }
+
+    /// Leaves the window without a project and takes that one off the recent list. Its folder
+    /// and the terminals stay as they are.
+    fn close_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        // Another one was opened meanwhile, or its file is being written.
+        if self.root.as_ref() != Some(&root) || self.activity == Activity::Saving {
+            return;
+        }
+        self.confirm_clear = false;
+        self.cancel_lint();
+        // An opening on its way must not bring a project back.
+        self.epoch += 1;
+        self.execution_opening(cx);
+        self.enter_workspace(None, Vec::new(), cx);
+        self.notice = None;
+        self.statements_epoch += 1;
+        self.statements = StatementsView::NoWorkspace;
+        self.selector.name = None;
+        self.forget_drafts(root.clone(), cx);
+        self.forget_recent(root, cx);
+        cx.notify();
     }
 
     fn open_target(&mut self, index: usize, cx: &mut Context<Self>) {

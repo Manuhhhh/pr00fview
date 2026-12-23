@@ -1,4 +1,6 @@
 //! The workspace selector of the top bar: the open folder and the recent ones.
+use std::path::PathBuf;
+
 use super::settings::zpx;
 use crate::ui::theme::ink;
 use gpui::{
@@ -8,7 +10,7 @@ use gpui::{
 use pr00fview_core::ports::recent::Recent;
 
 use super::{
-    ReviewView,
+    Pending, ReviewView,
     menubar::{MenuKey, menu_key, step_entry},
     style::*,
 };
@@ -207,13 +209,33 @@ impl ReviewView {
         }
     }
 
-    /// Takes an entry off the recent list; the folder stays where it is.
+    /// Takes an entry off the recent list; the folder stays where it is. The open one is
+    /// closed too, so it asks first.
     pub(super) fn forget_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.selector.entries.get(index).is_none_or(|e| e.current) {
+        let Some(entry) = self.selector.entries.get(index) else {
+            return;
+        };
+        if entry.current {
+            let name = entry.name.clone();
+            // The list may spell the folder in another way.
+            if let Some(root) = self.root.clone() {
+                let unsaved = self.unsaved_file(cx).is_some();
+                let pending = Pending::CloseWorkspace {
+                    root,
+                    name,
+                    unsaved,
+                };
+                self.ask(pending, cx);
+            }
             return;
         }
         let root = self.selector.entries.remove(index).root;
         self.selector.highlight = None;
+        self.forget_recent(root, cx);
+        cx.notify();
+    }
+
+    pub(super) fn forget_recent(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let recent = self.services.recent.clone();
         let task = cx
             .background_executor()
@@ -232,7 +254,6 @@ impl ReviewView {
             .ok();
         })
         .detach();
-        cx.notify();
     }
 
     /// Puts the entry dragged from `from` where the one at `to` is.
@@ -331,22 +352,24 @@ impl ReviewView {
                     .enumerate()
                     .map(|(index, entry)| {
                         let mark = if entry.current { "✓ " } else { "" };
-                        // The open folder stays: reopening it would list it again.
-                        let remove = (!entry.current).then(|| {
-                            div()
-                                .id(("workspace-forget", index))
-                                .flex_none()
-                                .px(zpx(6.))
-                                .rounded(zpx(4.))
-                                .text_color(rgb(ink::muted()))
-                                .hover(|s| s.bg(rgb(ink::active())).text_color(rgb(ink::white())))
-                                .child("×")
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    // The row under it would open the folder.
-                                    cx.stop_propagation();
-                                    v.forget_workspace(index, cx);
-                                }))
-                        });
+                        let current = entry.current;
+                        let remove = div()
+                            .id(("workspace-forget", index))
+                            .flex_none()
+                            .px(zpx(6.))
+                            .rounded(zpx(4.))
+                            .text_color(rgb(ink::muted()))
+                            .hover(|s| s.bg(rgb(ink::active())).text_color(rgb(ink::white())))
+                            .child("×")
+                            .on_click(cx.listener(move |v, _, window, cx| {
+                                // The row under it would open the folder.
+                                cx.stop_propagation();
+                                // The question takes the place of the list.
+                                if current {
+                                    v.close_selector(window, cx);
+                                }
+                                v.forget_workspace(index, cx);
+                            }));
                         row()
                             .id(("workspace", index))
                             .flex_none()
@@ -386,7 +409,7 @@ impl ReviewView {
                             .on_drop(cx.listener(move |v, dragged: &DraggedWorkspace, _, cx| {
                                 v.move_workspace(dragged.index, index, cx)
                             }))
-                            .children(remove)
+                            .child(remove)
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 v.close_selector(window, cx);
                                 v.choose_workspace(index, cx);

@@ -3831,13 +3831,57 @@ mod workspace_selector {
                     ..FakeRecent::default()
                 }
                 .list(Some(Path::new("/open")));
-                // The open folder cannot be removed.
-                v.forget_workspace(0, cx);
                 v.forget_workspace(1, cx);
+                assert!(v.discard.is_none());
                 let left: Vec<_> = v.selector.entries.iter().map(|e| e.root.clone()).collect();
                 assert_eq!(left, [PathBuf::from("/open")]);
             },
             |_, _| {},
+        );
+    }
+
+    #[test]
+    fn removing_the_open_project_asks_and_leaves_the_window_without_one() {
+        let forgotten = Log::default();
+        let seen = forgotten.clone();
+        run(
+            Some("/open"),
+            move |v, cx| {
+                Arc::get_mut(&mut v.services).unwrap().recent = Arc::new(FakeRecent {
+                    roots: vec!["/open".into(), "/other".into()],
+                    forgotten,
+                    ..FakeRecent::default()
+                });
+                v.new_draft(PathBuf::from("/open/a.rs"), cx);
+                let editor = v.editor.as_ref().expect("draft").editor.clone();
+                editor.update(cx, |e, cx| e.type_text("edit", cx));
+                v.targets = vec![];
+                listed(v);
+                let view = cx.entity();
+                cx.defer(move |cx| {
+                    view.update(cx, |v, cx| {
+                        v.forget_workspace(0, cx);
+                        let asked = v.discard.clone().expect("a question");
+                        assert!(matches!(
+                            &asked,
+                            Pending::CloseWorkspace { unsaved: true, .. }
+                        ));
+                        assert!(asked.body("").contains("name of /open"));
+                        // Nothing happens until it is answered.
+                        assert_eq!(v.root, Some(PathBuf::from("/open")));
+                        assert!(v.editor.is_some());
+                        // An opening still on its way does not bring a project back.
+                        v.open_workspace("/other".into(), cx);
+                        v.confirm_discard(cx);
+                        assert!(v.root.is_none() && v.editor.is_none());
+                    })
+                });
+            },
+            move |v, _| {
+                assert!(v.root.is_none() && v.selector.name.is_none());
+                assert!(v.windows.files.is_empty() && v.discard.is_none());
+                assert_eq!(*seen.lock().unwrap(), [PathBuf::from("/open")]);
+            },
         );
     }
 
@@ -3900,6 +3944,24 @@ mod workspace_selector {
             },
         );
         assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/open")]);
+    }
+
+    #[test]
+    fn the_contract_files_of_an_opened_project_are_listed_whatever_git_says() {
+        run(
+            None,
+            |v, cx| {
+                Arc::get_mut(&mut v.services).unwrap().discover = Arc::new(|root| {
+                    Ok(vec![Target {
+                        rust: root.join("src/ignored.rs"),
+                        lean: vec![],
+                        module: "ignored".into(),
+                    }])
+                });
+                v.open_workspace("/chosen".into(), cx);
+            },
+            |v, _| assert!(v.nav.files.contains(&PathBuf::from("src/ignored.rs"))),
+        );
     }
 
     #[test]
