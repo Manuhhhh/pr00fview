@@ -1,5 +1,6 @@
 //! Composition root: parses the command line, wires the adapters into the use cases,
 //! and opens the window. Holds no logic of its own.
+mod agents;
 mod cli;
 mod language;
 mod reading;
@@ -110,6 +111,11 @@ fn main() {
     };
     if let cli::Mode::Install(folder) = &mode {
         process::exit(install_extension(folder));
+    }
+    match &mode {
+        cli::Mode::Agents => process::exit(agents::list()),
+        cli::Mode::Tell(to, text) => process::exit(agents::tell(*to, text)),
+        _ => {}
     }
     // The execution port takes an absolute workspace, including for a CLI-opened project.
     if let cli::Mode::Workspace(Some(root)) = &mut mode

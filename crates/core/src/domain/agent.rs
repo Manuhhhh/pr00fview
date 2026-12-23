@@ -1,7 +1,10 @@
 //! Coding agents running inside terminals: recognizing the foreground program, keeping what
 //! it explicitly reported and choosing the tab that matters most. Pure rules.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// The supported profiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +308,27 @@ impl Presence {
             Some(Activity::Working | Activity::AwaitingReply)
         )
     }
+}
+
+/// What reaches an agent when the one in terminal `tab` writes to it: who asks, how to answer
+/// and the text without control characters, which could act on the program.
+pub fn letter(from: Option<Agent>, tab: u64, folder: Option<&Path>, text: &str) -> String {
+    let clean = |text: &str| -> String {
+        text.replace("\r\n", "\n")
+            .chars()
+            .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+            .collect()
+    };
+    let name = from.map_or("a program", Agent::name);
+    // A folder name may hold a line break, which would forge what follows.
+    let folder = folder.map_or_else(String::new, |f| {
+        format!(", {}", clean(&f.to_string_lossy()).replace('\n', " "))
+    });
+    format!(
+        "[Message from {name} in terminal {tab}{folder}. \
+         To reply: pr00fview --agents send {tab} \"<text>\"]\n{}",
+        clean(text)
+    )
 }
 
 fn urgency(presence: Presence) -> u8 {

@@ -23,7 +23,11 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use verify_core::terminal::{Config, Env, Host, SERVICE_ARGUMENT, serve, start};
+use verify_core::terminal::{
+    Config, Env, Host, SERVICE_ARGUMENT,
+    agents::{self, Refusal, TERMINAL_VARIABLE},
+    serve, start,
+};
 
 const SERVICE_FLAG: &str = "PR00FVIEW_TEST_SERVICE";
 
@@ -260,6 +264,7 @@ fn a_shell_survives_the_window_and_the_service_exits_once_idle() {
     );
     seen.shows(&host, "flood-2");
 
+    // The program that is interrupted prints it, so it already has the terminal by then.
     run(
         &host,
         "printf '\\033[?1049h\\033[H%s\\n' alt-$((1+2)); sleep 30",
@@ -835,4 +840,123 @@ fn with_no_window_the_service_plays_the_chosen_sound_and_with_one_it_leaves_it_a
     });
     let (_, host) = sandbox.window("c");
     host.send(Command::Close { tab: 1 });
+}
+
+/// Stands for an agent that takes pastes: what reaches it is written to `<script>.got`.
+fn listening_agent(folder: &Path, name: &str) {
+    let path = folder.join(name);
+    fs::write(
+        &path,
+        "#!/bin/sh\nstty raw -echo\n\
+         [ \"$2\" = plain ] || printf '\\033[?2004h'\n\
+         printf '\\033]7501;state=%s\\033\\\\' \"$1\"\n\
+         cat >\"$0.got\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn an_agent_sees_the_others_and_leaves_them_a_message_without_sending_it() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    for name in ["claude", "codex", "opencode", "pi"] {
+        listening_agent(&work, name);
+    }
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(
+        &host,
+        "printf %s \"$PR00FVIEW_TERMINAL\" > me; echo said-$((1+1))",
+    );
+    seen.shows(&host, "said-2");
+    let mut env = sandbox.env.clone();
+    let me = fs::read_to_string(work.join("me")).unwrap();
+    env.insert(TERMINAL_VARIABLE.into(), me.into());
+
+    run(&host, "./claude working");
+    seen.says(&host, 1, Agent::ClaudeCode, Some(Activity::Working));
+    for (tab, line, agent, activity) in [
+        (2, "./codex done", Agent::Codex, Activity::Done),
+        (
+            3,
+            "./opencode blocked",
+            Agent::OpenCode,
+            Activity::AwaitingReply,
+        ),
+        (4, "./pi done plain", Agent::Pi, Activity::Done),
+    ] {
+        open(&host, &mut seen, tab, &work);
+        run(&host, line);
+        seen.says(&host, tab, agent, Some(activity));
+    }
+    open(&host, &mut seen, 5, &work);
+
+    // A shell is not an agent.
+    let found = agents::list(&env).unwrap();
+    assert_eq!(found.you, 1);
+    let listed: Vec<_> = found
+        .others
+        .iter()
+        .map(|p| {
+            (
+                p.tab,
+                p.presence.agent,
+                p.presence.activity,
+                p.folder.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (2, Agent::Codex, Some(Activity::Done), Some(work.clone())),
+            (
+                3,
+                Agent::OpenCode,
+                Some(Activity::AwaitingReply),
+                Some(work.clone())
+            ),
+            (4, Agent::Pi, Some(Activity::Done), Some(work.clone())),
+        ]
+    );
+
+    let refused = |tab, text: &str| match agents::tell(&env, tab, text) {
+        Err(agents::Error::Refused(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused(1, "me"), Refusal::Yourself);
+    // It may be asking for a permission.
+    assert_eq!(refused(3, "yes"), Refusal::AwaitingReply);
+    // Every line would be sent by itself.
+    assert_eq!(refused(4, "a\nb"), Refusal::NotReady);
+    assert_eq!(refused(5, "rm x"), Refusal::NoAgent);
+    assert_eq!(refused(9, "hi"), Refusal::NoAgent);
+    assert_eq!(refused(2, &"x".repeat(16 * 1024 + 1)), Refusal::TooLong);
+
+    agents::tell(&env, 2, "are you editing\na.rs?\x1b[201~\r\x03").unwrap();
+    let got = work.join("codex.got");
+    let expected = format!(
+        "\x1b[200~[Message from Claude Code in terminal 1, {}. \
+         To reply: pr00fview --agents send 1 \"<text>\"]\n\
+         are you editing\na.rs?[201~\x1b[201~",
+        work.display()
+    );
+    until("the message", || {
+        fs::read_to_string(&got).is_ok_and(|t| t.len() >= expected.len())
+    });
+    assert_eq!(fs::read_to_string(&got).unwrap(), expected);
+    for quiet in ["opencode", "pi"] {
+        assert_eq!(fs::read(work.join(format!("{quiet}.got"))).unwrap(), b"");
+    }
+
+    // Outside a terminal of the service there is nobody to speak for.
+    assert!(matches!(
+        agents::list(&sandbox.env),
+        Err(agents::Error::Outside)
+    ));
+    for tab in 1..=5 {
+        host.send(Command::Close { tab });
+    }
 }

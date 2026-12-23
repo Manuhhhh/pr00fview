@@ -3253,8 +3253,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     .update(cx, |view, _, cx| match mode {
                         Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
                         Mode::Workspace(None) => view.open_last_workspace(cx),
-                        // `main` runs an install and exits before a window opens.
-                        Mode::Install(_) => {}
+                        // `main` runs these and exits before a window opens.
+                        Mode::Install(_) | Mode::Agents | Mode::Tell(..) => {}
                         Mode::Files(target) => {
                             view.targets = vec![target];
                             view.open_target(0, cx);

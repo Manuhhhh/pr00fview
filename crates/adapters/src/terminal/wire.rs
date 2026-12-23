@@ -267,7 +267,7 @@ fn read_run(value: &Value) -> Option<Run> {
     })
 }
 
-fn activity(activity: Activity) -> &'static str {
+pub fn activity(activity: Activity) -> &'static str {
     match activity {
         Activity::Working => "working",
         Activity::AwaitingReply => "awaiting",
@@ -277,7 +277,7 @@ fn activity(activity: Activity) -> &'static str {
 }
 
 /// An agent or activity this build does not know is shown as none.
-fn read_presence(value: &Value) -> Option<Presence> {
+pub fn read_presence(value: &Value) -> Option<Presence> {
     let agent = value["agent"].as_str()?;
     Some(Presence {
         agent: Agent::ALL.into_iter().find(|a| a.command() == agent)?,

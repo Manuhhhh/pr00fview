@@ -1,6 +1,9 @@
 //! A pseudoterminal running the user's shell as the leader of its own session.
 
-use super::endpoint::{Env, shell_env};
+use super::{
+    agents::TERMINAL_VARIABLE,
+    endpoint::{Env, shell_env},
+};
 use pr00fview_core::domain::agent::ProcessFacts;
 use std::{
     fs::File,
@@ -146,8 +149,8 @@ fn open(columns: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((master, slave))
 }
 
-/// Starts `$SHELL` in `cwd`.
-pub fn spawn(env: &Env, cwd: &Path, columns: u16, rows: u16) -> io::Result<Pty> {
+/// Starts `$SHELL` in `cwd`. `terminal` tells its programs which terminal they are in.
+pub fn spawn(env: &Env, terminal: &str, cwd: &Path, columns: u16, rows: u16) -> io::Result<Pty> {
     let (master, slave) = open(columns, rows)?;
     let shell = env
         .get(std::ffi::OsStr::new("SHELL"))
@@ -161,6 +164,7 @@ pub fn spawn(env: &Env, cwd: &Path, columns: u16, rows: u16) -> io::Result<Pty> 
         .envs(shell_env(env))
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
+        .env(TERMINAL_VARIABLE, terminal)
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));

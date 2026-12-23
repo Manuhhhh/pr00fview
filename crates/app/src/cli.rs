@@ -1,10 +1,10 @@
-//! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`
-//! or `pr00fview --install <extension-folder>`.
+//! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
+//! `pr00fview --install <extension-folder>` or `pr00fview --agents [send <terminal> <text>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder>";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder>\n       pr00fview --agents [send <terminal> <text>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -14,14 +14,28 @@ pub enum Mode {
     Files(Target),
     /// Copy an extension folder into the extensions directory and exit.
     Install(PathBuf),
+    /// List the agents in the other terminals and exit.
+    Agents,
+    /// Leave a message in the prompt of the agent in a terminal and exit.
+    Tell(u64, String),
 }
 
-/// `None` unless there are zero, one or three arguments, or `--install <folder>`.
+/// `None` unless there are zero, one or three arguments, `--install <folder>` or
+/// `--agents [send <terminal> <text>]`.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
     let argv: Vec<String> = args.into_iter().collect();
     if argv.first().is_some_and(|flag| flag == "--install") {
         return match argv.as_slice() {
             [_, folder] => Some(Mode::Install(folder.into())),
+            _ => None,
+        };
+    }
+    if argv.first().is_some_and(|flag| flag == "--agents") {
+        return match argv.as_slice() {
+            [_] => Some(Mode::Agents),
+            [_, send, to, text] if send == "send" && !text.trim().is_empty() => {
+                Some(Mode::Tell(to.parse().ok()?, text.clone()))
+            }
             _ => None,
         };
     }
@@ -76,6 +90,28 @@ mod tests {
         );
         assert_eq!(parse(argv(&["--install"])), None);
         assert_eq!(parse(argv(&["--install", "a", "b"])), None);
+    }
+
+    #[test]
+    fn agents_are_listed_or_written_to_and_a_folder_of_that_name_still_opens() {
+        assert_eq!(parse(argv(&["--agents"])), Some(Mode::Agents));
+        assert_eq!(
+            parse(argv(&["--agents", "send", "3", "are you on a.rs?"])),
+            Some(Mode::Tell(3, "are you on a.rs?".into()))
+        );
+        for wrong in [
+            &["--agents", "3"][..],
+            &["--agents", "send", "3"],
+            &["--agents", "send", "x", "hi"],
+            &["--agents", "send", "3", " "],
+            &["--agents", "send", "3", "two", "words"],
+        ] {
+            assert_eq!(parse(argv(wrong)), None);
+        }
+        assert_eq!(
+            parse(argv(&["agents"])),
+            Some(Mode::Workspace(Some("agents".into())))
+        );
     }
 
     #[test]

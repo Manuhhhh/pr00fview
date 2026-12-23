@@ -2,6 +2,7 @@
 //! processes and emulates their screens with `alacritty_terminal`; the window keeps the
 //! list outside any repository and talks to the service from one worker thread.
 
+pub mod agents;
 mod client;
 mod emulator;
 mod endpoint;

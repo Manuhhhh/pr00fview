@@ -3,6 +3,7 @@
 //! descriptor has its own thread. Nothing it sees is written to disk or logged.
 
 use super::{
+    agents::{self, MAX_MESSAGE, Refusal},
     emulator::Emulator,
     endpoint::{self, Env},
     pty, wire,
@@ -10,7 +11,7 @@ use super::{
 use crate::{preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
-        agent::{Chime, Presence, Records, chime, recognize, script_of},
+        agent::{Activity, Chime, Presence, Records, chime, letter, recognize, script_of},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
@@ -300,10 +301,18 @@ impl Service {
             }
             return;
         }
+        let list = client.list.clone();
+        if let Some(question) = agents::decode_question(message) {
+            let answer = self.answer(&list, question);
+            self.post(id, answer);
+            return;
+        }
         let Some(command) = wire::decode_command(message) else {
             return;
         };
-        let list = client.list.clone();
+        let Some(client) = self.clients.get_mut(&id) else {
+            return;
+        };
         let shown = client.shown.map(|tab| (list.clone(), tab));
         match command {
             Command::Connect => {
@@ -378,6 +387,74 @@ impl Service {
         }
     }
 
+    /// Answers a program in one of the terminals of `list`.
+    fn answer(&mut self, list: &str, question: agents::Question) -> Value {
+        // What the last look saw may be over.
+        let mut names: Vec<Name> = self
+            .terminals
+            .keys()
+            .filter(|n| n.0 == list)
+            .cloned()
+            .collect();
+        names.sort();
+        for name in &names {
+            self.probe(name);
+        }
+        match question {
+            agents::Question::List { from } => {
+                agents::encode_agents(names.iter().filter(|name| name.1 != from).filter_map(
+                    |name| {
+                        let terminal = self.terminals.get(name)?;
+                        Some(agents::Peer {
+                            tab: name.1,
+                            presence: terminal.presence?,
+                            folder: terminal.cwd(),
+                        })
+                    },
+                ))
+            }
+            agents::Question::Tell { from, to, text } => {
+                agents::encode_told(self.tell(list, from, to, &text))
+            }
+        }
+    }
+
+    /// Leaves a message in the prompt of another agent. It is never sent: that is the user's.
+    fn tell(&mut self, list: &str, from: u64, to: u64, text: &str) -> Result<(), Refusal> {
+        if from == to {
+            return Err(Refusal::Yourself);
+        }
+        if text.len() > MAX_MESSAGE {
+            return Err(Refusal::TooLong);
+        }
+        let sender = self
+            .terminals
+            .get(&(list.to_owned(), from))
+            .filter(|t| t.state == TabState::Live)
+            .ok_or(Refusal::UnknownSender)?;
+        let agent = sender.presence.map(|p| p.agent);
+        let message = letter(agent, from, sender.cwd().as_deref(), text);
+        let name = (list.to_owned(), to);
+        let terminal = self.terminals.get_mut(&name).ok_or(Refusal::NoAgent)?;
+        let presence = terminal.presence.ok_or(Refusal::NoAgent)?;
+        // Its question is for the user, and the text could answer it.
+        if presence.activity == Some(Activity::AwaitingReply) {
+            return Err(Refusal::AwaitingReply);
+        }
+        // Without it each line break is Enter.
+        if !terminal.emulator.bracketed_paste() {
+            return Err(Refusal::NotReady);
+        }
+        terminal
+            .input
+            .try_send(encode_paste(&message, true))
+            .map_err(|_| Refusal::NotReady)?;
+        if terminal.emulator.follow_input() {
+            self.redraw(&name);
+        }
+        Ok(())
+    }
+
     /// Gives the terminal the size of the window that shows it.
     fn fit(&mut self, id: u64, name: &Name) {
         let Some((columns, rows)) = self.clients.get(&id).map(|c| c.size) else {
@@ -390,8 +467,9 @@ impl Service {
         }
     }
 
-    fn start(&mut self, cwd: &Path, size: (u16, u16)) -> io::Result<Terminal> {
-        let pty::Pty { master, mut child } = pty::spawn(&self.env, cwd, size.0, size.1)?;
+    fn start(&mut self, name: &Name, cwd: &Path, size: (u16, u16)) -> io::Result<Terminal> {
+        let terminal = agents::terminal_value(&name.0, name.1);
+        let pty::Pty { master, mut child } = pty::spawn(&self.env, &terminal, cwd, size.0, size.1)?;
         self.serial += 1;
         let serial = self.serial;
         let leader = child.id();
@@ -480,7 +558,7 @@ impl Service {
         }
         let size = self.clients.get(&id).map_or((80, 24), |c| c.size);
         let started = if cwd.is_dir() {
-            self.start(cwd, size)
+            self.start(&name, cwd, size)
                 .map_err(|e| Fault::Service(e.to_string()))
         } else {
             Err(Fault::MissingFolder(cwd.into()))
