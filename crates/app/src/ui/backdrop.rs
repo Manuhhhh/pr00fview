@@ -82,6 +82,22 @@ fn cropped(
     .size_full()
 }
 
+/// How tall a preview may get, in designed pixels.
+const PREVIEW_HEIGHT: f32 = 220.;
+
+/// A box with the shape of the view it stands for, so an image is framed in it as it is there:
+/// as wide as the card, and narrower when it would be too tall.
+fn preview_box(shape: f32) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .overflow_hidden()
+        .w_full()
+        .max_w(zpx(PREVIEW_HEIGHT * shape))
+        .mx_auto()
+        .aspect_ratio(shape)
+}
+
 pub(super) const FACES: [Face; 2] = [Face::Text, Face::Terminal];
 
 impl ReviewView {
@@ -249,10 +265,7 @@ impl ReviewView {
         let image = self.nav.look.backdrops[face as usize].image.clone();
         let backdrop = theme::current().backdrop(face).clone();
         let family = theme::family(face, self.mono);
-        div()
-            .relative()
-            .overflow_hidden()
-            .h(zpx(130.))
+        preview_box(self.view_shape(face))
             .rounded(zpx(6.))
             .border_1()
             .border_color(rgb(ink::line()))
@@ -299,5 +312,57 @@ impl ReviewView {
     /// The terminal's image, to be its pane's first child.
     pub(super) fn terminal_backdrop(&self) -> Option<Div> {
         self.backdrop_layer(Face::Terminal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, Pixels, Window};
+    use std::rc::Rc;
+
+    const SHAPES: [f32; 4] = [1.9, 1.3, 0.6, 5.];
+    type Seen = Rc<Cell<[Bounds<Pixels>; 4]>>;
+
+    /// A card of 300 px with a preview of each shape, all with more text than fits.
+    struct Card(Seen);
+
+    impl gpui::Render for Card {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let previews = SHAPES.into_iter().enumerate().map(|(at, shape)| {
+                let seen = self.0.clone();
+                let measure = canvas(
+                    move |bounds, _, _| {
+                        let mut all = seen.get();
+                        all[at] = bounds;
+                        seen.set(all);
+                    },
+                    |_, _, _, _| {},
+                );
+                preview_box(shape)
+                    .child(measure.absolute().top_0().left_0().size_full())
+                    .child(div().h(px(900.)))
+            });
+            div().w(px(300.)).flex().flex_col().children(previews)
+        }
+    }
+
+    #[test]
+    fn a_preview_has_the_shape_of_its_view_whatever_it_holds() {
+        let seen = Seen::default();
+        let drawn = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| Card(seen)));
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        for (bounds, shape) in drawn.get().into_iter().zip(SHAPES) {
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            assert!((width / height - shape).abs() < 0.05, "{shape}: {bounds:?}");
+            assert!(width <= 300. && height <= PREVIEW_HEIGHT + 1., "{bounds:?}");
+        }
     }
 }
