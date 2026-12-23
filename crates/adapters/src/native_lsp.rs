@@ -1,19 +1,21 @@
 //! The language servers Pr00fview knows how to run. It ships none of them: it uses the one
 //! of the project or of the machine, and installs a missing one with its official tool.
 use std::{
+    collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
-    fs, io,
+    fs,
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
-    time::UNIX_EPOCH,
+    sync::{Mutex, PoisonError, atomic::AtomicBool},
 };
 
 use pr00fview_core::ports::lsp::{LanguageServer, LanguageSession};
 
 use crate::external::{DEADLINE, HANDSHAKE_DEADLINE, ServerProcesses};
-use crate::{lsp, sha256::Sha256};
+use crate::{lsp, sha256::Sha256, trust};
 
 pub struct NativeServer {
     /// The id its permission is stored under.
@@ -57,6 +59,28 @@ pub fn search_path() -> Option<OsString> {
         dirs.push(PathBuf::from(home).join(".blood/bin"));
     }
     env::join_paths(dirs).ok()
+}
+
+/// Where rustup is asked: a folder may name any toolchain, even one of its own, so until it
+/// is trusted the user's default one is meant.
+fn toolchain_folder(workspace: &Path) -> &Path {
+    match trust::answer(workspace) {
+        Some(true) => workspace,
+        _ => Path::new("/"),
+    }
+}
+
+/// Device, inode, size, and when its content and the file itself last changed.
+type Stamp = (u64, u64, u64, [i64; 4]);
+
+fn stamp(meta: &fs::Metadata) -> Stamp {
+    let times = [
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    ];
+    (meta.dev(), meta.ino(), meta.len(), times)
 }
 
 pub const SERVERS: [NativeServer; 4] = [
@@ -115,8 +139,14 @@ impl NativeServer {
     }
 
     /// The program to launch in `workspace`: the one the project installed, else the one
-    /// found in `path`. Nothing of the project is run.
+    /// found in `path`. Nothing of the project is run, and its choice of Rust toolchain
+    /// only counts once the folder is trusted.
     pub fn find(&self, workspace: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+        self.find_from(workspace, toolchain_folder(workspace), path)
+    }
+
+    /// `asking` is the folder whose toolchain rustup answers about.
+    fn find_from(&self, workspace: &Path, asking: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
         let local = workspace.join("node_modules/.bin").join(self.program);
         if self.language == "typescript" && local.is_file() {
             return Some(local);
@@ -133,7 +163,9 @@ impl NativeServer {
         }
         let asked = Command::new(found.with_file_name("rustup"))
             .args(["which", self.program])
-            .current_dir(workspace)
+            .current_dir(asking)
+            // Looking for a program never downloads a toolchain.
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .stdin(Stdio::null())
             .output()
             .ok()
@@ -142,23 +174,33 @@ impl NativeServer {
         real.is_file().then_some(real)
     }
 
-    /// Identifies what a permission is given to: which file, as it was written.
+    /// Identifies what a permission is given to: which file, and what it holds.
     pub fn digest(&self, program: &Path) -> io::Result<String> {
-        let meta = fs::metadata(program)?;
-        let written = meta
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let mut hash = Sha256::new();
-        for field in [
-            program.as_os_str().as_encoded_bytes(),
-            &meta.len().to_le_bytes(),
-            &written.to_le_bytes(),
-        ] {
-            hash.update(&(field.len() as u64).to_le_bytes());
-            hash.update(field);
+        // Asked each time a file opens, and a server is tens of megabytes: read again only
+        // when the file changed. Its change time cannot be set by a program.
+        static READ: Mutex<BTreeMap<PathBuf, (Stamp, String)>> = Mutex::new(BTreeMap::new());
+        let read = || READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut file = fs::File::open(program)?;
+        let stamp = stamp(&file.metadata()?);
+        if let Some((seen, digest)) = read().get(program)
+            && *seen == stamp
+        {
+            return Ok(digest.clone());
         }
-        Ok(hash.finalize_hex())
+        let mut hash = Sha256::new();
+        let name = program.as_os_str().as_encoded_bytes();
+        hash.update(&(name.len() as u64).to_le_bytes());
+        hash.update(name);
+        let mut part = vec![0; 64 * 1024];
+        loop {
+            match file.read(&mut part)? {
+                0 => break,
+                n => hash.update(&part[..n]),
+            }
+        }
+        let digest = hash.finalize_hex();
+        read().insert(program.to_owned(), (stamp, digest.clone()));
+        Ok(digest)
     }
 
     /// Installs it with its official tool. Blocking, and it goes to the network.
@@ -172,7 +214,7 @@ impl NativeServer {
         // Only rustup needs to see the project's toolchain; a project's npm settings must
         // not choose where a global package comes from.
         let folder = if *tool == "rustup" {
-            workspace.to_owned()
+            toolchain_folder(workspace).to_owned()
         } else {
             env::temp_dir()
         };
@@ -305,8 +347,42 @@ mod tests {
         fs::write(&local, "#!/bin/sh\nexit 1\n").unwrap();
         assert_ne!(typescript.digest(&local).unwrap(), before);
 
+        // The same size and date do not pass for the same program.
+        let written = fs::metadata(&local).unwrap().modified().unwrap();
+        let allowed = typescript.digest(&local).unwrap();
+        fs::write(&local, "#!/bin/sh\nexit 2\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&local)
+            .and_then(|file| file.set_modified(written))
+            .unwrap();
+        assert_ne!(typescript.digest(&local).unwrap(), allowed);
+
         let server = typescript.bind(&workspace, None, &ServerProcesses::default());
         let refused = server.start(&AtomicBool::new(false)).err().unwrap();
         assert!(refused.contains("not allowed"), "{refused}");
+    }
+
+    #[test]
+    fn rustup_is_asked_away_from_a_folder_that_is_not_trusted_and_downloads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, machine) = (dir.path().join("w"), dir.path().join("bin"));
+        fs::create_dir_all(&workspace).unwrap();
+        // Never answered about, so not trusted.
+        assert_eq!(toolchain_folder(&workspace), Path::new("/"));
+
+        let answer = program(dir.path(), "real");
+        let rustup = program(&machine, "rustup");
+        let (log, shown) = (dir.path().join("log"), answer.display());
+        let script = format!(
+            "#!/bin/sh\necho \"$PWD $RUSTUP_AUTO_INSTALL $*\" >> '{}'\necho '{shown}'\n",
+            log.display()
+        );
+        fs::write(&rustup, script).unwrap();
+        std::os::unix::fs::symlink(&rustup, machine.join("rust-analyzer")).unwrap();
+        let found = SERVERS[0].find(&workspace, Some(machine.as_os_str()));
+        assert_eq!(found, Some(answer));
+        let asked = fs::read_to_string(&log).unwrap();
+        assert_eq!(asked, "/ 0 which rust-analyzer\n");
     }
 }

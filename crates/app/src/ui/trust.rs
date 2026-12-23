@@ -49,9 +49,16 @@ impl ReviewView {
             ask.root.clone(),
         );
         // A failed write leaves the folder to be asked again.
-        cx.background_executor()
-            .spawn(async move { store(&root, trusted) })
-            .detach();
+        let stored = cx
+            .background_executor()
+            .spawn(async move { store(&root, trusted) });
+        cx.spawn(async move |this, cx| {
+            // The project's own toolchain counts from now on.
+            if stored.await.is_ok() && trusted {
+                this.update(cx, |v, cx| v.lsp_open(cx)).ok();
+            }
+        })
+        .detach();
     }
 
     /// The confirming button of the modal. Running a command needs the window.
