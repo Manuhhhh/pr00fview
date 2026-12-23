@@ -20,15 +20,29 @@ contexts:
     - match: '@[A-Za-z_]\w*'
       scope: variable.annotation.blood
     - match: '\br#[A-Za-z_]\w*'
-    - match: '\b(fn)\s+([A-Za-z_]\w*)'
+    # `fn name` and `fn Owner.name`.
+    - match: '\b(fn)\s+(?:([A-Z]\w*)\.)?([A-Za-z_]\w*)'
       captures:
         1: storage.type.function.blood
-        2: entity.name.function.blood
+        2: entity.name.class.blood
+        3: entity.name.function.blood
+    - match: '\b(namespace)\s+([\w.]+)'
+      captures:
+        1: storage.type.blood
+        2: entity.name.class.module.blood
+    # After a dot a keyword is a name too, but not in a range such as `0..n`.
+    - match: '(?<!\.\.)(?<=\.)[a-z_]\w*(?=\s*(?:<[^<>(){}]*>)?\()'
+      scope: variable.function.blood
+    - match: '(?<!\.\.)(?<=\.)[a-z_]\w*'
+      scope: variable.other.member.blood
+    # The modules of a path: what comes before a type or a constant, and all of `std`.
+    - match: '\bstd(?:\.[a-z_]\w*)*(?=\.)|\b[a-z_]\w*(?:\.[a-z_]\w*)*(?=\.[A-Z])'
+      scope: entity.name.class.module.blood
     - match: '\b(?:if|else|match|for|in|while|loop|continue|break|return|try|catch|defer|errdefer|fail|fork|scope|race)\b'
       scope: keyword.control.blood
-    - match: '\b(?:namespace|fn|let|struct|enum|trait|impl|type|test|layer|service|bundle)\b'
+    - match: '\b(?:namespace|fn|let|const|struct|enum|trait|impl|type|test|layer|service|bundle)\b'
       scope: storage.type.blood
-    - match: '\b(?:mut|move|pub|priv|linear|dyn|view|needs|fails|provide|where|requires|ensures|from)\b'
+    - match: '\b(?:mut|move|pub|priv|extern|linear|dyn|view|needs|fails|provide|where|requires|ensures|from)\b'
       scope: storage.modifier.blood
     - match: '\b(?:is|assert)\b'
       scope: keyword.other.blood
@@ -38,11 +52,15 @@ contexts:
       scope: constant.numeric.blood
     - match: '\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|bool|str)\b'
       scope: entity.name.class.primitive.blood
+    - match: '\b[A-Z][A-Z0-9_]+\b'
+      scope: constant.other.blood
     - match: '\b[A-Z]\w*'
       scope: entity.name.class.blood
     # A call, or the name of a function being used.
     - match: '\b[a-z_]\w*(?=\s*(?:<[^<>(){}]*>)?\()'
       scope: variable.function.blood
+    - match: '\b[a-z_]\w*'
+      scope: variable.other.blood
 
   string:
     - meta_scope: string.quoted.double.blood

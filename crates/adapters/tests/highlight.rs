@@ -446,6 +446,71 @@ fn blood_colors_keywords_types_and_the_use_of_names() {
 }
 
 #[test]
+fn blood_colors_modules_variables_fields_and_constants() {
+    let text = "\
+namespace sandbox.sim
+fn tick(mut s: sandbox.App) needs { std.sys.Net } {
+    let dvx = s.world.w / sandbox.CELL * T.MAX
+    s.view.resized(dvx).scope(move fd)
+    for i in 0..count { std.bytes.of_str(name) }
+    \"$dir/x\"
+}
+pub fn Tracker.sample(t: u8) {}
+// s.world
+const CELL: u8 = 1
+extern service Pointer {}
+";
+    let spans = SyntectHighlighter::new(None).highlight("a.blood", text);
+    let colored = |line: usize, word: &str| {
+        let at = text.lines().nth(line).unwrap().find(word).unwrap();
+        let span = spans[line].iter().find(|s| s.start <= at && at < s.end);
+        span.and_then(|s| s.color).unwrap()
+    };
+    let (variable, ty, function) = (0xf2777a, 0xffcc66, 0x6699cc);
+    let (constant, keyword) = (0xf99157, 0xcc99cc);
+    let wrong: Vec<_> = [
+        (0, "namespace", keyword),
+        (0, "sandbox", ty),
+        (0, "sim", ty),
+        (1, "tick", function),
+        (1, "mut", keyword),
+        (1, "s:", variable),
+        (1, "sandbox", ty),
+        (1, "App", ty),
+        (1, "std", ty),
+        (1, "sys", ty),
+        (2, "dvx", variable),
+        (2, "s.world", variable),
+        (2, "world", variable),
+        (2, "sandbox", ty),
+        (2, "CELL", constant),
+        (2, "T.", ty),
+        (2, "MAX", constant),
+        // A keyword after a dot is a name.
+        (3, "view", variable),
+        (3, "resized", function),
+        (3, "scope", function),
+        (3, "move", keyword),
+        (4, "in", keyword),
+        (4, "count", variable),
+        (4, "std", ty),
+        (4, "bytes", ty),
+        (4, "of_str", function),
+        (5, "$dir", variable),
+        (7, "Tracker", ty),
+        (7, "sample", function),
+        (8, "world", 0x747369),
+        (9, "const", keyword),
+        (10, "extern", keyword),
+    ]
+    .into_iter()
+    .filter(|(line, word, color)| colored(*line, word) != *color)
+    .map(|(line, word, _)| format!("{line} {word} {:06x}", colored(line, word)))
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
 fn rust_colors_impl_headers_paths_types_and_qualified_calls() {
     let text = "\
 impl fmt::Display for Proof<Lean> {
