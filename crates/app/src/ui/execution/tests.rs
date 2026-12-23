@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::execution::Freshness;
 use pr00fview_core::{
     application::panel::gather,
     domain::{
@@ -55,6 +56,34 @@ impl Provider for Cases {
     }
 }
 
+/// `Cases` for Vitest, with a second file that lists the same tests.
+struct TwoFiles;
+impl Provider for TwoFiles {
+    fn id(&self) -> &str {
+        "vitest"
+    }
+    fn category(&self) -> Category {
+        Category::Tests
+    }
+    fn detect(&self, inventory: &Inventory) -> Result<Vec<Detection>, ProviderError> {
+        Cases("vitest", Category::Tests).detect(inventory)
+    }
+    fn discover(
+        &self,
+        detection: &Detection,
+        open: &Path,
+        files: &dyn FileReader,
+    ) -> Result<Discovery, ProviderError> {
+        let mut found = Cases("vitest", Category::Tests).discover(detection, open, files)?;
+        for mut other in found.declarations.clone() {
+            other.identity.path = "other.ts".into();
+            other.relation = Relation::Unlinked;
+            found.declarations.push(other);
+        }
+        Ok(found)
+    }
+}
+
 struct NoFiles;
 impl FileReader for NoFiles {
     fn read(&self, _: &Path) -> io::Result<Vec<u8>> {
@@ -68,6 +97,7 @@ struct Fake {
     blocked: AtomicBool,
     saw_cancel: AtomicBool,
     malformed: AtomicBool,
+    unpinned: AtomicBool,
     input: AtomicUsize,
 }
 impl Execution for Fake {
@@ -105,7 +135,7 @@ impl Execution for Fake {
                     ("hidden".into(), outcome),
                 ],
             ),
-            fingerprint: Some("0".into()),
+            fingerprint: (!self.unpinned.load(Ordering::Relaxed)).then(|| "0".into()),
         })
     }
     fn fingerprint(&self, _: &RunRequest) -> Result<String, String> {
@@ -321,6 +351,116 @@ fn extension_execution_malformed_output_and_unknown_inputs_never_claim_current_e
                         cx.quit();
                     },
                 );
+            },
+        );
+    });
+}
+
+#[test]
+fn a_run_with_unobservable_inputs_is_the_last_run_until_something_changes() {
+    gpui_platform::headless().run(|cx| {
+        let fake = Arc::new(Fake::default());
+        fake.unpinned.store(true, Ordering::Relaxed);
+        let (view, file) = fixture(cx, fake, "vitest", Category::Tests);
+        view.update(cx, |v, cx| {
+            assert!(v.execution_badge(&file, cx).is_none());
+            v.request_execution(Category::Tests, &file, cx);
+            v.confirm_discard(cx);
+        });
+        until(
+            cx,
+            view.clone(),
+            |v| v.activity == Activity::Idle,
+            move |cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().unwrap().editor.clone();
+                    assert!(v.execution_badge(&file, cx).is_some());
+                    // Never claimed as current, but not called stale without a reason.
+                    assert!(!v.execution_current(&file, cx));
+                    assert_eq!(v.execution_freshness(&file, cx), Freshness::LastRun);
+                    editor.update(cx, |e, cx| e.type_text("draft", cx));
+                    assert_eq!(v.execution_freshness(&file, cx), Freshness::Stale);
+                    editor.update(cx, |e, cx| e.discard(cx));
+                    assert_eq!(v.execution_freshness(&file, cx), Freshness::LastRun);
+                    v.outdate_execution();
+                    assert_eq!(v.execution_freshness(&file, cx), Freshness::Stale);
+                });
+                cx.quit();
+            },
+        );
+    });
+}
+
+/// The fixture with the same tests listed in a second file, not open and in a trusted folder.
+fn two_files(cx: &mut App, fake: Arc<Fake>) -> (Entity<ReviewView>, [Identity; 2]) {
+    let (view, first) = fixture(cx, fake, "vitest", Category::Tests);
+    let second = Identity {
+        path: "other.ts".into(),
+        ..first.clone()
+    };
+    view.update(cx, |v, _| {
+        v.folder_trusted = true;
+        let root = Path::new("/execution-workspace");
+        let inventory = Inventory { root, files: &[] };
+        let open = Path::new("pkg/counter.ts");
+        let providers: [Box<dyn Provider>; 1] = [Box::new(TwoFiles)];
+        v.gathered = gather(&providers, &Default::default(), &inventory, open, &NoFiles);
+    });
+    (view, [first, second])
+}
+
+#[test]
+fn running_all_tests_gives_every_file_its_results() {
+    gpui_platform::headless().run(|cx| {
+        let fake = Arc::new(Fake::default());
+        let (view, files) = two_files(cx, fake.clone());
+        view.update(cx, |v, cx| {
+            // Asked first where the folder is not trusted; nothing runs meanwhile.
+            v.folder_trusted = false;
+            v.run_all_tests(cx);
+            assert!(matches!(v.discard, Some(Pending::Trust(_))));
+            assert!(v.activity == Activity::Idle);
+            v.discard = None;
+            v.folder_trusted = true;
+            v.run_all_tests(cx);
+        });
+        until(
+            cx,
+            view.clone(),
+            |v| v.activity == Activity::Idle,
+            move |cx| {
+                let v = view.read(cx);
+                assert_eq!(fake.calls.lock().unwrap().len(), 2);
+                for file in &files {
+                    let outcome = v.execution_outcome(file).expect("a result");
+                    assert_eq!(outcome.status, Status::Passed);
+                }
+                cx.quit();
+            },
+        );
+    });
+}
+
+#[test]
+fn cancelling_all_tests_leaves_the_files_that_were_waiting_alone() {
+    gpui_platform::headless().run(|cx| {
+        let fake = Arc::new(Fake::default());
+        fake.blocked.store(true, Ordering::Relaxed);
+        let (view, files) = two_files(cx, fake.clone());
+        view.update(cx, |v, cx| {
+            v.run_all_tests(cx);
+            v.cancel_execution(None);
+        });
+        fake.blocked.store(false, Ordering::Relaxed);
+        until(
+            cx,
+            view.clone(),
+            |v| v.activity == Activity::Idle,
+            move |cx| {
+                let v = view.read(cx);
+                assert!(fake.calls.lock().unwrap().len() < 2);
+                assert!(files.iter().all(|f| v.execution_report(f).is_none()));
+                cx.quit();
             },
         );
     });

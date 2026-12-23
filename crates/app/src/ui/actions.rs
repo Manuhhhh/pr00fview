@@ -13,6 +13,15 @@ use gpui::{
 use pr00fview_core::domain::actions::{Action, ActionKind};
 use pr00fview_core::domain::panel::Mode;
 
+/// Built-in test commands the panel runs itself, with a result on each test. The others,
+/// such as watching or a release build, are typed into a terminal.
+const IN_PANEL: [&str; 4] = [
+    "{cargo} test",
+    "bun test",
+    "blood test {file}",
+    "npx --no-install vitest run {file}",
+];
+
 /// Where an action comes from: its extension and whether it ships with Pr00fview.
 struct Source<'a> {
     id: &'a str,
@@ -29,6 +38,8 @@ pub(super) struct Offer {
     pub(super) folder: PathBuf,
     pub(super) line: String,
     built_in: bool,
+    /// The panel does the same and shows the results.
+    in_panel: bool,
 }
 
 /// What `sources` offer for `file`. `package` gives the package of an extension holding it.
@@ -60,6 +71,7 @@ fn offers(
                 line: action.line(&quoted(inside), cargo),
                 folder,
                 built_in: source.built_in,
+                in_panel: source.built_in && IN_PANEL.contains(&action.command.as_str()),
             });
         }
     }
@@ -67,13 +79,24 @@ fn offers(
 }
 
 /// One line of a button's list.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Way {
     Type(Offer),
-    /// The tests in their panel, with their results.
-    Panel,
+    /// Every listed test of the project, run by the panel.
+    AllTests,
+    /// The tests of the open file, run by the panel.
+    FileTests,
     /// The installed linters, with their findings.
     Linters,
+}
+
+/// The ways to test: the panel's own, then the commands it does not replace. With no test
+/// listed the panel has nothing to run, so every command stays.
+fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> Vec<Way> {
+    let all = listed.then_some(Way::AllTests);
+    let file = tested.then_some(Way::FileTests);
+    let typed = typed.filter(|o| !(listed && o.in_panel)).map(Way::Type);
+    all.into_iter().chain(file).chain(typed).collect()
 }
 
 impl ReviewView {
@@ -142,7 +165,8 @@ impl ReviewView {
                     }
                 }
             }
-            Way::Panel => self.run_file_tests(cx),
+            Way::AllTests => self.run_all_tests(cx),
+            Way::FileTests => self.run_file_tests(cx),
             Way::Linters => self.lint_open(cx),
         }
         cx.notify();
@@ -152,6 +176,7 @@ impl ReviewView {
         let offered = self.offered(cx);
         let lintable = self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
         let tested = self.file_tests().is_some();
+        let listed = !self.runnable_tests().is_empty();
         let kinds = [
             (
                 ActionKind::Run,
@@ -185,15 +210,14 @@ impl ReviewView {
         let buttons = kinds
             .into_iter()
             .filter_map(|(kind, id, mark, label, color)| {
-                let mut ways = Vec::new();
-                if kind == ActionKind::Test && tested {
-                    ways.push(Way::Panel);
-                }
-                if kind == ActionKind::Lint && lintable {
-                    ways.push(Way::Linters);
-                }
-                let typed = offered.iter().filter(|o| o.kind == kind);
-                ways.extend(typed.cloned().map(Way::Type));
+                let typed = offered.iter().filter(|o| o.kind == kind).cloned();
+                let ways = match kind {
+                    ActionKind::Test => test_ways(tested, listed, typed),
+                    ActionKind::Lint if lintable => std::iter::once(Way::Linters)
+                        .chain(typed.map(Way::Type))
+                        .collect(),
+                    _ => typed.map(Way::Type).collect(),
+                };
                 let first = ways.first()?.clone();
                 // A command from an installed extension is read before it is run.
                 let direct = ways.len() == 1 && !matches!(&first, Way::Type(o) if !o.built_in);
@@ -221,7 +245,8 @@ impl ReviewView {
         let entries = ways.into_iter().enumerate().map(|(at, way)| {
             let (label, line) = match &way {
                 Way::Type(offer) => (offer.label.clone(), Some(offer.line.clone())),
-                Way::Panel => (tr("En el panel", "In the panel").to_owned(), None),
+                Way::AllTests => (tr("Todos los tests", "All tests").to_owned(), None),
+                Way::FileTests => (tr("Este archivo", "This file").to_owned(), None),
                 Way::Linters => (
                     tr("Linters instalados", "Installed linters").to_owned(),
                     None,
@@ -302,5 +327,57 @@ mod tests {
         assert!(inside.iter().all(|o| o.folder == Path::new("app")));
         let outside = offers(&sources, "a.rs", "", "cargo", |_| None);
         assert_eq!(outside.len(), 1);
+    }
+
+    #[test]
+    fn the_panel_takes_the_place_of_the_plain_test_command() {
+        let actions = [
+            action(ActionKind::Test, "All tests", "{cargo} test", true),
+            action(ActionKind::Test, "Release", "{cargo} test --release", true),
+        ];
+        let typed = |built_in| {
+            let sources = [Source {
+                id: "rust-tests",
+                built_in,
+                actions: &actions,
+            }];
+            offers(&sources, "a.rs", "", "cargo", |_| Some("".into()))
+        };
+        let [plain, release] = <[Offer; 2]>::try_from(typed(true)).unwrap();
+        let both = || vec![plain.clone(), release.clone()].into_iter();
+        assert_eq!(
+            test_ways(true, true, both()),
+            [Way::AllTests, Way::FileTests, Way::Type(release.clone())]
+        );
+        // Nothing listed: the command is the only way left.
+        assert_eq!(
+            test_ways(false, false, both()),
+            [Way::Type(plain.clone()), Way::Type(release.clone())]
+        );
+        // A command of an installed extension is never replaced.
+        assert_eq!(test_ways(false, true, typed(false).into_iter()).len(), 3);
+    }
+
+    #[test]
+    fn the_commands_the_panel_replaces_are_the_built_in_ones() {
+        macro_rules! native {
+            ($id:literal) => {
+                include_str!(concat!(
+                    "../../../../extensions/native/",
+                    $id,
+                    "/actions.json"
+                ))
+            };
+        }
+        let manifests = [
+            native!("rust-tests"),
+            native!("bun"),
+            native!("blood-tests"),
+            native!("vitest"),
+        ]
+        .concat();
+        for command in IN_PANEL {
+            assert!(manifests.contains(&format!("\"{command}\"")), "{command}");
+        }
     }
 }

@@ -2036,7 +2036,7 @@ mod gathered_panel {
 
     #[test]
     fn the_tab_label_names_the_category_and_its_own_count() {
-        use super::super::panel::{relation_text, tab_label};
+        use super::super::panel::tab_label;
         assert_eq!(tab_label(Category::Tests, 3), "Tests 3");
         assert_eq!(
             tab_label(Category::Properties, 0),
@@ -2046,21 +2046,18 @@ mod gathered_panel {
             tab_label(Category::Theorems, 12),
             format!("{} 12", tr("Teoremas", "Theorems"))
         );
-        let badges = [
-            Relation::DeclaredHere,
-            Relation::Explicit,
-            Relation::Possible,
-            Relation::Unlinked,
-        ]
-        .map(relation_text);
-        for (i, a) in badges.iter().enumerate() {
-            assert!(a.chars().count() > 2, "{a}");
-            for b in &badges[i + 1..] {
-                assert_ne!(a, b);
-                // The glyph alone tells them apart too.
-                assert_ne!(a.chars().next(), b.chars().next());
-            }
-        }
+    }
+
+    #[test]
+    fn only_a_relation_from_another_file_has_a_badge() {
+        use super::super::panel::relation_text;
+        assert_eq!(relation_text(Relation::DeclaredHere), None);
+        assert_eq!(relation_text(Relation::Unlinked), None);
+        let explicit = relation_text(Relation::Explicit).expect("badge");
+        let possible = relation_text(Relation::Possible).expect("badge");
+        assert_ne!(explicit, possible);
+        // The glyph alone tells them apart too.
+        assert_ne!(explicit.chars().next(), possible.chars().next());
     }
 
     #[test]

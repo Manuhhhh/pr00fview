@@ -158,6 +158,7 @@ impl ReviewView {
                         this.request_statements(cx);
                     }
                     Ok(_) if dirty => {
+                        this.outdate_execution();
                         this.review_outdated = true;
                         this.notice = Some(localize!(
                             "{} cambió en el disco. Tu borrador se conserva.",
@@ -167,6 +168,7 @@ impl ReviewView {
                     }
                     // Read again in place: the cursor and the scroll stay where they are.
                     Ok((review, readings)) => {
+                        this.outdate_execution();
                         this.readings = readings;
                         this.show_review(index, review);
                         if let Some(draft) = &this.editor {

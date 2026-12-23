@@ -299,8 +299,11 @@ Opening a file whose language server is missing and can be installed asks, at th
 whether to install it, showing the command first.
 
 A language server extension that is on underlines what it reports, red for errors and amber for
-warnings, while the file is the text it was sent. A test or property that ran shows a colored
-mark: green passed, red failed, amber skipped, blue when the result is out of date.
+warnings, while the file is the text it was sent. A test or property that ran shows its
+result at the right of its row: green **✓ Passed**, red **× Failed**, amber **– Skipped**, blue
+when the result is stale. The file's heading counts them. Where the tool's inputs cannot be
+observed (Rust, Bun and Blood), the heading says **Last run**: the result turns stale when a file
+is edited, saved or reloaded in Pr00fview, but a change made elsewhere may go unnoticed.
 
 ## Turning extensions on
 
@@ -334,7 +337,7 @@ keep their own permission per folder.
 
 ### Commands
 
-A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a new terminal. Built in:
+A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a new terminal. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
 | Extension | Run | Check | Tests | Lint |
 | --- | --- | --- | --- | --- |

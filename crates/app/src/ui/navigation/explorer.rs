@@ -766,6 +766,7 @@ impl ReviewView {
         self.confirm_clear = false;
         self.epoch += 1;
         self.invalidate_execution();
+        self.outdate_execution();
         let ws = self.workspace;
         let explorer = self.services.explorer.clone();
         let navigation = self.services.navigation.clone();

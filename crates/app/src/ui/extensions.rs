@@ -857,7 +857,11 @@ impl ReviewView {
         .detach();
     }
 
-    pub(super) fn small_button(&self, id: SharedString, label: &'static str) -> Stateful<Div> {
+    pub(super) fn small_button(
+        &self,
+        id: SharedString,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .px(zpx(10.))
@@ -868,7 +872,7 @@ impl ReviewView {
             .text_size(zpx(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
-            .child(label)
+            .child(label.into())
     }
 
     /// What an integration says about itself; `part` adds its own switch.

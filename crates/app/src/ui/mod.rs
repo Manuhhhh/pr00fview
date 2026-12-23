@@ -2044,6 +2044,7 @@ impl ReviewView {
                     Ok(reloaded) => {
                         editor.update(cx, |editor, cx| editor.mark_persisted(written, cx));
                         this.lsp_saved(cx);
+                        this.outdate_execution();
                         this.evidence.invalidate_after_save();
                         this.verdict_epoch += 1;
                         if path.extension().is_some_and(|e| e == "lean") {

@@ -39,13 +39,13 @@ pub(super) fn tab_label(category: Category, count: usize) -> String {
     format!("{} {count}", category_name(category))
 }
 
-/// The relation as text with its own glyph, so color is never the only cue.
-pub(super) fn relation_text(relation: Relation) -> &'static str {
+/// The relation of a declaration in another file to the open one, as text with its own glyph,
+/// so color is never the only cue. `None` where the file heading already says it all.
+pub(super) fn relation_text(relation: Relation) -> Option<&'static str> {
     match relation {
-        Relation::DeclaredHere => tr("● declarado aquí", "● declared here"),
-        Relation::Explicit => tr("◆ vínculo explícito", "◆ explicit link"),
-        Relation::Possible => tr("◇ posible relación", "◇ possible relation"),
-        Relation::Unlinked => tr("○ sin vínculo", "○ no link"),
+        Relation::Explicit => Some(tr("◆ vínculo explícito", "◆ explicit link")),
+        Relation::Possible => Some(tr("◇ posible relación", "◇ possible relation")),
+        Relation::DeclaredHere | Relation::Unlinked => None,
     }
 }
 
@@ -295,7 +295,7 @@ impl ReviewView {
                     .text_color(rgb(ink::muted()))
                     .child(declaration.identity.provider.clone()),
             )
-            .child(
+            .children(relation_text(declaration.relation).map(|text| {
                 div()
                     .flex_none()
                     .px(zpx(6.))
@@ -303,8 +303,9 @@ impl ReviewView {
                     .border_1()
                     .border_color(rgb(ink::line()))
                     .text_size(zpx(11.))
-                    .child(relation_text(declaration.relation)),
-            )
+                    .child(text)
+            }))
+            .children(self.execution_badge(&declaration.identity, cx))
     }
 
     /// The shared search input and the scope switch of a provider tab.
@@ -372,7 +373,7 @@ impl ReviewView {
                 div()
                     .children(heading)
                     .child(self.provider_row(category, i, i == chosen, d, cx))
-                    .children(self.execution_row(&d.identity, cx))
+                    .children(self.execution_detail(&d.identity))
             })
             .collect();
         div()

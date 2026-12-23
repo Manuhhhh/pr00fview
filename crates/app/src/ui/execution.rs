@@ -1,13 +1,14 @@
 //! Explicit, non-proof runs for the provider panel and their session-local evidence.
 use super::*;
 use crate::ui::theme::ink;
+use crate::ui::trust::Then;
 use gpui::Stateful;
 use pr00fview_core::domain::{
-    execution::{Outcome, RunReport, RunRequest, Status},
-    panel::{Category, Identity, Mode},
+    execution::{Outcome, RowOutcome, RunReport, RunRequest, Status},
+    panel::{Category, Identity, Mode, Scope},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     path::Component,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -73,11 +74,25 @@ struct Recorded {
     expanded: bool,
     observed: Option<(String, Instant)>,
     prefs: (Mode, Vec<PathBuf>),
+    /// A file was saved or reloaded here since the run.
+    outdated: bool,
+}
+
+/// How far a report can be trusted to describe the files as they are now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Freshness {
+    /// Its inputs were observed again and are the same.
+    Current,
+    /// The tool's inputs cannot be observed; nothing was changed here since.
+    LastRun,
+    Stale,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     active: Option<Active>,
+    /// Files still to run after the active one, when all were asked for.
+    queue: VecDeque<Identity>,
     reports: HashMap<Identity, Recorded>,
     errors: HashMap<Identity, String>,
     opening: Option<u64>,
@@ -147,6 +162,52 @@ impl ReviewView {
             } else {
                 self.ask(Pending::Run(trust), cx);
             }
+        }
+    }
+
+    /// The files whose listed tests can be run from the panel, in its order.
+    pub(super) fn runnable_tests(&self) -> Vec<Identity> {
+        let mut seen = HashSet::new();
+        self.gathered
+            .declarations(Category::Tests)
+            .iter()
+            .map(|d| file_identity(&d.identity))
+            .filter(|file| self.execution_allowed(Category::Tests, file))
+            .filter(|file| seen.insert(file.clone()))
+            .collect()
+    }
+
+    /// Runs every listed test of the project, one file after another, so each row gets its
+    /// own result.
+    pub(super) fn run_all_tests(&mut self, cx: &mut Context<Self>) {
+        if !self.execution_idle() || !self.trusted_for(Then::Tests, cx) {
+            return;
+        }
+        self.leave_terminal(cx);
+        if self.view == View::Rust {
+            self.view = View::Both;
+        }
+        self.choose_tab(Category::Tests, cx);
+        // Only a visible row can be run: a search would leave tests out without saying so.
+        self.panel.set_query(Category::Tests, "");
+        self.sync_search(cx);
+        self.choose_scope(Scope::Project, cx);
+        self.execution.queue = self.runnable_tests().into();
+        self.run_queued(cx);
+    }
+
+    /// Starts the next queued file that can still be run.
+    fn run_queued(&mut self, cx: &mut Context<Self>) {
+        while self.execution.active.is_none()
+            && let Some(workspace) = self.root.clone()
+            && let Some(file) = self.execution.queue.pop_front()
+        {
+            let trust = Trust {
+                category: Category::Tests,
+                file,
+                workspace,
+            };
+            self.confirm_execution(trust, cx);
         }
     }
 
@@ -231,6 +292,7 @@ impl ReviewView {
                                     expanded: false,
                                     observed,
                                     prefs,
+                                    outdated: false,
                                 },
                             );
                             view.watch_execution(cx);
@@ -244,6 +306,7 @@ impl ReviewView {
                 } else {
                     view.refresh_execution(cx);
                 }
+                view.run_queued(cx);
                 cx.notify();
             })
             .ok();
@@ -256,6 +319,9 @@ impl ReviewView {
         if matches!(self.discard, Some(Pending::Run(_))) {
             self.discard = None;
         }
+        self.execution
+            .queue
+            .retain(|file| provider.is_some_and(|id| id != file.provider));
         if let Some(active) = &self.execution.active
             && provider.is_none_or(|id| id == active.file.provider)
         {
@@ -278,6 +344,7 @@ impl ReviewView {
     pub(super) fn execution_opened(&mut self, changed_root: bool) {
         self.execution.opening = None;
         if changed_root {
+            self.execution.queue.clear();
             self.execution.reports.clear();
             self.execution.errors.clear();
         }
@@ -287,6 +354,13 @@ impl ReviewView {
         self.execution.fingerprint_epoch += 1;
         for recorded in self.execution.reports.values_mut() {
             recorded.observed = None;
+        }
+    }
+
+    /// Files changed: a report whose inputs cannot be observed no longer describes them.
+    pub(super) fn outdate_execution(&mut self) {
+        for recorded in self.execution.reports.values_mut() {
+            recorded.outdated = true;
         }
     }
 
@@ -425,24 +499,50 @@ impl ReviewView {
             })
     }
 
+    pub(super) fn execution_freshness(&self, file: &Identity, cx: &App) -> Freshness {
+        if self.execution_current(file, cx) {
+            return Freshness::Current;
+        }
+        let unobservable = self
+            .execution
+            .reports
+            .get(&file_identity(file))
+            .is_some_and(|recorded| {
+                let prefs = self.ext.settings.get(&file.provider);
+                recorded.report.fingerprint.is_none()
+                    && !recorded.outdated
+                    && recorded.prefs == prefs.cloned().unwrap_or_default()
+                    && self.extension_mode(&file.provider) != Mode::Off
+            });
+        if unobservable && !self.draft_modified(cx) {
+            Freshness::LastRun
+        } else {
+            Freshness::Stale
+        }
+    }
+
     pub(super) fn execution_cancel_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let active = self.execution.active.as_ref()?;
         let waiting = active.cancel.load(Ordering::Relaxed);
-        Some(
-            self.small_button(
-                "execution-cancel".into(),
-                if waiting {
-                    tr("Cancelando…", "Cancelling…")
-                } else {
-                    tr("Cancelar ejecución", "Cancel run")
-                },
+        let left = self.execution.queue.len();
+        let label = if waiting {
+            tr("Cancelando…", "Cancelling…").to_owned()
+        } else if left > 0 {
+            localize!(
+                "Cancelar ejecución · faltan {left}",
+                "Cancel run · {left} left"
             )
-            .when(!waiting, |el| {
-                el.on_click(cx.listener(|v, _, _, cx| {
-                    v.cancel_execution(None);
-                    cx.notify();
-                }))
-            }),
+        } else {
+            tr("Cancelar ejecución", "Cancel run").to_owned()
+        };
+        Some(
+            self.small_button("execution-cancel".into(), label)
+                .when(!waiting, |el| {
+                    el.on_click(cx.listener(|v, _, _, cx| {
+                        v.cancel_execution(None);
+                        cx.notify();
+                    }))
+                }),
         )
     }
 
@@ -461,7 +561,7 @@ impl ReviewView {
         let model = file.provider == "tla-ts";
         let recorded = self.execution.reports.get(&file);
         let diagnostics_file = file.clone();
-        let current = self.execution_current(&file, cx);
+        let freshness = self.execution_freshness(&file, cx);
         let error = self.execution_error(&file);
         let title = if model {
             let path = path.display();
@@ -502,17 +602,35 @@ impl ReviewView {
                 .when_some(recorded, |el, recorded| {
                     let report = &recorded.report;
                     let expanded = recorded.expanded;
+                    let counts = tally(&report.rows, recorded.request.rows.len());
                     el.child(
-                        div()
-                            .text_color(rgb(if current { ink::white() } else { ink::amber() }))
-                            .child(if current {
-                                tr("Resumen de ejecución", "Run summary")
-                            } else {
-                                tr(
-                                    "Resumen de ejecución · desactualizado",
-                                    "Run summary · stale",
-                                )
-                            }),
+                        row()
+                            .flex_wrap()
+                            .gap(zpx(8.))
+                            .child(
+                                div()
+                                    .text_color(rgb(if freshness == Freshness::Stale {
+                                        ink::amber()
+                                    } else {
+                                        ink::white()
+                                    }))
+                                    .child(match freshness {
+                                        Freshness::Current => {
+                                            tr("Resumen de ejecución", "Run summary")
+                                        }
+                                        Freshness::LastRun => tr("Última ejecución", "Last run"),
+                                        Freshness::Stale => tr(
+                                            "Resumen de ejecución · desactualizado",
+                                            "Run summary · stale",
+                                        ),
+                                    }),
+                            )
+                            .children(counts.into_iter().map(|(status, count)| {
+                                let (label, color) = outcome_badge(status, freshness);
+                                div()
+                                    .text_color(rgb(color))
+                                    .child(format!("{label} {count}"))
+                            })),
                     )
                     .child(div().child(report.summary.clone()))
                     .children(visible_diagnostics(&report.diagnostics, expanded).map(
@@ -560,23 +678,31 @@ impl ReviewView {
             .map(|row| &row.outcome)
     }
 
-    pub(super) fn execution_row(&self, identity: &Identity, cx: &App) -> Option<Div> {
+    /// The result of one row's last run, on the row itself. `None` before the first run.
+    pub(super) fn execution_badge(&self, identity: &Identity, cx: &App) -> Option<Div> {
         self.execution_report(identity)?;
-        let outcome = self.execution_outcome(identity);
-        let label = outcome.map_or(tr("○ Sin comprobar", "○ Not checked"), outcome_label);
-        let current = self.execution_current(identity, cx);
-        let text = if current {
-            label.to_owned()
-        } else {
+        let freshness = self.execution_freshness(identity, cx);
+        let status = self.execution_outcome(identity).map(|o| o.status);
+        let (label, color) = outcome_badge(status, freshness);
+        let text = if freshness == Freshness::Stale {
             format!("{label} · {}", tr("desactualizado", "stale"))
+        } else {
+            label.to_owned()
         };
-        let color = match outcome.map(|o| &o.status) {
-            _ if !current => ink::blue(),
-            Some(Status::Passed) => ink::green(),
-            Some(Status::Failed | Status::Counterexample) => ink::red(),
-            Some(Status::Skipped) => ink::amber(),
-            Some(Status::Pending) | None => ink::slate(),
-        };
+        Some(
+            div()
+                .flex_none()
+                .text_size(zpx(12.))
+                .text_color(rgb(color))
+                .child(text),
+        )
+    }
+
+    /// What the tool said about one row, below it: a failure's message or a counterexample.
+    pub(super) fn execution_detail(&self, identity: &Identity) -> Option<Div> {
+        let outcome = self
+            .execution_outcome(identity)
+            .filter(|o| !o.detail.is_empty() || !o.trace.is_empty())?;
         Some(
             div()
                 .pl(zpx(40.))
@@ -584,38 +710,57 @@ impl ReviewView {
                 .pb(zpx(6.))
                 .text_size(zpx(12.))
                 .text_color(rgb(ink::muted()))
-                .child(
-                    row()
-                        .gap(zpx(6.))
-                        .child(div().size(zpx(8.)).rounded_full().bg(rgb(color)))
-                        .child(div().text_color(rgb(color)).child(text)),
-                )
-                .when_some(outcome, |el, outcome| {
-                    el.when(!outcome.detail.is_empty(), |el| {
-                        el.child(div().child(outcome.detail.clone()))
-                    })
-                    .when(!outcome.trace.is_empty(), |el| {
-                        el.child(div().child(tr("Pasos", "Steps"))).children(
-                            outcome
-                                .trace
-                                .iter()
-                                .enumerate()
-                                .map(|(i, step)| div().child(format!("{}. {step}", i + 1))),
-                        )
-                    })
+                .when(!outcome.detail.is_empty(), |el| {
+                    el.child(div().child(outcome.detail.clone()))
+                })
+                .when(!outcome.trace.is_empty(), |el| {
+                    el.child(div().child(tr("Pasos", "Steps"))).children(
+                        outcome
+                            .trace
+                            .iter()
+                            .enumerate()
+                            .map(|(i, step)| div().child(format!("{}. {step}", i + 1))),
+                    )
                 }),
         )
     }
 }
 
-fn outcome_label(outcome: &Outcome) -> &'static str {
-    match outcome.status {
-        Status::Passed => tr("✓ Pasó", "✓ Passed"),
-        Status::Failed => tr("× Falló", "× Failed"),
-        Status::Skipped => tr("– Omitido", "– Skipped"),
-        Status::Pending => tr("○ Pendiente", "○ Pending"),
-        Status::Counterexample => tr("× Contraejemplo", "× Counterexample"),
+/// The label and color of a result; `None` is a row the run said nothing about. The glyph
+/// alone tells passed from failed, and a stale result never keeps its color.
+fn outcome_badge(status: Option<Status>, freshness: Freshness) -> (&'static str, u32) {
+    let (label, color) = match status {
+        Some(Status::Passed) => (tr("✓ Pasó", "✓ Passed"), ink::green()),
+        Some(Status::Failed) => (tr("× Falló", "× Failed"), ink::red()),
+        Some(Status::Counterexample) => (tr("× Contraejemplo", "× Counterexample"), ink::red()),
+        Some(Status::Skipped) => (tr("– Omitido", "– Skipped"), ink::amber()),
+        Some(Status::Pending) => (tr("○ Pendiente", "○ Pending"), ink::slate()),
+        None => (tr("○ Sin comprobar", "○ Not checked"), ink::slate()),
+    };
+    if freshness == Freshness::Stale {
+        (label, ink::blue())
+    } else {
+        (label, color)
     }
+}
+
+/// How many of a file's `total` rows had each result, failures first and without zeros.
+fn tally(rows: &[RowOutcome], total: usize) -> Vec<(Option<Status>, usize)> {
+    [
+        Status::Failed,
+        Status::Counterexample,
+        Status::Passed,
+        Status::Skipped,
+        Status::Pending,
+    ]
+    .into_iter()
+    .map(|status| {
+        let count = rows.iter().filter(|r| r.outcome.status == status).count();
+        (Some(status), count)
+    })
+    .chain([(None, total.saturating_sub(rows.len()))])
+    .filter(|(_, count)| *count > 0)
+    .collect()
 }
 
 // Keep the counterexample visible even if TLC repeats its trace in stdout.
@@ -642,5 +787,46 @@ mod tests {
         ];
         assert!(visible_diagnostics(&messages, false).eq(&messages[1..2]));
         assert!(visible_diagnostics(&messages, true).eq(&messages));
+    }
+
+    #[test]
+    fn a_result_says_passed_or_failed_and_a_stale_one_loses_its_color() {
+        let shown = |status, freshness| outcome_badge(status, freshness);
+        for freshness in [Freshness::Current, Freshness::LastRun] {
+            let (passed, green) = shown(Some(Status::Passed), freshness);
+            let (failed, red) = shown(Some(Status::Failed), freshness);
+            assert_eq!((passed, green), (tr("✓ Pasó", "✓ Passed"), ink::green()));
+            assert_eq!((failed, red), (tr("× Falló", "× Failed"), ink::red()));
+        }
+        let stale = shown(Some(Status::Passed), Freshness::Stale);
+        assert_eq!(stale.1, ink::blue());
+        assert_ne!(shown(None, Freshness::Current).1, ink::green());
+    }
+
+    #[test]
+    fn the_tally_counts_failures_first_and_rows_without_a_result() {
+        let row = |status| RowOutcome {
+            identity: Identity {
+                provider: "rust-tests".into(),
+                root: "".into(),
+                path: "src/lib.rs".into(),
+                key: "a".into(),
+            },
+            outcome: Outcome {
+                status,
+                detail: String::new(),
+                trace: vec![],
+            },
+        };
+        let rows = [Status::Passed, Status::Failed, Status::Passed].map(row);
+        assert_eq!(
+            tally(&rows, 4),
+            [
+                (Some(Status::Failed), 1),
+                (Some(Status::Passed), 2),
+                (None, 1)
+            ]
+        );
+        assert!(tally(&[], 0).is_empty());
     }
 }

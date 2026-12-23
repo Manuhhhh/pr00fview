@@ -11,6 +11,7 @@ use crate::language::tr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Then {
     Verify,
+    Tests,
     Command { folder: PathBuf, line: String },
 }
 
@@ -65,6 +66,7 @@ impl ReviewView {
             self.remember_trust(&ask, true, cx);
             match ask.then {
                 Some(Then::Verify) => self.start_verify(cx),
+                Some(Then::Tests) => self.run_all_tests(cx),
                 Some(Then::Command { folder, line }) => self.run_line(&folder, line, window, cx),
                 None => {}
             }
