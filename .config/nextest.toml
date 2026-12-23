@@ -1,0 +1,3 @@
+[profile.default]
+# A hung test is named after 60s and stopped after 180s instead of blocking the run.
+slow-timeout = { period = "60s", terminate-after = 3 }
