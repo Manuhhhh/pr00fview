@@ -92,3 +92,20 @@ fn a_folder_with_only_icons_can_be_installed() {
     install(&source, &ext).unwrap();
     assert!(load(Some(&ext)).0.find("a.nix".as_ref()).is_some());
 }
+
+#[test]
+fn the_file_icons_shipped_in_the_repository_load_without_problems() {
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let (icons, problems) = verify_core::icons::load(Some(&shipped));
+    assert_eq!(problems, Vec::<String>::new());
+    for name in [
+        "a.txt",
+        "README.md",
+        "setup.exe",
+        ".env",
+        "LICENSE-MIT",
+        "Makefile",
+    ] {
+        assert!(icons.find(std::path::Path::new(name)).is_some(), "{name}");
+    }
+}

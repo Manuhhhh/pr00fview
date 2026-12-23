@@ -514,6 +514,11 @@ What ships with Pr00fview is declared the same way, in `extensions/native/<id>/p
 
 The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Palettes are presets chosen in Settings and are never switched off: an installed palette or icon extension can only be uninstalled, which deletes its folder after a second press (icons change at the next start), and the built-in monochrome palette cannot be removed. A category select filters the list.
 
+[`extensions/file-icons`](extensions/file-icons/NOTICE.md) adds icons for common types (text,
+Markdown, executables, archives, images, audio, video, PDF, tables, keys, licenses and more):
+
+    pr00fview --install extensions/file-icons
+
 An extension folder can also give files their own icons, with an `icons.json` at its top
 that maps whole file names or lowercase suffixes to SVG or PNG files beside it:
 

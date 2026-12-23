@@ -603,6 +603,27 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
     .flex_none()
 }
 
+/// The drop of the Blood logo, at the size of a file icon.
+fn blood_logo() -> gpui::Img {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    let logo = LOGO.get_or_init(|| {
+        let bytes = include_bytes!("blood.png").to_vec();
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+    });
+    img(logo.clone()).h(zpx(16.)).w(zpx(11.5))
+}
+
+/// The mark of a folder: Blood's build store is outlined in Blood's red.
+pub fn folder_icon(path: &std::path::Path) -> Div {
+    let blood = path.file_name().is_some_and(|name| name == ".blood");
+    let color = if blood { 0xd91f3c } else { ink::muted() };
+    row()
+        .size(zpx(16.))
+        .flex_none()
+        .justify_center()
+        .child(icon(Icon::Folder, color))
+}
+
 /// The mark of a built-in extension, at the size of the list's icons: the tool's logo, or
 /// its initials where none is shipped. See `logos/README.md`.
 pub fn brand_mark(id: &str) -> Option<Div> {
@@ -706,6 +727,7 @@ fn built_in_icon(path: &std::path::Path) -> Div {
     match ext.as_str() {
         "rs" => mark.child(icon(Icon::Rust, 0xf3a17e)),
         "toml" => mark.child(icon(Icon::Toml, 0xf28f79)),
+        "blood" => mark.child(blood_logo()),
         "js" | "jsx" | "mjs" | "cjs" => label("JS", 0xf7df1e, ink::page()),
         "ts" | "tsx" | "mts" | "cts" => label("TS", 0x3178c6, ink::white()),
         "c" | "h" => label("C", 0x5886b2, ink::white()),

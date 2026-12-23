@@ -672,7 +672,7 @@ impl ReviewView {
                                         })
                                         .when(!folder && !filtered, |el| el.pl(zpx(21.)))
                                         .child(if folder {
-                                            row().child(icon(Icon::Folder, ink::muted()))
+                                            folder_icon(&path)
                                         } else {
                                             file_icon(&path)
                                         })
