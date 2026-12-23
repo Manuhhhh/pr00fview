@@ -31,6 +31,7 @@ use verify_core::{
     files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
+    native_lsp::{self, NativeServer},
     project_prefs,
     rust::RustScanner,
     verify::{
@@ -58,6 +59,18 @@ const FIRST_SCREEN_LINES: usize = 120;
 /// Colors only the first `lines` lines of any text but Lean statements, which are short. The
 /// grammar state of that prefix is remembered, so coloring the whole file next costs only the
 /// remaining lines.
+/// Leaves a language uncolored while its native coloring is switched off.
+struct Switched(Arc<SyntectHighlighter>);
+
+impl Highlighter for Switched {
+    fn highlight(&self, name: &str, text: &str) -> Vec<LineSpans> {
+        if !ui::colored(name) {
+            return text.lines().map(|_| Vec::new()).collect();
+        }
+        self.0.highlight(name, text)
+    }
+}
+
 struct TopOnly<'a> {
     inner: &'a dyn Highlighter,
     lines: usize,
@@ -112,18 +125,28 @@ fn main() {
     std::thread::spawn(move || {
         warm.highlight("rs", "");
     });
+    let colors = Arc::new(Switched(colors));
     let typing_colors = colors.clone();
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
     let services = ui::Services {
         external: ui::External {
             natives: native_extensions(),
+            appearances: appearance_extensions(),
+            uninstall: Arc::new(|folder| {
+                let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
+                verify_core::appearance::uninstall(&dir, folder)?;
+                Ok(verify_core::palettes::load(Some(&dir)).0)
+            }),
             ..external_services()
         },
         execution: Some(Arc::new(verify_core::execution::LocalExecution)),
         providers: Arc::new(vec![
             Box::new(verify_core::vitest::Vitest),
             Box::new(verify_core::tla::TlaTs),
+            Box::new(verify_core::rust_tests::RustTests),
+            Box::new(verify_core::blood_tests::BloodTests),
+            Box::new(verify_core::bun::Bun),
         ]),
         load_prefs: Arc::new(load_prefs),
         save_prefs: Arc::new(|root, provider, mode, manual| {
@@ -319,6 +342,18 @@ fn undo_target_statements(root: &Path, target: &Target) -> Result<(), String> {
     undo_statements(&FsBaseline::new(root), &key)
 }
 
+/// The installed palettes and icons, which can only be removed.
+fn appearance_extensions() -> Vec<ui::AppearanceInfo> {
+    verify_core::appearance::installed(extensions_dir().as_deref())
+        .into_iter()
+        .map(|p| ui::AppearanceInfo {
+            folder: p.folder,
+            palettes: p.palettes,
+            icons: p.icons,
+        })
+        .collect()
+}
+
 /// What ships with Pr00fview, from the manifests compiled into it.
 fn native_extensions() -> Vec<ui::NativeInfo> {
     external::natives()
@@ -334,10 +369,10 @@ fn native_extensions() -> Vec<ui::NativeInfo> {
 
 /// The providers installed by the user. Listing them runs nothing from them.
 fn external_services() -> ui::External {
-    let Ok(directory) = external::directory() else {
-        return ui::External::default();
+    let (installed, problems) = match external::directory() {
+        Ok(directory) => external::installed(&directory),
+        Err(_) => Default::default(),
     };
-    let (installed, problems) = external::installed(&directory);
     for problem in problems {
         eprintln!("pr00fview: ignored extension: {problem}");
     }
@@ -356,7 +391,7 @@ fn external_services() -> ui::External {
             suffixes: i.suffixes().to_vec(),
         })
         .collect();
-    let servers = installed
+    let mut servers: Vec<ui::ServerInfo> = installed
         .iter()
         .filter(|i| i.language.is_some())
         .map(|i| ui::ServerInfo {
@@ -365,23 +400,60 @@ fn external_services() -> ui::External {
             suffixes: i.suffixes().to_vec(),
         })
         .collect();
+    // An installed program keeps its id: the built-in server of that id steps aside.
+    let natives: Vec<&'static NativeServer> = native_lsp::SERVERS
+        .iter()
+        .filter(|n| installed.iter().all(|i| i.id != n.id))
+        .collect();
+    servers.extend(natives.iter().map(|n| ui::ServerInfo {
+        id: n.id.into(),
+        name: n.name.into(),
+        suffixes: n.suffixes.iter().map(|&s| s.to_owned()).collect(),
+    }));
+    let natives = Arc::new(natives);
     let (linting, serving) = (installed.clone(), installed.clone());
     let processes = external::ServerProcesses::default();
     let killing = processes.clone();
     let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);
+    let bundled = natives.iter().map(|n| n.id.to_owned()).collect();
+    let (launched, looked, known, allowing) = (
+        natives.clone(),
+        natives.clone(),
+        natives.clone(),
+        natives.clone(),
+    );
     ui::External {
         natives: Vec::new(),
         names,
         linters,
         servers,
+        bundled,
+        missing: Arc::new(move |root| {
+            let path = native_lsp::search_path();
+            looked
+                .iter()
+                .filter(|n| n.find(root, path.as_deref()).is_none())
+                .map(|n| (n.id.to_owned(), n.install_command()))
+                .collect()
+        }),
+        install: Arc::new(move |root, id| {
+            known
+                .iter()
+                .find(|n| n.id == id)
+                .ok_or(std::io::ErrorKind::NotFound)?
+                .install(root)
+        }),
         serve: Arc::new(move |root| {
             let grants = external::grants(root);
+            let grant = |id: &str| grants.get(id).map(String::as_str);
             serving
                 .iter()
-                .filter_map(|i| {
-                    let grant = grants.get(&i.id).map(String::as_str);
-                    external::bind_server(i, root, grant, &processes)
-                })
+                .filter_map(|i| external::bind_server(i, root, grant(&i.id), &processes))
+                .chain(
+                    launched
+                        .iter()
+                        .map(|n| n.bind(root, grant(n.id), &processes)),
+                )
                 .collect()
         }),
         kill_servers: Arc::new(move || killing.kill_all()),
@@ -407,20 +479,41 @@ fn external_services() -> ui::External {
         }),
         allowed: Arc::new(move |root| {
             let grants = external::grants(root);
+            let path = native_lsp::search_path();
+            let native = natives.iter().filter(|n| {
+                grants.get(n.id).is_some_and(|grant| {
+                    n.find(root, path.as_deref())
+                        .and_then(|program| n.digest(&program).ok())
+                        .as_ref()
+                        == Some(grant)
+                })
+            });
             checked
                 .iter()
                 .filter(|i| grants.get(&i.id) == external::digest(i).ok().as_ref())
                 .map(|i| i.id.clone())
+                .chain(native.map(|n| n.id.to_owned()))
                 .collect()
         }),
         allow: Arc::new(move |root, id, allow| {
-            let digest = granted
-                .iter()
-                .find(|i| i.id == id && allow)
-                .map(external::digest)
-                .transpose()?;
+            let native = allowing.iter().find(|n| n.id == id && allow);
+            let digest = match native {
+                Some(n) => {
+                    let path = native_lsp::search_path();
+                    let program = n
+                        .find(root, path.as_deref())
+                        .ok_or(std::io::ErrorKind::NotFound)?;
+                    Some(n.digest(&program)?)
+                }
+                None => granted
+                    .iter()
+                    .find(|i| i.id == id && allow)
+                    .map(external::digest)
+                    .transpose()?,
+            };
             external::set_grant(root, id, digest.as_deref())
         }),
+        ..ui::External::default()
     }
 }
 
@@ -473,6 +566,17 @@ mod tests {
     }
 
     /// The colors Settings offers to replace are the ones the built-in theme really emits.
+    #[test]
+    fn switched_off_rust_coloring_leaves_rust_plain_and_lean_colored() {
+        let colors = Switched(Arc::new(SyntectHighlighter::new(None)));
+        let colored = |name, text| colors.highlight(name, text).iter().any(|l| !l.is_empty());
+        assert!(colored("a.rs", "fn a() {}"));
+        ui::set_coloring("rust", false);
+        assert!(!colored("a.rs", "fn a() {}"));
+        assert!(colored("a.lean", "theorem a : True := trivial"));
+        ui::set_coloring("rust", true);
+    }
+
     #[test]
     fn every_built_in_syntax_color_can_be_chosen() {
         use ui::{SYNTAX, SYNTAX_PLAIN};

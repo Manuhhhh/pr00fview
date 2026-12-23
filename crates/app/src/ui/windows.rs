@@ -48,6 +48,8 @@ pub(super) enum WindowRef {
     /// A file of the Git changes, shown in the comparison. Its path is the repository's.
     Diff(Key),
     Tab(u64),
+    /// Settings, open like one more file.
+    Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -253,7 +255,7 @@ impl ReviewView {
         match window {
             WindowRef::File(path) => Some(path.clone()),
             WindowRef::Diff((_, relative)) => self.root.as_ref().map(|r| r.join(relative)),
-            WindowRef::Tab(_) => None,
+            WindowRef::Tab(_) | WindowRef::Settings => None,
         }
     }
 
@@ -271,12 +273,32 @@ impl ReviewView {
         if self.terminals.shown {
             return None;
         }
+        if self.settings_shown() {
+            return Some(WindowRef::Settings);
+        }
         let window = if self.git_view_shown() {
             WindowRef::Diff(self.git_selected()?)
         } else {
             WindowRef::File(self.editor.as_ref()?.path.clone())
         };
         self.windows.files.contains(&window).then_some(window)
+    }
+
+    /// Whether the settings window is the one on screen, terminals aside.
+    pub(super) fn settings_shown(&self) -> bool {
+        self.nav.settings && self.windows.files.contains(&WindowRef::Settings)
+    }
+
+    /// Opens or returns to the settings window. It never takes a file's place, and no file
+    /// takes its place: it stays until closed.
+    pub(super) fn show_settings_window(&mut self, cx: &mut Context<Self>) {
+        let bar = &mut self.windows;
+        let found = bar.files.iter().position(|w| *w == WindowRef::Settings);
+        let at = found.unwrap_or_else(|| self.add_window(WindowRef::Settings));
+        self.windows.files_scroll.scroll_to_item(at);
+        self.nav.settings = true;
+        self.leave_terminal(cx);
+        cx.notify();
     }
 
     /// Puts `window` in the files bar and brings it into sight. A new one takes the place
@@ -351,6 +373,7 @@ impl ReviewView {
         }
         self.refocus = true;
         self.discard = None;
+        self.nav.settings = false;
         let waiting = self.windows.parked.iter().position(|d| d.path == path);
         match waiting.map(|at| self.windows.parked.remove(at)) {
             Some(draft) if held => {
@@ -417,7 +440,9 @@ impl ReviewView {
     }
 
     fn show_window(&mut self, window: WindowRef, cx: &mut Context<Self>) {
+        self.nav.settings = false;
         match window {
+            WindowRef::Settings => self.show_settings_window(cx),
             WindowRef::File(path) => {
                 // The draft of the comparison is already this file.
                 if self.editor.as_ref().is_some_and(|d| d.path == path) {
@@ -465,6 +490,9 @@ impl ReviewView {
         let shown = self.active_window().as_ref() == Some(window);
         let path = self.window_path(window);
         self.windows.files.remove(at);
+        if *window == WindowRef::Settings {
+            self.nav.settings = false;
+        }
         cx.notify();
         if let Some(path) = path.filter(|p| !self.listed(p, None)) {
             self.windows.parked.retain(|d| d.path != path);
@@ -610,7 +638,7 @@ impl ReviewView {
     /// as there is one question to ask and it could be about many.
     pub(super) fn close_others(&mut self, keep: WindowRef, cx: &mut Context<Self>) {
         match keep {
-            keep @ (WindowRef::File(_) | WindowRef::Diff(_)) => {
+            keep @ (WindowRef::File(_) | WindowRef::Diff(_) | WindowRef::Settings) => {
                 // The kept one goes on screen first, so no other takes its place meanwhile.
                 self.show_window(keep.clone(), cx);
                 for window in self.windows.files.clone() {
@@ -642,6 +670,7 @@ impl ReviewView {
             ink::muted()
         };
         let id = match &window {
+            WindowRef::Settings => ("pin-settings", 0),
             WindowRef::Tab(tab) => ("pin-tab", *tab as usize),
             file => {
                 let place = self.windows.files.iter().position(|w| w == file);
@@ -712,8 +741,9 @@ impl ReviewView {
                 tr("Copiar ruta", "Copy path"),
             ),
         };
-        let entries = [
-            (own.0, own.1, own.2, true),
+        // Settings has no path to copy.
+        let own = (window != WindowRef::Settings).then_some((own.0, own.1, own.2, true));
+        let entries = own.into_iter().chain([
             (Entry::Pin, "window-pin", pin, true),
             (Entry::Close, "window-close", tr("Cerrar", "Close"), !pinned),
             (
@@ -722,7 +752,7 @@ impl ReviewView {
                 tr("Cerrar las demás", "Close others"),
                 true,
             ),
-        ];
+        ]);
         let mut panel = menu_panel("window-menu").on_mouse_down_out(cx.listener(|v, _, _, cx| {
             v.close_window_menu();
             cx.notify();
@@ -765,6 +795,62 @@ impl ReviewView {
         }
     }
 
+    fn settings_window_tab(
+        &self,
+        place: usize,
+        active: Option<&WindowRef>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let window = WindowRef::Settings;
+        let name = tr("Configuración", "Settings").to_string();
+        let dragged = DraggedFile {
+            window: window.clone(),
+            name: name.clone(),
+        };
+        window_tab(("file-window", place), place, active == Some(&window))
+            .flex_1()
+            .min_w(zpx(MIN_WINDOW))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|v, e: &gpui::MouseDownEvent, _, cx| {
+                    v.open_window_menu(WindowRef::Settings, e.position, cx)
+                }),
+            )
+            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .drag_over::<DraggedFile>(|s, _, _, _| s.bg(rgb(ink::hover_strong())))
+            .on_drop(cx.listener(|v, dragged: &DraggedFile, _, cx| {
+                v.drop_file_window(&dragged.window, &WindowRef::Settings, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|v, _, _, cx| v.close_file(WindowRef::Settings, cx)),
+            )
+            .child(icon(Icon::Settings, ink::muted()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(tr("Configuración", "Settings")),
+            )
+            .child(self.pin_button(window.clone(), cx))
+            .children((!self.pinned(&window)).then(|| {
+                row()
+                    .id(("close-file", place))
+                    .flex_none()
+                    .size(zpx(22.))
+                    .justify_center()
+                    .rounded(zpx(4.))
+                    .hover(|s| s.bg(rgb(ink::hover_strong())))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.close_file(WindowRef::Settings, cx);
+                    }))
+                    .child(icon(Icon::Close, ink::muted()))
+            }))
+    }
+
     /// The bar of open files, with what concerns the one on screen at its right.
     pub(super) fn file_bar(&self, aside: Option<Div>, cx: &mut Context<Self>) -> Option<Div> {
         if self.windows.files.is_empty() {
@@ -784,6 +870,10 @@ impl ReviewView {
         };
         let mut tabs = strip("file-windows", &self.windows.files_scroll);
         for (place, window) in self.windows.files.iter().enumerate() {
+            if *window == WindowRef::Settings {
+                tabs = tabs.child(self.settings_window_tab(place, active.as_ref(), cx));
+                continue;
+            }
             let Some(path) = self.window_path(window) else {
                 continue;
             };
@@ -892,7 +982,7 @@ impl ReviewView {
 pub(super) fn close_body(window: &WindowRef) -> String {
     let file = match window {
         WindowRef::File(path) | WindowRef::Diff((_, path)) => path.display().to_string(),
-        WindowRef::Tab(_) => String::new(),
+        WindowRef::Tab(_) | WindowRef::Settings => String::new(),
     };
     localize!(
         "Se perderán los cambios sin guardar de {file}.",

@@ -194,7 +194,7 @@ fn owner<'a>(roots: &'a [PathBuf], file: &Path) -> Option<&'a PathBuf> {
         .max_by_key(|r| r.components().count())
 }
 
-fn read_capped(path: &Path) -> Option<String> {
+pub(crate) fn read_capped(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     fs::File::open(path)
         .ok()?
@@ -408,7 +408,7 @@ enum Kind {
 }
 
 /// (key, title, line) per readable case, and the lines of calls whose name could not be read.
-fn read_cases(text: &str) -> (Vec<(String, String, usize)>, Vec<usize>) {
+pub(crate) fn read_cases(text: &str) -> (Vec<(String, String, usize)>, Vec<usize>) {
     let b = text.as_bytes();
     let newlines: Vec<usize> = (0..b.len()).filter(|&i| b[i] == b'\n').collect();
     let line_of = |at: usize| newlines.partition_point(|&p| p < at) + 1;

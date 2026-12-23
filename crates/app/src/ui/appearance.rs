@@ -489,7 +489,7 @@ impl ReviewView {
     }
 
     /// Draws with another palette, keeping the colors chosen by hand on top of it.
-    fn choose_palette(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn choose_palette(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         let stored = theme::current().to_stored();
         theme::choose_palette(name.as_deref());
         theme::set(Appearance::from_stored(&stored));
@@ -497,12 +497,9 @@ impl ReviewView {
         cx.refresh_windows();
     }
 
-    /// The designed palette and the installed ones; nothing while there are none.
+    /// The palette presets: the designed one and the installed ones.
     pub(super) fn palette_settings(&self, cx: &mut Context<Self>) -> Div {
         let (names, chosen) = theme::palettes();
-        if names.is_empty() && chosen.is_none() {
-            return div();
-        }
         let gone = chosen.clone().filter(|chosen| !names.contains(chosen));
         let designed = tr("Monocroma (predeterminada)", "Monochrome (default)");
         let entries = std::iter::once(None).chain(names.into_iter().map(Some));

@@ -371,6 +371,7 @@ impl State {
         let mut problems = Vec::new();
         let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
         for (language, grammar) in [
+            ("Blood", include_str!("blood.sublime-syntax")),
             ("Lean", include_str!("lean.sublime-syntax")),
             ("TOML", include_str!("toml.sublime-syntax")),
             ("TypeScript", include_str!("typescript.sublime-syntax")),

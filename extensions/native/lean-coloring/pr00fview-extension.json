@@ -1,0 +1,12 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "lean-coloring",
+  "name": "Lean coloring",
+  "category": "coloring",
+  "detect": {
+    "file_suffixes": [
+      ".lean"
+    ]
+  }
+}

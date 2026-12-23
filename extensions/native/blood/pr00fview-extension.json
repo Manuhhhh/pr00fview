@@ -1,0 +1,12 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "blood",
+  "name": "Blood",
+  "category": "coloring",
+  "detect": {
+    "file_suffixes": [
+      ".blood"
+    ]
+  }
+}

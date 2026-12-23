@@ -1,0 +1,56 @@
+%YAML 1.2
+---
+# A small Blood grammar: comments, literals and keywords. https://blood-lang.org/
+name: Blood
+file_extensions: [blood]
+scope: source.blood
+
+contexts:
+  main:
+    - match: '//.*$'
+      scope: comment.line.double-slash.blood
+    - match: 'b?"""'
+      push: block_string
+    - match: 'r"[^"]*"'
+      scope: string.quoted.other.raw.blood
+    - match: 'b?"'
+      push: string
+    - match: '''(?:\\.|\\u\{[0-9A-Fa-f]+\}|[^''\\])'''
+      scope: constant.character.blood
+    - match: '@[A-Za-z_]\w*'
+      scope: variable.annotation.blood
+    - match: '\br#[A-Za-z_]\w*'
+    - match: '\b(fn)\s+([A-Za-z_]\w*)'
+      captures:
+        1: storage.type.function.blood
+        2: entity.name.function.blood
+    - match: '\b(?:if|else|match|for|in|while|loop|continue|break|return|try|catch|defer|errdefer|fail|fork|scope|race)\b'
+      scope: keyword.control.blood
+    - match: '\b(?:fn|let|struct|enum|test|layer|service)\b'
+      scope: storage.type.blood
+    - match: '\b(?:mut|move|pub|priv|linear|dyn|view|needs|fails|provide|where|ensures)\b'
+      scope: storage.modifier.blood
+    - match: '\b(?:is|assert)\b'
+      scope: keyword.other.blood
+    - match: '\b(?:true|false)\b'
+      scope: constant.language.blood
+    - match: '\b(?:0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?:[iuf]\d+)?\b'
+      scope: constant.numeric.blood
+    - match: '\b[A-Z]\w*'
+      scope: entity.name.type.blood
+
+  string:
+    - meta_scope: string.quoted.double.blood
+    - match: '\\.'
+      scope: constant.character.escape.blood
+    - match: '\$\{[^}"]*\}|\$[A-Za-z_]\w*'
+      scope: variable.other.interpolation.blood
+    - match: '"'
+      pop: true
+
+  block_string:
+    - meta_scope: string.quoted.triple.blood
+    - match: '\\.'
+      scope: constant.character.escape.blood
+    - match: '"""'
+      pop: true

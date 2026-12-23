@@ -477,7 +477,21 @@ declarations: it does not check them, so none of them is shown as proved.
 
 ## Extensions
 
+In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood) share one entry: its gear shows coloring, language server and tests, and the category filters find it by any of them.
+
+**Bun** lists the cases of packages whose tests are Bun's (a `bunfig.toml`, a `bun test` script or an import of `bun:test`) and runs one file with `bun test`, after the same confirmation as other tests. Results are not marked current.
+
+**Blood** (`.blood`, [blood-lang.org](https://blood-lang.org/)) is colored, and its language server (`blood lsp`) is offered when `blood` is in `PATH` or `~/.blood/bin`. Pr00fview does not install Blood. **Blood tests** lists the `test "…"` blocks of each package and runs those of one file with `blood test --release` (the development build fails to link with recent GNU ld), after the same confirmation as other tests. Blood keeps its build store in the package's `.blood` folder.
+
+**Rust tests** lists the `#[test]` functions of each Cargo package and runs those of one file, after the same confirmation as other tests. They build with Cargo, or with Flint (`./flint` or the one in `PATH`) once **Flint** is switched on for the project; it never falls back from Flint to Cargo. Results are not marked current, as the toolchain and dependencies are not pinned. Tests written by macros are not listed.
+
+Test extensions are **On** or **Off**, and on unless switched off.
+
+rust-analyzer, TypeScript Language Server (`.ts`, `.tsx`) and the Lean server (`lake serve`) are built-in language servers. Pr00fview ships none of them: it uses the one in the project's `node_modules/.bin` (TypeScript), in `PATH`, in `~/.local/share/pr00fview/tools` or in Mason's `bin`, and each needs **Allow…** per project before it runs. A missing one can be installed from its gear, after a second press, with `rustup component add rust-analyzer` or `npm install --prefix ~/.local/share/pr00fview/tools typescript-language-server typescript`, which changes nothing global; Lean comes with elan.
+
 What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring and the monochrome palette. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
+
+The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Palettes are presets chosen in Settings and are never switched off: an installed palette or icon extension can only be uninstalled, which deletes its folder after a second press (icons change at the next start), and the built-in monochrome palette cannot be removed. Category chips filter the list.
 
 An extension folder can also give files their own icons, with an `icons.json` at its top
 that maps whole file names or lowercase suffixes to SVG or PNG files beside it:

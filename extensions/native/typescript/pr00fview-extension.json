@@ -1,0 +1,13 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "typescript",
+  "name": "TypeScript",
+  "category": "coloring",
+  "detect": {
+    "file_suffixes": [
+      ".ts",
+      ".tsx"
+    ]
+  }
+}

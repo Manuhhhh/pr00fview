@@ -43,14 +43,26 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 64;
 const MAX_SENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DECLARATIONS: usize = 10_000;
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 /// A linter runs on request and may build the project first.
 const LINT_DEADLINE: Duration = Duration::from_secs(60);
 const MAX_DIAGNOSTICS: usize = 1_000;
 const MAX_MESSAGE_CHARS: usize = 2_000;
 /// A server may index the project before it answers the handshake.
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
-const RESERVED: [&str; 3] = ["vitest", "tla-ts", "lean"];
+pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
+const RESERVED: [&str; 11] = [
+    "vitest",
+    "tla-ts",
+    "lean",
+    "rust-tests",
+    "cargo",
+    "flint",
+    "blood",
+    "blood-tests",
+    "bun",
+    "typescript",
+    "lean-coloring",
+];
 
 /// An installed provider, as read from its manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +169,14 @@ pub fn natives() -> Vec<Native> {
         "lean",
         "aeneas-lean",
         "rust",
+        "rust-tests",
+        "cargo",
+        "flint",
+        "blood",
+        "blood-tests",
+        "bun",
+        "typescript",
+        "lean-coloring",
         "monochrome"
     )
     .into_iter()

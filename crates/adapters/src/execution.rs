@@ -1,6 +1,9 @@
 //! Explicit, local execution of non-proof providers. Callers own trust and consent;
 //! these adapters run trusted project code, not sandboxed code.
+mod blood;
+mod bun;
 mod fingerprint;
+mod rust;
 mod tla;
 mod vitest;
 
@@ -25,6 +28,9 @@ impl Execution for LocalExecution {
         match request.file.provider.as_str() {
             vitest::ID => vitest::run(request, cancel),
             tla::ID => tla::run(request, cancel),
+            crate::rust_tests::ID => rust::run(request, cancel),
+            crate::blood_tests::ID => blood::run(request, cancel),
+            crate::bun::ID => bun::run(request, cancel),
             provider => Err(format!("no local execution provider for {provider}")),
         }
     }
@@ -33,6 +39,9 @@ impl Execution for LocalExecution {
         match request.file.provider.as_str() {
             vitest::ID => vitest::fingerprint(&Target::resolve(request, vitest::ID)?),
             tla::ID => tla::fingerprint(request),
+            crate::rust_tests::ID => Err(rust::UNPINNED.into()),
+            crate::blood_tests::ID => Err(blood::UNPINNED.into()),
+            crate::bun::ID => Err(bun::UNPINNED.into()),
             provider => Err(format!("no local execution provider for {provider}")),
         }
     }

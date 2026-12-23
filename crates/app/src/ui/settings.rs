@@ -8,6 +8,7 @@
 use super::{Context, ReviewView, localize};
 use gpui::{ListState, Modifiers, Pixels, px};
 use pr00fview_core::ports::pull_request::PrFilter;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     cell::{Cell, RefCell},
     path::Path,
@@ -22,6 +23,7 @@ pub const DEFAULT_ZOOM: u16 = 100;
 /// Names under which the preferences are stored.
 pub const ZOOM: &str = "zoom";
 pub const WRAP: &str = "wrap";
+/// The native extension that is an interface preference.
 /// What the Git panel of each repository was last left showing.
 pub const HISTORY: &str = "git-history";
 /// Older choices are forgotten past this many.
@@ -162,6 +164,78 @@ pub fn zoom_from(code: &str) -> u16 {
     code.trim()
         .parse()
         .map_or(DEFAULT_ZOOM, |p: u16| p.clamp(MIN_ZOOM, MAX_ZOOM))
+}
+
+/// A language whose coloring can be switched off: the id of its native entry, the key its
+/// choice is stored under and the file suffixes it covers.
+struct Coloring {
+    id: &'static str,
+    preference: &'static str,
+    suffixes: &'static [&'static str],
+    on: AtomicBool,
+}
+
+impl Coloring {
+    const fn new(
+        id: &'static str,
+        preference: &'static str,
+        suffixes: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            preference,
+            suffixes,
+            on: AtomicBool::new(true),
+        }
+    }
+}
+
+static COLORINGS: [Coloring; 4] = [
+    Coloring::new("rust", "rust-coloring", &["rs"]),
+    Coloring::new("typescript", "typescript-coloring", &["ts", "tsx"]),
+    Coloring::new("lean-coloring", "lean-coloring", &["lean"]),
+    Coloring::new("blood", "blood-coloring", &["blood"]),
+];
+
+fn coloring(id: &str) -> Option<&'static Coloring> {
+    COLORINGS.iter().find(|c| c.id == id)
+}
+
+/// Whether the native coloring `id` is on; `None` when it is not one.
+pub fn coloring_on(id: &str) -> Option<bool> {
+    coloring(id).map(|c| c.on.load(Ordering::Relaxed))
+}
+
+/// Switches it and says which preference keeps the choice.
+pub fn set_coloring(id: &str, on: bool) -> Option<&'static str> {
+    let found = coloring(id)?;
+    found.on.store(on, Ordering::Relaxed);
+    Some(found.preference)
+}
+
+/// Whether a file, named whole or by its suffix, is to be colored.
+pub fn colored(name: &str) -> bool {
+    let suffix = name.rsplit('.').next().unwrap_or(name);
+    COLORINGS
+        .iter()
+        .find(|c| c.suffixes.contains(&suffix))
+        .is_none_or(|c| c.on.load(Ordering::Relaxed))
+}
+
+/// What was stored for each, read once at startup.
+pub fn load_colorings(stored: impl Fn(&str) -> Option<String>) {
+    for c in &COLORINGS {
+        set_coloring(c.id, switched_on(stored(c.preference).as_deref()));
+    }
+}
+
+pub fn switch_code(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// A stored switch; only an explicit "off" turns it off.
+pub fn switched_on(code: Option<&str>) -> bool {
+    code.is_none_or(|code| code.trim() != switch_code(false))
 }
 
 pub fn wrapped() -> bool {

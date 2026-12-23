@@ -2804,6 +2804,14 @@ mod gathered_panel {
     }
 
     #[test]
+    fn a_test_extension_left_unset_is_on() {
+        let mode = observe(prefs_services(vitest(), Prefs::new(), false), false, |v| {
+            v.ext.settings.get("vitest").map(|p| p.0)
+        });
+        assert_eq!(mode, Some(Mode::On));
+    }
+
+    #[test]
     fn the_rows_show_the_detection_reason_and_the_missing_tool() {
         let rows = observe(prefs_services(vitest(), Prefs::new(), false), false, |v| {
             integration_rows(
@@ -3144,7 +3152,9 @@ mod t2_acceptance {
             let expected = crate::tool_status(&root, id).expect("no local tool in the example");
             assert_eq!(row.tool_missing.as_deref(), Some(expected.as_str()));
             assert!(expected.contains(&format!("node_modules/.bin/{tool}")));
-            assert_eq!(row.mode, Mode::Auto);
+            // Test extensions are on unless switched off; the rest stay automatic.
+            let default = if id == "vitest" { Mode::On } else { Mode::Auto };
+            assert_eq!(row.mode, default);
         }
         assert_eq!(
             rows[0].reason.as_deref(),
@@ -3624,6 +3634,11 @@ mod installed_providers {
         let granted = |log: &Log| log.lock().unwrap().last().is_some_and(|l| l.1);
         services.external = External {
             natives: Vec::new(),
+            appearances: Vec::new(),
+            uninstall: Arc::new(|_| Ok(Vec::new())),
+            bundled: Default::default(),
+            missing: Arc::new(|_| Default::default()),
+            install: Arc::new(|_, _| Ok(())),
             linters: Vec::new(),
             lint: Arc::new(|_| Vec::new()),
             servers: Vec::new(),
@@ -4625,4 +4640,147 @@ fn drafts_discarded_during_their_first_write_stay_discarded() {
         },
     );
     assert!(done.get());
+}
+
+mod native_switches {
+    use super::*;
+    use crate::ui::windows::WindowRef;
+    use pr00fview_core::domain::panel::Mode;
+
+    #[test]
+    fn settings_open_as_a_window_of_the_file_bar() {
+        gpui_platform::headless().run(move |cx| {
+            let root = PathBuf::from("demo");
+            let services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, cx| {
+                v.show_settings_window(cx);
+                v.show_settings_window(cx);
+                assert!(v.settings_shown());
+                assert_eq!(v.windows.files, [WindowRef::Settings]);
+                v.close_file(WindowRef::Settings, cx);
+                assert!(!v.settings_shown());
+                assert!(v.windows.files.is_empty());
+            });
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn the_side_panel_lists_extensions_matching_the_search() {
+        gpui_platform::headless().run(move |cx| {
+            let root = PathBuf::from("demo");
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.external.natives = vec![crate::ui::NativeInfo {
+                id: "rust".into(),
+                name: "Rust".into(),
+                category: "coloring".into(),
+                suffixes: vec![],
+            }];
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, _| {
+                let names = |query| {
+                    let found = v.listed_extensions(query);
+                    found.into_iter().map(|e| e.name).collect::<Vec<_>>()
+                };
+                assert_eq!(names(""), ["Lean", "Rust"]);
+                assert_eq!(names("COLOREADO"), ["Rust"]);
+                assert!(names("nothing").is_empty());
+                assert_eq!(v.listed_categories(), ["catalog", "coloring"]);
+            });
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn a_language_is_one_entry_that_answers_for_its_parts() {
+        gpui_platform::headless().run(move |cx| {
+            let root = PathBuf::from("demo");
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.external.natives = vec![crate::ui::NativeInfo {
+                id: "rust".into(),
+                name: "Rust".into(),
+                category: "coloring".into(),
+                suffixes: vec![],
+            }];
+            services.external.servers = vec![crate::ui::ServerInfo {
+                id: "rust-lsp".into(),
+                name: "rust-analyzer".into(),
+                suffixes: vec![".rs".into()],
+            }];
+            let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+            view.update(cx, |v, _| {
+                let names = |query| {
+                    let found = v.listed_extensions(query);
+                    found.into_iter().map(|e| e.name).collect::<Vec<_>>()
+                };
+                assert_eq!(names(""), ["Lean", "Rust"]);
+                assert_eq!(names("analyzer"), ["Rust"]);
+                assert_eq!(v.listed_categories(), ["catalog", "coloring", "lsp"]);
+            });
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn switching_the_native_contracts_off_hides_them() {
+        gpui_platform::headless().run(move |cx| {
+            let root = PathBuf::from("demo");
+            let target = Target {
+                lean: vec![root.join("a.lean")],
+                ..target_at(&root, "src/a.rs")
+            };
+            let services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let view = cx.new(|cx| test_view(services, &root, vec![target], cx));
+            view.update(cx, |v, _| {
+                v.current = Some(0);
+                assert!(v.contracts_shown());
+                v.ext
+                    .settings
+                    .insert("native-aeneas".into(), (Mode::Off, vec![]));
+                assert!(!v.contracts_shown());
+            });
+            stop_after(cx, 50, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+    }
 }

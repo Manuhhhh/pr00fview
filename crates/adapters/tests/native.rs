@@ -13,6 +13,14 @@ fn every_built_in_integration_is_declared_under_the_id_it_already_uses() {
         ("lean", "Lean", "catalog", ".lean"),
         ("aeneas-lean", "Aeneas + Lean", "contracts", ".rs .lean"),
         ("rust", "Rust", "coloring", ".rs"),
+        ("rust-tests", "Rust tests", "tests", ""),
+        ("cargo", "Cargo", "compiler", ""),
+        ("flint", "Flint", "compiler", ""),
+        ("blood", "Blood", "coloring", ".blood"),
+        ("blood-tests", "Blood tests", "tests", ""),
+        ("bun", "Bun", "tests", ""),
+        ("typescript", "TypeScript", "coloring", ".ts .tsx"),
+        ("lean-coloring", "Lean coloring", "coloring", ".lean"),
         ("monochrome", "Monochrome", "palette", ""),
     ];
     assert_eq!(

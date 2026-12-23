@@ -4,7 +4,7 @@ use crate::ui::theme::ink;
 use gpui::{SharedString, Stateful};
 use pr00fview_core::{
     application::panel::Settings,
-    domain::panel::Mode,
+    domain::panel::{Category, Mode},
     ports::{
         extension::{Detection, Provider},
         lint::Linter,
@@ -21,6 +21,11 @@ use std::{
 
 /// The native Lean integration. It has no provider: the theorem catalog is its reader.
 pub(super) const LEAN: &str = "lean";
+/// Where a project's choice about the native Aeneas + Lean contracts is stored. It is not
+/// the manifest id, which an installed program may take for itself.
+const NATIVE_CONTRACTS: &str = "native-aeneas";
+/// The compiler of Rust tests: Flint when its mode is on for the project, else Cargo.
+const FLINT: &str = "flint";
 
 pub type Bind = Arc<dyn Fn(&Path, Arc<AtomicBool>) -> Vec<Box<dyn Provider>> + Send + Sync>;
 pub type Allowed = Arc<dyn Fn(&Path) -> HashSet<String> + Send + Sync>;
@@ -46,11 +51,36 @@ pub struct NativeInfo {
     pub suffixes: Vec<String>,
 }
 
+/// An installed appearance extension: what it brings, to list it and remove it.
+#[derive(Clone)]
+pub struct AppearanceInfo {
+    pub folder: String,
+    pub palettes: bool,
+    pub icons: bool,
+}
+
+/// Removes an appearance extension and returns the palettes that remain. Blocking.
+pub type Uninstall = Arc<
+    dyn Fn(&str) -> std::io::Result<Vec<pr00fview_core::domain::palette::Palette>> + Send + Sync,
+>;
+
+/// Which built-in tools a project is missing, each with the command that installs it.
+pub type Missing = Arc<dyn Fn(&Path) -> HashMap<String, Option<String>> + Send + Sync>;
+/// Installs a built-in tool. Blocking, and it goes to the network.
+pub type Install = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>;
+
 /// Installed providers and their per-project permission to run.
 #[derive(Clone)]
 pub struct External {
     /// What ships with Pr00fview; listed in Settings, never asking for permission.
     pub natives: Vec<NativeInfo>,
+    /// Installed palettes and icons.
+    pub appearances: Vec<AppearanceInfo>,
+    pub uninstall: Uninstall,
+    /// Ids of the linters and servers that ship with Pr00fview.
+    pub bundled: HashSet<String>,
+    pub missing: Missing,
+    pub install: Install,
     /// Id and display name of each one.
     pub names: Vec<(String, String)>,
     /// The providers for a workspace; the flag cancels their running reads.
@@ -74,6 +104,11 @@ impl Default for External {
     fn default() -> Self {
         Self {
             natives: Vec::new(),
+            appearances: Vec::new(),
+            uninstall: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
+            bundled: HashSet::new(),
+            missing: Arc::new(|_| HashMap::new()),
+            install: Arc::new(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
             names: Vec::new(),
             bind: Arc::new(|_, _| Vec::new()),
             allowed: Arc::new(|_| HashSet::new()),
@@ -109,6 +144,107 @@ pub(super) struct Extensions {
     pub saving: bool,
     /// Integrations changed while a save was running: saved again with the latest choice.
     pub resave: Vec<String>,
+    /// The side panel's list is folded away.
+    pub folded: bool,
+    /// The extension whose gear is open in the side panel.
+    pub opened: Option<String>,
+    /// The only category the side panel lists; all of them when none.
+    pub category: Option<String>,
+    /// Appearance extensions removed since the start.
+    pub removed: HashSet<String>,
+    /// Built-in tools not found, as of the last look.
+    pub missing: HashMap<String, Option<String>>,
+    pub installing: HashSet<String>,
+}
+
+/// The languages whose parts share one entry: id, name and parts, in the order shown.
+const STACKS: [(&str, &str, &[&str]); 4] = [
+    ("stack-rust", "Rust", &["rust", "rust-lsp", "rust-tests"]),
+    (
+        "stack-typescript",
+        "TypeScript",
+        &["typescript", "typescript-lsp"],
+    ),
+    ("stack-lean", "Lean", &["lean-coloring", "lean-lsp", "lean"]),
+    (
+        "stack-blood",
+        "Blood",
+        &["blood", "blood-lsp", "blood-tests"],
+    ),
+];
+
+impl Listed {
+    /// Its categories, or those of its parts.
+    fn categories(&self) -> Vec<&str> {
+        match &self.kind {
+            Kind::Stack(parts) => parts.iter().map(|p| p.category.as_str()).collect(),
+            _ => vec![&self.category],
+        }
+    }
+
+    /// Whether its name or description, or that of a part, holds `query` (lowercase).
+    fn matches(&self, query: &str) -> bool {
+        self.name.to_lowercase().contains(query)
+            || self.description.to_lowercase().contains(query)
+            || matches!(&self.kind, Kind::Stack(parts) if parts.iter().any(|p| p.matches(query)))
+    }
+}
+
+/// Puts the parts of a language under one entry, where the first of them was listed.
+/// A language with a single part installed keeps that part as it is.
+fn grouped(mut listed: Vec<Listed>) -> Vec<Listed> {
+    for (id, name, ids) in STACKS {
+        let Some(at) = listed.iter().position(|e| ids.contains(&e.id.as_str())) else {
+            continue;
+        };
+        if listed
+            .iter()
+            .filter(|e| ids.contains(&e.id.as_str()))
+            .count()
+            < 2
+        {
+            continue;
+        }
+        let parts: Vec<Listed> = ids
+            .iter()
+            .filter_map(|id| {
+                let found = listed.iter().position(|e| e.id == *id)?;
+                Some(listed.remove(found))
+            })
+            .collect();
+        let labels: Vec<&str> = parts.iter().map(|p| category_label(&p.category)).collect();
+        let stack = Listed {
+            id: id.into(),
+            name: name.into(),
+            description: labels.join(" · "),
+            category: String::new(),
+            built_in: parts.iter().all(|p| p.built_in),
+            kind: Kind::Stack(parts),
+        };
+        listed.insert(at.min(listed.len()), stack);
+    }
+    listed
+}
+
+/// One extension as the side panel lists it.
+pub(super) struct Listed {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// As a manifest names it: "tests", "coloring"…
+    pub category: String,
+    /// Shipped with Pr00fview, or installed on this machine.
+    pub built_in: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    /// The parts of one language, under one entry.
+    Stack(Vec<Listed>),
+    Row(IntegrationRow),
+    Program(Runs),
+    Native,
+    Appearance,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +269,22 @@ pub(super) fn mode_label(mode: Mode) -> &'static str {
 
 fn built_in() -> &'static str {
     tr("Extensión nativa", "Built-in extension")
+}
+
+fn category_label(category: &str) -> &'static str {
+    match category {
+        "compiler" => tr("Compiladores", "Compilers"),
+        "tests" => "Tests",
+        "properties" => tr("Propiedades", "Properties"),
+        "catalog" => tr("Catálogo", "Catalog"),
+        "contracts" => tr("Contratos", "Contracts"),
+        "coloring" => tr("Coloreado", "Coloring"),
+        "palette" => tr("Paleta", "Palette"),
+        "icons" => tr("Iconos", "Icons"),
+        "linter" => "Linter",
+        "lsp" => "LSP",
+        _ => tr("Otras", "Other"),
+    }
 }
 
 pub(super) fn provider_name(id: &str) -> String {
@@ -218,6 +370,11 @@ impl ReviewView {
         !self.ext.pending && self.ext.settings.get(LEAN).map(|p| p.0) != Some(Mode::Off)
     }
 
+    /// Whether the contracts linked to Rust are offered in this project.
+    pub(super) fn native_contracts_enabled(&self) -> bool {
+        !self.ext.pending && self.ext.settings.get(NATIVE_CONTRACTS).map(|p| p.0) != Some(Mode::Off)
+    }
+
     /// Files picked by hand for native Lean; they only count in `On`.
     pub(super) fn manual_lean_files(&self) -> &[PathBuf] {
         match self.ext.settings.get(LEAN) {
@@ -236,17 +393,23 @@ impl ReviewView {
         external.natives.iter().find(|n| n.id == id)
     }
 
-    /// The built-in integrations without a row of their own: nothing to choose in them.
-    pub(super) fn native_lines(&self) -> Vec<String> {
+    /// The built-in integrations without a row of their own.
+    fn natives_without_row(&self) -> impl Iterator<Item = &NativeInfo> {
         let rows = self.extension_rows();
         let natives = self.services.external.natives.iter();
-        natives
-            .filter(|n| rows.iter().all(|r| r.id != n.id) || self.native(&n.id).is_none())
+        natives.filter(move |n| rows.iter().all(|r| r.id != n.id) || self.native(&n.id).is_none())
+    }
+
+    /// What each of them is, as one line.
+    pub(super) fn native_lines(&self) -> Vec<String> {
+        self.natives_without_row()
             .map(|n| {
                 let kind = match n.category.as_str() {
                     "contracts" => tr("contratos", "contracts"),
                     "coloring" => tr("coloreado", "coloring"),
                     "palette" => tr("paleta", "palette"),
+                    "tests" => "tests",
+                    "compiler" => tr("compilador", "compiler"),
                     _ => tr("integración", "integration"),
                 };
                 let suffixes = match n.suffixes.is_empty() {
@@ -299,7 +462,7 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if self.provider_ids().is_empty() {
+        if self.provider_ids().is_empty() && self.services.external.natives.is_empty() {
             return;
         }
         self.ext.pending = true;
@@ -313,6 +476,7 @@ impl ReviewView {
                     return;
                 }
                 v.ext.settings = prefs;
+                v.tests_are_on();
                 v.ext.pending = false;
                 if let Some(problem) = problems.first() {
                     v.notice = Some(localize!(
@@ -329,6 +493,26 @@ impl ReviewView {
         .detach();
     }
 
+    /// Whether `id` runs tests: those are on or off, with nothing left to detect by itself.
+    fn runs_tests(&self, id: &str) -> bool {
+        self.services
+            .providers
+            .iter()
+            .any(|p| p.id() == id && p.category() == Category::Tests)
+    }
+
+    /// A test extension left unset, or stored as automatic, is on.
+    fn tests_are_on(&mut self) {
+        let mut ids = self.provider_ids();
+        ids.retain(|id| self.runs_tests(id));
+        for id in ids {
+            let mode = &mut self.ext.settings.entry(id).or_default().0;
+            if *mode == Mode::Auto {
+                *mode = Mode::On;
+            }
+        }
+    }
+
     /// A choice changed: ask the providers again (an older answer is dropped by the epoch)
     /// and store it. The gathered tabs go at once, so an `Off` shows no stale tab.
     fn extension_changed(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -336,7 +520,7 @@ impl ReviewView {
         self.cancel_execution(Some(id));
         self.invalidate_execution();
         self.gathered = Default::default();
-        if id == LEAN {
+        if id == LEAN || id == NATIVE_CONTRACTS {
             self.reload_catalog(cx);
         }
         self.load_panel(cx);
@@ -518,9 +702,13 @@ impl ReviewView {
             .child(label)
     }
 
-    fn extension_row(&self, row_model: IntegrationRow, cx: &mut Context<Self>) -> Div {
+    fn extension_row(&self, row_model: IntegrationRow, named: bool, cx: &mut Context<Self>) -> Div {
         let open = self.editor.is_some();
         let id = row_model.id.clone();
+        let modes: &[Mode] = match self.runs_tests(&id) {
+            true => &[Mode::On, Mode::Off],
+            false => &[Mode::Auto, Mode::On, Mode::Off],
+        };
         let muted = |text: String| {
             div()
                 .text_size(zpx(12.))
@@ -534,13 +722,16 @@ impl ReviewView {
             .child(
                 row()
                     .gap(zpx(12.))
-                    .child(div().flex_1().child(row_model.name.clone()))
+                    .flex_wrap()
+                    .when(named, |el| {
+                        el.child(div().flex_1().child(row_model.name.clone()))
+                    })
                     .child(
                         row()
                             .p(zpx(3.))
                             .bg(rgb(ink::page()))
                             .rounded(zpx(5.))
-                            .children([Mode::Auto, Mode::On, Mode::Off].map(|mode| {
+                            .children(modes.iter().map(|&mode| {
                                 let selected = row_model.mode == mode;
                                 let id = id.clone();
                                 div()
@@ -565,6 +756,7 @@ impl ReviewView {
             )
             .children(
                 self.native(&row_model.id)
+                    .filter(|_| named)
                     .map(|_| muted(built_in().to_owned())),
             )
             .children(row_model.reason.clone().map(muted))
@@ -645,11 +837,31 @@ impl ReviewView {
             .child(self.permission_line(&server.id, allowed, Runs::Server, cx))
     }
 
-    /// The «Extensiones» block of the settings overlay; empty without providers.
+    /// The «Extensiones» block of the settings overlay; empty without integrations.
     pub(super) fn extensions_section(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.extensions_list(cx).map(|list| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(14.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("Extensiones", "Extensions")),
+                )
+                .child(list)
+        })
+    }
+
+    /// Every integration with what can be chosen about it.
+    pub(super) fn extensions_list(&self, cx: &mut Context<Self>) -> Option<Div> {
         let linters = &self.services.external.linters;
         let servers = &self.services.external.servers;
-        let natives = self.native_lines();
+        let natives: Vec<(String, String)> = self
+            .natives_without_row()
+            .map(|n| n.id.clone())
+            .zip(self.native_lines())
+            .collect();
         if self.provider_ids().is_empty()
             && linters.is_empty()
             && servers.is_empty()
@@ -663,16 +875,571 @@ impl ReviewView {
                 .flex()
                 .flex_col()
                 .gap(zpx(14.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("Extensiones", "Extensions")),
-                )
-                .children(rows.into_iter().map(|r| self.extension_row(r, cx)))
+                .children(rows.into_iter().map(|r| self.extension_row(r, true, cx)))
                 .children(linters.iter().map(|l| self.linter_row(l, cx)))
                 .children(servers.iter().map(|s| self.server_row(s, cx)))
-                .children(natives.into_iter().map(|line| div().child(line))),
+                .children(
+                    natives
+                        .into_iter()
+                        .map(|(id, line)| self.native_row(&id, Some(line), cx)),
+                ),
         )
+    }
+
+    /// What is installed that matches `query` in its name or description.
+    pub(super) fn listed_extensions(&self, query: &str) -> Vec<Listed> {
+        let installed = |id: &str| self.services.external.names.iter().any(|n| n.0 == id);
+        let rows = self.extension_rows().into_iter().map(|r| {
+            let description = match r.id.as_str() {
+                _ if installed(&r.id) => tr("Proveedor instalado", "Installed provider"),
+                "vitest" => tr("Tests con Vitest", "Vitest tests"),
+                "rust-tests" => tr("Tests de Rust", "Rust tests"),
+                "blood-tests" => tr("Tests de Blood", "Blood tests"),
+                "bun" => tr("Tests con Bun", "Bun tests"),
+                "tla-ts" => tr("Modelos TLA+ en TypeScript", "TLA+ models in TypeScript"),
+                LEAN => tr("Lista de teoremas de Lean", "Lean theorem list"),
+                _ => tr("Proveedor", "Provider"),
+            };
+            let category = match self.native(&r.id) {
+                Some(native) => native.category.clone(),
+                None => self
+                    .services
+                    .providers
+                    .iter()
+                    .find(|p| p.id() == r.id)
+                    .map_or(
+                        if r.id == LEAN { "catalog" } else { "provider" },
+                        |p| match p.category() {
+                            Category::Tests => "tests",
+                            Category::Properties => "properties",
+                            Category::Theorems => "catalog",
+                        },
+                    )
+                    .into(),
+            };
+            Listed {
+                category,
+                id: r.id.clone(),
+                name: r.name.clone(),
+                description: description.into(),
+                built_in: !installed(&r.id),
+                kind: Kind::Row(r),
+            }
+        });
+        let program = |id: &str, name: &str, kind: &str, suffixes: &[String], runs| Listed {
+            id: id.into(),
+            name: name.into(),
+            category: kind.to_lowercase(),
+            description: format!("{kind} {}", suffixes.join(", ")),
+            built_in: self.services.external.bundled.contains(id),
+            kind: Kind::Program(runs),
+        };
+        let external = &self.services.external;
+        let linters = external
+            .linters
+            .iter()
+            .map(|l| program(&l.id, &l.name, "Linter", &l.suffixes, Runs::Linter));
+        let servers = external
+            .servers
+            .iter()
+            .map(|s| program(&s.id, &s.name, "LSP", &s.suffixes, Runs::Server));
+        let natives = self.natives_without_row().map(|n| Listed {
+            category: n.category.clone(),
+            id: n.id.clone(),
+            name: n.name.clone(),
+            description: match n.category.as_str() {
+                "contracts" => tr("Contratos de Lean para Rust", "Lean contracts for Rust"),
+                "coloring" => tr("Coloreado de sintaxis", "Syntax coloring"),
+                "palette" => tr("Paleta de colores", "Color palette"),
+                "compiler" => tr("Compila los tests de Rust", "Builds Rust tests"),
+                _ => tr("Integración", "Integration"),
+            }
+            .into(),
+            built_in: true,
+            kind: Kind::Native,
+        });
+        let packs = external
+            .appearances
+            .iter()
+            .filter(|p| !self.ext.removed.contains(&p.folder))
+            .map(|p| Listed {
+                id: p.folder.clone(),
+                name: p.folder.clone(),
+                description: match (p.palettes, p.icons) {
+                    (true, true) => tr("Paleta e iconos", "Palette and icons"),
+                    (true, false) => tr("Paleta de colores", "Color palette"),
+                    _ => tr("Iconos de archivos", "File icons"),
+                }
+                .into(),
+                category: if p.palettes { "palette" } else { "icons" }.into(),
+                built_in: false,
+                kind: Kind::Appearance,
+            });
+        let query = query.trim().to_lowercase();
+        let all = rows
+            .chain(linters)
+            .chain(servers)
+            .chain(natives)
+            .chain(packs)
+            .collect();
+        let mut listed = grouped(all);
+        listed.retain(|e| e.matches(&query));
+        listed
+    }
+
+    /// The categories that have something listed, each once, in listing order.
+    pub(super) fn listed_categories(&self) -> Vec<String> {
+        let mut categories: Vec<String> = Vec::new();
+        for entry in self.listed_extensions("") {
+            for category in entry.categories() {
+                if !categories.iter().any(|c| c == category) {
+                    categories.push(category.to_owned());
+                }
+            }
+        }
+        categories
+    }
+
+    /// One chip per category and one for all of them.
+    fn category_chips(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = self.ext.category.clone();
+        let choices = std::iter::once(None).chain(self.listed_categories().into_iter().map(Some));
+        row()
+            .flex_none()
+            .flex_wrap()
+            .gap(zpx(4.))
+            .px(zpx(10.))
+            .pb(zpx(8.))
+            .children(choices.enumerate().map(|(at, category)| {
+                let label = match &category {
+                    Some(category) => category_label(category),
+                    None => tr("Todas", "All"),
+                };
+                let on = category == chosen;
+                small_button(("extension-category", at), label.into(), true)
+                    .when(on, |el| {
+                        el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                    })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.ext.category = category.clone();
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    /// The side panel: a foldable list, each extension with a gear for its choices.
+    pub(super) fn extensions_panel(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.nav.field(Field::Extensions).read(cx).text().to_owned();
+        let mut listed = self.listed_extensions(&query);
+        if let Some(category) = &self.ext.category {
+            listed.retain(|e| e.categories().contains(&category.as_str()));
+        }
+        let folded = self.ext.folded;
+        let header = row()
+            .id("extensions-installed")
+            .flex_none()
+            .h(zpx(26.))
+            .px(zpx(8.))
+            .gap(zpx(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::hover())))
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.ext.folded = !v.ext.folded;
+                cx.notify();
+            }))
+            .child(icon(
+                if folded { Icon::Right } else { Icon::Down },
+                ink::text(),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Instaladas", "Installed")),
+            )
+            .child(
+                row()
+                    .justify_center()
+                    .min_w(zpx(20.))
+                    .h(zpx(20.))
+                    .px(zpx(5.))
+                    .rounded_full()
+                    .bg(rgb(ink::selected()))
+                    .text_size(zpx(11.))
+                    .child(listed.len().to_string()),
+            );
+        let entries: Vec<_> = listed
+            .into_iter()
+            .filter(|_| !folded)
+            .map(|e| self.listed_entry(e, cx))
+            .collect();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.category_chips(cx))
+            .child(header)
+            .child(
+                div()
+                    .id("extensions-scroll")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(entries),
+            )
+    }
+
+    /// What can be chosen about an entry; for a language, about each of its parts.
+    fn entry_choices(&self, id: &str, kind: Kind, cx: &mut Context<Self>) -> Div {
+        match kind {
+            Kind::Stack(parts) => div().flex().flex_col().gap(zpx(10.)).children(
+                parts
+                    .into_iter()
+                    .map(|part| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(4.))
+                            .child(
+                                div()
+                                    .text_size(zpx(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(category_label(&part.category)),
+                            )
+                            .child(self.entry_choices(&part.id, part.kind, cx))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Kind::Row(model) => self.extension_row(model, false, cx),
+            Kind::Program(_) if self.ext.missing.contains_key(id) => self.install_row(id, cx),
+            Kind::Program(runs) => {
+                let allowed = self.ext.allowed.contains(id);
+                self.permission_line(id, allowed, runs, cx)
+            }
+            Kind::Native => self.native_row(id, None, cx),
+            Kind::Appearance => self.uninstall_row(id, cx),
+        }
+    }
+
+    fn listed_entry(&self, entry: Listed, cx: &mut Context<Self>) -> Div {
+        let Listed {
+            id,
+            name,
+            description,
+            built_in,
+            kind,
+            category: _,
+        } = entry;
+        let open = self.ext.opened.as_ref() == Some(&id);
+        let mark = brand_mark(&id);
+        let muted = |text: String| {
+            div()
+                .truncate()
+                .text_size(zpx(12.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+        };
+        let publisher = match built_in {
+            true => tr("nativa", "built-in"),
+            false => tr("local", "local"),
+        };
+        let toggled = id.clone();
+        let gear = row()
+            .id(SharedString::from(format!("ext-gear-{id}")))
+            .size(zpx(22.))
+            .flex_none()
+            .justify_center()
+            .rounded(zpx(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .when(open, |el| el.bg(rgb(ink::selected())))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                let same = v.ext.opened.as_ref() == Some(&toggled);
+                v.ext.opened = (!same).then(|| toggled.clone());
+                v.ext.confirming = None;
+                v.check_tools(cx);
+                cx.notify();
+            }))
+            .child(icon(Icon::Settings, ink::text()));
+        let choices = open.then(|| self.entry_choices(&id, kind, cx));
+        div()
+            .flex()
+            .gap(zpx(12.))
+            .px(zpx(12.))
+            .py(zpx(10.))
+            .child(div().flex_none().pt(zpx(4.)).child(match mark {
+                Some(mark) => mark.into_any_element(),
+                None => sized_icon(Icon::Extensions, ink::text(), 2.).into_any_element(),
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(zpx(2.))
+                    .child(div().truncate().font_weight(FontWeight::BOLD).child(name))
+                    .child(muted(description))
+                    .child(
+                        row()
+                            .child(div().flex_1().min_w_0().child(muted(publisher.into())))
+                            .child(gear),
+                    )
+                    .children(choices),
+            )
+    }
+
+    /// A built-in integration: its line and, when it can be switched off, its switch.
+    fn native_row(&self, id: &str, line: Option<String>, cx: &mut Context<Self>) -> Div {
+        let on = match id {
+            "aeneas-lean" => self.native_contracts_enabled(),
+            "cargo" => !self.flint_chosen(),
+            FLINT => self.flint_chosen(),
+            "monochrome" => {
+                return div().flex().flex_col().gap(zpx(4.)).children(line).child(
+                    div()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .child(tr(
+                            "Paleta incluida: no se puede quitar. Elíjala en Configuración.",
+                            "Built-in palette: it cannot be removed. Choose it in Settings.",
+                        )),
+                );
+            }
+            id => match settings::coloring_on(id) {
+                Some(on) => on,
+                None => return div().children(line),
+            },
+        };
+        let switch = [true, false].map(|choice| {
+            let id = id.to_owned();
+            let label = match choice {
+                true => mode_label(Mode::On),
+                false => mode_label(Mode::Off),
+            };
+            div()
+                .id(SharedString::from(format!("native-{id}-{choice}")))
+                .px(zpx(10.))
+                .line_height(zpx(26.))
+                .rounded(zpx(4.))
+                .text_size(zpx(12.))
+                .when(on == choice, |el| {
+                    el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                })
+                .when(on != choice, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(rgb(ink::selected())))
+                        .on_click(
+                            cx.listener(move |v, _, _, cx| v.set_native_enabled(&id, choice, cx)),
+                        )
+                })
+                .child(label)
+        });
+        div().flex().flex_col().gap(zpx(4.)).child(
+            row()
+                .flex_wrap()
+                .gap(zpx(12.))
+                .children(line.map(|line| div().flex_1().child(line)))
+                .child(
+                    row()
+                        .p(zpx(3.))
+                        .bg(rgb(ink::page()))
+                        .rounded(zpx(5.))
+                        .children(switch),
+                ),
+        )
+    }
+
+    /// Looks for the built-in tools of the open project, off the UI thread.
+    pub(super) fn check_tools(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (missing, allowed) = (
+            self.services.external.missing.clone(),
+            self.services.external.allowed.clone(),
+        );
+        let ws = self.workspace;
+        let job = cx
+            .background_executor()
+            .spawn(async move { (missing(&root), allowed(&root)) });
+        cx.spawn(async move |this, cx| {
+            let (missing, allowed) = job.await;
+            this.update(cx, |v, cx| {
+                if v.workspace == ws {
+                    v.ext.missing = missing;
+                    v.ext.allowed = allowed;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_row(&self, id: &str, cx: &mut Context<Self>) -> Div {
+        let muted = |text: String| {
+            div()
+                .text_size(zpx(12.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+        };
+        let Some(command) = self.ext.missing.get(id).cloned().flatten() else {
+            let how = match id {
+                "blood-lsp" => tr(
+                    "No está instalado. Instale Blood desde blood-lang.org.",
+                    "Not installed. Install Blood from blood-lang.org.",
+                ),
+                _ => tr(
+                    "No está instalado. Instale Lean con elan.",
+                    "Not installed. Install Lean with elan.",
+                ),
+            };
+            return div().child(muted(how.into()));
+        };
+        let busy = self.ext.installing.contains(id);
+        let armed = self.ext.confirming.as_deref() == Some(id);
+        let label = match (busy, armed) {
+            (true, _) => tr("Instalando…", "Installing…"),
+            (false, true) => tr("Confirmar instalación", "Confirm install"),
+            (false, false) => tr("Instalar…", "Install…"),
+        };
+        let id = id.to_owned();
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(4.))
+            .child(muted(localize!(
+                "No está instalado. Se ejecutará: {command}",
+                "Not installed. This will run: {command}"
+            )))
+            .child(
+                row().child(
+                    self.small_button(SharedString::from(format!("ext-install-{id}")), label)
+                        .on_click(cx.listener(move |v, _, _, cx| v.install_tool(&id, cx))),
+                ),
+            )
+    }
+
+    /// Two presses, as it downloads a program.
+    pub(super) fn install_tool(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.ext.installing.contains(id) {
+            return;
+        }
+        if self.ext.confirming.as_deref() != Some(id) {
+            self.ext.confirming = Some(id.to_owned());
+            cx.notify();
+            return;
+        }
+        self.ext.confirming = None;
+        self.ext.installing.insert(id.to_owned());
+        let install = self.services.external.install.clone();
+        let id = id.to_owned();
+        let job = cx.background_executor().spawn({
+            let id = id.clone();
+            async move { install(&root, &id) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |v, cx| {
+                v.ext.installing.remove(&id);
+                if let Err(e) = result {
+                    v.notice = Some(localize!(
+                        "No se pudo instalar: {e}",
+                        "Could not install: {e}"
+                    ));
+                }
+                v.check_tools(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Removing deletes the folder, so it takes two presses.
+    fn uninstall_row(&self, folder: &str, cx: &mut Context<Self>) -> Div {
+        let armed = self.ext.confirming.as_deref() == Some(folder);
+        let label = match armed {
+            true => tr("Confirmar: borrar la carpeta", "Confirm: delete the folder"),
+            false => tr("Desinstalar", "Uninstall"),
+        };
+        let folder = folder.to_owned();
+        div().child(
+            self.small_button(SharedString::from(format!("ext-uninstall-{folder}")), label)
+                .on_click(cx.listener(move |v, _, _, cx| v.uninstall_extension(&folder, cx))),
+        )
+    }
+
+    pub(super) fn uninstall_extension(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if self.ext.confirming.as_deref() != Some(folder) {
+            self.ext.confirming = Some(folder.to_owned());
+            cx.notify();
+            return;
+        }
+        self.ext.confirming = None;
+        let uninstall = self.services.external.uninstall.clone();
+        let folder = folder.to_owned();
+        let job = cx.background_executor().spawn({
+            let folder = folder.clone();
+            async move { uninstall(&folder) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |v, cx| {
+                match result {
+                    Ok(palettes) => {
+                        let chosen = theme::palettes().1;
+                        theme::set_palettes(palettes);
+                        v.choose_palette(chosen, cx);
+                        v.ext.removed.insert(folder);
+                    }
+                    Err(e) => {
+                        v.notice = Some(localize!(
+                            "No se pudo desinstalar: {e}",
+                            "Could not uninstall: {e}"
+                        ));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn flint_chosen(&self) -> bool {
+        self.ext.settings.get(FLINT).map(|p| p.0) == Some(Mode::On)
+    }
+
+    /// Contracts are chosen per project; coloring is an interface preference.
+    pub(super) fn set_native_enabled(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        match id {
+            // One compiler is always in use: switching one off chooses the other.
+            "cargo" | FLINT => {
+                let mode = match (id == FLINT) == on {
+                    true => Mode::On,
+                    false => Mode::Off,
+                };
+                self.set_extension_mode(FLINT, mode, cx);
+            }
+            "aeneas-lean" => {
+                let mode = if on { Mode::Auto } else { Mode::Off };
+                self.set_extension_mode(NATIVE_CONTRACTS, mode, cx);
+            }
+            _ => {
+                if let Some(preference) = settings::set_coloring(id, on) {
+                    self.persist(preference, settings::switch_code(on).into(), cx);
+                    self.schedule_highlight_after(std::time::Duration::ZERO, cx);
+                    self.reload_git(cx);
+                    cx.refresh_windows();
+                }
+            }
+        }
     }
 }
 

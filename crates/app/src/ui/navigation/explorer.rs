@@ -943,7 +943,7 @@ impl ReviewView {
             self.windows.files.retain(|w| match w {
                 WindowRef::File(file) => !file.starts_with(&gone),
                 WindowRef::Diff((_, relative)) => !relative.starts_with(path),
-                WindowRef::Tab(_) => true,
+                WindowRef::Tab(_) | WindowRef::Settings => true,
             });
             self.windows.parked.retain(|d| !d.path.starts_with(&gone));
         }

@@ -684,6 +684,7 @@ impl ReviewView {
             self.drop_file(&WindowRef::Diff(wanted), cx);
             return;
         };
+        self.nav.settings = false;
         self.nav.panel = Some(Panel::Git);
         if self.git_tab() != settings::GitTab::Changes {
             self.show_git_tab(settings::GitTab::Changes, cx);

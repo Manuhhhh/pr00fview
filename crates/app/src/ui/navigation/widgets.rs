@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
+use crate::ui::windows::WindowRef;
 use gpui::{AnyElement, relative};
 
 /// One line of a patch, colored by its sign; plain when `patch` is off.
@@ -154,7 +155,7 @@ impl ReviewView {
 
     pub(in crate::ui) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.nav.settings = true;
+        self.show_settings_window(cx);
         self.nav.font_list = None;
         self.nav.look.close();
         self.confirm_clear = false;
@@ -178,6 +179,11 @@ impl ReviewView {
                         Panel::Search,
                         Icon::Search,
                         tr("Buscar en el proyecto", "Search project"),
+                    ),
+                    (
+                        Panel::Extensions,
+                        Icon::Extensions,
+                        tr("Extensiones", "Extensions"),
                     ),
                 ]
                 .map(|(panel, glyph, label)| {
@@ -218,6 +224,25 @@ impl ReviewView {
             .child(icon(Icon::Settings, ink::text()))
     }
 
+    /// Settings, where a file would be.
+    pub(in crate::ui) fn settings_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .id("settings-scroll")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .max_w(zpx(720.))
+                        .child(self.language_settings(cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn language_settings(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
@@ -242,7 +267,7 @@ impl ReviewView {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(ink::selected())))
                             .on_click(cx.listener(|v, _, w, cx| {
-                                v.nav.settings = false;
+                                v.close_file(WindowRef::Settings, cx);
                                 v.close_color_input(w, cx);
                             }))
                             .child(icon(Icon::Close, ink::muted())),
@@ -384,6 +409,7 @@ impl ReviewView {
             Panel::Files => tr("Explorador", "Explorer"),
             Panel::Git => tr("Cambios de Git", "Git changes"),
             Panel::Search => tr("Buscar", "Search"),
+            Panel::Extensions => tr("Extensiones", "Extensions"),
         };
         div()
             .flex_none()
@@ -414,7 +440,7 @@ impl ReviewView {
                     .when(panel != Panel::Files, |el| {
                         // The changes follow the disk by themselves: an icon is enough.
                         let button = match panel {
-                            Panel::Git => div()
+                            Panel::Git | Panel::Extensions => div()
                                 .id("refresh")
                                 .p(zpx(4.))
                                 .rounded(zpx(4.))
@@ -424,20 +450,23 @@ impl ReviewView {
                             _ => small_button("refresh", tr("Actualizar", "Refresh").into(), true),
                         };
                         el.child(button.on_click(cx.listener(move |v, _, _, cx| {
-                            if panel == Panel::Git {
-                                v.load_changes(cx);
-                            } else {
-                                v.index_files(cx);
+                            match panel {
+                                Panel::Git => v.load_changes(cx),
+                                Panel::Extensions => v.load_extension_prefs(cx),
+                                _ => v.index_files(cx),
                             }
                             cx.notify();
                         })))
                     }),
             )
             .when(panel != Panel::Git, |el| {
-                let (field, label) = if panel == Panel::Files {
-                    (Field::Files, tr("Buscar archivos", "Find files"))
-                } else {
-                    (Field::Code, tr("Buscar en el proyecto", "Search project"))
+                let (field, label) = match panel {
+                    Panel::Files => (Field::Files, tr("Buscar archivos", "Find files")),
+                    Panel::Extensions => (
+                        Field::Extensions,
+                        tr("Buscar extensiones", "Search extensions"),
+                    ),
+                    _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
                 };
                 el.child(
                     row()
@@ -451,6 +480,7 @@ impl ReviewView {
                 Panel::Files => self.file_tree(cx),
                 Panel::Git => self.changes(cx),
                 Panel::Search => self.hits(cx),
+                Panel::Extensions => self.extensions_panel(cx),
             })
             .child(self.terminal_block(cx))
     }
@@ -534,7 +564,9 @@ impl ReviewView {
                                 },
                             );
                             let coverage = index
-                                .filter(|_| has_contracts(&v.targets))
+                                .filter(|_| {
+                                    has_contracts(&v.targets) && v.native_contracts_enabled()
+                                })
                                 .and_then(|index| v.row_coverage(index, &verdicts));
                             let action = path.clone();
                             div()
@@ -857,7 +889,6 @@ impl ReviewView {
             .justify_center()
             .bg(rgba(ink::shade()))
             .on_click(cx.listener(|v, _, w, cx| {
-                v.nav.settings = false;
                 v.nav.preview = None;
                 v.nav.quick = None;
                 w.focus(&v.focus, cx);
@@ -873,26 +904,6 @@ impl ReviewView {
             .rounded(zpx(6.))
             .overflow_hidden()
             .on_click(|_, _, cx| cx.stop_propagation());
-        if self.nav.settings {
-            return Some(
-                overlay
-                    .items_center()
-                    .child(
-                        surface
-                            .w(relative(0.90))
-                            .max_w(zpx(480.))
-                            .max_h(relative(0.9))
-                            .child(
-                                div()
-                                    .id("settings-scroll")
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .child(self.language_settings(cx)),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
         if let Some(paths) = &self.nav.quick {
             return Some(
                 overlay

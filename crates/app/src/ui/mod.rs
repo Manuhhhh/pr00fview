@@ -17,9 +17,12 @@ mod find;
 mod lint;
 mod lsp;
 mod menubar;
-pub use extensions::{External, NativeInfo, Prefs};
+pub use extensions::{AppearanceInfo, External, NativeInfo, Prefs};
 pub use lint::LinterInfo;
 pub use lsp::ServerInfo;
+pub use settings::colored;
+#[cfg(test)]
+pub use settings::set_coloring;
 pub use style::set_file_icons;
 pub use theme::set_palettes;
 mod navigation;
@@ -1176,7 +1179,7 @@ impl ReviewView {
 
     /// Whether the contract pane, its Verify and statement controls and its footer info are offered.
     fn contracts_shown(&self) -> bool {
-        self.current.is_some() && has_contracts(&self.targets)
+        self.current.is_some() && has_contracts(&self.targets) && self.native_contracts_enabled()
     }
 
     fn lean_label(&self) -> String {
@@ -1397,6 +1400,7 @@ impl ReviewView {
         jump: Option<Jump>,
         cx: &mut Context<Self>,
     ) {
+        self.nav.settings = false;
         // It belongs to this open alone: one that fails or is superseded takes it along.
         let replacing = std::mem::take(&mut self.windows.replacing);
         let beside = self.windows.beside;
@@ -2027,6 +2031,9 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
+        if !self.native_contracts_enabled() {
+            return;
+        }
         self.confirm_clear = false;
         if !may_start(true, self.missing.as_deref(), self.activity)
             || !self.activity.start(Activity::Verifying)
@@ -2905,9 +2912,11 @@ impl Render for ReviewView {
                             .min_w_0()
                             .min_h_0()
                             .children({
-                                let aside = (!self.terminals.shown && !self.git_view_shown())
-                                    .then(|| self.file_actions(cx))
-                                    .flatten();
+                                let aside = (!self.terminals.shown
+                                    && !self.settings_shown()
+                                    && !self.git_view_shown())
+                                .then(|| self.file_actions(cx))
+                                .flatten();
                                 self.file_bar(aside, cx)
                             })
                             .children(self.terminal_bar(cx))
@@ -2917,6 +2926,12 @@ impl Render for ReviewView {
                                     window,
                                     cx,
                                 ),
+                                _ if self.settings_shown() => div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(self.settings_view(cx)),
                                 _ if self.git_view_shown() => self.git_diff(cx),
                                 Some(_) => {
                                     div()
@@ -2967,6 +2982,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     if let Ok(name) = stored(theme::PALETTE) {
         theme::choose_palette(Some(name.trim()));
     }
+    settings::load_colorings(|name| stored(name).ok());
     if let Ok(appearance) = stored(theme::APPEARANCE) {
         theme::set(theme::Appearance::from_stored(&appearance));
     }

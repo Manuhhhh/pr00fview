@@ -378,9 +378,15 @@ pub enum Icon {
     History,
     Plus,
     Minus,
+    Extensions,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
+    sized_icon(icon, color, 1.)
+}
+
+/// `scale` times the usual 16 px.
+pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
     // Each stroke uses a 16 px grid. The logo pairs two facing pages.
     let lines: &[&[(i8, i8)]] = match icon {
         Icon::Settings => &[
@@ -420,6 +426,11 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
                 (6, 9),
                 (6, 7),
             ],
+        ],
+        Icon::Extensions => &[
+            &[(1, 4), (7, 4), (7, 15), (1, 15), (1, 4)],
+            &[(1, 9), (13, 9), (13, 15), (7, 15)],
+            &[(12, 0), (16, 4), (12, 8), (8, 4), (12, 0)],
         ],
         Icon::Pin => &[
             &[(5, 2), (11, 2)],
@@ -557,7 +568,9 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
             } else {
                 PathBuilder::stroke(zpx(1.5))
             };
-            let at = |(x, y): (i8, i8)| bounds.origin + point(zpx(f32::from(x)), zpx(f32::from(y)));
+            let at = |(x, y): (i8, i8)| {
+                bounds.origin + point(zpx(f32::from(x) * scale), zpx(f32::from(y) * scale))
+            };
             if matches!(icon, Icon::Rust) {
                 // The cog and the R share a 16 px grid and need no installed icon font.
                 for i in 0..=32 {
@@ -586,8 +599,61 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
             }
         },
     )
-    .size(zpx(16.))
+    .size(zpx(16. * scale))
     .flex_none()
+}
+
+/// The mark of a built-in extension, at the size of the list's icons: the tool's logo, or
+/// its initials where none is shipped. See `logos/README.md`.
+pub fn brand_mark(id: &str) -> Option<Div> {
+    macro_rules! logo {
+        ($file:literal, $format:ident) => {{
+            static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+            let logo = LOGO.get_or_init(|| {
+                let bytes = include_bytes!($file).to_vec();
+                Arc::new(Image::from_bytes(ImageFormat::$format, bytes))
+            });
+            img(logo.clone())
+        }};
+    }
+    let frame = row().size(zpx(32.)).justify_center();
+    let shown = |logo: gpui::Img| Some(row().size(zpx(32.)).justify_center().child(logo));
+    let initials = |text: &'static str, color: u32| {
+        Some(
+            row().size(zpx(32.)).justify_center().child(
+                row()
+                    .size(zpx(28.))
+                    .justify_center()
+                    .rounded(zpx(6.))
+                    .bg(rgb(color))
+                    .text_color(rgb(0xffffff))
+                    .text_size(zpx(12.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(text),
+            ),
+        )
+    };
+    let square = |logo: gpui::Img| logo.size(zpx(28.));
+    match id {
+        "stack-rust" | "rust" | "rust-lsp" | "rust-tests" => {
+            shown(square(logo!("logos/rust.svg", Svg)))
+        }
+        "stack-typescript" | "typescript" | "typescript-lsp" => {
+            shown(square(logo!("logos/typescript.svg", Svg)))
+        }
+        "vitest" => shown(square(logo!("logos/vitest.svg", Svg))),
+        "bun" => shown(square(logo!("logos/bun.svg", Svg))),
+        "stack-blood" | "blood" | "blood-lsp" | "blood-tests" => {
+            Some(frame.child(logo!("blood.png", Png).h(zpx(32.)).w(zpx(23.))))
+        }
+        "stack-lean" | "lean" | "lean-lsp" | "lean-coloring" => initials("L∀", 0x1f6feb),
+        "aeneas-lean" => initials("Æ", 0x8250df),
+        "tla-ts" => initials("TLA", 0x0e7490),
+        "cargo" => initials("Cg", 0x8b5a2b),
+        "flint" => initials("Fl", 0x57606a),
+        "monochrome" => initials("M", 0x3d444d),
+        _ => None,
+    }
 }
 
 /// Icons from the installed extensions, set once before the window opens.

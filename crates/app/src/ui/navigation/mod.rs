@@ -33,6 +33,7 @@ pub(super) enum Panel {
     Files,
     Git,
     Search,
+    Extensions,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub(super) enum Field {
     PrBody,
     /// The hex digits of a color being chosen in Settings.
     Color,
+    Extensions,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -70,7 +72,7 @@ pub(super) fn git_error(error: &io::Error) -> String {
 }
 
 impl Field {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -84,6 +86,7 @@ impl Field {
         Self::PrTitle,
         Self::PrBody,
         Self::Color,
+        Self::Extensions,
     ];
 }
 
@@ -99,9 +102,9 @@ struct Preview {
 }
 
 pub(super) struct Navigator {
-    settings: bool,
+    pub(in crate::ui) settings: bool,
     panel: Option<Panel>,
-    inputs: [Entity<Editor>; 13],
+    inputs: [Entity<Editor>; 14],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -761,8 +764,8 @@ impl ReviewView {
             cx.stop_propagation();
             return;
         }
-        // The picker and settings lie over everything, the terminals included.
-        if self.nav.quick.is_none() && !self.nav.settings {
+        // The picker lies over everything, the terminals included.
+        if self.nav.quick.is_none() {
             if self.window_keystroke(&event.keystroke, window, cx) {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -797,17 +800,12 @@ impl ReviewView {
             }
         }
         let field = self.nav.focused(window, cx);
-        if self.nav.settings {
-            if field == Some(Field::Color) && matches!(key, "enter" | "escape") {
-                if key == "enter" {
-                    self.apply_color_input(window, cx);
-                } else {
-                    self.close_color_input(window, cx);
-                }
-            } else if key != "escape" {
-                return;
+        if self.settings_shown() && field == Some(Field::Color) && matches!(key, "enter" | "escape")
+        {
+            if key == "enter" {
+                self.apply_color_input(window, cx);
             } else {
-                self.nav.settings = false;
+                self.close_color_input(window, cx);
             }
         } else if self.nav.quick.is_some() && matches!(key, "up" | "down" | "enter" | "escape") {
             let files = self.nav.quick.as_ref().unwrap();
@@ -878,7 +876,8 @@ impl ReviewView {
                     | Field::HistoryFile
                     | Field::PrTitle
                     | Field::PrBody
-                    | Field::Color => {}
+                    | Field::Color
+                    | Field::Extensions => {}
                 },
                 _ => return,
             }
