@@ -1,9 +1,11 @@
 {
   "active": [
+    "aeneas-lean",
     "cargo",
     "flint",
     "rust",
     "rust-lsp",
     "rust-tests"
-  ]
+  ],
+  "version": 2
 }
