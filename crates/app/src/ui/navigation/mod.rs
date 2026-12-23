@@ -18,7 +18,7 @@ pub(super) use explorer::ExplorerState;
 use files::{Row, Tree, ranked};
 pub(in crate::ui) use git::Key;
 use gpui::{KeystrokeEvent, MouseButton, list};
-pub(super) use layout::{Divider, Layout, layout_left};
+pub(super) use layout::{Divider, HANDLE, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::ports::navigation::{Change, Hit};
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
@@ -353,6 +353,11 @@ impl Navigator {
 
     pub(super) fn forget_space(&mut self) {
         self.space = None;
+    }
+
+    /// The panel of the side bar, `None` while it is closed.
+    pub(super) fn open_panel(&self) -> Option<Panel> {
+        self.panel
     }
 
     pub(super) fn shows(&self, panel: Panel) -> bool {

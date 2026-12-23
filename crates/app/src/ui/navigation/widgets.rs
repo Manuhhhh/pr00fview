@@ -207,8 +207,8 @@ impl ReviewView {
                         ))
                 }),
             )
-            .map(|el| match collapsed {
-                true => el.child(self.workspace_rail(cx)),
+            .map(|el| match collapsed || self.side.sliding {
+                true => el.child(self.fading_rail(cx)),
                 false => el.child(div().flex_1()),
             })
             .child(self.settings_button(cx))
@@ -443,7 +443,7 @@ impl ReviewView {
     }
 
     pub(in crate::ui) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let panel = self.nav.panel.unwrap_or(Panel::Files);
+        let panel = self.nav.panel.or(self.side.panel).unwrap_or(Panel::Files);
         let label = match panel {
             Panel::Files => tr("Explorador", "Explorer"),
             Panel::Git => tr("Cambios de Git", "Git changes"),

@@ -133,6 +133,7 @@ fn main() {
         external: ui::External {
             natives: native_extensions(),
             appearances: appearance_extensions(),
+            add: Arc::new(add_extension),
             uninstall: Arc::new(|folder| {
                 let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
                 verify_core::appearance::uninstall(&dir, folder)?;
@@ -145,7 +146,8 @@ fn main() {
             Box::new(verify_core::vitest::Vitest),
             Box::new(verify_core::tla::TlaTs),
             Box::new(verify_core::rust_tests::RustTests),
-            Box::new(verify_core::blood_contracts::BloodContracts),
+            Box::new(verify_core::blood_contracts::BloodEffects),
+            Box::new(verify_core::blood_contracts::BloodRefinements),
             Box::new(verify_core::blood_tests::BloodTests),
             Box::new(verify_core::bun::Bun),
         ]),
@@ -531,25 +533,20 @@ fn external_services() -> ui::External {
     }
 }
 
+/// Copies the extension in `folder` where its kind lives. Runs nothing from it.
+fn add_extension(folder: &std::path::Path) -> std::io::Result<PathBuf> {
+    if folder.join(external::MANIFEST).exists() {
+        return external::install(folder, &external::directory()?);
+    }
+    let dir = extensions_dir().ok_or_else(|| {
+        std::io::Error::other("cannot find the extensions directory; set PR00FVIEW_EXTENSIONS")
+    })?;
+    install(folder, &dir)
+}
+
 /// `pr00fview --install <folder>`: the exit code, with errors on stderr.
 fn install_extension(folder: &std::path::Path) -> i32 {
-    if folder.join(external::MANIFEST).exists() {
-        return match external::directory().and_then(|dir| external::install(folder, &dir)) {
-            Ok(installed) => {
-                println!("Installed {}", installed.display());
-                0
-            }
-            Err(e) => {
-                eprintln!("pr00fview: cannot install {}: {e}", folder.display());
-                1
-            }
-        };
-    }
-    let Some(dir) = extensions_dir() else {
-        eprintln!("pr00fview: cannot find the extensions directory; set PR00FVIEW_EXTENSIONS");
-        return 1;
-    };
-    match install(folder, &dir) {
+    match add_extension(folder) {
         Ok(installed) => {
             println!("Installed {}", installed.display());
             0

@@ -93,6 +93,13 @@ in `verification/*.lean`. For each review target the Aeneas module is
 the file name (`mod.rs` uses its directory name) and each file is linked against all the
 Lean specs. Use the workspace selector in the top bar or **Archivo › Abrir…** to switch workspace.
 
+The side bar slides closed and open, and the initials fade in and out with it.
+
+While the side bar is closed, the terminal workspaces show above the settings button as their
+initials: a press opens one, resting the pointer names it, its border takes the color of what
+waits for you and a charge running around the
+border marks a working agent.
+
 ### Recent workspaces
 
 The button beside the menus names the open workspace: the `[package]` name in its `Cargo.toml`,
@@ -100,9 +107,6 @@ otherwise the `name` in its `package.json`, otherwise the folder name. Reading i
 from the project. It lists up to 10 recently opened workspaces, with name and
 path: a new one goes first, and dragging an entry onto another moves it there for good. It marks the current one and offers **Open folder…**. The **×** of an entry takes it off the list; the folder itself is not touched. **↑/↓** choose, **Enter** or **Space**
 open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
-
-While the side bar is closed, the same workspaces show above the settings button as their
-initials: the open one is marked, resting the pointer names one and a press switches to it.
 
 Without an argument Pr00fview reopens the last workspace whose folder still exists; an argument
 always wins. The list is `pr00fview/workspaces.json` under `$XDG_CONFIG_HOME` (or
@@ -562,7 +566,7 @@ In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood
 
 **Bun** lists the cases of packages whose tests are Bun's (a `bunfig.toml`, a `bun test` script or an import of `bun:test`) and runs one file with `bun test`, after the same confirmation as other tests. Results are not marked current.
 
-**Blood** (`.blood`, [blood-lang.org](https://blood-lang.org/)) is colored, and its language server (`blood lsp`) is offered when `blood` is in `PATH` or `~/.blood/bin`. Pr00fview does not install Blood. **Blood contracts** lists in a **Contracts** tab the `requires`, `ensures`, `needs` and `fails` of each function and the refinement types (`type … where …`); they are declarations, not results of Pr00fview: the compiler checks effects, and the rest is checked as the program runs. **Blood tests** lists the `test "…"` blocks of each package and runs those of one file with `blood test --release` (the development build fails to link with recent GNU ld), after the same confirmation as other tests. Blood keeps its build store in the package's `.blood` folder.
+**Blood** (`.blood`, [blood-lang.org](https://blood-lang.org/)) is colored, and its language server (`blood lsp`) is offered when `blood` is in `PATH` or `~/.blood/bin`. Pr00fview does not install Blood. **Blood effects** lists in an **Effects** tab the `needs` and `fails` of each function. **Blood refinement types** lists in a **Refinements** tab the refinement types (`type … where …`) and the `requires` and `ensures` of each function. They are declarations, not results of Pr00fview: the compiler checks effects, and the rest is checked as the program runs. **Blood tests** lists the `test "…"` blocks of each package and runs those of one file with `blood test --release` (the development build fails to link with recent GNU ld), after the same confirmation as other tests. Blood keeps its build store in the package's `.blood` folder.
 
 **Rust tests** lists the `#[test]` functions of each Cargo package and runs those of one file, after the same confirmation as other tests. They build with Cargo, or with Flint (`./flint` or the one in `PATH`) once **Flint** is switched on for the project; it never falls back from Flint to Cargo. Results are not marked current, as the toolchain and dependencies are not pinned. Tests written by macros are not listed.
 
@@ -622,6 +626,10 @@ level, loaded with [`syntect`](https://crates.io/crates/syntect) (Oniguruma rege
 backend: it is about 4x faster than the pure-Rust one and needs a C compiler to build). JSON `.tmLanguage.json` grammars are not supported.
 
     pr00fview --install extensions/lean4
+
+The **Extensions** side panel does the same with **Install…**, which asks for the folder.
+**Create** copies a prompt that sends your agent to the
+[extension skill](skills/pr00fview-extension/SKILL.md); it asks what you want before writing.
 
 copies the folder into the extensions directory, prints where it went and exits with 0.
 It exits with 1 and an error on stderr when the folder has no `.sublime-syntax`,

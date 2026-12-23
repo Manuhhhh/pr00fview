@@ -469,7 +469,7 @@ impl ReviewView {
         let focus = self.terminals.focus.clone();
         let geometry = self.terminals.surface.geometry.clone();
         let view = cx.entity().downgrade();
-        let sliding = self.terminals.diff.sliding;
+        let sliding = self.terminals.diff.sliding || self.side.sliding;
         let screen = self.terminals.screen.as_ref().map(|s| s.1.clone());
         let mono = font(family.clone());
         let grid = canvas(

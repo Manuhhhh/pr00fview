@@ -30,11 +30,13 @@ pub use style::set_file_icons;
 pub use theme::set_palettes;
 pub use update::Updates;
 mod navigation;
+mod own_extensions;
 mod panel;
 mod panes;
 mod recheck;
 mod scrollbar;
 mod settings;
+mod side_slide;
 mod sounds;
 use navigation::{Divider, Field, Layout, Navigator, layout_left};
 use pr00fview_core::ports::navigation::Navigation;
@@ -674,6 +676,7 @@ struct ReviewView {
     selector: workspaces::Selector,
     menus: menubar::Bar,
     layout: Layout,
+    side: side_slide::SideSlide,
     services: Arc<Services>,
     root: Option<PathBuf>,
     targets: Vec<Target>,
@@ -2416,44 +2419,37 @@ impl ReviewView {
                     .child(self.title()),
             )
             .child(
-                row()
-                    .flex_none()
-                    .ml_auto()
-                    .gap(zpx(8.))
-                    .when(self.panel_offered(), |el| {
-                        el.child(
-                            row()
-                                .p(zpx(2.))
-                                .rounded(zpx(6.))
-                                .bg(rgb(ink::segments()))
-                                .children(views.into_iter().map(|(view, label)| {
-                                    let active = view == self.view
-                                        && !self.terminals.shown
-                                        && !self.git_view_shown();
-                                    div()
-                                        .id(label)
-                                        .px(zpx(10.))
-                                        .line_height(zpx(22.))
-                                        .rounded(zpx(4.))
-                                        .text_size(zpx(12.))
-                                        .text_color(rgb(ink::muted()))
-                                        .cursor_pointer()
-                                        .when(active, |el| {
-                                            el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                        })
-                                        .when(!active, |el| {
-                                            el.hover(|s| {
-                                                s.bg(rgb(ink::selected()))
-                                                    .text_color(rgb(ink::white()))
-                                            })
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.show_view(view, cx)
-                                        }))
-                                        .child(label)
-                                })),
-                        )
-                    }),
+                row().flex_none().ml_auto().gap(zpx(8.)).child(
+                    row()
+                        .p(zpx(2.))
+                        .rounded(zpx(6.))
+                        .bg(rgb(ink::segments()))
+                        .children(views.into_iter().map(|(view, label)| {
+                            let active = view == self.view
+                                && !self.terminals.shown
+                                && !self.git_view_shown();
+                            div()
+                                .id(label)
+                                .px(zpx(10.))
+                                .line_height(zpx(22.))
+                                .rounded(zpx(4.))
+                                .text_size(zpx(12.))
+                                .text_color(rgb(ink::muted()))
+                                .cursor_pointer()
+                                .when(active, |el| {
+                                    el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                                })
+                                .when(!active, |el| {
+                                    el.hover(|s| {
+                                        s.bg(rgb(ink::selected())).text_color(rgb(ink::white()))
+                                    })
+                                })
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.show_view(view, cx)),
+                                )
+                                .child(label)
+                        })),
+                ),
             )
             .children(
                 self.update_button(cx)
@@ -2818,7 +2814,11 @@ impl Render for ReviewView {
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
         let width = window.viewport_size().width;
+        self.follow_side(cx);
         let widths = self.widths(window);
+        // What the bar takes while it shows, also on its way out.
+        let side_width = self.layout.widths(width.into(), true, true).side;
+        let wide = width >= zpx(620.);
         let stacked = widths.stacked;
         self.git_scrolled(cx);
         self.git_prepare(f32::from(width) - layout_left(widths.side), window, cx);
@@ -2880,9 +2880,8 @@ impl Render for ReviewView {
                     .min_h_0()
                     .relative()
                     .child(self.rail(widths.side <= 0., cx))
-                    .when(widths.side > 0. && width >= zpx(620.), |el| {
-                        el.child(self.sidebar(widths.side, cx))
-                            .child(self.divider(Divider::Side, cx))
+                    .when(wide && (widths.side > 0. || self.side.sliding), |el| {
+                        el.child(self.sliding_side(side_width, cx))
                     })
                     .child(
                         div()
@@ -3079,6 +3078,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         persisting: false,
                         readings: Vec::new(),
                         layout: Layout::default(),
+                        side: Default::default(),
                         services: Arc::new(services),
                         root: None,
                         targets: Vec::new(),

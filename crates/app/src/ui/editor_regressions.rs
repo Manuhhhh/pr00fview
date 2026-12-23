@@ -122,6 +122,7 @@ fn test_view(
         persisting: false,
         readings: Vec::new(),
         layout: Layout::default(),
+        side: Default::default(),
         services: Arc::new(services),
         root: Some(root.to_path_buf()),
         targets,
@@ -767,6 +768,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 persisting: false,
                 readings: Vec::new(),
                 layout: Layout::default(),
+                side: Default::default(),
                 services,
                 root: Some(root.clone()),
                 targets: vec![],
@@ -3647,6 +3649,7 @@ mod installed_providers {
             natives: Vec::new(),
             appearances: Vec::new(),
             uninstall: Arc::new(|_| Ok(Vec::new())),
+            add: Arc::new(|_| Ok(PathBuf::new())),
             bundled: Default::default(),
             missing: Arc::new(|_| Default::default()),
             install: Arc::new(|_, _| Ok(())),
@@ -3862,29 +3865,6 @@ mod workspace_selector {
             },
         );
         assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/open")]);
-    }
-
-    #[test]
-    fn the_collapsed_bar_lists_the_workspaces_without_opening_the_selector() {
-        run(
-            None,
-            |v, cx| v.open_last_workspace(cx),
-            |v, cx| {
-                let roots = |v: &ReviewView| {
-                    v.selector
-                        .rail
-                        .iter()
-                        .map(|r| r.root.clone())
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(roots(v), [PathBuf::from("/open"), PathBuf::from("/other")]);
-                assert!(v.selector.rail[0].current);
-                // What the selector changes, the bar shows.
-                listed(v);
-                v.forget_workspace(1, cx);
-                assert_eq!(roots(v), [PathBuf::from("/open")]);
-            },
-        );
     }
 
     #[test]
@@ -4737,6 +4717,81 @@ mod native_switches {
             })
             .detach();
         });
+    }
+
+    #[test]
+    fn an_own_extension_is_installed_from_its_folder_and_a_prompt_creates_one() {
+        let chosen: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+        let installed = chosen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.external.add = Arc::new(move |folder| {
+                installed.lock().unwrap().push(folder.to_owned());
+                Ok(PathBuf::from("/installed/mine"))
+            });
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                v.copy_extension_prompt(cx);
+                assert!(v.notice.is_some());
+                assert!(crate::ui::own_extensions::prompt().contains(
+                    "https://raw.githubusercontent.com/Manuhhhh/pr00fview/main/skills/\
+                     pr00fview-extension/SKILL.md"
+                ));
+                v.add_extension("/mine".into(), cx);
+            });
+            let after = view.clone();
+            super::gathered_panel::later(cx, 200, move |cx| {
+                let notice = after.read(cx).notice.clone().unwrap_or_default();
+                assert!(notice.contains("/installed/mine"), "{notice}");
+            });
+            stop_after(cx, 400, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        assert_eq!(*chosen.lock().unwrap(), [PathBuf::from("/mine")]);
+    }
+
+    #[test]
+    fn closing_the_side_bar_slides_and_then_settles() {
+        let done = Rc::new(std::cell::Cell::new(false));
+        let finished = done.clone();
+        gpui_platform::headless().run(move |cx| {
+            let services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                // What is there at first does not move.
+                v.follow_side(cx);
+                assert!(!v.side.sliding);
+                v.nav.close_panel();
+                v.follow_side(cx);
+                assert!(v.side.sliding && !v.side.open);
+            });
+            let after = view.clone();
+            super::gathered_panel::later(cx, 500, move |cx| {
+                assert!(!after.read(cx).side.sliding);
+                finished.set(true);
+            });
+            stop_after(cx, 700, |_| {});
+            cx.on_app_quit(move |_| {
+                let _ = &view;
+                async {}
+            })
+            .detach();
+        });
+        assert!(done.get());
     }
 
     #[test]

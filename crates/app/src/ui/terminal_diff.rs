@@ -62,6 +62,16 @@ enum DiffRow {
     Cut,
 }
 
+/// What was on screen for a folder, kept so returning to it shows it at once.
+struct Kept {
+    status: Result<(), String>,
+    files: Arc<Vec<FileDiff>>,
+    cut: bool,
+    missing: bool,
+    seen: Option<u64>,
+    collapsed: HashSet<String>,
+}
+
 pub(super) struct DiffPanel {
     pub(super) open: bool,
     /// The panel is on its way in or out: the terminal keeps its size until it arrives.
@@ -70,6 +80,8 @@ pub(super) struct DiffPanel {
     pub(super) slides: usize,
     /// Folder the content belongs to.
     folder: Option<PathBuf>,
+    /// The other folders already read.
+    kept: HashMap<PathBuf, Kept>,
     epoch: u64,
     /// A read is running: the periodic one waits for it.
     loading: bool,
@@ -102,6 +114,7 @@ impl Default for DiffPanel {
             sliding: false,
             slides: 0,
             folder: None,
+            kept: HashMap::new(),
             epoch: 0,
             loading: false,
             seen: None,
@@ -353,16 +366,7 @@ impl ReviewView {
         diff.loading = true;
         let epoch = diff.epoch;
         if diff.folder.as_ref() != Some(&folder) {
-            diff.folder = Some(folder.clone());
-            diff.status = None;
-            diff.seen = None;
-            diff.missing = false;
-            diff.files = Arc::default();
-            diff.rows.clear();
-            diff.list.reset(0);
-            diff.names.set_offset(gpui::point(px(0.), px(0.)));
-            diff.collapsed.clear();
-            diff.clear_selection();
+            diff.turn_to(folder.clone());
         }
         let seen = diff.seen.filter(|_| only_news);
         let git = self.services.navigation.clone();
@@ -910,6 +914,38 @@ impl ReviewView {
 impl DiffPanel {
     pub(super) fn list(&self) -> &ListState {
         &self.list
+    }
+
+    /// Keeps what the last folder showed and brings back what `folder` showed, if it was
+    /// read before; Git is asked again either way.
+    fn turn_to(&mut self, folder: PathBuf) {
+        if let (Some(old), Some(status)) = (self.folder.take(), self.status.take()) {
+            let kept = Kept {
+                status,
+                files: std::mem::take(&mut self.files),
+                cut: self.cut,
+                missing: self.missing,
+                seen: self.seen,
+                collapsed: std::mem::take(&mut self.collapsed),
+            };
+            self.kept.insert(old, kept);
+        }
+        let kept = self.kept.remove(&folder);
+        self.folder = Some(folder);
+        self.seen = kept.as_ref().and_then(|k| k.seen);
+        self.cut = kept.as_ref().is_some_and(|k| k.cut);
+        self.missing = kept.as_ref().is_some_and(|k| k.missing);
+        (self.status, self.files, self.collapsed) = match kept {
+            Some(k) => (Some(k.status), k.files, k.collapsed),
+            None => Default::default(),
+        };
+        self.rows.clear();
+        self.list.reset(0);
+        self.names.set_offset(gpui::point(px(0.), px(0.)));
+        self.clear_selection();
+        if self.status.is_some() {
+            self.rebuild();
+        }
     }
 
     /// Both scroll positions stay where they were.

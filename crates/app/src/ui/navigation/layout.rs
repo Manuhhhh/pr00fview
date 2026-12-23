@@ -26,7 +26,7 @@ pub(in crate::ui) struct Widths {
 }
 
 pub(super) const RAIL: f32 = 42.;
-const HANDLE: f32 = 5.;
+pub(in crate::ui) const HANDLE: f32 = 5.;
 /// The share of the panel beside the main one, the diff or the contracts, until dragged.
 const SIDE_SHARE: f32 = 0.3;
 

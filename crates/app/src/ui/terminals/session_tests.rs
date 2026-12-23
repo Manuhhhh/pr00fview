@@ -99,6 +99,37 @@ fn reopening_shows_the_list_at_once_and_returns_to_a_live_terminal_without_launc
 }
 
 #[test]
+fn the_closed_side_bar_lists_each_terminal_workspace_with_what_waits_on_the_user() {
+    with_view(|v, cx| {
+        let (list, [(first_id, first), (second_id, _)]) = stored();
+        let host = FakeHost::default();
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        let presence = Presence {
+            agent: Agent::Codex,
+            activity: Some(Activity::AwaitingReply),
+        };
+        host.answer([Update::Agent(first, Some(presence))]);
+        v.poll_terminals(cx);
+        v.terminals.selected = Some(second_id);
+
+        let marks = v.terminal_marks();
+
+        let shown: Vec<_> = marks
+            .iter()
+            .map(|m| (m.id, m.initial.as_str(), m.selected, m.attention))
+            .collect();
+        let amber = crate::ui::theme::ink::amber();
+        assert_eq!(
+            shown,
+            [
+                (first_id, "A", false, Some(amber)),
+                (second_id, "W", true, None)
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_terminal_that_no_longer_runs_is_not_returned_to() {
     with_view(|v, cx| {
         let host = FakeHost::default();
@@ -843,6 +874,46 @@ fn the_diff_follows_edits_by_itself_only_while_the_window_is_active() {
             *patch.0.lock().unwrap() = "+one\n+two\n+three\n";
             wait(1500).await;
             assert_eq!(shown(cx)[0].added, 2);
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}
+
+#[test]
+fn returning_to_a_terminal_workspace_shows_its_diff_at_once() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let patch = Edited::default();
+        *patch.0.lock().unwrap() = "+one\n";
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.navigation = Arc::new(patch);
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        let (list, [(first, _), (second, _)]) = stored();
+        view.update(cx, |v, cx| {
+            v.adopt_terminals(list, Box::new(FakeHost::default()), cx);
+            v.show_terminal(first, cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
+            wait(200).await;
+            view.update(cx, |v, cx| v.show_terminal(second, cx));
+            wait(200).await;
+            view.update(cx, |v, cx| {
+                v.show_terminal(first, cx);
+                // Before Git answers again.
+                assert!(matches!(v.terminals.diff.status, Some(Ok(()))));
+                assert_eq!(v.terminals.diff.files.len(), 1);
+            });
             finished.set(true);
             cx.update(|cx| cx.quit());
         })

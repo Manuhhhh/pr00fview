@@ -18,6 +18,19 @@ Use when adding or changing a Pr00fview extension, installable or built in.
 - Never execute an unfamiliar extension. A provider runs with user permissions; there is no sandbox.
 - Keep code, ids and UI copy in English; app UI strings use `tr(es, en)`.
 
+## Ask First
+
+Ask these one at a time, wait for each answer and skip those already answered. Write nothing until they are settled.
+
+1. What should the extension do? List tests or properties, lint, serve a language (LSP), color syntax, give files icons, or add a color palette.
+2. Which files is it for? Suffixes or whole names, such as `.py` or `Makefile`.
+3. Which tool does it rely on, if any, and is it installed? Programs only.
+4. Install it for yourself, or ship it built into Pr00fview?
+5. What id and display name? Offer one from the answers.
+6. For colors or icons: which colors or art, and is any of it third party? Ask for its license.
+
+Then summarize the kind, files and behavior and get a yes.
+
 ## Decision Gates
 
 | Need | Kind | Files | Installs to |
@@ -28,6 +41,8 @@ Use when adding or changing a Pr00fview extension, installable or built in.
 | Ships with the app | Built-in | `extensions/native/<id>/` + Rust wiring | compiled in |
 
 ## Execution Steps
+
+Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr00fview`.
 
 1. Read the matching README section: "Installed providers", "Linters", "Language servers" or "Extensions". It defines protocol, formats and limits.
 2. Installable provider: copy `extensions/node-test/`.

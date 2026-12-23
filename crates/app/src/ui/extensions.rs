@@ -71,6 +71,9 @@ pub type Missing = Arc<dyn Fn(&Path) -> HashMap<String, Option<String>> + Send +
 pub type Install = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>;
 
 /// Installed providers and their per-project permission to run.
+/// Installs the extension in a folder and returns where it went. Blocking.
+pub type Add = Arc<dyn Fn(&Path) -> std::io::Result<PathBuf> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct External {
     /// What ships with Pr00fview; listed in Settings, never asking for permission.
@@ -78,6 +81,7 @@ pub struct External {
     /// Installed palettes and icons.
     pub appearances: Vec<AppearanceInfo>,
     pub uninstall: Uninstall,
+    pub add: Add,
     /// Ids of the linters and servers that ship with Pr00fview.
     pub bundled: HashSet<String>,
     pub missing: Missing,
@@ -107,6 +111,7 @@ impl Default for External {
             natives: Vec::new(),
             appearances: Vec::new(),
             uninstall: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
+            add: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             bundled: HashSet::new(),
             missing: Arc::new(|_| HashMap::new()),
             install: Arc::new(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
@@ -175,7 +180,13 @@ const STACKS: [(&str, &str, &[&str]); 4] = [
     (
         "stack-blood",
         "Blood",
-        &["blood", "blood-lsp", "blood-contracts", "blood-tests"],
+        &[
+            "blood",
+            "blood-lsp",
+            "blood-contracts",
+            "blood-refinements",
+            "blood-tests",
+        ],
     ),
 ];
 
@@ -284,6 +295,8 @@ fn category_label(category: &str) -> &'static str {
         "properties" => tr("Propiedades", "Properties"),
         "catalog" => tr("Catálogo", "Catalog"),
         "contracts" => tr("Contratos", "Contracts"),
+        "effects" => tr("Efectos", "Effects"),
+        "refinements" => tr("Refinamientos", "Refinements"),
         "coloring" => tr("Coloreado", "Coloring"),
         "palette" => tr("Paleta", "Palette"),
         "icons" => tr("Iconos", "Icons"),
@@ -1048,7 +1061,10 @@ impl ReviewView {
                 _ if installed(&r.id) => tr("Proveedor instalado", "Installed provider"),
                 "vitest" => tr("Tests con Vitest", "Vitest tests"),
                 "rust-tests" => tr("Tests de Rust", "Rust tests"),
-                "blood-contracts" => tr("Contratos de Blood", "Blood contracts"),
+                "blood-contracts" => tr("Efectos de Blood", "Blood effects"),
+                "blood-refinements" => {
+                    tr("Tipos de refinamiento de Blood", "Blood refinement types")
+                }
                 "blood-tests" => tr("Tests de Blood", "Blood tests"),
                 "bun" => tr("Tests con Bun", "Bun tests"),
                 "tla-ts" => tr("Modelos TLA+ en TypeScript", "TLA+ models in TypeScript"),
@@ -1066,7 +1082,8 @@ impl ReviewView {
                         if r.id == LEAN { "catalog" } else { "provider" },
                         |p| match p.category() {
                             Category::Tests => "tests",
-                            Category::Contracts => "contracts",
+                            Category::Effects => "effects",
+                            Category::Refinements => "refinements",
                             Category::Properties => "properties",
                             Category::Theorems => "catalog",
                         },
@@ -1289,6 +1306,7 @@ impl ReviewView {
             .flex()
             .flex_col()
             .child(self.category_select(cx))
+            .child(self.own_extension_buttons(cx))
             .child(header)
             .child(
                 div()

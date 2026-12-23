@@ -1,10 +1,26 @@
-//! The block of terminals under the sidebar.
+//! The block of terminals under the sidebar, and their initials when it is closed.
 use super::Renaming;
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{Animation, AnimationExt as _, MouseButton};
 use pr00fview_core::domain::{agent::Presence, terminal::Session};
 use std::time::Duration;
+
+/// The tooltip of an initial.
+struct Name(gpui::SharedString);
+
+impl gpui::Render for Name {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(zpx(8.))
+            .py(zpx(4.))
+            .rounded(zpx(4.))
+            .bg(rgb(ink::selected()))
+            .text_color(rgb(ink::white()))
+            .text_size(zpx(12.))
+            .child(self.0.clone())
+    }
+}
 
 /// What a row says about its processes, when there is something to say.
 fn row_state(session: &Session) -> Option<&'static str> {
@@ -49,7 +65,93 @@ pub(super) fn activity_color(activity: Option<Activity>) -> u32 {
     }
 }
 
+/// A terminal workspace as the closed side bar shows it.
+pub(in crate::ui) struct Mark {
+    pub id: u64,
+    pub initial: String,
+    name: String,
+    pub selected: bool,
+    /// The color of what waits on the user in a terminal that is not on screen.
+    pub attention: Option<u32>,
+    busy: bool,
+}
+
+/// The first letter or digit of a name, or `?` when it has neither.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
+}
+
 impl ReviewView {
+    /// A request from a terminal that is not on screen stands out where it is.
+    fn needs_user(&self, id: u64, agent: Option<Presence>) -> bool {
+        !(self.terminals.selected == Some(id) && self.terminals.shown)
+            && agent.is_some_and(|a| a.activity.is_some_and(Activity::needs_attention))
+    }
+
+    pub(in crate::ui) fn terminal_marks(&self) -> Vec<Mark> {
+        let terminals = &self.terminals;
+        terminals
+            .sessions
+            .matching("")
+            .map(|session| {
+                let agent = terminals.session_agent(session);
+                let color = agent.map(|a| activity_color(a.activity));
+                Mark {
+                    id: session.id,
+                    initial: initial(&session.name),
+                    name: session.name.clone(),
+                    selected: terminals.selected == Some(session.id),
+                    attention: color.filter(|_| self.needs_user(session.id, agent)),
+                    busy: terminals.session_working(session) > 0,
+                }
+            })
+            .collect()
+    }
+
+    /// One initial per terminal workspace, stacked at the bottom of the closed side bar.
+    pub(in crate::ui) fn terminal_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("terminal-rail")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(zpx(6.))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(zpx(6.))
+            // Takes the free room, so the list sits at the bottom and still scrolls.
+            .child(div().flex_1())
+            .children(self.terminal_marks().into_iter().map(|mark| {
+                let id = mark.id;
+                let selected = mark.selected;
+                let edge =
+                    mark.attention
+                        .unwrap_or(if selected { ink::white() } else { ink::line() });
+                let name: gpui::SharedString = mark.name.into();
+                row()
+                    .id(("terminal-initial", id as usize))
+                    .relative()
+                    .size(zpx(28.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded(zpx(6.))
+                    .border_1()
+                    .border_color(rgb(edge))
+                    .when(selected, |el| el.bg(rgb(ink::selected())))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if selected { ink::white() } else { ink::muted() }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::hover())).text_color(rgb(ink::white())))
+                    .tooltip(move |_, cx| cx.new(|_| Name(name.clone())).into())
+                    .on_click(cx.listener(move |v, _, window, cx| v.open_terminal(id, window, cx)))
+                    .child(mark.initial)
+                    .when(mark.busy, |el| el.child(super::energy::charge(id)))
+            }))
+    }
+
     pub(in crate::ui) fn terminal_block(&self, cx: &mut Context<Self>) -> Div {
         let terminals = &self.terminals;
         let collapsed = terminals.collapsed;
@@ -181,9 +283,7 @@ impl ReviewView {
             ),
             None => (row_state(session), ink::muted()),
         };
-        // A request from a terminal that is not on screen stands out where it is.
-        let attention = !(selected && self.terminals.shown)
-            && agent.is_some_and(|a| a.activity.is_some_and(Activity::needs_attention));
+        let attention = self.needs_user(id, agent);
         let edge = if attention {
             color
         } else if selected {
