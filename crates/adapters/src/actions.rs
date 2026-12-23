@@ -18,10 +18,17 @@ macro_rules! built_in {
 
 /// What the extensions that ship with Pr00fview offer, by their id.
 pub fn built_in() -> Vec<(String, Vec<Action>)> {
-    built_in!("rust-tests", "blood-tests", "bun", "vitest", "lean")
-        .into_iter()
-        .map(|(id, text)| (id.to_owned(), parse(text.as_bytes()).unwrap_or_default()))
-        .collect()
+    built_in!(
+        "rust-tests",
+        "flint",
+        "blood-tests",
+        "bun",
+        "vitest",
+        "lean"
+    )
+    .into_iter()
+    .map(|(id, text)| (id.to_owned(), parse(text.as_bytes()).unwrap_or_default()))
+    .collect()
 }
 
 /// The actions declared in `folder`; a missing or refused file declares none.

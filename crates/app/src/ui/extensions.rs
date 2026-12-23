@@ -30,7 +30,7 @@ pub(super) const LEAN: &str = "lean";
 /// the manifest id, which an installed program may take for itself.
 const NATIVE_CONTRACTS: &str = "native-aeneas";
 /// The compiler of Rust tests: Flint when its mode is on for the project, else Cargo.
-const FLINT: &str = "flint";
+pub(super) const FLINT: &str = "flint";
 /// Always on, so that no value is shown for want of turning it on.
 const DOTENV: &str = "dotenv";
 

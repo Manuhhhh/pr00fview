@@ -344,12 +344,13 @@ A button with one way to do something does it at once; with several, marked **â–
 | Extension | Run | Check | Tests | Lint |
 | --- | --- | --- | --- | --- |
 | Rust tests (in a Cargo package) | `cargo run`, `--release` | `cargo check`, `--all-targets` | `cargo test`, `--release` | `cargo clippy`, and failing on warnings |
+| Flint (in a Cargo package) | `flint run`, `--release` | `flint check`, `--all-targets` | `flint test`, `--release` | |
 | Blood tests (`.blood`) | `blood run`, `--release` (with a `fn main`) | `blood check` | `blood test` | `blood lint` |
 | Bun (in a Bun package, `.ts`) | `bun run`, watching | `bunx --no-install tsc --noEmit` | `bun test`, watching | |
 | Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | |
 | Lean (`.lean`) | | `lake build` | | |
 
-With Flint on, Flint takes Cargo's place except for Clippy.
+Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
 
 An extension of your own adds commands with an `actions.json` in its folder, installed like a palette or icons:
 

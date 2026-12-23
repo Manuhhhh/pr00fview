@@ -1,0 +1,10 @@
+{
+  "actions": [
+    {"kind": "run", "label": "Flint, dev", "command": "{cargo} run", "suffixes": [".rs"], "in_package": true},
+    {"kind": "run", "label": "Flint, release", "command": "{cargo} run --release", "suffixes": [".rs"], "in_package": true},
+    {"kind": "check", "label": "Flint, check", "command": "{cargo} check", "suffixes": [".rs"], "in_package": true},
+    {"kind": "check", "label": "Flint, all targets", "command": "{cargo} check --all-targets", "suffixes": [".rs"], "in_package": true},
+    {"kind": "test", "label": "Flint, all tests", "command": "{cargo} test", "suffixes": [".rs"], "in_package": true},
+    {"kind": "test", "label": "Flint, all tests, release", "command": "{cargo} test --release", "suffixes": [".rs"], "in_package": true}
+  ]
+}

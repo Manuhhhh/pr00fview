@@ -701,6 +701,49 @@ fn commands_of_a_package_are_offered_once_the_gathered_packages_are_kept() {
 }
 
 #[test]
+fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
+    use pr00fview_core::domain::{actions::*, activation::*};
+    gpui_platform::headless().run(|cx| {
+        let (view, _) = fixture(cx, Arc::default(), "vitest", Category::Tests);
+        view.update(cx, |v, cx| {
+            let services = Arc::get_mut(&mut v.services).unwrap();
+            let run = Action {
+                kind: ActionKind::Run,
+                label: "Dev".into(),
+                command: "{cargo} run".into(),
+                suffixes: vec![".ts".into()],
+                contains: None,
+                in_package: true,
+            };
+            services.external.actions = ["rust-tests", "flint"]
+                .map(|id| (id.into(), vec![run.clone()]))
+                .into();
+            services.activation = Some(crate::ui::Activations {
+                load: Arc::new(|_| unreachable!()),
+                set: Arc::new(|_, _, _| unreachable!()),
+            });
+            for id in ["rust-tests", "flint"] {
+                let found = std::mem::take(&mut v.gathered.detections);
+                let found = found.into_iter().next().map(|(_, d)| d);
+                let found = found.or_else(|| v.ext.detections.values().next().cloned());
+                v.ext.detections.insert(id.into(), found.unwrap());
+            }
+            // What choosing Cargo stores.
+            v.ext.settings.entry("flint".into()).or_default().0 = Mode::Off;
+            let lines = |v: &ReviewView, cx: &gpui::App| -> Vec<String> {
+                v.offered(cx).into_iter().map(|o| o.line).collect()
+            };
+            assert!(lines(v, cx).is_empty());
+            v.ext.activation.set("flint", Scope::Project);
+            assert_eq!(lines(v, cx), ["flint run"]);
+            v.ext.activation.set("rust-tests", Scope::Project);
+            assert_eq!(lines(v, cx), ["cargo run", "flint run"]);
+        });
+        until(cx, view, |_| true, |cx| cx.quit());
+    });
+}
+
+#[test]
 fn an_untrusted_folder_asks_before_verifying_and_a_trusted_one_does_not_ask() {
     gpui_platform::headless().run(|cx| {
         let (view, file) = fixture(cx, Arc::default(), "vitest", Category::Tests);

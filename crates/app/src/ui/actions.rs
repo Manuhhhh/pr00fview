@@ -2,6 +2,7 @@
 //! once; with more, or with a command that did not come with the app, it lists them first.
 use std::path::{Path, PathBuf};
 
+use super::extensions::FLINT;
 use super::settings::zpx;
 use super::style::*;
 use super::terminals::{footer_button, quoted};
@@ -27,6 +28,8 @@ struct Source<'a> {
     id: &'a str,
     built_in: bool,
     actions: &'a [Action],
+    /// What `{cargo}` is in its commands: always Flint in Flint's own.
+    cargo: &'a str,
 }
 
 /// A command ready to be typed.
@@ -47,10 +50,9 @@ fn offers(
     sources: &[Source],
     file: &str,
     text: &str,
-    cargo: &str,
     package: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<Offer> {
-    let mut out = Vec::new();
+    let mut out: Vec<Offer> = Vec::new();
     for source in sources {
         let found = package(source.id);
         for action in source.actions.iter().filter(|a| a.handles(file, text)) {
@@ -65,14 +67,24 @@ fn offers(
             else {
                 continue;
             };
-            out.push(Offer {
+            let offer = Offer {
                 kind: action.kind,
                 label: action.label.clone(),
-                line: action.line(&quoted(inside), cargo),
+                line: action.line(&quoted(inside), source.cargo),
                 folder,
                 built_in: source.built_in,
-                in_panel: source.built_in && IN_PANEL.contains(&action.command.as_str()),
-            });
+                // The panel may run them with Cargo, which says nothing of Flint.
+                in_panel: source.built_in
+                    && source.id != FLINT
+                    && IN_PANEL.contains(&action.command.as_str()),
+            };
+            // With Flint as the compiler, the Rust commands are already its own.
+            let same = |o: &Offer| {
+                (o.kind, &o.folder, &o.line) == (offer.kind, &offer.folder, &offer.line)
+            };
+            if source.id != FLINT || !out.iter().any(same) {
+                out.push(offer);
+            }
         }
     }
     out
@@ -111,36 +123,53 @@ impl ReviewView {
         if file.chars().any(char::is_control) {
             return Vec::new();
         }
+        // Its path is typed as it reads; one that cannot be is not offered.
+        let local = root.join(FLINT);
+        let flint = match local.is_file() {
+            true => local.to_str().map(quoted),
+            false => Some(FLINT.to_owned()),
+        };
+        let compiler = match self.ext.settings.get(FLINT).map(|p| p.0) {
+            Some(Mode::On) => flint.clone(),
+            _ => Some("cargo".to_owned()),
+        };
+        let Some(compiler) = compiler else {
+            return Vec::new();
+        };
         let external = &self.services.external;
-        let built_in = external.actions.iter().map(|(id, actions)| Source {
-            id,
-            built_in: true,
-            actions,
+        let built_in = external.actions.iter().filter_map(|(id, actions)| {
+            Some(Source {
+                id,
+                built_in: true,
+                actions,
+                cargo: match id.as_str() {
+                    FLINT => flint.as_deref()?,
+                    _ => &compiler,
+                },
+            })
         });
         let installed = external.appearances.iter().map(|p| Source {
             id: &p.folder,
             built_in: false,
             actions: &p.actions,
+            cargo: &compiler,
         });
         let sources: Vec<Source> = built_in
             .chain(installed)
-            .filter(|s| !s.actions.is_empty() && self.extension_mode(s.id) != Mode::Off)
+            .filter(|s| {
+                // Flint's mode only says which compiler takes Cargo's place.
+                let on = match s.id {
+                    FLINT => self.active(FLINT),
+                    id => self.extension_mode(id) != Mode::Off,
+                };
+                on && !s.actions.is_empty()
+            })
             .collect();
         if sources.is_empty() {
             return Vec::new();
         }
-        let cargo = match self.ext.settings.get("flint").map(|p| p.0) {
-            Some(Mode::On) if root.join("flint").is_file() => {
-                root.join("flint").to_str().map(quoted)
-            }
-            Some(Mode::On) => Some("flint".to_owned()),
-            _ => Some("cargo".to_owned()),
-        };
-        let Some(cargo) = cargo else {
-            return Vec::new();
-        };
         let text = draft.editor.read(cx).text();
-        offers(&sources, file, text, &cargo, |id| {
+        offers(&sources, file, text, |id| {
             let found = self.ext.detections.get(id)?;
             found
                 .iter()
@@ -315,18 +344,46 @@ mod tests {
             id: "rust-tests",
             built_in: true,
             actions: &actions,
+            cargo: "cargo",
         }];
-        let inside = offers(&sources, "app/src/a b.rs", "", "cargo", |_| {
-            Some("app".into())
-        });
+        let inside = offers(&sources, "app/src/a b.rs", "", |_| Some("app".into()));
         let lines: Vec<_> = inside.iter().map(|o| o.line.as_str()).collect();
         assert_eq!(
             lines,
             ["cargo run", "cargo run --release", "rustc 'src/a b.rs'"]
         );
         assert!(inside.iter().all(|o| o.folder == Path::new("app")));
-        let outside = offers(&sources, "a.rs", "", "cargo", |_| None);
+        let outside = offers(&sources, "a.rs", "", |_| None);
         assert_eq!(outside.len(), 1);
+    }
+
+    #[test]
+    fn flint_offers_its_own_commands_beside_cargos_and_never_twice() {
+        let command = |label| [action(ActionKind::Test, label, "{cargo} test", true)];
+        let (rust, flint) = (command("All tests"), command("Flint, all tests"));
+        let shown = |compiler: &str| {
+            let source = |id, actions, cargo| Source {
+                id,
+                built_in: true,
+                actions,
+                cargo,
+            };
+            let sources = [
+                source("rust-tests", &rust, compiler),
+                source(FLINT, &flint, "flint"),
+            ];
+            let found = offers(&sources, "a.rs", "", |_| Some("".into()));
+            found
+                .into_iter()
+                .map(|o| (o.line, o.in_panel))
+                .collect::<Vec<_>>()
+        };
+        // A run of the panel with Cargo does not stand for Flint's.
+        assert_eq!(
+            shown("cargo"),
+            [("cargo test".into(), true), ("flint test".into(), false)]
+        );
+        assert_eq!(shown("flint"), [("flint test".into(), true)]);
     }
 
     #[test]
@@ -340,8 +397,9 @@ mod tests {
                 id: "rust-tests",
                 built_in,
                 actions: &actions,
+                cargo: "cargo",
             }];
-            offers(&sources, "a.rs", "", "cargo", |_| Some("".into()))
+            offers(&sources, "a.rs", "", |_| Some("".into()))
         };
         let [plain, release] = <[Offer; 2]>::try_from(typed(true)).unwrap();
         let both = || vec![plain.clone(), release.clone()].into_iter();

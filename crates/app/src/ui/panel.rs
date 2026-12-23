@@ -7,7 +7,10 @@ use pr00fview_core::ports::extension::Provider;
 use pr00fview_core::{
     application::panel::{Gathered, Layout as PanelLayout, gather},
     domain::panel::{Category, Declaration, Relation, Scope},
-    ports::{extension::Inventory, files::FileReader},
+    ports::{
+        extension::{Detection, Inventory},
+        files::FileReader,
+    },
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -47,6 +50,19 @@ pub(super) fn relation_text(relation: Relation) -> Option<&'static str> {
         Relation::Possible => Some(tr("◇ posible relación", "◇ possible relation")),
         Relation::DeclaredHere | Relation::Unlinked => None,
     }
+}
+
+/// The folders with a `Cargo.toml`.
+fn cargo_packages(files: &[PathBuf]) -> Vec<Detection> {
+    files
+        .iter()
+        .filter(|f| f.file_name().is_some_and(|n| n == "Cargo.toml"))
+        .map(|f| Detection {
+            root: f.parent().unwrap_or(Path::new("")).to_path_buf(),
+            reason: "Cargo package".into(),
+            files: Vec::new(),
+        })
+        .collect()
 }
 
 /// Case-insensitive match on the label or the provider id; a blank query matches everything.
@@ -568,7 +584,9 @@ impl ReviewView {
                     Some((id.clone(), why))
                 })
                 .collect();
-            let detections = std::mem::take(&mut gathered.detections);
+            let mut detections = std::mem::take(&mut gathered.detections);
+            // Flint lists no tests, so no provider finds the packages its commands run in.
+            detections.push((super::extensions::FLINT.to_owned(), cargo_packages(&files)));
             (gathered, detections, tools, allowed)
         });
         cx.spawn(async move |this, cx| {
@@ -594,6 +612,13 @@ impl ReviewView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flint_runs_in_every_folder_with_a_cargo_manifest() {
+        let files = ["Cargo.toml", "app/Cargo.toml", "app/src/main.rs"].map(PathBuf::from);
+        let roots: Vec<_> = cargo_packages(&files).into_iter().map(|d| d.root).collect();
+        assert_eq!(roots, [PathBuf::new(), PathBuf::from("app")]);
+    }
 
     #[test]
     fn no_active_category_leaves_only_the_editor() {
