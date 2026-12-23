@@ -590,8 +590,9 @@ pub(super) fn wide_button(
     primary: bool,
 ) -> Stateful<Div> {
     small_button(id, label, enabled)
-        .flex()
-        .justify_center()
+        // A long branch name wraps inside the panel instead of running past both sides.
+        .min_w_0()
+        .text_center()
         .py(zpx(3.))
         .text_size(zpx(12.))
         .when(primary && enabled, |el| {
