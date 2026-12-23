@@ -375,7 +375,7 @@ Nothing to install. The first time a terminal is needed, Pr00fview starts itself
 
 `+` opens your shell in the open project, or in your home folder. Choosing a row reconnects to it without starting anything; **Back to code** restores the editor and review panel, draft included, and reads the open file and verification inputs from disk again. Terminal output never changes a verdict. Filter by name, move with the arrows and press Enter.
 
-URLs and the paths of files that exist are underlined on the terminal: **Ctrl+click** opens them, at the line for `file:line`, and **Alt+click** shows where a path is. A folder is underlined when written with a `/`.
+URLs and the paths of files that exist are underlined on the terminal when the pointer is over them: **Ctrl+click** opens them, at the line for `file:line`, and **Alt+click** shows where a path is. A folder is underlined when written with a `/`.
 
 **Ctrl+T** opens a new tab in the selected terminal from anywhere, or a first terminal when there is none, and **Ctrl+Shift+T** always opens a new terminal (in confirmation dialogs, arrows and **Tab** choose a button, **Enter** presses it, starting on Cancel, and **Escape** cancels); on the terminal view **Ctrl+W** closes the tab on screen (the last one closes the terminal, asking first); none of these chords reaches the program. **Alt+R** renames the tab on screen and **Alt+Shift+R** the selected terminal; neither reaches the program.
 

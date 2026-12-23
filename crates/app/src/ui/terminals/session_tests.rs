@@ -1008,7 +1008,7 @@ fn switching_extensions_colors_the_diff_again() {
 }
 
 #[test]
-fn what_a_ctrl_click_opens_is_underlined_on_the_terminal() {
+fn what_a_ctrl_click_opens_is_underlined_under_the_pointer() {
     let done = Rc::new(std::cell::Cell::new(false));
     let finished = done.clone();
     gpui_platform::headless().run(move |cx| {
@@ -1037,16 +1037,29 @@ fn what_a_ctrl_click_opens_is_underlined_on_the_terminal() {
             };
             host.answer([Update::Screen(tab, Arc::new(screen))]);
             v.poll_terminals(cx);
+            let links = &mut v.terminals.links;
+            assert_eq!(links.hovered(), None);
             // The URL needs no look at the disk.
-            let url = 31..44;
-            assert_eq!(v.terminals.links.underlined()[0], [url]);
+            assert!(links.point(Some((0, 31))));
+            assert_eq!(links.hovered(), Some((0, 31..44)));
+            // Moving along it changes nothing to draw.
+            assert!(!links.point(Some((0, 43))));
+            assert!(links.point(Some((0, 44))));
+            assert_eq!(links.hovered(), None);
             host
         });
         cx.spawn(async move |cx| {
             let executor = cx.background_executor().clone();
             executor.timer(std::time::Duration::from_millis(300)).await;
-            view.read_with(cx, |v, _| {
-                assert_eq!(v.terminals.links.underlined()[0], [6..18, 31..44]);
+            view.update(cx, |v, _| {
+                let links = &mut v.terminals.links;
+                links.point(Some((0, 6)));
+                assert_eq!(links.hovered(), Some((0, 6..18)));
+                // A file that is not there, another row, and the pointer gone.
+                for elsewhere in [Some((0, 22)), Some((1, 6)), None] {
+                    links.point(elsewhere);
+                    assert_eq!(links.hovered(), None, "{elsewhere:?}");
+                }
             });
             drop(host);
             finished.set(true);

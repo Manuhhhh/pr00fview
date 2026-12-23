@@ -462,7 +462,7 @@ impl ReviewView {
         let view = cx.entity().downgrade();
         let sliding = self.terminals.diff.sliding || self.side.sliding;
         let screen = self.terminals.screen.as_ref().map(|s| s.1.clone());
-        let links = self.terminals.links.underlined();
+        let link = self.terminals.links.hovered();
         let mono = font(family.clone());
         let grid = canvas(
             move |bounds, _, cx| {
@@ -513,7 +513,7 @@ impl ReviewView {
                     }
                     for run in line {
                         painter.run(run, row as f32, &mono, window, cx);
-                        for link in links.get(row).into_iter().flatten() {
+                        if let Some((_, link)) = link.as_ref().filter(|link| link.0 == row) {
                             painter.link(link, run, row as f32, window);
                         }
                     }
@@ -579,7 +579,19 @@ impl ReviewView {
                 }
                 el
             })
-            .on_mouse_move(cx.listener(|v, e, _, _| v.drag_terminal(e)))
+            .on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, _, cx| {
+                let at = v.pointed_cell(e.position);
+                let cell = (usize::from(at.row), usize::from(at.column));
+                if v.terminals.links.point(Some(cell)) {
+                    cx.notify();
+                }
+                v.drag_terminal(e);
+            }))
+            .on_hover(cx.listener(|v, over: &bool, _, cx| {
+                if !over && v.terminals.links.point(None) {
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(|v, e, _, _| v.wheel_terminal(e)))
             // Under the grid; cells with their own background are painted over it.
             .children(self.terminal_backdrop())

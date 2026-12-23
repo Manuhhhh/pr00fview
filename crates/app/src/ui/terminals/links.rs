@@ -1,10 +1,9 @@
-//! What a Ctrl+click on the terminal would open, to underline it: URLs, and the paths that
-//! exist. Looking for those never happens on the UI thread.
+//! What a Ctrl+click on the terminal would open, to underline it under the pointer: URLs, and
+//! the paths that exist. Looking for those never happens on the UI thread.
 use std::{
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -26,6 +25,8 @@ pub(in crate::ui) struct Links {
     known: HashMap<String, bool>,
     looked: Option<Instant>,
     looking: bool,
+    /// The row and column under the pointer, while it is over the terminal.
+    pointer: Option<(usize, usize)>,
 }
 
 impl Links {
@@ -36,17 +37,25 @@ impl Links {
             .filter_map(|(_, path)| path.as_ref())
     }
 
-    /// The cells to underline in each row.
-    pub(in crate::ui) fn underlined(&self) -> Rc<Vec<Vec<Range<usize>>>> {
-        let there = |path: &Option<String>| match path {
-            Some(path) => self.known.get(path) == Some(&true),
-            None => true,
-        };
-        let row = |row: &Vec<Candidate>| {
-            let shown = row.iter().filter(|(_, path)| there(path));
-            shown.map(|(cells, _)| cells.clone()).collect()
-        };
-        Rc::new(self.rows.iter().map(row).collect())
+    /// The row and cells of the link under the pointer, the only one underlined.
+    pub(in crate::ui) fn hovered(&self) -> Option<(usize, Range<usize>)> {
+        let (row, column) = self.pointer?;
+        let (cells, path) = self
+            .rows
+            .get(row)?
+            .iter()
+            .find(|(cells, _)| cells.contains(&column))?;
+        let there = path
+            .as_ref()
+            .is_none_or(|path| self.known.get(path) == Some(&true));
+        there.then(|| (row, cells.clone()))
+    }
+
+    /// Follows the pointer. True when what is underlined changed.
+    pub(in crate::ui) fn point(&mut self, pointer: Option<(usize, usize)>) -> bool {
+        let before = self.hovered();
+        self.pointer = pointer;
+        before != self.hovered()
     }
 }
 
@@ -63,7 +72,7 @@ pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
         .ok()
 }
 
-/// Whether a printed word is underlined. The name of a folder is also a common word, so it
+/// Whether a printed word can be underlined. The name of a folder is also a common word, so it
 /// needs a `/`; it opens all the same.
 fn worth_marking(path: &str, folder: Option<&Path>) -> bool {
     path.contains(char::is_alphanumeric)
