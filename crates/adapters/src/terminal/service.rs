@@ -199,6 +199,8 @@ fn deliver(mut stream: UnixStream, mail: Mailbox) {
 fn accept(listener: UnixListener, work: SyncSender<Work>) {
     for (client, stream) in (1..).zip(listener.incoming()) {
         let Ok(stream) = stream else {
+            // Such as no descriptors left, which lasts: trying at once would only spin.
+            thread::sleep(Duration::from_millis(100));
             continue;
         };
         let (Ok(mut reader), work) = (stream.try_clone(), work.clone()) else {

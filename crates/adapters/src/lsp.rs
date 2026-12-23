@@ -212,7 +212,10 @@ impl Shared {
             state.pending.insert(id, answer);
             id
         };
-        self.send(json!({ "id": id, "method": method, "params": params }))?;
+        if let Err(error) = self.send(json!({ "id": id, "method": method, "params": params })) {
+            lock(&self.state).pending.remove(&id);
+            return Err(error);
+        }
         let start = Instant::now();
         let give_up = loop {
             match answered.recv_timeout(POLL) {
