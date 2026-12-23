@@ -1341,6 +1341,42 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// The branch, where it is sent and how many commits are waiting.
+    fn branch_line(&self, branch: String) -> Div {
+        let upstream = self.nav.git.status.upstream.as_ref();
+        let target = upstream.map(|u| match u.branch == branch {
+            true => format!("→ {}", u.remote),
+            false => format!("→ {}/{}", u.remote, u.branch),
+        });
+        let ahead = upstream.and_then(|u| u.ahead).filter(|n| *n > 0);
+        row()
+            .flex_none()
+            .px(zpx(12.))
+            .pb(zpx(6.))
+            .gap(zpx(8.))
+            .child(icon(Icon::Git, ink::muted()))
+            .child(div().truncate().font_family(self.mono).child(branch))
+            .when_some(target, |el, target| {
+                el.child(
+                    div()
+                        .truncate()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .child(target),
+                )
+            })
+            .child(div().flex_1())
+            .when_some(ahead, |el, n| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::amber()))
+                        .child(format!("↑{n}")),
+                )
+            })
+    }
+
     pub(super) fn changes(&self, cx: &mut Context<Self>) -> Div {
         let git = &self.nav.git;
         let filter = self.nav.query(Field::Changes, cx).trim().to_lowercase();
@@ -1352,7 +1388,7 @@ impl ReviewView {
                 "Could not read Git: {e}"
             )),
             Some(Ok(())) if git.status.entries.is_empty() => {
-                Some(tr("Sin cambios", "No changes").to_string())
+                Some(tr("Sin cambios pendientes", "Working tree clean").to_string())
             }
             Some(Ok(())) => None,
         };
@@ -1455,16 +1491,7 @@ impl ReviewView {
             .min_h_0()
             .children(tabs)
             .when_some(branch, |el, branch| {
-                el.child(
-                    row()
-                        .flex_none()
-                        .px(zpx(12.))
-                        .pb(zpx(6.))
-                        .gap(zpx(8.))
-                        .child(icon(Icon::Git, ink::muted()))
-                        .child(div().truncate().font_family(self.mono).child(branch)),
-                )
-                .child(
+                el.child(self.branch_line(branch)).child(
                     row()
                         .flex_none()
                         .px(zpx(10.))
@@ -1568,10 +1595,10 @@ impl ReviewView {
             Some(opened) => opened.title(count),
             None => localize!("Cambios · {count} archivos", "Changes · {count} files"),
         };
-        let toggle = if split {
-            tr("Dividido", "Split")
+        let (mode, toggle) = if split {
+            (Icon::Split, tr("Dividido", "Split"))
         } else {
-            tr("Unificado", "Unified")
+            (Icon::Unified, tr("Unificado", "Unified"))
         };
         let toolbar = row()
             .flex_none()
@@ -1582,15 +1609,15 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .child(div().flex_1().truncate().child(what))
             .child(
-                small_button("git-previous", "↑".into(), true)
+                tool_button("git-previous", Icon::Up, "", ink::white(), true)
                     .on_click(cx.listener(|v, _, _, cx| v.git_step(false, cx))),
             )
             .child(
-                small_button("git-next", "↓".into(), true)
+                tool_button("git-next", Icon::Down, "", ink::white(), true)
                     .on_click(cx.listener(|v, _, _, cx| v.git_step(true, cx))),
             )
             .child(
-                small_button("git-mode", toggle.into(), true).on_click(cx.listener(
+                tool_button("git-mode", mode, toggle, ink::white(), true).on_click(cx.listener(
                     move |v, _, _, cx| {
                         v.nav.git.one_column = Some(split);
                         cx.notify();
@@ -1598,8 +1625,14 @@ impl ReviewView {
                 )),
             )
             .child(
-                small_button("git-close", tr("Cerrar · Esc", "Close · Esc").into(), true)
-                    .on_click(cx.listener(|v, _, _, cx| v.close_git_view(cx))),
+                tool_button(
+                    "git-close",
+                    Icon::Close,
+                    tr("Cerrar · Esc", "Close · Esc"),
+                    ink::white(),
+                    true,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.close_git_view(cx))),
             );
         let find = editing && self.find.open;
         let scroll = self.git_sections(cx);
@@ -1833,9 +1866,17 @@ impl ReviewView {
         let Some(view) = &self.nav.git.view else {
             return Vec::new();
         };
-        let label = match view.sections[at].entry.group {
-            Group::Staged => tr("Quitar bloque", "Unstage block"),
-            _ => tr("Preparar bloque", "Prepare block"),
+        let (drawing, label, color) = match view.sections[at].entry.group {
+            Group::Staged => (
+                Icon::Minus,
+                tr("Quitar bloque", "Unstage block"),
+                ink::amber(),
+            ),
+            _ => (
+                Icon::Plus,
+                tr("Preparar bloque", "Stage block"),
+                ink::green(),
+            ),
         };
         let ready = !self.nav.git.writing;
         let blocks = self.git_blocks(at).into_iter().enumerate();
@@ -1852,7 +1893,8 @@ impl ReviewView {
                     .occlude()
                     .bg(rgb(ink::panel()))
                     .child(
-                        small_button(("git-block", n), label.into(), ready)
+                        tool_button(("git-block", n), drawing, label, color, ready)
+                            .border_color(rgb(color))
                             .on_click(cx.listener(move |v, _, _, cx| v.toggle_block(at, n, cx))),
                     )
             })
@@ -1965,16 +2007,20 @@ impl ReviewView {
             .child(self.file_history_button(at, entry, cx))
             .when(!deleted || matches!(section.body, Body::Text(_)), |el| {
                 el.child(if deleted {
-                    small_button(
+                    tool_button(
                         ("git-previous-version", at),
-                        tr("Versión anterior", "Previous version").into(),
+                        Icon::History,
+                        tr("Versión anterior", "Previous version"),
+                        ink::white(),
                         true,
                     )
                     .on_click(cx.listener(move |v, _, _, cx| v.git_previous_version(at, cx)))
                 } else {
-                    small_button(
+                    tool_button(
                         ("git-open", at),
-                        tr("Abrir archivo", "Open file").into(),
+                        Icon::File,
+                        tr("Abrir archivo", "Open file"),
+                        ink::white(),
                         true,
                     )
                     .on_click(cx.listener(move |v, _, _, cx| v.git_open_file(at, cx)))

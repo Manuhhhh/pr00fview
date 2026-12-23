@@ -266,6 +266,35 @@ pub fn modal_box(
         )
 }
 
+/// A small button told apart by its drawing; an empty label leaves the drawing alone.
+pub fn tool_button(
+    id: impl Into<ElementId>,
+    drawing: Icon,
+    label: &str,
+    color: u32,
+    enabled: bool,
+) -> Stateful<Div> {
+    let color = if enabled { color } else { ink::disabled() };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(zpx(5.))
+        .h(zpx(22.))
+        .px(zpx(6.))
+        .rounded(zpx(4.))
+        .border_1()
+        .border_color(rgb(ink::line()))
+        .text_size(zpx(11.))
+        .text_color(rgb(color))
+        .when(enabled, |el| {
+            el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
+        })
+        .child(icon(drawing, color))
+        .when(!label.is_empty(), |el| el.child(label.to_string()))
+}
+
 pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -319,6 +348,7 @@ pub fn marker(state: FunctionState) -> Div {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Icon {
     Settings,
     Logo,
@@ -342,6 +372,12 @@ pub enum Icon {
     Down,
     Left,
     Right,
+    Refresh,
+    Split,
+    Unified,
+    History,
+    Plus,
+    Minus,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
@@ -469,6 +505,49 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
         Icon::Close => &[&[(3, 3), (13, 13)], &[(13, 3), (3, 13)]],
         Icon::Previous => &[&[(4, 10), (8, 6), (12, 10)]],
         Icon::Next => &[&[(4, 6), (8, 10), (12, 6)]],
+        Icon::Split => &[
+            &[(1, 2), (15, 2), (15, 14), (1, 14), (1, 2)],
+            &[(8, 2), (8, 14)],
+        ],
+        Icon::Unified => &[
+            &[(1, 2), (15, 2), (15, 14), (1, 14), (1, 2)],
+            &[(4, 6), (12, 6)],
+            &[(4, 10), (12, 10)],
+        ],
+        Icon::History => &[
+            &[
+                (6, 2),
+                (10, 2),
+                (13, 4),
+                (15, 8),
+                (13, 12),
+                (10, 14),
+                (6, 14),
+                (3, 12),
+                (1, 8),
+                (3, 4),
+                (6, 2),
+            ],
+            &[(8, 5), (8, 8), (11, 10)],
+        ],
+        Icon::Plus => &[&[(8, 3), (8, 13)], &[(3, 8), (13, 8)]],
+        Icon::Minus => &[&[(3, 8), (13, 8)]],
+        Icon::Refresh => &[
+            &[
+                (13, 6),
+                (11, 3),
+                (8, 2),
+                (5, 3),
+                (3, 5),
+                (2, 8),
+                (3, 11),
+                (5, 13),
+                (8, 14),
+                (11, 13),
+                (13, 11),
+            ],
+            &[(13, 2), (13, 6), (9, 6)],
+        ],
     };
     canvas(
         |_, _, _| (),

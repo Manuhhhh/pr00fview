@@ -24,6 +24,10 @@ pub(super) struct HistoryState {
     opening: u64,
     /// The change that was marked before a commit took the comparison.
     before: Option<Key>,
+    /// The file whose versions are listed; `None` lists the commits of the branch.
+    pub(super) file: Option<PathBuf>,
+    /// The next list opens its newest version.
+    open_newest: bool,
 }
 
 impl HistoryState {
@@ -46,6 +50,10 @@ pub(super) struct Opened {
     outside: usize,
     /// Set when it is a whole proposal, from the common base to its last commit.
     pub(super) pull: Option<String>,
+    /// The one file of the commit on screen; `None` shows them all.
+    only: Option<PathBuf>,
+    /// How many files the commit changed, shown or not.
+    files: usize,
 }
 
 impl Opened {
@@ -55,6 +63,11 @@ impl Opened {
 
     pub(super) fn title(&self, files: usize) -> String {
         let short = short(&self.commit.sha);
+        if let Some(file) = &self.only {
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            let name = name.to_string_lossy();
+            return localize!("{name} en {short}", "{name} at {short}");
+        }
         let title = match &self.pull {
             Some(_) => localize!("PR · {files} archivos", "PR · {files} files"),
             None => localize!(
@@ -157,10 +170,11 @@ impl ReviewView {
     }
 
     fn history_query(&self, cx: &App) -> Query {
-        let path = self.nav.query(Field::HistoryFile, cx).trim();
+        let typed = self.nav.query(Field::HistoryFile, cx).trim();
+        let typed = (!typed.is_empty()).then(|| PathBuf::from(typed));
         Query {
             text: self.nav.query(Field::History, cx).trim().to_owned(),
-            path: (!path.is_empty()).then(|| PathBuf::from(path)),
+            path: self.nav.git.history.file.clone().or(typed),
             limit: PAGE,
             ..Query::default()
         }
@@ -170,6 +184,7 @@ impl ReviewView {
     pub(super) fn search_history(&mut self, cx: &mut Context<Self>) {
         let history = &mut self.nav.git.history;
         history.epoch += 1;
+        history.open_newest = false;
         history.read = None;
         history.loading = true;
         let (ws, epoch) = (self.workspace, history.epoch);
@@ -252,12 +267,38 @@ impl ReviewView {
             }
             (read, _) => read.map_err(|e| git_error(&e)),
         });
+        if std::mem::take(&mut history.open_newest)
+            && let Some(Ok(page)) = &history.read
+            && let Some(newest) = page.commits.first().cloned()
+        {
+            self.leave_terminal(cx);
+            self.open_commit(newest, 0, cx);
+        }
         cx.notify();
     }
 
     /// Shows the files of `commit` compared with its parent number `parent`.
     pub(super) fn open_commit(&mut self, commit: Commit, parent: usize, cx: &mut Context<Self>) {
-        self.open_compared(commit, parent, None, cx);
+        let only = self.nav.git.history.file.clone();
+        self.open_compared(commit, parent, None, only, cx);
+    }
+
+    /// Between the one file of the history and everything its commit changed.
+    pub(super) fn show_whole_commit(&mut self, whole: bool, cx: &mut Context<Self>) {
+        let view = self.nav.git.view.as_ref();
+        let Some(opened) = view.and_then(|v| v.commit.as_ref()) else {
+            return;
+        };
+        let (commit, parent) = (opened.commit.clone(), opened.parent);
+        let only = self.nav.git.history.file.clone().filter(|_| !whole);
+        self.open_compared(commit, parent, None, only, cx);
+    }
+
+    /// Back to the commits of the branch.
+    pub(super) fn leave_file_history(&mut self, cx: &mut Context<Self>) {
+        self.nav.git.history.file = None;
+        self.nav.clear(Field::HistoryFile, cx);
+        self.search_history(cx);
     }
 
     /// Like `open_commit`; `pull` names the proposal the comparison is of.
@@ -266,11 +307,13 @@ impl ReviewView {
         commit: Commit,
         parent: usize,
         pull: Option<String>,
+        only: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.root.clone() else {
             return;
         };
+        self.nav.git.history.open_newest = false;
         self.nav.git.history.cancel_opening();
         let (ws, ticket) = (self.workspace, self.nav.git.history.opening);
         let tab = self.git_tab();
@@ -307,12 +350,20 @@ impl ReviewView {
                 v.nav.git.views += 1;
                 let split = v.nav.git.one_column != Some(true);
                 let mut view = GitView::new(split, v.nav.git.views);
-                view.sections = files.entries.into_iter().map(Section::unread).collect();
+                let wanted = |e: &Entry| {
+                    only.as_ref()
+                        .is_none_or(|f| e.path == *f || e.old_path.as_ref() == Some(f))
+                };
+                let total = files.entries.len();
+                let entries = files.entries.into_iter().filter(wanted);
+                view.sections = entries.map(Section::unread).collect();
                 view.commit = Some(Opened {
+                    files: total,
                     commit,
                     parent,
                     outside: files.outside,
                     pull,
+                    only,
                 });
                 let empty = view.sections.is_empty();
                 v.nav.git.view = Some(view);
@@ -333,6 +384,9 @@ impl ReviewView {
         let Some(root) = self.root.clone() else {
             return;
         };
+        if self.nav.git.history.file.is_some() {
+            self.leave_file_history(cx);
+        }
         self.show_git_tab(GitTab::History, cx);
         self.leave_terminal(cx);
         self.nav.git.history.cancel_opening();
@@ -364,17 +418,15 @@ impl ReviewView {
         .detach();
     }
 
-    /// The history of the file of a section.
+    /// The versions of one file, with the newest on screen.
     pub(super) fn file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.nav.clear(Field::History, cx);
-        let input = self.nav.field(Field::HistoryFile).clone();
-        input.update(cx, |input, cx| {
-            input.clear_query(cx);
-            input.type_text(&path.to_string_lossy(), cx);
-        });
+        self.nav.clear(Field::HistoryFile, cx);
+        self.nav.git.history.file = Some(path);
         self.nav.panel = Some(Panel::Git);
         self.show_git_tab(GitTab::History, cx);
         self.search_history(cx);
+        self.nav.git.history.open_newest = true;
     }
 
     pub(super) fn file_history_button(
@@ -384,9 +436,11 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let path = entry.path.clone();
-        small_button(
+        tool_button(
             ("git-file-history", at),
-            tr("Historial", "History").into(),
+            Icon::History,
+            tr("Historial", "History"),
+            ink::white(),
             true,
         )
         .on_click(cx.listener(move |v, _, _, cx| v.file_history(path.clone(), cx)))
@@ -394,29 +448,43 @@ impl ReviewView {
 
     pub(super) fn git_tabs(&self, cx: &mut Context<Self>) -> Div {
         let shown = self.git_tab();
-        let tab = |id: &'static str, label: &str, wanted: GitTab, cx: &mut Context<Self>| {
-            small_button(id, label.into(), true)
-                .when(wanted == shown, |el| el.bg(rgb(ink::selected())))
+        let tab = |id: &'static str, label: String, wanted: GitTab, cx: &mut Context<Self>| {
+            let on = wanted == shown;
+            div()
+                .id(id)
+                .py(zpx(4.))
+                .border_b_2()
+                .border_color(rgba(0))
+                .text_size(zpx(12.))
+                .text_color(rgb(if on { ink::white() } else { ink::muted() }))
+                .when(on, |el| el.border_color(rgb(ink::blue())))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(ink::white())))
+                .child(label)
                 .on_click(cx.listener(move |v, _, _, cx| v.show_git_tab(wanted, cx)))
+        };
+        // A partly staged file is listed twice and counted once.
+        let entries = &self.nav.git.status.entries;
+        let files: std::collections::HashSet<_> = entries.iter().map(|e| &e.path).collect();
+        let changes = match files.len() {
+            0 => tr("Cambios", "Changes").to_string(),
+            n => localize!("Cambios {n}", "Changes {n}"),
         };
         row()
             .flex_none()
-            .px(zpx(10.))
-            .pb(zpx(6.))
-            .gap(zpx(6.))
-            .child(tab(
-                "tab-changes",
-                tr("Cambios", "Changes"),
-                GitTab::Changes,
-                cx,
-            ))
+            .px(zpx(12.))
+            .mb(zpx(8.))
+            .gap(zpx(16.))
+            .border_b_1()
+            .border_color(rgb(ink::line()))
+            .child(tab("tab-changes", changes, GitTab::Changes, cx))
             .child(tab(
                 "tab-history",
-                tr("Historial", "History"),
+                tr("Historial", "History").into(),
                 GitTab::History,
                 cx,
             ))
-            .child(tab("tab-pulls", "PR", GitTab::Pulls, cx))
+            .child(tab("tab-pulls", "PRs".into(), GitTab::Pulls, cx))
     }
 
     pub(super) fn history_list(&self, cx: &mut Context<Self>) -> Div {
@@ -435,6 +503,11 @@ impl ReviewView {
                 "Could not read Git: {e}"
             )),
             Some(Ok(page)) if !page.commits.is_empty() => None,
+            Some(Ok(_))
+                if history.file.is_some() && self.nav.query(Field::History, cx).is_empty() =>
+            {
+                Some(tr("Este archivo no tiene commits", "This file has no commits").to_string())
+            }
             Some(Ok(_)) if filtered => {
                 Some(tr("Ningún commit coincide", "No commit matches").to_string())
             }
@@ -456,6 +529,12 @@ impl ReviewView {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .children(
+                history
+                    .file
+                    .as_ref()
+                    .map(|file| self.file_heading(file, cx)),
+            )
             .when_some(branch, |el, branch| {
                 el.child(
                     row()
@@ -478,17 +557,19 @@ impl ReviewView {
                         cx,
                     )),
             )
-            .child(
-                row()
-                    .flex_none()
-                    .px(zpx(10.))
-                    .pb(zpx(4.))
-                    .child(self.search_box(
-                        Field::HistoryFile,
-                        tr("Archivo o carpeta", "File or folder"),
-                        cx,
-                    )),
-            )
+            .when(history.file.is_none(), |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .px(zpx(10.))
+                        .pb(zpx(4.))
+                        .child(self.search_box(
+                            Field::HistoryFile,
+                            tr("Archivo o carpeta", "File or folder"),
+                            cx,
+                        )),
+                )
+            })
             .child(
                 div()
                     .id("git-history")
@@ -520,6 +601,27 @@ impl ReviewView {
                             button.on_click(cx.listener(|v, _, _, cx| v.load_history(true, cx))),
                         ))
                     }),
+            )
+    }
+
+    /// The file whose versions are listed, and the way back to every commit.
+    fn file_heading(&self, file: &Path, cx: &mut Context<Self>) -> Div {
+        row()
+            .flex_none()
+            .px(zpx(12.))
+            .pb(zpx(8.))
+            .gap(zpx(8.))
+            .child(file_icon(file))
+            .child(widgets::path_line(file).flex_1())
+            .child(
+                tool_button(
+                    "history-all",
+                    Icon::Close,
+                    tr("Todos", "All commits"),
+                    ink::white(),
+                    true,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.leave_file_history(cx))),
             )
     }
 
@@ -630,6 +732,27 @@ impl ReviewView {
                     link,
                 ))
         });
+        let scope = self.nav.git.history.file.is_some().then(|| {
+            let whole = opened.only.is_none();
+            let (drawing, label) = match whole {
+                true => (
+                    Icon::File,
+                    tr("Solo este archivo", "Only this file").to_string(),
+                ),
+                false => {
+                    let n = opened.files;
+                    let label = match n {
+                        1 => tr("Commit completo", "Whole commit").to_string(),
+                        _ => {
+                            localize!("Commit completo ({n} archivos)", "Whole commit ({n} files)")
+                        }
+                    };
+                    (Icon::Files, label)
+                }
+            };
+            tool_button("git-scope", drawing, &label, ink::white(), true)
+                .on_click(cx.listener(move |v, _, _, cx| v.show_whole_commit(!whole, cx)))
+        });
         let detail = format!("{} · {} · {}", commit.author, commit.date, commit.sha);
         Some(
             div()
@@ -649,6 +772,7 @@ impl ReviewView {
                         .gap(zpx(8.))
                         .child(div().text_color(rgb(color)).child(state))
                         .children(next)
+                        .children(scope)
                         .child(div().flex_1())
                         .child(copy_button(
                             "history-sha",

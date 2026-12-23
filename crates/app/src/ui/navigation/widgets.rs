@@ -412,17 +412,25 @@ impl ReviewView {
                         )
                     })
                     .when(panel != Panel::Files, |el| {
-                        el.child(
-                            small_button("refresh", tr("Actualizar", "Refresh").into(), true)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if panel == Panel::Git {
-                                        v.load_changes(cx);
-                                    } else {
-                                        v.index_files(cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                        // The changes follow the disk by themselves: an icon is enough.
+                        let button = match panel {
+                            Panel::Git => div()
+                                .id("refresh")
+                                .p(zpx(4.))
+                                .rounded(zpx(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(ink::selected())))
+                                .child(icon(Icon::Refresh, ink::muted())),
+                            _ => small_button("refresh", tr("Actualizar", "Refresh").into(), true),
+                        };
+                        el.child(button.on_click(cx.listener(move |v, _, _, cx| {
+                            if panel == Panel::Git {
+                                v.load_changes(cx);
+                            } else {
+                                v.index_files(cx);
+                            }
+                            cx.notify();
+                        })))
                     }),
             )
             .when(panel != Panel::Git, |el| {

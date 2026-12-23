@@ -229,13 +229,15 @@ impl GitRead for Fake {
     fn commit_files(&self, _: &Path, compared: &Compared) -> io::Result<CommitFiles> {
         let parent = compared.parent.as_deref().unwrap_or("nothing");
         Ok(CommitFiles {
-            entries: vec![Entry {
-                group: Group::Committed,
-                path: format!("from-{parent}.rs").into(),
-                old_path: None,
-                status: 'M',
-                lines: Some((1, 1)),
-            }],
+            entries: [format!("from-{parent}.rs"), "a.rs".into()]
+                .map(|path| Entry {
+                    group: Group::Committed,
+                    path: path.into(),
+                    old_path: None,
+                    status: 'M',
+                    lines: Some((1, 1)),
+                })
+                .into(),
             outside: 0,
         })
     }
@@ -1152,6 +1154,49 @@ fn a_commit_is_viewed_from_the_commit_form_and_the_choice_of_tab_is_remembered()
     );
     assert_eq!(seen[1].2, "sha0 from-sha1.rs sha0");
     assert_eq!((seen[3].0, seen[3].1, seen[3].2.as_str()), (true, 1, "-"));
+}
+
+/// The commit on screen with the files shown, and the file whose history is listed.
+fn versions(v: &ReviewView, _: &App) -> (String, String) {
+    let view = v.nav.git.view.as_ref();
+    let shown = view.and_then(|view| {
+        let opened = view.commit.as_ref()?;
+        let files = view.sections.iter();
+        let files: Vec<String> = files.map(|s| s.entry.path.display().to_string()).collect();
+        Some(format!("{} {}", opened.commit.sha, files.join(",")))
+    });
+    let file = v.nav.git.history.file.as_ref();
+    (
+        shown.unwrap_or_default(),
+        file.map(|f| f.display().to_string()).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn the_history_of_a_file_shows_its_versions_and_the_whole_commit_on_demand() {
+    let fake = two_working_files();
+    *fake.log.lock().unwrap() = vec![logged(0), logged(1)];
+    let seen = run(
+        fake,
+        versions,
+        vec![
+            open_panel(),
+            step(|v, cx| v.file_history("a.rs".into(), cx)),
+            step(|v, cx| v.open_commit(logged(1), 0, cx)),
+            step(|v, cx| v.show_whole_commit(true, cx)),
+            step(|v, cx| v.show_whole_commit(false, cx)),
+            step(|v, cx| v.leave_file_history(cx)),
+            step(|v, cx| v.open_commit(logged(0), 0, cx)),
+        ],
+    );
+    let at = |shown: &str, file: &str| (shown.to_owned(), file.to_owned());
+    // The newest version opens by itself, with that file alone.
+    assert_eq!(seen[1], at("sha0 a.rs", "a.rs"));
+    assert_eq!(seen[2], at("sha1 a.rs", "a.rs"));
+    assert_eq!(seen[3], at("sha1 from-sha2.rs,a.rs", "a.rs"));
+    assert_eq!(seen[4], at("sha1 a.rs", "a.rs"));
+    assert_eq!(seen[5].1, "");
+    assert_eq!(seen[6], at("sha0 from-sha1.rs,a.rs", ""));
 }
 
 #[test]

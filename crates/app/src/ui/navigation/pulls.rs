@@ -3,6 +3,7 @@
 //! earlier question, or for another workspace, is dropped.
 use super::super::settings::{self, GitTab};
 use super::commit::why;
+use super::commit::wide_button;
 use super::history::copy_button;
 use super::*;
 use crate::ui::theme::ink;
@@ -602,7 +603,7 @@ impl ReviewView {
     ) {
         head.parents = vec![merge_base];
         self.leave_terminal(cx);
-        self.open_compared(head, 0, Some(label), cx);
+        self.open_compared(head, 0, Some(label), None, cx);
     }
 
     fn field_box(&self, field: Field, label: &str, height: f32, cx: &mut Context<Self>) -> Div {
@@ -665,20 +666,76 @@ impl ReviewView {
             ("pr-filter-closed", PrFilter::Closed),
         ]
         .map(|(id, filter)| {
-            small_button(id, filter_label(filter).into(), true)
-                .when(filter == pulls.filter, |el| el.bg(rgb(ink::selected())))
+            let on = filter == pulls.filter;
+            div()
+                .id(id)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(zpx(3.))
+                .rounded(zpx(4.))
+                .text_size(zpx(11.))
+                .text_color(rgb(if on { ink::white() } else { ink::muted() }))
+                .when(on, |el| el.bg(rgb(ink::selected())))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(ink::white())))
+                .child(filter_label(filter))
                 .on_click(cx.listener(move |v, _, _, cx| v.choose_pull_filter(filter, cx)))
         });
-        out.push(buttons().children(chips).into_any_element());
-        let new = small_button("pr-new", tr("Crear PR", "Create PR").into(), true)
-            .on_click(cx.listener(|v, _, _, cx| v.open_pull_form(cx)));
-        let label = match pulls.loading {
-            true => tr("Consultando…", "Checking…"),
-            false => tr("Actualizar", "Refresh"),
+        out.push(
+            row()
+                .flex_none()
+                .mx(zpx(12.))
+                .p(zpx(2.))
+                .gap(zpx(2.))
+                .rounded(zpx(6.))
+                .border_1()
+                .border_color(rgb(ink::line()))
+                .children(chips)
+                .into_any_element(),
+        );
+        let repository = pulls.listed.as_ref().map(|l| l.repository.slug.clone());
+        let color = if pulls.loading {
+            ink::disabled()
+        } else {
+            ink::muted()
         };
-        let refresh = small_button("pr-refresh", label.into(), !pulls.loading)
-            .on_click(cx.listener(|v, _, _, cx| v.load_pulls(false, cx)));
-        out.push(buttons().child(new).child(refresh).into_any_element());
+        let refresh = div()
+            .id("pr-refresh")
+            .p(zpx(4.))
+            .rounded(zpx(4.))
+            .child(icon(Icon::Refresh, color))
+            .when(!pulls.loading, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .on_click(cx.listener(|v, _, _, cx| v.load_pulls(false, cx)))
+            });
+        let new = tool_button(
+            "pr-new",
+            Icon::Plus,
+            tr("Crear PR", "Create PR"),
+            ink::white(),
+            true,
+        )
+        .bg(rgb(ink::blue()))
+        .border_color(rgb(ink::blue()))
+        .hover(|s| s.bg(rgb(ink::blue())).opacity(0.85))
+        .on_click(cx.listener(|v, _, _, cx| v.open_pull_form(cx)));
+        out.push(
+            buttons()
+                .py(zpx(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .children(repository),
+                )
+                .child(refresh)
+                .child(new)
+                .into_any_element(),
+        );
         if let Some(pull) = &pulls.done {
             let (n, title) = (pull.number, pull.title.clone());
             let detail = pull.clone();
@@ -711,10 +768,22 @@ impl ReviewView {
         let Some(listed) = &pulls.listed else {
             return out;
         };
-        out.push(line(listed.repository.slug.clone(), ink::muted()).into_any_element());
         if listed.pulls.is_empty() && !listed.more {
-            let text = tr("No hay PR en esta lista", "No PR in this list");
-            out.push(line(text, ink::muted()).into_any_element());
+            let text = tr("No hay PR en esta lista", "No pull requests here");
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_center()
+                    .py(zpx(32.))
+                    .gap(zpx(8.))
+                    .text_size(zpx(12.))
+                    .text_color(rgb(ink::muted()))
+                    .child(icon(Icon::Git, ink::muted()))
+                    .child(text)
+                    .into_any_element(),
+            );
         }
         // The one just created may not be in the list shown.
         let done = pulls.done.as_ref();
@@ -744,7 +813,14 @@ impl ReviewView {
         let (state, color) = state_label(pull.state);
         let number = pull.number;
         let branches = format!("{} → {}", pull.head, pull.base);
-        let detail = format!("{} · {}", pull.author, pull.updated);
+        let detail = format!("#{number} · {} · {}", pull.author, pull.updated);
+        let small = |text: String| {
+            div()
+                .truncate()
+                .text_size(zpx(11.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+        };
         let head = div()
             .id(("pr", number as usize))
             .flex()
@@ -752,30 +828,30 @@ impl ReviewView {
             .flex_none()
             .overflow_hidden()
             .px(zpx(12.))
-            .py(zpx(4.))
+            .py(zpx(8.))
+            .gap(zpx(2.))
+            .border_b_1()
+            .border_color(rgb(ink::line()))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
-            .child(div().truncate().child(format!("#{number} {}", pull.title)))
-            .child(
-                div()
-                    .truncate()
-                    .text_size(zpx(12.))
-                    .text_color(rgb(ink::muted()))
-                    .child(branches),
-            )
             .child(
                 row()
                     .gap(zpx(8.))
-                    .text_size(zpx(12.))
+                    .child(div().flex_1().truncate().child(pull.title.clone()))
                     .child(
                         div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(rgb(ink::muted()))
-                            .child(detail),
-                    )
-                    .child(div().flex_none().text_color(rgb(color)).child(state)),
+                            .flex_none()
+                            .px(zpx(6.))
+                            .rounded(zpx(8.))
+                            .border_1()
+                            .border_color(rgb(color))
+                            .text_size(zpx(10.))
+                            .text_color(rgb(color))
+                            .child(state),
+                    ),
             )
+            .child(small(detail))
+            .child(small(branches).font_family(self.mono))
             .on_click(cx.listener(move |v, _, _, cx| {
                 let pulls = &mut v.nav.git.pulls;
                 pulls.selected = (pulls.selected != Some(number)).then_some(number);
@@ -823,8 +899,14 @@ impl ReviewView {
 
     fn pull_form(&self, form: &Form, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out: Vec<AnyElement> = Vec::new();
-        let cancel = small_button("pr-cancel", tr("Cancelar", "Cancel").into(), true)
-            .on_click(cx.listener(|v, _, _, cx| v.close_pull_form(cx)));
+        let cancel = tool_button(
+            "pr-cancel",
+            Icon::Close,
+            tr("Cancelar", "Cancel"),
+            ink::white(),
+            true,
+        )
+        .on_click(cx.listener(|v, _, _, cx| v.close_pull_form(cx)));
         let title = div().flex_1().child(tr("Nuevo PR", "New PR"));
         out.push(buttons().child(title).child(cancel).into_any_element());
         if let Some(why) = &form.failed {
@@ -1017,9 +1099,15 @@ impl ReviewView {
                 && !form.busy
                 && !self.nav.git.publishing
                 && !self.nav.git.writing;
-            let send = small_button("pr-submit", label.into(), ready)
+            let send = wide_button("pr-submit", label.into(), ready, true)
                 .on_click(cx.listener(|v, _, _, cx| v.submit_pull(cx)));
-            out.push(buttons().child(send).into_any_element());
+            out.push(
+                div()
+                    .px(zpx(12.))
+                    .py(zpx(6.))
+                    .child(send)
+                    .into_any_element(),
+            );
         }
         out
     }

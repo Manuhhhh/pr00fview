@@ -138,13 +138,14 @@ compares all of it in one scroll. A partially staged file appears once per group
 
 **Staging and committing.** The box on each row stages or unstages that file without opening
 it, and each group has **Stage all** / **Unstage all**. In the comparison, each block of
-changes has **Prepare block** (unstaged) or **Unstage block** (staged): only those saved
+changes has **Stage block** (unstaged) or **Unstage block** (staged): only those saved
 lines move in the index, and a partly staged file shows a dash on both its rows. New and
-deleted files, binaries and files that are not UTF-8 are staged whole. Below the list, write a message and
-press **Commit staged (N)** (or Enter). The commit takes the whole index, so staged files
+deleted files, binaries and files that are not UTF-8 are staged whole. While there are changes,
+write a message below the list and press **Commit N files** (or Enter). The highlighted button
+is always the next step: commit, then publish, then **Create PR**. The commit takes the whole index, so staged files
 outside the open folder are named first. Your hooks and signing apply. Before writing,
 Pr00fview checks that the branch, HEAD, index and files still are what the list showed; a
-file with an unsaved draft is not staged. **Publishing.** Below the commit button, **Publish to origin/branch** sends the last commit to
+file with an unsaved draft is not staged. **Publishing.** **Publish N commits to origin/branch** sends the last commit to
 the remote Git would push to, always under the branch's own name, and **Commit and publish**
 does both. A remote with several push addresses is left to the terminal. It never forces: if the remote moved ahead the push is refused and the commit is
 kept. Without a connection it says **Publication not confirmed** and you can retry the push
@@ -158,8 +159,11 @@ branch, 50 at a time (**Load more**), with subject, author, date, short SHA and 
 branch's remote had the commit at the last push or fetch.
 
 - Search by part of the message or the author, or by the start of the SHA (4 characters or
-  more). **File or folder** takes a path relative to the open folder; **History** in a file
-  header fills it in. A renamed file is listed from its rename on.
+  more). **File or folder** takes a path relative to the open folder. A renamed file is listed
+  from its rename on.
+- **History** in a file header lists the versions of that file and opens the newest, showing
+  that file alone. **Whole commit** shows everything its commit changed, **Only this file**
+  goes back, and **All commits** returns to the list of the branch.
 - Choosing a commit opens its files in the same comparison, read-only. A merge is compared
   with its first parent; **Parent N of M · Change** picks another. In a subfolder, files
   outside it are counted but not shown.

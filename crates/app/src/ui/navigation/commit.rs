@@ -2,7 +2,7 @@
 //! port against what the list shows, and runs off the UI thread.
 use super::*;
 use crate::ui::theme::ink;
-use gpui::{ClipboardItem, Stateful};
+use gpui::{AnyElement, ClipboardItem, Stateful};
 use pr00fview_core::ports::git::{Block, Entry, Group, Upstream, WriteError};
 
 enum Write {
@@ -318,18 +318,20 @@ impl ReviewView {
         Some(button.on_click(cx.listener(move |v, _, _, cx| v.toggle_group(group, cx))))
     }
 
-    /// The message and the button below the list.
+    /// What can be done next, below the list: the message while there is something to
+    /// commit, then sending it to the remote and proposing it.
     pub(super) fn commit_form(&self, cx: &mut Context<Self>) -> Option<Div> {
         let git = &self.nav.git;
         if !matches!(git.read, Some(Ok(()))) {
             return None;
         }
-        let input = self.nav.field(Field::Commit);
-        let empty = input.read(cx).text().trim().is_empty();
-        let focus = input.focus_handle(cx);
-        let count = self.staged_count();
-        let ready = count > 0 && !empty && !git.writing;
-        let outside = &git.status.outside;
+        let status = &git.status;
+        let dirty = !status.entries.is_empty() || !status.outside.is_empty();
+        let next = next_step(dirty, status.upstream.as_ref().map(|u| u.ahead));
+        // Nothing to commit, send or report leaves no empty strip.
+        if !dirty && status.upstream.is_none() && git.committed.is_none() {
+            return None;
+        }
         Some(
             div()
                 .flex_none()
@@ -340,105 +342,135 @@ impl ReviewView {
                 .py(zpx(8.))
                 .border_t_1()
                 .border_color(rgb(ink::line()))
-                .when(!outside.is_empty(), |el| {
-                    let paths: Vec<String> =
-                        outside.iter().map(|p| p.display().to_string()).collect();
-                    let paths = paths.join(", ");
-                    el.child(
-                        div()
-                            .text_size(zpx(12.))
-                            .text_color(rgb(ink::amber()))
-                            .child(localize!(
-                                "También entran, fuera de esta carpeta: {paths}",
-                                "Also committed, outside this folder: {paths}"
-                            )),
-                    )
-                })
-                .child(
-                    div()
-                        .id("commit-message")
-                        .relative()
-                        .h(zpx(30.))
-                        .px(zpx(8.))
-                        .py(zpx(4.))
-                        .line_height(zpx(20.))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(rgb(ink::border()))
-                        .rounded(zpx(4.))
-                        .bg(rgb(ink::page()))
-                        .cursor_text()
-                        .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
-                        .when(input.read(cx).text().is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left(zpx(10.))
-                                    .text_color(rgb(ink::muted()))
-                                    .text_size(zpx(12.))
-                                    .child(tr("Mensaje del commit…", "Commit message…")),
-                            )
-                        })
-                        .child(input.clone()),
-                )
-                .child(
-                    small_button(
-                        "commit",
-                        localize!("Commit de preparados ({count})", "Commit staged ({count})"),
-                        ready,
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| v.commit_staged(cx))),
-                )
-                .when(git.status.upstream.is_some(), |el| {
-                    let button = small_button(
-                        "commit-publish",
-                        tr("Commit y publicar", "Commit and publish").into(),
-                        ready && !git.publishing,
-                    );
-                    el.child(button.on_click(cx.listener(|v, _, _, cx| v.commit_and_publish(cx))))
-                })
-                .children(self.publication(cx))
-                .when(git.status.upstream.is_some(), |el| {
-                    let button =
-                        small_button("create-pr", tr("Crear PR", "Create PR").into(), true);
-                    el.child(button.on_click(cx.listener(|v, _, _, cx| v.open_pull_form(cx))))
-                })
                 .when_some(git.committed.clone(), |el, sha| {
-                    let short: String = sha.chars().take(8).collect();
-                    let viewed = sha.clone();
-                    el.child(
-                        row()
-                            .gap(zpx(8.))
-                            .text_size(zpx(12.))
-                            .text_color(rgb(ink::green()))
-                            .child(localize!("Commit {short} creado", "Committed {short}"))
-                            .child(div().flex_1())
-                            .child(
-                                small_button(
-                                    "view-commit",
-                                    tr("Ver commit", "View commit").into(),
-                                    true,
-                                )
-                                .on_click(
-                                    cx.listener(move |v, _, _, cx| {
-                                        v.view_commit(viewed.clone(), cx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                small_button("copy-sha", tr("Copiar SHA", "Copy SHA").into(), true)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        let item = ClipboardItem::new_string(sha.clone());
-                                        cx.write_to_clipboard(item);
-                                    })),
-                            ),
-                    )
+                    el.child(self.committed_line(sha, cx))
+                })
+                .when(dirty, |el| el.children(self.composer(cx)))
+                .children(self.publication(next, cx))
+                .when(status.upstream.is_some(), |el| {
+                    let primary = next == NextStep::CreatePull;
+                    let button = wide_button(
+                        "create-pr",
+                        tr("Crear PR", "Create PR").into(),
+                        true,
+                        primary,
+                    );
+                    el.child(button.on_click(cx.listener(|v, _, _, cx| v.open_pull_form(cx))))
                 }),
         )
     }
 
+    /// The message and the buttons that commit it.
+    fn composer(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let git = &self.nav.git;
+        let input = self.nav.field(Field::Commit);
+        let empty = input.read(cx).text().trim().is_empty();
+        let focus = input.focus_handle(cx);
+        let count = self.staged_count();
+        let ready = count > 0 && !empty && !git.writing;
+        let mut out = Vec::new();
+        if !git.status.outside.is_empty() {
+            let paths: Vec<String> = git
+                .status
+                .outside
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            let paths = paths.join(", ");
+            out.push(
+                div()
+                    .text_size(zpx(12.))
+                    .text_color(rgb(ink::amber()))
+                    .child(localize!(
+                        "También entran, fuera de esta carpeta: {paths}",
+                        "Also committed, outside this folder: {paths}"
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out.push(
+            div()
+                .id("commit-message")
+                .relative()
+                .h(zpx(30.))
+                .px(zpx(8.))
+                .py(zpx(4.))
+                .line_height(zpx(20.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(rgb(ink::border()))
+                .rounded(zpx(4.))
+                .bg(rgb(ink::page()))
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+                .when(input.read(cx).text().is_empty(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(zpx(10.))
+                            .text_color(rgb(ink::muted()))
+                            .text_size(zpx(12.))
+                            .child(tr("Mensaje del commit…", "Commit message…")),
+                    )
+                })
+                .child(input.clone())
+                .into_any_element(),
+        );
+        if count == 0 {
+            out.push(
+                div()
+                    .text_size(zpx(12.))
+                    .text_color(rgb(ink::muted()))
+                    .child(tr(
+                        "Prepará archivos para hacer el commit",
+                        "Stage files to commit",
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let commit = wide_button("commit", commit_label(count), ready, true)
+            .on_click(cx.listener(|v, _, _, cx| v.commit_staged(cx)));
+        out.push(commit.into_any_element());
+        if git.status.upstream.is_some() {
+            let both = wide_button(
+                "commit-publish",
+                tr("Commit y publicar", "Commit and publish").into(),
+                ready && !git.publishing,
+                false,
+            )
+            .on_click(cx.listener(|v, _, _, cx| v.commit_and_publish(cx)));
+            out.push(both.into_any_element());
+        }
+        out
+    }
+
+    /// The commit just made, with what can be done with it.
+    fn committed_line(&self, sha: String, cx: &mut Context<Self>) -> Div {
+        let short: String = sha.chars().take(8).collect();
+        let viewed = sha.clone();
+        row()
+            .flex_wrap()
+            .gap(zpx(8.))
+            .text_size(zpx(12.))
+            .text_color(rgb(ink::green()))
+            .child(localize!("Commit {short} creado", "Committed {short}"))
+            .child(div().flex_1())
+            .child(
+                small_button("view-commit", tr("Ver commit", "View commit").into(), true)
+                    .on_click(cx.listener(move |v, _, _, cx| v.view_commit(viewed.clone(), cx))),
+            )
+            .child(
+                small_button("copy-sha", tr("Copiar SHA", "Copy SHA").into(), true).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        let item = ClipboardItem::new_string(sha.clone());
+                        cx.write_to_clipboard(item);
+                    }),
+                ),
+            )
+    }
+
     /// Where the branch goes and whether its last commit is there.
-    fn publication(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn publication(&self, next: NextStep, cx: &mut Context<Self>) -> Option<Div> {
         let git = &self.nav.git;
         let head = git.status.revision.head.clone()?;
         let short: String = head.chars().take(8).collect();
@@ -495,25 +527,112 @@ impl ReviewView {
                     }),
             );
         }
-        let state = if git.unconfirmed {
-            tr("Publicación sin confirmar", "Publication not confirmed")
-        } else {
-            tr("Solo local", "Local only")
-        };
         let label = match (git.publishing, upstream.ahead) {
             (true, _) => tr("Publicando…", "Publishing…").to_string(),
-            (false, Some(n)) => localize!("Publicar en {to} ({n})", "Publish to {to} ({n})"),
+            (false, Some(1)) => {
+                localize!("Publicar 1 commit en {to}", "Publish 1 commit to {to}")
+            }
+            (false, Some(n)) => {
+                localize!(
+                    "Publicar {n} commits en {to}",
+                    "Publish {n} commits to {to}"
+                )
+            }
             (false, None) => localize!("Publicar rama en {to}", "Publish branch to {to}"),
         };
-        let button = small_button("publish", label, !git.publishing && !git.writing);
+        let button = wide_button(
+            "publish",
+            label,
+            !git.publishing && !git.writing,
+            next == NextStep::Publish,
+        );
         Some(
             column
-                .child(div().text_color(rgb(ink::amber())).child(state))
+                .when(git.unconfirmed, |el| {
+                    el.child(
+                        div()
+                            .text_color(rgb(ink::amber()))
+                            .child(tr("Publicación sin confirmar", "Publication not confirmed")),
+                    )
+                })
                 .child(button.on_click(cx.listener(|v, _, _, cx| v.publish(cx)))),
         )
     }
 }
 
+/// The action that moves the work forward, given the files and the remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextStep {
+    Commit,
+    Publish,
+    CreatePull,
+    Nothing,
+}
+
+/// `ahead` is `None` without a remote branch to send to, and `Some(None)` while the remote
+/// has never had this branch.
+fn next_step(dirty: bool, ahead: Option<Option<u32>>) -> NextStep {
+    match ahead {
+        _ if dirty => NextStep::Commit,
+        None => NextStep::Nothing,
+        Some(Some(0)) => NextStep::CreatePull,
+        Some(_) => NextStep::Publish,
+    }
+}
+
+fn commit_label(count: usize) -> String {
+    match count {
+        0 => "Commit".into(),
+        1 => tr("Commit de 1 archivo", "Commit 1 file").into(),
+        n => localize!("Commit de {n} archivos", "Commit {n} files"),
+    }
+}
+
+/// A button across the panel; the primary one is the step that comes next.
+pub(super) fn wide_button(
+    id: &'static str,
+    label: String,
+    enabled: bool,
+    primary: bool,
+) -> Stateful<Div> {
+    small_button(id, label, enabled)
+        .flex()
+        .justify_center()
+        .py(zpx(3.))
+        .text_size(zpx(12.))
+        .when(primary && enabled, |el| {
+            el.bg(rgb(ink::blue()))
+                .border_color(rgb(ink::blue()))
+                .hover(|s| s.bg(rgb(ink::blue())).opacity(0.85))
+        })
+}
+
 fn destination(upstream: &Upstream) -> String {
     format!("{}/{}", upstream.remote, upstream.branch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_files_make_committing_the_next_step() {
+        assert_eq!(next_step(true, None), NextStep::Commit);
+        assert_eq!(next_step(true, Some(Some(2))), NextStep::Commit);
+    }
+
+    #[test]
+    fn a_clean_tree_publishes_what_the_remote_lacks_and_then_proposes_it() {
+        assert_eq!(next_step(false, Some(Some(2))), NextStep::Publish);
+        assert_eq!(next_step(false, Some(None)), NextStep::Publish);
+        assert_eq!(next_step(false, Some(Some(0))), NextStep::CreatePull);
+        assert_eq!(next_step(false, None), NextStep::Nothing);
+    }
+
+    #[test]
+    fn the_commit_button_says_how_many_files_it_takes() {
+        assert_eq!(commit_label(0), "Commit");
+        assert_eq!(commit_label(1), "Commit de 1 archivo");
+        assert_eq!(commit_label(3), "Commit de 3 archivos");
+    }
 }
