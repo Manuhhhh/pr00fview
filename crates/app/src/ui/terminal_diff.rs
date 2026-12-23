@@ -308,7 +308,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Keeps the Git views on screen up to date while other programs edit the files.
+    /// Keeps the Git views and the file list up to date while other programs edit the files.
     pub(super) fn watch_git(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -321,6 +321,7 @@ impl ReviewView {
                         v.read_terminal_diff(true, cx);
                     }
                     v.poll_git_changes(cx);
+                    v.poll_files(cx);
                 });
                 if looked.is_err() {
                     return;

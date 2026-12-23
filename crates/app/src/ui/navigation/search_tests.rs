@@ -83,3 +83,58 @@ fn every_batch_adds_its_files_to_the_results() {
     assert_eq!(*seen.borrow(), Some((70, 70, (72, 70), 140, false)));
     assert_eq!(*service.0.lock().unwrap(), [64, 6]);
 }
+
+/// A project whose files can change behind the window.
+#[derive(Default)]
+struct Listing(Mutex<Vec<PathBuf>>);
+
+impl Navigation for Listing {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn search(&self, _: &Path, _: &[PathBuf], _: &str) -> Vec<Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
+        Ok(vec![])
+    }
+    fn diff(&self, _: &Path, _: &Change) -> io::Result<String> {
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn the_explorer_follows_files_added_and_removed_by_other_programs() {
+    let seen = Rc::new(RefCell::new(vec![]));
+    let report = seen.clone();
+    let service = Arc::new(Listing::default());
+    let used = service.clone();
+    gpui_platform::headless().run(move |cx| {
+        let view = cx.new(|cx| {
+            let mut v = plain_view(&PathBuf::from("listing-workspace"), "x", cx);
+            Arc::get_mut(&mut v.services).unwrap().navigation = used;
+            v
+        });
+        cx.spawn(async move |cx| {
+            let timers = cx.background_executor().clone();
+            let pause = || timers.timer(Duration::from_millis(200));
+            *service.0.lock().unwrap() = vec!["a".into(), "b".into()];
+            view.update(cx, |v, cx| v.index_files(cx));
+            pause().await;
+            *service.0.lock().unwrap() = vec!["b".into(), "c".into()];
+            view.update(cx, |v, cx| v.poll_files(cx));
+            pause().await;
+            view.update(cx, |v, _| {
+                report
+                    .borrow_mut()
+                    .extend(v.nav.rows.iter().map(|r| r.path.clone()));
+            });
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert_eq!(*seen.borrow(), [PathBuf::from("b"), PathBuf::from("c")]);
+}

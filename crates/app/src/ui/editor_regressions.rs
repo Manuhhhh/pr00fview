@@ -4810,3 +4810,29 @@ mod native_switches {
         });
     }
 }
+
+#[test]
+fn an_outside_change_reloads_the_clean_files_waiting_in_other_windows() {
+    with_open_file(
+        PathBuf::from("demo"),
+        "before",
+        true,
+        vec![
+            Box::new(|v, _, cx| {
+                let clean = v.make_draft("demo/clean".into(), "old".into(), None, cx);
+                let edited = v.make_draft("demo/edited".into(), "old".into(), None, cx);
+                edited.editor.update(cx, |e, cx| e.type_text("mine ", cx));
+                v.windows.parked.extend([clean, edited]);
+                true
+            }),
+            Box::new(|v, _, cx| {
+                let text = |at: usize| v.windows.parked[at].editor.read(cx).text().to_owned();
+                if text(0) != "before" {
+                    return false;
+                }
+                assert_eq!(text(1), "mine old");
+                true
+            }),
+        ],
+    );
+}

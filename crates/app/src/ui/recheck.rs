@@ -23,6 +23,28 @@ impl ReviewView {
             let mut handled: Option<(PathBuf, String)> = None;
             loop {
                 cx.background_executor().timer(DISK_POLL).await;
+                let Ok(parked) = this.update(cx, |v, cx| v.clean_parked(cx)) else {
+                    return;
+                };
+                for (path, persisted) in parked {
+                    let Ok(text) = this.update(cx, |v, _| v.services.read_disk.clone()) else {
+                        return;
+                    };
+                    let file = path.clone();
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move { text(&file) })
+                        .await;
+                    let Some(disk) = read.ok().filter(|disk| *disk != persisted) else {
+                        continue;
+                    };
+                    if this
+                        .update(cx, |v, cx| v.reload_parked(&path, disk, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
                 let Ok((open, text)) = this.update(cx, |v, cx| {
                     let open = v.editor.as_ref().map(|draft| {
                         let persisted = draft.editor.read(cx).persisted().to_owned();
@@ -64,6 +86,32 @@ impl ReviewView {
             }
         })
         .detach();
+    }
+
+    /// The unedited files waiting in other windows, with the text each was read with.
+    fn clean_parked(&self, cx: &App) -> Vec<(PathBuf, String)> {
+        self.windows
+            .parked
+            .iter()
+            .filter_map(|draft| {
+                let editor = draft.editor.read(cx);
+                (!editor.modified()).then(|| (draft.path.clone(), editor.persisted().to_owned()))
+            })
+            .collect()
+    }
+
+    fn reload_parked(&mut self, path: &Path, text: String, cx: &mut Context<Self>) {
+        // The reload would cancel a file just clicked: the next look does it.
+        if self.activity != Activity::Idle || self.open_pending() {
+            return;
+        }
+        if let Some(draft) = self.windows.parked.iter().find(|d| d.path == path)
+            && !draft.editor.read(cx).modified()
+        {
+            draft
+                .editor
+                .update(cx, |editor, cx| editor.reload(text, cx));
+        }
     }
 
     pub(super) fn recheck_disk(&mut self, cx: &mut Context<Self>) {

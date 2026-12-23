@@ -127,6 +127,10 @@ pub(super) struct Navigator {
     git: git::GitState,
     files_note: String,
     quick: Option<Vec<PathBuf>>,
+    /// The files and empty folders last listed, to tell when the disk answers otherwise.
+    listed: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    /// A listing is being read.
+    listing: bool,
     quick_list: ListState,
     chosen: usize,
     preview: Option<Preview>,
@@ -220,6 +224,8 @@ impl Navigator {
             git: Default::default(),
             files_note: String::new(),
             quick: None,
+            listed: None,
+            listing: false,
             quick_list: list_state(),
             chosen: 0,
             preview: None,
@@ -364,6 +370,7 @@ impl ReviewView {
                 if v.workspace != ws {
                     return;
                 }
+                v.nav.listed = result.as_ref().ok().map(|f| (f.clone(), empty.clone()));
                 v.nav.explorer.empty = empty;
                 v.apply_index(result, cx);
                 if v.nav.has_lean && v.using_catalog() {
@@ -373,6 +380,44 @@ impl ReviewView {
                     v.search_code(v.nav.query(Field::Code, cx).to_owned(), cx);
                 }
                 // Detection reads the inventory, which is only complete now.
+                v.load_panel(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lists the files again, for the ones other programs added or removed.
+    pub(super) fn poll_files(&mut self, cx: &mut Context<Self>) {
+        // Nothing to compare with yet, or the last read has not answered.
+        if self.nav.listed.is_none() || self.nav.listing {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let ws = self.workspace;
+        let service = self.services.navigation.clone();
+        let explorer = self.services.explorer.clone();
+        self.nav.listing = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { (service.files(&root), explorer.empty_folders(&root)) });
+        cx.spawn(async move |this, cx| {
+            let (result, empty) = job.await;
+            this.update(cx, |v, cx| {
+                v.nav.listing = false;
+                let Ok(files) = result else {
+                    return;
+                };
+                let now = Some((files.clone(), empty.clone()));
+                if v.workspace != ws || v.nav.listed == now {
+                    return;
+                }
+                v.nav.listed = now;
+                v.nav.explorer.empty = empty;
+                v.apply_index(Ok(files), cx);
                 v.load_panel(cx);
                 cx.notify();
             })
