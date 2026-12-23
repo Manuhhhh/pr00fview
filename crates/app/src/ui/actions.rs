@@ -2,7 +2,7 @@
 //! once; with more, or with a command that did not come with the app, it lists them first.
 use std::path::{Path, PathBuf};
 
-use super::extensions::FLINT;
+use super::extensions::{FLINT, Programs};
 use super::settings::zpx;
 use super::style::*;
 use super::terminals::{footer_button, quoted};
@@ -45,25 +45,35 @@ pub(super) struct Offer {
     in_panel: bool,
 }
 
-/// Where Cargo runs something for a file of `package`: there, or in the project's only
-/// program when it is a library.
-fn program_of(package: &Path, programs: &[PathBuf]) -> Option<PathBuf> {
-    if programs.iter().any(|p| p == package) {
+/// Where a program runs for a file of `package`: there, or in the project's only program
+/// when it is a library.
+fn program_of<'a>(
+    package: &Path,
+    mut programs: impl Iterator<Item = &'a PathBuf> + Clone,
+) -> Option<PathBuf> {
+    if programs.clone().any(|p| p == package) {
         return Some(package.to_path_buf());
     }
-    match programs {
-        [only] => Some(only.clone()),
-        _ => None,
-    }
+    let only = programs.next()?;
+    programs.next().is_none().then(|| only.clone())
+}
+
+/// Whether `text` is the entry of the Blood program in `package`. Blood runs a file named by
+/// its path alone, without the rest of its package.
+fn is_blood_entry(package: Option<&PathBuf>, text: &str, programs: &Programs) -> bool {
+    let namespace = text.lines().find_map(|l| l.strip_prefix("namespace "));
+    programs.blood.iter().any(|(root, entry)| {
+        Some(root) == package && Some(entry.as_str()) == namespace.map(str::trim)
+    })
 }
 
 /// What `sources` offer for `file`. `package` gives the package of an extension holding it,
-/// and `programs` are the Cargo packages that can be run.
+/// and `programs` are the packages that can be run.
 fn offers(
     sources: &[Source],
     file: &str,
     text: &str,
-    programs: &[PathBuf],
+    programs: &Programs,
     package: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<Offer> {
     let mut out: Vec<Offer> = Vec::new();
@@ -82,11 +92,19 @@ fn offers(
                 continue;
             };
             let line = action.line(&quoted(inside), source.cargo);
-            let runs = action.in_package && action.command.starts_with("{cargo} run");
-            let Some(folder) = (match runs {
-                true => program_of(&folder, programs),
-                false => Some(folder),
-            }) else {
+            let command = action.command.as_str();
+            let folder = if action.in_package && command.starts_with("{cargo} run") {
+                program_of(&folder, programs.cargo.iter())
+            } else if action.in_package && command.starts_with("blood run") {
+                program_of(&folder, programs.blood.iter().map(|(root, _)| root))
+            } else if command.starts_with("blood run")
+                && is_blood_entry(found.as_ref(), text, programs)
+            {
+                None
+            } else {
+                Some(folder)
+            };
+            let Some(folder) = folder else {
                 continue;
             };
             let offer = Offer {
@@ -355,6 +373,61 @@ mod tests {
         }
     }
 
+    fn cargo(programs: &[&str]) -> Programs {
+        Programs {
+            cargo: programs.iter().map(PathBuf::from).collect(),
+            ..Programs::default()
+        }
+    }
+
+    #[test]
+    fn a_blood_package_runs_its_entry_and_a_loose_file_runs_itself() {
+        let run = |label, command, in_package: bool| Action {
+            suffixes: vec![".blood".into()],
+            contains: (!in_package).then(|| "fn main(".into()),
+            ..action(ActionKind::Run, label, command, in_package)
+        };
+        let actions = [
+            run("Dev", "blood run", true),
+            run("This file", "blood run {file}", false),
+        ];
+        let sources = [Source {
+            id: "blood-tests",
+            built_in: true,
+            actions: &actions,
+            cargo: "cargo",
+        }];
+        let programs = Programs {
+            blood: vec![("app".into(), "sandbox".into())],
+            ..cargo(&["other"])
+        };
+        let shown = |file: &str, text: &str, package: Option<&str>| -> Vec<(String, PathBuf)> {
+            let found = offers(&sources, file, text, &programs, |_| {
+                package.map(PathBuf::from)
+            });
+            found.into_iter().map(|o| (o.line, o.folder)).collect()
+        };
+        let entry = ("blood run".to_owned(), PathBuf::from("app"));
+        let only = std::slice::from_ref(&entry);
+        let main = "namespace sandbox\n\npub fn main() {}\n";
+        // By its path, the entry would not find the rest of its package.
+        assert_eq!(shown("app/main.blood", main, Some("app")), only);
+        assert_eq!(shown("app/sim.blood", "", Some("app")), only);
+        assert_eq!(shown("lib/a.blood", "", Some("lib")), only);
+        let tool = "namespace sandbox.tool\n\npub fn main() {}\n";
+        assert_eq!(
+            shown("app/tool.blood", tool, Some("app")),
+            [
+                entry.clone(),
+                ("blood run 'tool.blood'".into(), "app".into())
+            ]
+        );
+        assert_eq!(
+            shown("a.blood", "fn main() {}", None),
+            [("blood run 'a.blood'".into(), "".into())]
+        );
+    }
+
     #[test]
     fn each_way_runs_in_its_package_with_the_file_named_from_there() {
         let actions = [
@@ -368,7 +441,7 @@ mod tests {
             actions: &actions,
             cargo: "cargo",
         }];
-        let inside = offers(&sources, "app/src/a b.rs", "", &["app".into()], |_| {
+        let inside = offers(&sources, "app/src/a b.rs", "", &cargo(&["app"]), |_| {
             Some("app".into())
         });
         let lines: Vec<_> = inside.iter().map(|o| o.line.as_str()).collect();
@@ -377,7 +450,7 @@ mod tests {
             ["cargo run", "cargo run --release", "rustc 'src/a b.rs'"]
         );
         assert!(inside.iter().all(|o| o.folder == Path::new("app")));
-        let outside = offers(&sources, "a.rs", "", &[], |_| None);
+        let outside = offers(&sources, "a.rs", "", &cargo(&[]), |_| None);
         assert_eq!(outside.len(), 1);
     }
 
@@ -394,8 +467,7 @@ mod tests {
             cargo: "cargo",
         }];
         let shown = |programs: &[&str]| -> Vec<(String, PathBuf)> {
-            let programs: Vec<PathBuf> = programs.iter().map(PathBuf::from).collect();
-            let found = offers(&sources, "lib/src/a.rs", "", &programs, |_| {
+            let found = offers(&sources, "lib/src/a.rs", "", &cargo(programs), |_| {
                 Some("lib".into())
             });
             found.into_iter().map(|o| (o.line, o.folder)).collect()
@@ -424,7 +496,7 @@ mod tests {
                 source("rust-tests", &rust, compiler),
                 source(FLINT, &flint, "flint"),
             ];
-            let found = offers(&sources, "a.rs", "", &[], |_| Some("".into()));
+            let found = offers(&sources, "a.rs", "", &cargo(&[]), |_| Some("".into()));
             found
                 .into_iter()
                 .map(|o| (o.line, o.in_panel))
@@ -451,7 +523,7 @@ mod tests {
                 actions: &actions,
                 cargo: "cargo",
             }];
-            offers(&sources, "a.rs", "", &[], |_| Some("".into()))
+            offers(&sources, "a.rs", "", &cargo(&[]), |_| Some("".into()))
         };
         let [plain, release] = <[Offer; 2]>::try_from(typed(true)).unwrap();
         let both = || vec![plain.clone(), release.clone()].into_iter();

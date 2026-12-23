@@ -98,6 +98,30 @@ fn cargo_programs(files: &[PathBuf], reader: &dyn FileReader) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The Blood packages that name an entry, with its namespace: `app` for `entry: "app.main"`.
+fn blood_programs(files: &[PathBuf], reader: &dyn FileReader) -> Vec<(PathBuf, String)> {
+    files
+        .iter()
+        .filter(|f| f.file_name().is_some_and(|n| n == "package.blood"))
+        .filter_map(|file| {
+            let bytes = reader.read(file).ok()?;
+            let text = String::from_utf8_lossy(&bytes);
+            let entry = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .find_map(|line| {
+                    let (before, after) = line.split_once("entry:")?;
+                    // Not the end of another field's name.
+                    let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                    let value = after.trim_start().strip_prefix('"')?;
+                    whole.then(|| value.split('"').next())?
+                })?;
+            let (namespace, _) = entry.rsplit_once('.')?;
+            Some((file.parent()?.to_path_buf(), namespace.to_owned()))
+        })
+        .collect()
+}
+
 /// The kind of code a declaration's name is written as: Vitest and Bun name a test with a
 /// string, the others with an identifier.
 fn name_kind(declaration: &Declaration) -> &'static str {
@@ -109,12 +133,79 @@ fn name_kind(declaration: &Declaration) -> &'static str {
     }
 }
 
-/// A declaration's name in the colors of the code it comes from, its modules dimmed.
-fn colored_name(declaration: &Declaration) -> gpui::StyledText {
+/// Where the code of a label that also quotes some starts, and its language: the clause of
+/// `area: needs { std.sys.Net }`, or the expression of `small · count < 3`.
+fn quoted_code(declaration: &Declaration) -> Option<(&'static str, usize)> {
+    let (language, separator) = match declaration.identity.provider.as_str() {
+        "blood-contracts" | "blood-refinements" => ("blood", ": "),
+        "tla-ts" => ("ts", " · "),
+        _ => return None,
+    };
+    let at = declaration.label.find(separator)?;
+    Some((language, at + separator.len()))
+}
+
+/// `code` with a string left open, as a shortened clause may, blanked from its quote: it would
+/// color the lines after it.
+fn closed(code: &str) -> String {
+    let (mut open, mut escaped) = (None, false);
+    for (at, c) in code.char_indices() {
+        if c == '"' && !escaped {
+            open = match open {
+                Some(_) => None,
+                None => Some(at),
+            };
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    let end = open.unwrap_or(code.len());
+    format!("{}{}", &code[..end], " ".repeat(code.len() - end))
+}
+
+/// The colors of the code quoted in the labels of `declarations`, by label.
+fn code_colors<'a>(
+    declarations: impl Iterator<Item = &'a Declaration>,
+    highlight: &Highlight,
+) -> HashMap<String, Highlights> {
+    let mut by_language: HashMap<&str, Vec<(&str, usize)>> = HashMap::new();
+    for declaration in declarations {
+        if let Some((language, at)) = quoted_code(declaration) {
+            let labels = by_language.entry(language).or_default();
+            labels.push((&declaration.label, at));
+        }
+    }
+    let mut colors = HashMap::new();
+    for (language, labels) in by_language {
+        // One text for all of them: a line each.
+        let lines: Vec<String> = labels.iter().map(|(l, at)| closed(&l[*at..])).collect();
+        let text = lines.join("\n");
+        for ((label, at), spans) in labels.iter().zip(fit(&text, highlight(language, &text))) {
+            let shifted = line_highlights(&spans)
+                .into_iter()
+                .map(|(range, style)| (range.start + at..range.end + at, style));
+            colors.insert((*label).to_owned(), shifted.collect());
+        }
+    }
+    colors
+}
+
+/// A declaration's name in the colors of the code it comes from, its modules dimmed. `code`
+/// are the colors of the code it quotes.
+fn name_colors(declaration: &Declaration, code: Option<&Highlights>) -> Highlights {
     let label = &declaration.label;
-    let kind = name_kind(declaration);
+    let quoted = quoted_code(declaration);
+    // What is before the quoted code names a function or, capitalized, a type.
+    let named = quoted.map_or(label.len(), |(_, at)| {
+        let name = label[..at].trim_end();
+        name.trim_end_matches([':', '·']).trim_end().len()
+    });
+    let kind = match quoted {
+        Some(_) if label.starts_with(char::is_uppercase) => "type",
+        Some(_) => "function",
+        None => name_kind(declaration),
+    };
     let modules = match kind {
-        "function" => label.rfind("::").map_or(0, |at| at + 2),
+        "function" => label[..named].rfind("::").map_or(0, |at| at + 2),
         _ => 0,
     };
     let color = |color: u32| gpui::HighlightStyle {
@@ -124,10 +215,17 @@ fn colored_name(declaration: &Declaration) -> gpui::StyledText {
     let name = theme::syntax_on(kind, ink::selected());
     let parts = [
         (0..modules, color(ink::muted())),
-        (modules..label.len(), color(name)),
+        (modules..named, color(name)),
     ];
-    gpui::StyledText::new(label.clone())
-        .with_highlights(parts.into_iter().filter(|(part, _)| !part.is_empty()))
+    let code = code.filter(|_| quoted.is_some()).cloned();
+    parts
+        .into_iter()
+        .filter(|(part, _)| !part.is_empty())
+        .chain(theme::recolored_on(
+            code.unwrap_or_default(),
+            ink::selected(),
+        ))
+        .collect()
 }
 
 /// Case-insensitive match on the label or the provider id; a blank query matches everything.
@@ -367,7 +465,11 @@ impl ReviewView {
                     .truncate()
                     .font_family(self.mono)
                     .text_color(rgb(ink::white()))
-                    .child(colored_name(declaration)),
+                    .child(
+                        gpui::StyledText::new(declaration.label.clone()).with_highlights(
+                            name_colors(declaration, self.ext.code_colors.get(&declaration.label)),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -584,6 +686,7 @@ impl ReviewView {
         let epoch = self.gather_epoch;
         let ws = self.workspace;
         let providers = self.services.providers.clone();
+        let highlight = self.services.highlight.clone();
         let external = self.services.external.clone();
         // The reads of an older gather are no longer wanted.
         self.ext.cancel.store(true, Ordering::Relaxed);
@@ -652,17 +755,26 @@ impl ReviewView {
             let mut detections = std::mem::take(&mut gathered.detections);
             // Flint lists no tests, so no provider finds the packages its commands run in.
             detections.push((super::extensions::FLINT.to_owned(), cargo_packages(&files)));
-            let programs = cargo_programs(&files, &reader);
-            (gathered, detections, programs, tools, allowed)
+            let programs = super::extensions::Programs {
+                cargo: cargo_programs(&files, &reader),
+                blood: blood_programs(&files, &reader),
+            };
+            let listed = gathered
+                .categories()
+                .into_iter()
+                .flat_map(|category| gathered.declarations(category));
+            let colors = code_colors(listed, &highlight);
+            (gathered, detections, programs, tools, allowed, colors)
         });
         cx.spawn(async move |this, cx| {
-            let (gathered, detections, programs, tools, allowed) = job.await;
+            let (gathered, detections, programs, tools, allowed, colors) = job.await;
             this.update(cx, |v, cx| {
                 if ws != v.workspace || v.gather_epoch != epoch {
                     return;
                 }
                 v.ext.detections = detections.into_iter().collect();
                 v.ext.programs = programs;
+                v.ext.code_colors = colors;
                 v.ext.tools = tools;
                 v.ext.allowed = allowed;
                 v.gathered = gathered;
@@ -716,6 +828,96 @@ mod tests {
             cargo_programs(&files, &Manifests),
             ["app", "one", "two", "declared"].map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn a_blood_package_is_a_program_when_it_names_an_entry() {
+        struct Manifests;
+        impl FileReader for Manifests {
+            fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+                Ok(match path.to_str().unwrap() {
+                    "app/package.blood" => {
+                        "/// Its entry: \"no.main\"\nPackage {\n    entry: \"box.ui.main\"\n}\n"
+                    }
+                    "line/package.blood" => "Package { name: \"l\", entry: \"l.main\" }",
+                    "lib/package.blood" => "Package { name: \"lib\", reentry: \"x.main\" }",
+                    other => panic!("{other} was read"),
+                }
+                .into())
+            }
+        }
+        let files = [
+            "app/package.blood",
+            "app/main.blood",
+            "line/package.blood",
+            "lib/package.blood",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(
+            blood_programs(&files, &Manifests),
+            [
+                (PathBuf::from("app"), "box.ui".to_owned()),
+                (PathBuf::from("line"), "l".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clause_is_colored_as_code_and_what_declares_it_as_a_name() {
+        let row = |provider: &str, label: &str| Declaration {
+            identity: pr00fview_core::domain::panel::Identity {
+                provider: provider.into(),
+                root: "".into(),
+                path: "a".into(),
+                key: label.into(),
+            },
+            label: label.into(),
+            line: 1,
+            relation: Relation::DeclaredHere,
+            links: vec![],
+        };
+        let rows = [
+            row("blood-contracts", "tick: needs { std.sys.Net }"),
+            row("blood-refinements", "Name: requires s == \"cut"),
+            row("blood-refinements", "Odometer: requires n > 0"),
+            row("tla-ts", "small · count < 3"),
+            row("vitest", "math: adds"),
+        ];
+        // Colors the first word of each line, and nothing after an open string.
+        let highlight: Highlight = Arc::new(|language, text| {
+            assert!(!text.contains('"'), "{text}");
+            let color = if language == "blood" { 1 } else { 2 };
+            text.lines()
+                .map(|line| {
+                    vec![pr00fview_core::domain::highlight::Span {
+                        start: 0,
+                        end: line.find(' ').unwrap(),
+                        color: Some(color),
+                        bold: false,
+                        italic: false,
+                    }]
+                })
+                .collect()
+        });
+        let colors = code_colors(rows.iter(), &highlight);
+        assert_eq!(colors.len(), 4);
+        let shown = |at: usize| -> Vec<(&str, gpui::Hsla)> {
+            let row = &rows[at];
+            name_colors(row, colors.get(&row.label))
+                .into_iter()
+                .map(|(range, style)| (&row.label[range], style.color.unwrap()))
+                .collect()
+        };
+        let kind = |kind| gpui::Hsla::from(rgb(theme::syntax_on(kind, ink::selected())));
+        let code = |color| gpui::Hsla::from(rgb(color));
+        assert_eq!(shown(0), [("tick", kind("function")), ("needs", code(1))]);
+        assert_eq!(shown(1), [("Name", kind("type")), ("requires", code(1))]);
+        assert_eq!(
+            shown(2),
+            [("Odometer", kind("type")), ("requires", code(1))]
+        );
+        assert_eq!(shown(3), [("small", kind("function")), ("count", code(2))]);
+        assert_eq!(shown(4), [("math: adds", kind("string"))]);
     }
 
     #[test]

@@ -153,13 +153,22 @@ pub type Prefs = HashMap<String, (Mode, Vec<PathBuf>)>;
 
 /// The extension settings of the open project and what the last gather learned.
 #[derive(Default)]
+pub(super) struct Programs {
+    pub cargo: Vec<PathBuf>,
+    /// The Blood packages with an entry, and the namespace it is in.
+    pub blood: Vec<(PathBuf, String)>,
+}
+
+#[derive(Default)]
 pub(super) struct Extensions {
     pub settings: Prefs,
     pub activation: Activation,
     /// What detection found, per provider that ran in the last gather.
     pub detections: HashMap<String, Vec<Detection>>,
-    /// The Cargo packages with something to run, as of the last gather.
-    pub programs: Vec<PathBuf>,
+    /// The packages with something to run, as of the last gather.
+    pub programs: Programs,
+    /// The colors of the code quoted in the panel's rows, by their text.
+    pub code_colors: HashMap<String, super::style::Highlights>,
     /// Installed providers allowed to run here, as of the last gather.
     pub allowed: HashSet<String>,
     /// The provider whose permission waits for a second press.

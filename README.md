@@ -345,7 +345,7 @@ A button with one way to do something does it at once; with several, marked **â–
 | --- | --- | --- | --- | --- |
 | Rust tests (in a Cargo package) | `cargo run`, `--release` | `cargo check`, `--all-targets` | `cargo test`, `--release` | `cargo clippy`, and failing on warnings |
 | Flint (in a Cargo package) | `flint run`, `--release` | `flint check`, `--all-targets` | `flint test`, `--release` | |
-| Blood tests (`.blood`) | `blood run`, `--release` (with a `fn main`) | `blood check` | `blood test` | `blood lint` |
+| Blood tests (`.blood`) | `blood run`, `--release` (in a package with an `entry`, or in the project's only one), and this file (with a `fn main`) | `blood check` | `blood test` | `blood lint` |
 | Bun (in a Bun package, `.ts`) | `bun run`, watching | `bunx --no-install tsc --noEmit` | `bun test`, watching | |
 | Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | |
 | Lean (`.lean`) | | `lake build` | | |

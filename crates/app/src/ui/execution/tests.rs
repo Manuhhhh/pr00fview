@@ -728,7 +728,7 @@ fn flint_alone_offers_its_commands_even_when_cargo_is_the_compiler() {
                 let found = found.or_else(|| v.ext.detections.values().next().cloned());
                 v.ext.detections.insert(id.into(), found.unwrap());
             }
-            v.ext.programs = vec!["pkg".into()];
+            v.ext.programs.cargo = vec!["pkg".into()];
             // What choosing Cargo stores.
             v.ext.settings.entry("flint".into()).or_default().0 = Mode::Off;
             let lines = |v: &ReviewView, cx: &gpui::App| -> Vec<String> {
