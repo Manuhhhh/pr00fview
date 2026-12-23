@@ -50,6 +50,10 @@ impl UserRecent {
         Some(self.config.as_ref()?.join("pr00fview/workspaces.json"))
     }
 
+    fn last_file(&self) -> Option<PathBuf> {
+        Some(self.config.as_ref()?.join("pr00fview/last-workspace.json"))
+    }
+
     fn stored(&self) -> Vec<PathBuf> {
         self.file()
             .and_then(|path| read_small(&path))
@@ -79,7 +83,25 @@ impl RecentWorkspaces for UserRecent {
         } else {
             root.to_path_buf()
         };
-        let list = recent::remember(self.stored(), root, |a, b| same_folder(a, b));
+        let list = recent::remember(self.stored(), root.clone(), |a, b| same_folder(a, b));
+        self.save(&list)?;
+        let text = serde_json::to_string(&root).map_err(io::Error::other)?;
+        match self.last_file() {
+            Some(path) => preferences::write_atomic(&path, text.as_bytes()),
+            None => Ok(()),
+        }
+    }
+
+    fn last(&self) -> Option<PathBuf> {
+        let text = read_small(&self.last_file()?)?;
+        let last: PathBuf = serde_json::from_str(&text).ok()?;
+        let listed = self.stored().iter().any(|root| same_folder(root, &last));
+        (listed && last.is_dir()).then_some(last)
+    }
+
+    fn reorder(&self, moved: &Path, onto: &Path) -> io::Result<()> {
+        let (moved, onto) = (moved.to_path_buf(), onto.to_path_buf());
+        let list = recent::reorder(self.stored(), &moved, &onto, |a, b| same_folder(a, b));
         self.save(&list)
     }
 

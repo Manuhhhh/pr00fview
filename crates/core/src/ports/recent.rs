@@ -14,9 +14,15 @@ pub struct Recent {
 }
 
 pub trait RecentWorkspaces: Send + Sync {
-    /// Newest first. Folders that no longer exist are left out; an unreadable list is empty.
+    /// In the order the user keeps them, new ones first. Folders that no longer exist are left out; an unreadable list is empty.
     fn list(&self, current: Option<&Path>) -> Vec<Recent>;
-    /// Stores `root` as the newest workspace.
+    /// The workspace opened last, when it is still listed and there.
+    fn last(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Puts the listed `moved` where `onto` is.
+    fn reorder(&self, moved: &Path, onto: &Path) -> io::Result<()>;
+    /// Stores `root` as the last one opened, keeping its place if it is listed.
     fn remember(&self, root: &Path) -> io::Result<()>;
     /// Takes `root` off the list. The folder itself is not touched.
     fn forget(&self, root: &Path) -> io::Result<()>;

@@ -2,8 +2,8 @@
 use super::settings::zpx;
 use crate::ui::theme::ink;
 use gpui::{
-    Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, ScrollHandle, Window, div,
-    prelude::*, rgb,
+    Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, Render, ScrollHandle,
+    Window, div, prelude::*, rgb,
 };
 use pr00fview_core::ports::recent::Recent;
 
@@ -13,6 +13,28 @@ use super::{
     style::*,
 };
 use crate::language::{localize, tr};
+
+/// An entry of the list on its way to another place in it.
+#[derive(Clone)]
+struct DraggedWorkspace {
+    index: usize,
+    name: String,
+}
+
+impl Render for DraggedWorkspace {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(zpx(10.))
+            .py(zpx(3.))
+            .rounded(zpx(4.))
+            .bg(rgb(ink::raised()))
+            .border_1()
+            .border_color(rgb(ink::surface_edge()))
+            .text_size(zpx(12.))
+            .text_color(rgb(ink::white()))
+            .child(self.name.clone())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Selector {
@@ -34,18 +56,19 @@ impl ReviewView {
     pub(super) fn open_last_workspace(&mut self, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         let recent = self.services.recent.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { recent.list(None) });
+        let task = cx.background_executor().spawn(async move {
+            let first = || recent.list(None).into_iter().next().map(|r| r.root);
+            recent.last().or_else(first)
+        });
         cx.spawn(async move |this, cx| {
-            let last = task.await.into_iter().next();
+            let last = task.await;
             this.update(cx, |this, cx| {
                 // Anything opened meanwhile is newer than the stored list.
                 if this.epoch != epoch {
                     return;
                 }
                 match last {
-                    Some(last) => this.open_workspace(last.root, cx),
+                    Some(last) => this.open_workspace(last, cx),
                     None => this.pick_workspace(cx),
                 }
             })
@@ -212,6 +235,38 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Puts the entry dragged from `from` where the one at `to` is.
+    pub(super) fn move_workspace(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let entries = &mut self.selector.entries;
+        if from == to || from >= entries.len() || to >= entries.len() {
+            return;
+        }
+        let onto = entries[to].root.clone();
+        let entry = entries.remove(from);
+        let moved = entry.root.clone();
+        entries.insert(to, entry);
+        self.selector.highlight = None;
+        let recent = self.services.recent.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { recent.reorder(&moved, &onto) });
+        cx.spawn(async move |this, cx| {
+            let done = task.await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = done {
+                    this.notice = Some(localize!(
+                        "No se pudo guardar el orden de los workspaces: {e}",
+                        "Could not save the order of the workspaces: {e}"
+                    ));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The button of the top bar; while open it carries the list.
     pub(super) fn workspace_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.selector.open;
@@ -318,6 +373,19 @@ impl ReviewView {
                                             .child(entry.root.display().to_string()),
                                     ),
                             )
+                            .on_drag(
+                                DraggedWorkspace {
+                                    index,
+                                    name: entry.name.clone(),
+                                },
+                                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                            )
+                            .drag_over::<DraggedWorkspace>(|s, _, _, _| {
+                                s.bg(rgb(ink::hover_strong()))
+                            })
+                            .on_drop(cx.listener(move |v, dragged: &DraggedWorkspace, _, cx| {
+                                v.move_workspace(dragged.index, index, cx)
+                            }))
                             .children(remove)
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 v.close_selector(window, cx);

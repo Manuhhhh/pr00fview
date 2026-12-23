@@ -81,8 +81,8 @@ Lean specs. Use the workspace selector in the top bar or **Archivo › Abrir…*
 
 The button beside the menus names the open workspace: the `[package]` name in its `Cargo.toml`,
 otherwise the `name` in its `package.json`, otherwise the folder name. Reading it runs nothing
-from the project. It lists up to 10 recently opened workspaces, newest first, with name and
-path, marks the current one and offers **Open folder…**. The **×** of an entry takes it off the list; the folder itself is not touched. **↑/↓** choose, **Enter** or **Space**
+from the project. It lists up to 10 recently opened workspaces, with name and
+path: a new one goes first, and dragging an entry onto another moves it there for good. It marks the current one and offers **Open folder…**. The **×** of an entry takes it off the list; the folder itself is not touched. **↑/↓** choose, **Enter** or **Space**
 open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
 
 Without an argument Pr00fview reopens the last workspace whose folder still exists; an argument

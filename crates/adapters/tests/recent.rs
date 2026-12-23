@@ -25,6 +25,22 @@ fn remembered_workspaces_are_listed_newest_first_across_instances() {
 }
 
 #[test]
+fn the_order_of_the_user_survives_opening_and_the_last_one_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (folder(dir.path(), "a"), folder(dir.path(), "b"));
+    let store = UserRecent::in_config(dir.path());
+    store.remember(&a).unwrap();
+    store.remember(&b).unwrap();
+    store.reorder(&a, &b).unwrap();
+    assert_eq!(roots(&store), [a.clone(), b.clone()]);
+    store.remember(&b).unwrap();
+    assert_eq!(roots(&store), [a.clone(), b.clone()]);
+    assert_eq!(store.last(), Some(b.clone()));
+    store.forget(&b).unwrap();
+    assert_eq!(store.last(), None);
+}
+
+#[test]
 fn a_folder_is_listed_once_however_it_is_spelled() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (folder(tmp.path(), "a"), folder(tmp.path(), "b"));
@@ -32,7 +48,7 @@ fn a_folder_is_listed_once_however_it_is_spelled() {
     store.remember(&a).unwrap();
     store.remember(&b).unwrap();
     store.remember(&b.join("../a")).unwrap();
-    assert_eq!(roots(&store), [a.canonicalize().unwrap(), b]);
+    assert_eq!(roots(&store), [b, a.canonicalize().unwrap()]);
 }
 
 #[test]

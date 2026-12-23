@@ -3760,6 +3760,9 @@ mod workspace_selector {
             self.remembered.lock().unwrap().push(root.to_path_buf());
             Ok(())
         }
+        fn reorder(&self, _: &Path, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
         fn forget(&self, root: &Path) -> io::Result<()> {
             self.forgotten.lock().unwrap().push(root.to_path_buf());
             Ok(())
