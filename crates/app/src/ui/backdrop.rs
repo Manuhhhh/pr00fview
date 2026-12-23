@@ -84,19 +84,25 @@ impl ReviewView {
         self.nav.look.backdrops[face as usize].path = None;
     }
 
-    /// The image of `face` covering its view, once it has been read.
+    /// The image of `face`, once it has been read. The terminal's covers its pane. The
+    /// file text's is as big as the window and stays at the corner of its view, which
+    /// clips it: resizing a pane does not rescale it.
     fn backdrop_layer(&self, face: Face) -> Option<Img> {
         let image = self.nav.look.backdrops[face as usize].image.clone()?;
         let opacity = theme::current().backdrop(face).opacity;
-        Some(
-            img(image)
-                .absolute()
-                .top(zpx(0.))
-                .left(zpx(0.))
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .opacity(f32::from(opacity) / 100.),
-        )
+        let layer = img(image)
+            .absolute()
+            .top(zpx(0.))
+            .left(zpx(0.))
+            .object_fit(ObjectFit::Cover)
+            .opacity(f32::from(opacity) / 100.);
+        Some(match face {
+            Face::Text => {
+                let window = self.nav.look.window;
+                layer.w(window.width).h(window.height)
+            }
+            Face::Terminal => layer.size_full(),
+        })
     }
 
     /// Makes `view`, still without children, a file text view designed on `designed`: the

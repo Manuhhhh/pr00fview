@@ -40,6 +40,8 @@ pub(super) struct Look {
     /// What was typed last is not a color.
     invalid: bool,
     pub(super) backdrops: [Loaded; 2],
+    /// The window as last drawn, which sizes the file text's image.
+    pub(super) window: gpui::Size<gpui::Pixels>,
 }
 
 impl Look {

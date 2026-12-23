@@ -2861,6 +2861,7 @@ impl Render for ReviewView {
         let view = self.shown_view();
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
+        self.nav.look.window = window.viewport_size();
         let width = window.viewport_size().width;
         self.follow_side(cx);
         let widths = self.widths(window);
