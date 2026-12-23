@@ -781,6 +781,8 @@ impl ReviewView {
         )
         .bg(rgb(ink::blue()))
         .border_color(rgb(ink::blue()))
+        // Dark on the blue of a dark theme, light on that of a light one.
+        .text_color(rgb(ink::page()))
         .hover(|s| s.bg(rgb(ink::blue())).opacity(0.85))
         .on_click(cx.listener(|v, _, _, cx| v.open_pull_form(cx)));
         out.push(
