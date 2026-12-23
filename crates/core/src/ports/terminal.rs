@@ -35,6 +35,21 @@ pub enum Selecting {
     Extend(SelectPoint),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    /// Moving with the button held.
+    Drag,
+    Release,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Connect and report what the service holds.
@@ -65,6 +80,14 @@ pub enum Command {
         at: SelectPoint,
     },
     Select(Selecting),
+    /// A button over a cell, for a program that captures the mouse.
+    Mouse {
+        button: MouseButton,
+        action: MouseAction,
+        at: SelectPoint,
+        alt: bool,
+        control: bool,
+    },
     Copy,
     Save(SavedList),
 }

@@ -389,6 +389,33 @@ impl ReviewView {
         }
     }
 
+    /// Opens a file the terminal named, on the line it named.
+    pub(super) fn open_linked(
+        &mut self,
+        path: PathBuf,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if line.is_none() {
+            self.show_file(path, cx);
+            return;
+        }
+        let relative = self
+            .root
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(Path::to_path_buf);
+        match relative {
+            Some(relative) => self.browse(relative, line, cx),
+            None => {
+                self.drop_git_view(cx);
+                self.leave_terminal(cx);
+                self.refocus = true;
+                self.open_document(None, path, line.map(crate::ui::Jump::Line), cx);
+            }
+        }
+    }
+
     fn show_window(&mut self, window: WindowRef, cx: &mut Context<Self>) {
         match window {
             WindowRef::File(path) => {

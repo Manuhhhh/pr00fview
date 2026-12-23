@@ -46,9 +46,29 @@ pub struct Screen {
     pub scrolled: usize,
     /// Lines kept above the screen; none on the alternate screen.
     pub history: usize,
+    /// The program on screen captures the mouse.
+    pub mouse: bool,
+    /// The folder of the program in front, where the relative paths it prints start.
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 impl Screen {
+    /// A row cell by cell, with `'\0'` in the second half of a wide character.
+    pub fn row_cells(&self, row: usize) -> Vec<char> {
+        let mut cells = Vec::new();
+        for run in self.lines.get(row).into_iter().flatten() {
+            cells.resize(usize::from(run.column), ' ');
+            let wide = usize::from(run.cells) > run.text.chars().count();
+            for c in run.text.chars() {
+                cells.push(c);
+                if wide {
+                    cells.push('\0');
+                }
+            }
+        }
+        cells
+    }
+
     /// The visible text, one line per row without trailing blanks.
     pub fn text(&self) -> String {
         let mut out = String::new();

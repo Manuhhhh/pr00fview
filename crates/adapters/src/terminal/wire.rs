@@ -8,7 +8,7 @@ use pr00fview_core::{
         screen::{Color, Run, Screen, Style},
         terminal::TabState,
     },
-    ports::terminal::{Command, Fault, SelectPoint, Selecting, Update},
+    ports::terminal::{Command, Fault, MouseAction, MouseButton, SelectPoint, Selecting, Update},
 };
 use serde_json::{Value, json};
 use std::{
@@ -97,9 +97,35 @@ pub fn encode_command(command: &Command) -> Option<Value> {
         Command::Select(Selecting::Extend(at)) => {
             json!({"do": "select", "extend": point(*at)})
         }
+        Command::Mouse {
+            button,
+            action,
+            at,
+            alt,
+            control,
+        } => json!({
+            "do": "mouse", "button": button_name(*button), "action": action_name(*action),
+            "at": point(*at), "alt": alt, "control": control,
+        }),
         Command::Copy => json!({"do": "copy"}),
         Command::Save(_) => return None,
     })
+}
+
+fn button_name(button: MouseButton) -> &'static str {
+    match button {
+        MouseButton::Left => "left",
+        MouseButton::Middle => "middle",
+        MouseButton::Right => "right",
+    }
+}
+
+fn action_name(action: MouseAction) -> &'static str {
+    match action {
+        MouseAction::Press => "press",
+        MouseAction::Drag => "drag",
+        MouseAction::Release => "release",
+    }
 }
 
 pub fn decode_command(value: &Value) -> Option<Command> {
@@ -134,6 +160,17 @@ pub fn decode_command(value: &Value) -> Option<Command> {
             Some(at) => Selecting::Start(at, number(&value["clicks"])?),
             None => Selecting::Extend(read_point(&value["extend"])?),
         }),
+        "mouse" => Command::Mouse {
+            button: [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+                .into_iter()
+                .find(|b| value["button"] == button_name(*b))?,
+            action: [MouseAction::Press, MouseAction::Drag, MouseAction::Release]
+                .into_iter()
+                .find(|a| value["action"] == action_name(*a))?,
+            at: read_point(&value["at"])?,
+            alt: value["alt"].as_bool()?,
+            control: value["control"].as_bool()?,
+        },
         "copy" => Command::Copy,
         _ => return None,
     })
@@ -271,6 +308,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             json!({
                 "is": "screen", "tab": tab, "columns": screen.columns, "rows": screen.rows,
                 "scrolled": screen.scrolled, "history": screen.history, "lines": lines,
+                "mouse": screen.mouse, "cwd": screen.cwd,
             })
         }
         Update::Agent(tab, presence) => json!({
@@ -309,6 +347,9 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 scrolled: number(&value["scrolled"])?,
                 // Added later: a service from before sends none, and no bar is shown.
                 history: number(&value["history"]).unwrap_or(0),
+                // Added later too: without it, clicks select text.
+                mouse: value["mouse"].as_bool().unwrap_or(false),
+                cwd: value["cwd"].as_str().map(Into::into),
                 lines,
             };
             Update::Screen(number(&value["tab"])?, Arc::new(screen))
@@ -438,6 +479,13 @@ mod tests {
             Command::Wheel { lines: 2, at },
             Command::Select(Selecting::Start(at, 2)),
             Command::Select(Selecting::Extend(at)),
+            Command::Mouse {
+                button: MouseButton::Middle,
+                action: MouseAction::Release,
+                at,
+                alt: true,
+                control: false,
+            },
             Command::Copy,
         ] {
             let sent = encode_command(&command).expect("sent");
@@ -452,6 +500,8 @@ mod tests {
             rows: 1,
             scrolled: 2,
             history: 7,
+            mouse: true,
+            cwd: Some("/w".into()),
             lines: vec![vec![Run {
                 column: 1,
                 cells: 2,

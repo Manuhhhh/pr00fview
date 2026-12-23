@@ -14,6 +14,7 @@ pub mod keys;
 pub mod link;
 pub mod palette;
 pub mod panel;
+pub mod pointed;
 pub mod recent;
 pub mod remote;
 pub mod screen;

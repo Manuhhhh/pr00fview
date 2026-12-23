@@ -12,10 +12,10 @@ use alacritty_terminal::{
 use pr00fview_core::{
     domain::{
         agent::Report,
-        keys::encode_wheel,
+        keys::{encode_mouse, encode_wheel},
         screen::{Color, Run, Screen, Style},
     },
-    ports::terminal::{SelectPoint, Selecting},
+    ports::terminal::{MouseAction, MouseButton, SelectPoint, Selecting},
 };
 use std::{
     sync::mpsc::{Receiver, Sender, channel},
@@ -147,6 +147,39 @@ impl Emulator {
             .then(|| encode_wheel(up, at.column, at.row, mode.contains(TermMode::SGR_MOUSE)))
     }
 
+    /// The bytes for a button at `at`, when the program asked to hear of it.
+    pub fn mouse_report(
+        &self,
+        button: MouseButton,
+        action: MouseAction,
+        at: SelectPoint,
+        alt: bool,
+        control: bool,
+    ) -> Option<Vec<u8>> {
+        let mode = self.term.mode();
+        let wanted = if action == MouseAction::Drag {
+            TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION
+        } else {
+            TermMode::MOUSE_MODE
+        };
+        let button = match button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+        } + if alt { 8 } else { 0 }
+            + if control { 16 } else { 0 }
+            + if action == MouseAction::Drag { 32 } else { 0 };
+        mode.intersects(wanted).then(|| {
+            encode_mouse(
+                button,
+                action == MouseAction::Release,
+                at.column,
+                at.row,
+                mode.contains(TermMode::SGR_MOUSE),
+            )
+        })
+    }
+
     /// Positive goes back into history.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
@@ -261,6 +294,9 @@ impl Emulator {
             })
             .collect();
         Screen {
+            mouse: self.term.mode().intersects(TermMode::MOUSE_MODE),
+            // The service knows the processes; this only knows their output.
+            cwd: None,
             columns: columns as u16,
             rows: rows as u16,
             lines,

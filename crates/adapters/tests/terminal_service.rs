@@ -8,7 +8,10 @@ use pr00fview_core::{
         screen::Screen,
         terminal::TabState,
     },
-    ports::terminal::{Command, Link, SavedList, SelectPoint, TerminalHost, Unavailable, Update},
+    ports::terminal::{
+        Command, Link, MouseAction, MouseButton, SavedList, SelectPoint, TerminalHost, Unavailable,
+        Update,
+    },
 };
 use std::{
     fs,
@@ -716,6 +719,41 @@ fn the_wheel_reaches_a_program_that_captures_the_mouse_and_scrolls_history_other
     host.send(wheel(-1));
     press(&host, "enter", false);
     seen.shows(&host, "^[[<64;5;3M^[[<65;5;3M");
+}
+
+#[test]
+fn clicks_and_drags_reach_a_program_that_captures_the_mouse() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    let mouse = |button, action, column| Command::Mouse {
+        button,
+        action,
+        at: SelectPoint {
+            column,
+            row: 2,
+            right_half: false,
+        },
+        alt: false,
+        control: false,
+    };
+
+    assert!(!seen.screen.mouse);
+    run(
+        &host,
+        "printf '\\033[?1002h\\033[?1006h'; echo ready-$((1+1)); cat -v",
+    );
+    seen.shows(&host, "ready-2");
+    assert!(seen.screen.mouse);
+    let work = sandbox.work().canonicalize().unwrap();
+    assert_eq!(seen.screen.cwd, Some(work));
+    host.send(mouse(MouseButton::Left, MouseAction::Press, 4));
+    host.send(mouse(MouseButton::Left, MouseAction::Drag, 6));
+    host.send(mouse(MouseButton::Left, MouseAction::Release, 6));
+    host.send(mouse(MouseButton::Right, MouseAction::Press, 4));
+    press(&host, "enter", false);
+    seen.shows(&host, "^[[<0;5;3M^[[<32;7;3M^[[<0;7;3m^[[<2;5;3M");
 }
 
 #[test]

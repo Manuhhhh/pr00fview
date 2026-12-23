@@ -25,7 +25,7 @@ use std::{
         fd::AsRawFd,
         unix::net::{UnixListener, UnixStream},
     },
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
@@ -110,6 +110,13 @@ struct Terminal {
 }
 
 impl Terminal {
+    fn cwd(&self) -> Option<PathBuf> {
+        let group = (self.state == TabState::Live)
+            .then(|| pty::foreground(&self.master))
+            .flatten()?;
+        std::fs::read_link(format!("/proc/{group}/cwd")).ok()
+    }
+
     /// Forgets the reports of a program that is no longer in front, and names the one that is.
     fn look(&mut self) -> Option<Presence> {
         let group = (self.state == TabState::Live)
@@ -333,6 +340,15 @@ impl Service {
                     self.redraw(&name);
                 }
             }
+            Command::Mouse {
+                button,
+                action,
+                at,
+                alt,
+                control,
+            } => self.input(shown, |emulator| {
+                emulator.mouse_report(button, action, at, alt, control)
+            }),
             Command::Copy => {
                 if let Some(text) = shown
                     .and_then(|name| self.terminals.get(&name))
@@ -642,7 +658,9 @@ impl Service {
             let mut outbox = client.mail.0.lock().unwrap_or_else(PoisonError::into_inner);
             // Drawn only once the previous one left, so a slow window gets no backlog.
             if outbox.screen.is_none() {
-                let update = Update::Screen(tab, Arc::new(terminal.emulator.screen()));
+                let mut screen = terminal.emulator.screen();
+                screen.cwd = terminal.cwd();
+                let update = Update::Screen(tab, Arc::new(screen));
                 outbox.screen = wire::encode_update(&update);
                 client.stale = false;
                 client.published = Instant::now();

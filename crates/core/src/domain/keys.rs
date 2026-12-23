@@ -123,10 +123,19 @@ fn control_code(key: &str) -> Option<u8> {
 /// the older one, whose coordinates stop at column and row 223.
 pub fn encode_wheel(up: bool, column: u16, row: u16, sgr: bool) -> Vec<u8> {
     let button: u8 = if up { 64 } else { 65 };
+    encode_mouse(button, false, column, row, sgr)
+}
+
+/// A button report over a cell. `button` carries the protocol's motion and modifier bits;
+/// only the SGR form can say which button was released.
+pub fn encode_mouse(button: u8, released: bool, column: u16, row: u16, sgr: bool) -> Vec<u8> {
     if sgr {
         let (column, row) = (u32::from(column) + 1, u32::from(row) + 1);
-        return format!("\x1b[<{button};{column};{row}M").into_bytes();
+        let end = if released { 'm' } else { 'M' };
+        return format!("\x1b[<{button};{column};{row}{end}").into_bytes();
     }
+    // Releasing is button 3, keeping the modifiers.
+    let button = if released { button | 3 } else { button };
     let byte = |cell: u16| 33 + u8::try_from(cell.min(222)).unwrap_or(222);
     vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
 }

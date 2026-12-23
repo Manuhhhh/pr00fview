@@ -7,10 +7,17 @@ use gpui::{
     TextAlign, TextRun, canvas, fill, font, point, quad,
 };
 use pr00fview_core::{
-    domain::screen::{Color, Run, Style},
-    ports::terminal::{SelectPoint, Selecting},
+    domain::{
+        pointed::{Pointed, pointed},
+        screen::{Color, Run, Style},
+    },
+    ports::terminal::{MouseAction, MouseButton as Button, SelectPoint, Selecting},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 const PADDING: f32 = 8.;
 
@@ -35,6 +42,8 @@ struct Geometry {
 pub(super) struct Surface {
     geometry: Rc<Cell<Geometry>>,
     selecting: bool,
+    /// The button a program was told is down, and the last cell it heard of.
+    pressed: Option<(Button, SelectPoint)>,
     /// Wheel movement not yet worth a line.
     wheel: f32,
 }
@@ -269,6 +278,29 @@ impl Painter {
     }
 }
 
+/// The buttons a program can be told about.
+fn reported(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Middle => Some(Button::Middle),
+        MouseButton::Right => Some(Button::Right),
+        _ => None,
+    }
+}
+
+/// The file or folder a printed path names, from the folder it was printed in.
+fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    let path = match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    };
+    // Joining an absolute path keeps it as it is.
+    folder
+        .map_or(path.clone(), |f| f.join(&path))
+        .canonicalize()
+        .ok()
+}
+
 impl ReviewView {
     fn pointed_cell(&self, position: Point<Pixels>) -> SelectPoint {
         let geometry = self.terminals.surface.geometry.get();
@@ -291,6 +323,116 @@ impl ReviewView {
             Arc::make_mut(screen).scrolled = back;
             self.terminals.command(Command::Scroll(lines as i32));
         }
+    }
+
+    /// A button goes to a program that captures the mouse, and Shift keeps it here, where
+    /// the left one selects text.
+    fn press_terminal(&mut self, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        let at = self.pointed_cell(event.position);
+        if event.button == MouseButton::Left && self.follow_link(at, event.modifiers, cx) {
+            return;
+        }
+        self.terminals.diff.clear_selection();
+        let captured =
+            !event.modifiers.shift && self.terminals.screen.as_ref().is_some_and(|s| s.1.mouse);
+        if captured && let Some(button) = reported(event.button) {
+            self.terminals.surface.pressed = Some((button, at));
+            self.report_mouse(button, MouseAction::Press, at, event.modifiers);
+        } else if event.button == MouseButton::Left {
+            self.terminals.surface.selecting = true;
+            self.terminals
+                .command(Command::Select(Selecting::Start(at, event.click_count)));
+        }
+    }
+
+    /// Ctrl+click opens the URL or path under the pointer and Alt+click shows where a
+    /// path is. True when there was one; any other click goes on as usual.
+    fn follow_link(
+        &mut self,
+        at: SelectPoint,
+        modifiers: gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let open = modifiers.control || modifiers.platform;
+        if !open && !modifiers.alt {
+            return false;
+        }
+        let Some((_, screen)) = self.terminals.screen.as_ref() else {
+            return false;
+        };
+        let cells = screen.row_cells(usize::from(at.row));
+        match pointed(&cells, usize::from(at.column)) {
+            Some(Pointed::Url(url)) if open => cx.open_url(&url),
+            Some(Pointed::Path { path, line }) => {
+                let session = self
+                    .terminals
+                    .selected
+                    .and_then(|id| self.terminals.sessions.get(id));
+                let folder = screen
+                    .cwd
+                    .clone()
+                    .or_else(|| session.map(|s| s.cwd.clone()));
+                let Some(path) = existing(&path, folder.as_deref()) else {
+                    return false;
+                };
+                if !open {
+                    cx.reveal_path(&path);
+                } else if path.is_dir() {
+                    cx.open_with_system(&path);
+                } else {
+                    self.open_linked(path, line, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn drag_terminal(&mut self, event: &gpui::MouseMoveEvent) {
+        let at = self.pointed_cell(event.position);
+        if let Some((button, last)) = self.terminals.surface.pressed {
+            // One report per cell, as terminals do.
+            if event.pressed_button.and_then(reported) == Some(button)
+                && (at.column, at.row) != (last.column, last.row)
+            {
+                self.terminals.surface.pressed = Some((button, at));
+                self.report_mouse(button, MouseAction::Drag, at, event.modifiers);
+            }
+        } else if self.terminals.surface.selecting
+            && event.pressed_button == Some(MouseButton::Left)
+        {
+            self.terminals
+                .command(Command::Select(Selecting::Extend(at)));
+        }
+    }
+
+    fn release_terminal(&mut self, event: &gpui::MouseUpEvent) {
+        if event.button == MouseButton::Left {
+            self.terminals.surface.selecting = false;
+        }
+        if let Some((button, _)) = self.terminals.surface.pressed
+            && reported(event.button) == Some(button)
+        {
+            self.terminals.surface.pressed = None;
+            let at = self.pointed_cell(event.position);
+            self.report_mouse(button, MouseAction::Release, at, event.modifiers);
+        }
+    }
+
+    fn report_mouse(
+        &mut self,
+        button: Button,
+        action: MouseAction,
+        at: SelectPoint,
+        modifiers: gpui::Modifiers,
+    ) {
+        self.terminals.command(Command::Mouse {
+            button,
+            action,
+            at,
+            alt: modifiers.alt,
+            control: modifiers.control,
+        });
     }
 
     fn wheel_terminal(&mut self, event: &ScrollEvent) {
@@ -420,31 +562,29 @@ impl ReviewView {
             .text_size(zpx(font_size()))
             .line_height(zpx(line_height()))
             .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {
-                    w.focus(&focus, cx);
-                    v.terminals.diff.clear_selection();
-                    v.terminals.surface.selecting = true;
-                    let at = v.pointed_cell(e.position);
-                    v.terminals
-                        .command(Command::Select(Selecting::Start(at, e.click_count)));
-                }),
-            )
-            .on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, _, _| {
-                if v.terminals.surface.selecting && e.pressed_button == Some(MouseButton::Left) {
-                    let at = v.pointed_cell(e.position);
-                    v.terminals.command(Command::Select(Selecting::Extend(at)));
+            .map(|mut el| {
+                for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                    let focus = focus.clone();
+                    el = el
+                        .on_mouse_down(
+                            button,
+                            cx.listener(move |v, e: &gpui::MouseDownEvent, w, cx| {
+                                w.focus(&focus, cx);
+                                v.press_terminal(e, cx);
+                            }),
+                        )
+                        .on_mouse_up(
+                            button,
+                            cx.listener(|v, e: &gpui::MouseUpEvent, _, _| v.release_terminal(e)),
+                        )
+                        .on_mouse_up_out(
+                            button,
+                            cx.listener(|v, e: &gpui::MouseUpEvent, _, _| v.release_terminal(e)),
+                        );
                 }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|v, _, _, _| v.terminals.surface.selecting = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|v, _, _, _| v.terminals.surface.selecting = false),
-            )
+                el
+            })
+            .on_mouse_move(cx.listener(|v, e, _, _| v.drag_terminal(e)))
             .on_scroll(cx.listener(|v, e, _, _| v.wheel_terminal(e)))
             // Under the grid; cells with their own background are painted over it.
             .children(self.terminal_backdrop())
