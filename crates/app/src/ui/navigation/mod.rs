@@ -18,7 +18,7 @@ use crate::ui::windows::WindowRef;
 pub(super) use explorer::ExplorerState;
 use files::{Row, Tree, ranked};
 pub(in crate::ui) use git::Key;
-use gpui::{KeystrokeEvent, MouseButton, list};
+use gpui::{Keystroke, KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, HANDLE, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::domain::dotenv::{is_dotenv, mask, mask_fragment, mask_patch};
@@ -86,6 +86,11 @@ pub(super) fn git_error(error: &io::Error) -> String {
     } else {
         error.to_string()
     }
+}
+
+/// Whether a key is a space of its own. The one that ends a dead key writes that accent instead.
+fn is_space(typed: &Keystroke) -> bool {
+    typed.key == "space" && typed.key_char.as_deref().is_none_or(|text| text == " ")
 }
 
 impl Field {
@@ -1188,7 +1193,7 @@ impl ReviewView {
                     d.editor.update(cx, |ed, cx| ed.deselect(cx));
                 }
                 window.focus(&self.focus, cx);
-            } else if self.root.is_some() && plain && !selected && key == "space" {
+            } else if self.root.is_some() && plain && !selected && is_space(&event.keystroke) {
                 self.nav.space = Some(
                     self.editor
                         .as_ref()
@@ -1205,5 +1210,24 @@ impl ReviewView {
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_space_that_ends_a_dead_key_is_not_the_start_of_a_shortcut() {
+        let typed = |key: &str, text: Option<&str>| Keystroke {
+            key: key.into(),
+            key_char: text.map(Into::into),
+            ..Default::default()
+        };
+        assert!(is_space(&typed("space", Some(" "))) && is_space(&typed("space", None)));
+        for accent in ["´", "`", "^", "~"] {
+            assert!(!is_space(&typed("space", Some(accent))), "{accent}");
+        }
+        assert!(!is_space(&typed("e", Some("e"))));
     }
 }
