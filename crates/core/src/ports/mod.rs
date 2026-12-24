@@ -16,4 +16,5 @@ pub mod pull_request;
 pub mod recent;
 pub mod sound;
 pub mod statements;
+pub mod surface;
 pub mod terminal;
