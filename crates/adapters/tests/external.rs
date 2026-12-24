@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use std::{
     collections::HashMap,
     fs,
@@ -19,6 +21,7 @@ use pr00fview_core::{
         files::FileReader,
     },
 };
+use support::{PROBED, runnable};
 use verify_core::{external, files::ProjectFiles};
 
 const MANIFEST: &str = r#"{"manifest":1,"protocol":1,"id":"demo","name":"Demo tests",
@@ -44,7 +47,7 @@ impl Setup {
         fs::write(workspace.join("a.demo"), "first\nsecond\n").unwrap();
         fs::write(source.join("pr00fview-extension.json"), MANIFEST).unwrap();
         let program = source.join("provider.sh");
-        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::write(&program, format!("#!/bin/sh\n{PROBED}\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         Self {
             _dir: dir,
@@ -62,7 +65,9 @@ impl Setup {
 
     fn installed(&self) -> external::Installed {
         external::install(&self.source, &self.providers).unwrap();
-        external::installed(&self.providers).0.remove(0)
+        let found = external::installed(&self.providers).0.remove(0);
+        runnable(&found.folder.join("provider.sh"));
+        found
     }
 
     fn bound(&self, installed: &external::Installed, grant: Option<&str>) -> Box<dyn Provider> {

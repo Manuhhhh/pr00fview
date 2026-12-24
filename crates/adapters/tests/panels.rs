@@ -1,6 +1,8 @@
 //! Installed panels: their manifest, their permission and what they exchange with the window.
 #![cfg(unix)]
 
+mod support;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,6 +16,7 @@ use pr00fview_core::{
     domain::surface::{Action, Block, Event, Glyph, Place, Update, Value},
     ports::surface::PanelSession,
 };
+use support::{PROBED, runnable};
 use verify_core::external::{self, ServerProcesses};
 
 const MANIFEST: &str = r#"{"manifest":1,"protocol":1,"id":"demo","name":"Demo",
@@ -23,14 +26,16 @@ fn folder(manifest: &str, script: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
     fs::write(folder.path().join("pr00fview-extension.json"), manifest).unwrap();
     let program = folder.path().join("run.sh");
-    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::write(&program, format!("#!/bin/sh\n{PROBED}\n{script}\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     folder
 }
 
 fn installed(source: &Path, to: &Path) -> external::Installed {
     external::install(source, to).unwrap();
-    external::installed(to).0.remove(0)
+    let found = external::installed(to).0.remove(0);
+    runnable(&found.folder.join("run.sh"));
+    found
 }
 
 fn started(script: &str) -> (tempfile::TempDir, Box<dyn PanelSession>, Receiver<()>) {

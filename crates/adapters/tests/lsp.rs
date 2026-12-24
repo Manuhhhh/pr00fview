@@ -1,6 +1,8 @@
 //! Installable language servers through the public adapter API, against a fake server.
 #![cfg(unix)]
 
+mod support;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -14,6 +16,7 @@ use pr00fview_core::{
     ports::lsp::{LanguageServer, LanguageSession, Location, Position},
 };
 use serde_json::Value;
+use support::runnable;
 use verify_core::external;
 
 /// `é` is 2 bytes and 1 UTF-16 unit, `𝄞` is 4 bytes and 2 units: `x` is at byte 6, unit 3.
@@ -223,18 +226,6 @@ impl Setup {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect()
-    }
-}
-
-/// Another test may still hold the copy open for writing through a fork, which makes
-/// running it fail with "Text file busy". Once it ran, no writer is left.
-fn runnable(program: &Path) {
-    while std::process::Command::new(program)
-        .arg("probe")
-        .status()
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
-    {
-        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

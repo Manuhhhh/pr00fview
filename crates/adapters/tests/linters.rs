@@ -1,6 +1,8 @@
 //! Installable linters through the public adapter API, on disposable folders.
 #![cfg(unix)]
 
+mod support;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -9,6 +11,7 @@ use std::{
 };
 
 use pr00fview_core::domain::diagnostic::{Diagnostic, Severity};
+use support::{PROBED, runnable};
 use verify_core::{external, files::ProjectFiles};
 
 const MANIFEST: &str = r#"{"manifest":1,"protocol":1,"id":"demo-lint","name":"Demo lint",
@@ -37,10 +40,11 @@ impl Setup {
         fs::write(workspace.join("a.demo"), "first\nsecond\n").unwrap();
         fs::write(source.join("pr00fview-extension.json"), MANIFEST).unwrap();
         let program = source.join("lint.sh");
-        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::write(&program, format!("#!/bin/sh\n{PROBED}\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         external::install(&source, &providers).unwrap();
         let installed = external::installed(&providers).0.remove(0);
+        runnable(&installed.folder.join("lint.sh"));
         Self {
             _dir: dir,
             installed,
