@@ -22,7 +22,7 @@ use super::{External, ReviewView, appearance, navigation::Panel, style, theme};
 /// A number for each extension folder; another one once something in it changes.
 pub type Stamp = BTreeMap<PathBuf, u64>;
 
-/// Everything the installed extensions bring, but their grammars, which `load` replaces.
+/// Everything the installed extensions bring.
 pub struct LoadedExtensions {
     /// What their folders held before the rest was read.
     pub stamp: Stamp,
@@ -32,6 +32,8 @@ pub struct LoadedExtensions {
     pub execution: Option<Arc<dyn Execution>>,
     pub palettes: Vec<Palette>,
     pub icons: IconSet,
+    /// Puts their grammars in use.
+    pub grammars: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Where the installed extensions are read from. Both functions block and run nothing.
@@ -47,12 +49,12 @@ pub struct ExtensionSource {
 /// How often their folders are looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2_000 });
 
-/// The names of the extensions that are not as they were. A program goes by its folder.
-fn changed(before: &Stamp, after: &Stamp) -> BTreeSet<String> {
+/// The folders that are not as they were.
+fn changed(before: &Stamp, after: &Stamp) -> BTreeSet<PathBuf> {
     let folders = before.keys().chain(after.keys());
     folders
         .filter(|f| before.get(*f) != after.get(*f))
-        .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+        .cloned()
         .collect()
 }
 
@@ -64,15 +66,21 @@ impl ReviewView {
         };
         (self.ext.seen, self.ext.off) = (source.seen, source.off);
         cx.spawn(async move |this, cx| {
-            let mut before = None;
+            let mut before: Option<Stamp> = None;
             loop {
                 cx.background_executor().timer(LOOK_EVERY).await;
                 let look = source.stamp.clone();
                 let now = cx.background_executor().spawn(async move { look() }).await;
-                // Still the same after a while: nobody is halfway through writing it.
-                let settled = before.as_ref() == Some(&now);
+                // One that is not the same after a while may be half written: it waits, alone.
+                let restless = before.as_ref().map(|before| changed(before, &now));
                 let open = this.update(cx, |v, cx| {
-                    if settled && now != v.ext.seen && !v.ext.reloading {
+                    let Some(restless) = restless else {
+                        return;
+                    };
+                    let mut settled = changed(&v.ext.seen, &now).into_iter();
+                    let ready = settled.any(|folder| !restless.contains(&folder));
+                    v.ext.restless = restless;
+                    if ready && !v.ext.reloading {
                         v.reload_extensions(cx);
                     }
                 });
@@ -113,15 +121,27 @@ impl ReviewView {
     /// Reads them again when some data extension was turned on or off since.
     pub(super) fn reload_moved(&mut self, cx: &mut Context<Self>) {
         let packs = self.services.external.appearances.iter();
-        let off = packs.filter(|p| !self.active(&data_id(&p.folder)));
+        // As `load` tells them, or it would be asked again without end.
+        let off = packs.filter(|p| !self.ext.activation.active(&data_id(&p.folder)));
         let off: BTreeSet<String> = off.map(|p| p.folder.clone()).collect();
         if off != self.ext.off {
             self.reload_extensions(cx);
         }
     }
 
-    fn take_extensions(&mut self, loaded: LoadedExtensions, cx: &mut Context<Self>) {
-        let changed = changed(&self.ext.seen, &loaded.stamp);
+    fn take_extensions(&mut self, mut loaded: LoadedExtensions, cx: &mut Context<Self>) {
+        // One still being written counts as changed once it settles.
+        for folder in &self.ext.restless {
+            match self.ext.seen.get(folder) {
+                Some(number) => loaded.stamp.insert(folder.clone(), *number),
+                None => loaded.stamp.remove(folder),
+            };
+        }
+        // A program goes by the name of its folder.
+        let changed: BTreeSet<String> = changed(&self.ext.seen, &loaded.stamp)
+            .iter()
+            .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+            .collect();
         (self.ext.seen, self.ext.off) = (loaded.stamp, loaded.off);
         self.ext.removed.clear();
         if self
@@ -168,6 +188,9 @@ impl ReviewView {
         }
         appearance::recolor_with(chosen.as_deref());
         style::set_installed_icons(loaded.icons);
+        if let Some(put_in_use) = loaded.grammars {
+            put_in_use();
+        }
 
         self.lsp_open(cx);
         self.check_tools(cx);

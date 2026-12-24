@@ -87,11 +87,15 @@ impl Grammars {
             .clone()
     }
 
-    /// Reads them again. What is being colored meanwhile ends with the ones it began with.
-    fn reload(&self, off: BTreeSet<String>) {
+    /// Reads them again, and gives what puts them in use: the window calls it for the last
+    /// ones it asked for. What is being colored meanwhile ends with the ones it began with.
+    fn fresh(self: &Arc<Self>, off: BTreeSet<String>) -> Arc<dyn Fn() + Send + Sync> {
         let fresh = Arc::new(SyntectHighlighter::without(extensions_dir(), off));
         fresh.highlight("rs", "");
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = fresh;
+        let all = self.clone();
+        Arc::new(move || {
+            *all.0.write().unwrap_or_else(PoisonError::into_inner) = fresh.clone();
+        })
     }
 }
 
@@ -188,15 +192,10 @@ fn main() {
             seen: extensions.stamp,
             off: extensions.off,
             stamp: Arc::new(extension_stamp),
-            load: Arc::new({
-                // One at a time, so what was read last is what stays.
-                let turn = Mutex::new(());
-                move |activation| {
-                    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-                    let loaded = load_extensions(&processes, activation);
-                    grammars.reload(loaded.off.clone());
-                    loaded
-                }
+            load: Arc::new(move |activation| {
+                let mut loaded = load_extensions(&processes, activation);
+                loaded.grammars = Some(grammars.fresh(loaded.off.clone()));
+                loaded
             }),
         }),
         providers: Arc::new(vec![
@@ -469,6 +468,7 @@ fn load_extensions(
         ))),
         palettes,
         icons,
+        grammars: None,
     }
 }
 

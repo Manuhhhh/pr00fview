@@ -151,8 +151,11 @@ pub fn load_in(config: &Path, root: Option<&Path>) -> (Activation, Vec<String>) 
     (activation, problems)
 }
 
-/// Puts `ids` in one scope and stores both lists that changed.
+/// Puts `ids` in one scope and stores both lists that changed, or none.
 pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) -> io::Result<()> {
+    if root.is_none() && scope == Scope::Project {
+        return Err(io::Error::other("no project is open"));
+    }
     let global = global_file(config);
     let project = root.map(project_file).transpose()?;
     let (active, withheld) = read_global(&global)?;
@@ -168,19 +171,26 @@ pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) 
     for id in ids {
         after.set(id, scope);
     }
-    if (&after.global, &after.withheld) != (&before.global, &before.withheld) {
-        if let Some(folder) = global.parent() {
-            platform::create_user_dirs(folder)?;
-        }
-        write(&global, &after.global, &after.withheld)?;
+    let nothing = BTreeSet::new();
+    let project = project.filter(|_| after.project != before.project);
+    let existed = project.as_ref().is_some_and(|path| path.exists());
+    if let Some(path) = &project {
+        write(path, &after.project, &nothing)?;
     }
-    match project {
-        Some(path) if after.project != before.project => {
-            write(&path, &after.project, &BTreeSet::new())
-        }
-        None if scope == Scope::Project => Err(io::Error::other("no project is open")),
-        _ => Ok(()),
+    if (&after.global, &after.withheld) == (&before.global, &before.withheld) {
+        return Ok(());
     }
+    let folder = global.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let stored = platform::create_user_dirs(folder)
+        .and_then(|()| write(&global, &after.global, &after.withheld));
+    if let (Err(_), Some(path)) = (&stored, &project) {
+        // The first error is the one to tell.
+        let _ = match existed {
+            true => write(path, &before.project, &nothing),
+            false => fs::remove_file(path),
+        };
+    }
+    stored
 }
 
 pub fn load(root: Option<&Path>) -> (Activation, Vec<String>) {
@@ -295,6 +305,39 @@ mod tests {
         fs::write(&list, "{").unwrap();
         let (broken, problems) = load_in(&config, None);
         assert!(!broken.active("sql") && problems.len() == 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_cannot_be_stored_whole_leaves_both_lists_as_they_were() {
+        use pr00fview_core::domain::activation::data_id;
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = (tmp.path().join("config"), tmp.path().join("root"));
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let ids = [data_id("dotnet")];
+        let list = root.join(".pr00fview").join(FILE);
+        // The folder of the global list leads nowhere, so it cannot be written.
+        std::os::unix::fs::symlink("nowhere/at/all", config.join("pr00fview")).unwrap();
+        set_in(&config, Some(&root), &ids, Scope::Project).unwrap_err();
+        assert!(!list.exists(), "no list is left in a project that had none");
+
+        let before = r#"{"active":["rust"],"version":4}"#;
+        fs::create_dir_all(list.parent().unwrap()).unwrap();
+        fs::write(&list, before).unwrap();
+        set_in(&config, Some(&root), &ids, Scope::Project).unwrap_err();
+        assert_eq!(read(&list).unwrap(), ["rust".to_owned()].into());
+
+        // And without a project nothing is taken off the others.
+        fs::remove_file(config.join("pr00fview")).unwrap();
+        set_in(&config, None, &ids, Scope::Project).unwrap_err();
+        assert!(load_in(&config, None).0.active(&ids[0]));
+        // Nor when it is the project that cannot be written.
+        fs::remove_dir_all(list.parent().unwrap()).unwrap();
+        fs::remove_dir(&root).unwrap();
+        fs::write(&root, "a file").unwrap();
+        set_in(&config, Some(&root), &ids, Scope::Project).unwrap_err();
+        assert!(load_in(&config, None).0.active(&ids[0]));
     }
 
     #[test]

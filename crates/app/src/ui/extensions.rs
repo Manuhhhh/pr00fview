@@ -236,6 +236,8 @@ pub(super) struct Extensions {
     pub removed: HashSet<String>,
     /// What the folders of the extensions held when they were last read.
     pub seen: super::reloading::Stamp,
+    /// The folders that something was writing in at the last look.
+    pub restless: BTreeSet<PathBuf>,
     /// The data extensions that were off then.
     pub off: BTreeSet<String>,
     /// Counts the times they were asked to be read again; only the last one is used.

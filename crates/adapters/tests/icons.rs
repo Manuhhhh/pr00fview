@@ -133,6 +133,23 @@ fn folders_and_labels_can_be_declared_and_a_bad_label_is_reported() {
 }
 
 #[test]
+fn an_extension_left_out_brings_no_icons_and_keeps_its_logo() {
+    let tmp = TempDir::new().unwrap();
+    for (folder, suffix) in [("a", "aaa"), ("b", "bbb")] {
+        let folder = tmp.path().join(folder);
+        put(&folder, "one.svg", SVG);
+        let icons = format!(r#"{{"logo":"one.svg","icons":{{"{suffix}":"one.svg"}}}}"#);
+        put(&folder, "icons.json", icons);
+    }
+    let off = ["b".to_owned()].into();
+    let (icons, problems) = verify_core::icons::load_without(Some(tmp.path()), &off);
+    assert!(problems.is_empty(), "{problems:?}");
+    let has = |name: &str| icons.files.find(name.as_ref()).is_some();
+    assert!(has("x.aaa") && !has("x.bbb"));
+    assert_eq!(verify_core::icons::logos(Some(tmp.path())).0.len(), 2);
+}
+
+#[test]
 fn an_extension_shows_the_logo_beside_it_even_without_icons_of_files() {
     let tmp = TempDir::new().unwrap();
     put(&tmp.path().join("panel"), "logo.svg", SVG);

@@ -136,6 +136,23 @@ fn the_last_theme_by_path_wins() {
 }
 
 #[test]
+fn an_extension_left_out_brings_neither_grammar_nor_theme() {
+    let tmp = TempDir::new().unwrap();
+    for (folder, suffix, color) in [("a", "aaa", "#111111"), ("b", "bbb", "#222222")] {
+        let folder = tmp.path().join(folder);
+        put(&folder, "One.sublime-syntax", &grammar(suffix, "theorem"));
+        put(&folder, "one.tmTheme", &theme(color));
+    }
+    let colors =
+        SyntectHighlighter::without(Some(tmp.path().to_path_buf()), ["b".to_owned()].into());
+    assert_eq!(
+        colors.highlight("aaa", "theorem")[0][0].color,
+        Some(0x111111)
+    );
+    assert_eq!(colors.highlight("bbb", "theorem"), vec![vec![]]);
+}
+
+#[test]
 fn broken_files_are_reported_and_never_break_the_rest() {
     let tmp = TempDir::new().unwrap();
     put(

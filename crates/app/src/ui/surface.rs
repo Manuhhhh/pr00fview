@@ -2153,6 +2153,7 @@ mod tests {
                     execution: None,
                     palettes: Vec::new(),
                     icons: Default::default(),
+                    grammars: None,
                 }
             }),
         });
@@ -2267,6 +2268,102 @@ mod tests {
                     assert!(v.ext.reloading);
                 }),
                 Box::new(|v, _, _| v.ext.off.contains("icons") && !v.ext.reloading),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_program_that_writes_in_its_folder_holds_back_only_itself() {
+        let fake = Arc::new(Fake::default());
+        let (meanwhile, last) = (fake.clone(), fake.clone());
+        let writing = Arc::new(Mutex::new(10));
+        let quiet = writing.clone();
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |v, _, cx| {
+                    let demo = || Path::new("installed/demo").to_path_buf();
+                    reloading(v, &[("icons", 1), ("demo", 2)], |external| {
+                        external.appearances = vec![crate::ui::AppearanceInfo {
+                            folder: "icons".into(),
+                            palettes: false,
+                            icons: true,
+                            actions: Vec::new(),
+                        }];
+                    });
+                    let services = Arc::get_mut(&mut v.services).unwrap();
+                    let source = services.extensions.as_mut().unwrap();
+                    source.seen = [(demo(), 1)].into();
+                    let number = writing.clone();
+                    // Another number in each look, until it is set to 0.
+                    source.stamp = Arc::new(move || {
+                        let mut number = number.lock().unwrap();
+                        if *number > 0 {
+                            *number += 1;
+                        }
+                        let now = if *number > 0 { *number } else { 2 };
+                        [("installed/icons".into(), 1), (demo(), now)].into()
+                    });
+                    v.watch_extensions(cx);
+                }),
+                Box::new(|v, _, _| !v.services.external.appearances.is_empty()),
+                once(move |v, _, _| {
+                    assert!(shows(v, Place::Side));
+                    assert_eq!(*meanwhile.stopped.lock().unwrap(), 0);
+                    *quiet.lock().unwrap() = 0;
+                }),
+                Box::new(move |_, _, _| *last.stopped.lock().unwrap() == 1),
+            ],
+        );
+    }
+
+    #[test]
+    fn only_the_grammars_asked_for_last_are_used_and_they_are_read_once() {
+        let used: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let loads: Arc<Mutex<usize>> = Arc::default();
+        let (all, times) = (used.clone(), loads.clone());
+        with_panel(
+            &Arc::default(),
+            true,
+            vec![
+                once(move |v, _, cx| {
+                    reloading(v, &[("icons", 1)], |external| {
+                        external.appearances = vec![crate::ui::AppearanceInfo {
+                            folder: "icons".into(),
+                            palettes: false,
+                            icons: true,
+                            actions: Vec::new(),
+                        }];
+                    });
+                    let services = Arc::get_mut(&mut v.services).unwrap();
+                    // Without a list to store in, what is off is still what was read.
+                    services.activation = None;
+                    let source = services.extensions.as_mut().unwrap();
+                    let (read, used, loads) = (source.load.clone(), used.clone(), loads.clone());
+                    source.load = Arc::new(move |activation| {
+                        let on = activation.active(&data_id("icons"));
+                        // The first one asked for ends last.
+                        std::thread::sleep(Duration::from_millis(if on { 200 } else { 0 }));
+                        *loads.lock().unwrap() += 1;
+                        let used = used.clone();
+                        crate::ui::LoadedExtensions {
+                            grammars: Some(Arc::new(move || used.lock().unwrap().push(on))),
+                            ..read(activation)
+                        }
+                    });
+                    v.reload_extensions(cx);
+                    v.ext.activation.set(&data_id("icons"), Scope::Off);
+                    v.reload_extensions(cx);
+                }),
+                Box::new(move |_, _, _| *times.lock().unwrap() >= 2),
+                once(|_, _, _| std::thread::sleep(Duration::from_millis(100))),
+                once(move |v, _, _| {
+                    assert!(!v.ext.reloading, "it is read again and again");
+                    assert_eq!(*all.lock().unwrap(), [false]);
+                }),
             ],
         );
     }

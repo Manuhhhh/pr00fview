@@ -34,6 +34,19 @@ fn declared_palettes_load_sorted_and_the_later_folder_wins() {
 }
 
 #[test]
+fn an_extension_left_out_brings_no_palettes() {
+    let tmp = TempDir::new().unwrap();
+    for (folder, name) in [("a", "Kept one"), ("b", "Left out")] {
+        let text = format!(r#"{{"palettes":{{"{name}":{{"ui.page":"111111"}}}}}}"#);
+        put(&tmp.path().join(folder), &text);
+    }
+    let off = ["b".to_owned()].into();
+    let (palettes, _) = verify_core::palettes::all_without(Some(tmp.path()), &off);
+    let has = |name: &str| palettes.iter().any(|p| p.name == name);
+    assert!(has("Kept one") && !has("Left out"));
+}
+
+#[test]
 fn bad_palettes_are_reported_and_the_rest_still_load() {
     let tmp = TempDir::new().unwrap();
     put(&tmp.path().join("broken"), "{");
