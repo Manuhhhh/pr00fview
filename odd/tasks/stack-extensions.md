@@ -1,4 +1,4 @@
-Objective: native extensions for the user's stack, filterable by category. Branch: develop (uncommitted; another session edits the same tree). Delivery: ask-on-risk. Runner: cargo nextest.
+Objective: native extensions for the user's stack, filterable by category. Branch: develop. Status: T1-T7 done, committed in `d282982`. Delivery: ask-on-risk. Runner: cargo nextest.
 
 ## Specs
 
@@ -14,13 +14,13 @@ Objective: native extensions for the user's stack, filterable by category. Branc
 
 ## Tasks
 
-- T1 S6 category filter in the Extensions panel. Inline. Done, uncommitted (337 tests passed).
-- T2 S1 S3 S5 native LSP (rust-analyzer, TypeScript, lake serve). Inline. Done, uncommitted; not yet tried against a real server. Risk: item 2.
-- T3 S1 S7 Rust test runner. Inline. Pending. Risk: item 2.
-- T4 S7 Cargo and Flint compiler extensions. Inline. Pending. Risk: item 2.
-- T5 S2 S3 S4 S5 one native entry per stack item, with its parts. Inline. Pending.
-- T6 S8 appearance extensions: no switch, uninstall only. Inline. Done, uncommitted (337 tests passed). Risk: item 1.
-- T7 S9 Bun test extension. Inline. Pending. Risk: item 2.
+- T1 S6 category filter in the Extensions panel. Inline. Done, `d282982` (337 tests passed).
+- T2 S1 S3 S5 native LSP (rust-analyzer, TypeScript, lake serve). Inline. Done, `d282982`; no try against a real server is recorded here. Risk: item 2.
+- T3 S1 S7 Rust test runner. Inline. Done, `d282982` (L9). Risk: item 2.
+- T4 S7 Cargo and Flint compiler extensions. Inline. Done, `d282982` (L9). Risk: item 2.
+- T5 S2 S3 S4 S5 one native entry per stack item, with its parts. Inline. Done, `d282982` (L13).
+- T6 S8 appearance extensions: no switch, uninstall only. Inline. Done, `d282982` (337 tests passed). Risk: item 1.
+- T7 S9 Bun test extension. Inline. Done, `d282982` (L12). Risk: item 2.
 
 ## Log
 
@@ -38,3 +38,4 @@ Objective: native extensions for the user's stack, filterable by category. Branc
 - L12 (2026-12-22): "agrega la de bun". T7 done: Bun provider and JUnit-based runner.
 - L13 (2026-12-22): "agrupá cada stack en una sola entrada con sus partes". T5 done; added coloring switches for TypeScript and Lean.
 - L14 (2026-12-22): "agrega logos a las otras extensiones". Simple Icons logos for Rust, TypeScript, Vitest, Bun; initials for the rest.
+- L15 (2026-12-24): "sí, actualizá esos cuatro documentos". Task states brought up to date from L9, L12, L13 and the git history; no code changed and no test was run for it.

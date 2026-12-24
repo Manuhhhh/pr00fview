@@ -48,7 +48,7 @@ Las líneas son una estimación previa de código y tests, no un límite. Una ta
 
 Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pendientes aparecen como no disponibles, no fallan al usarlas.
 
-- [ ] **T1 · CI y diagnóstico de compilación** (S1, S14) · ~150 · inline · depende de D3 · Risk: item 5 (CI)
+- [x] **T1 · CI y diagnóstico de compilación** (S1, S14) · ~150 · inline · depende de D3 · Risk: item 5 (CI) · `62f8040`, CI en verde en `1e76153`
   - Job de Windows con el Rust de `rust-toolchain.toml`. En Linux, `cargo check` para Windows como comprobación rápida, si se autoriza instalar el target.
   - Registrar la lista real de errores y corregir este plan con ella.
   - Lo que se sabe: `gpui_renderer_d3d11` compila shaders con `fxc.exe`, así que el build de release se hace en Windows; `onig` necesita un compilador de C.
@@ -227,3 +227,4 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - `ci/test-installer.ps1`: 17 comprobaciones pasan en Windows 11. `verify-core --lib`: 72 pasan, 0 fallan. Clippy limpio.
   - Un corte de luz mientras instala puede dejar solo `.old0`, como en el actualizador; instalar otra vez lo resuelve.
 - Siguiente paso, del usuario: D2 y decidir en qué versión se publica el instalador.
+- **L23 (2026-12-24) · Pedido del usuario:** "sí, actualizá esos cuatro documentos". T1 se marca hecha: el workflow existe desde `62f8040` y pasó en GitHub Actions en `1e76153`. Límite: corre en los PR hacia `develop`, a mano y al subir `feat/windows-support`; un push directo a `develop` no lo lanza.
