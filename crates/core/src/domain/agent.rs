@@ -486,6 +486,49 @@ impl Chime {
     }
 }
 
+/// When the sounds of the agents are heard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Hearing {
+    Never,
+    /// Unless the terminal is the one the user is looking at.
+    #[default]
+    Unseen,
+    Always,
+}
+
+impl Hearing {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Unseen, Self::Always];
+    /// What it is stored under, beside the sounds.
+    pub const KEY: &'static str = "when";
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Unseen => "unseen",
+            Self::Always => "always",
+        }
+    }
+
+    /// The one chosen in `stored`, one `name=value` per line.
+    pub fn from_stored(stored: &str) -> Self {
+        let lines = stored.lines().rev().filter_map(|l| l.split_once('='));
+        let chosen = lines.filter(|(key, _)| *key == Self::KEY);
+        chosen
+            .filter_map(|(_, name)| Self::ALL.into_iter().find(|h| h.name() == name))
+            .next()
+            .unwrap_or_default()
+    }
+
+    /// Whether the agent of a terminal sounds. `on_screen`: the user is looking at it.
+    pub fn hears(self, on_screen: bool) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Unseen => !on_screen,
+            Self::Always => true,
+        }
+    }
+}
+
 /// What a tab's change from `before` to `after` asks to sound. An agent first heard of as
 /// done is old news, as when a window connects; one that was closed says nothing.
 pub fn chime(before: Option<Presence>, after: Option<Presence>) -> Option<Chime> {

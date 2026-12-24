@@ -69,12 +69,13 @@ pub(super) enum Setting {
     Zoom,
     HighContrast,
     ReducedMotion,
+    Hearing,
     Sounds,
     Extensions,
 }
 
 impl Setting {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Language,
         Self::HiddenFiles,
         Self::CopyOnSelect,
@@ -85,6 +86,7 @@ impl Setting {
         Self::Zoom,
         Self::HighContrast,
         Self::ReducedMotion,
+        Self::Hearing,
         Self::Sounds,
         Self::Extensions,
     ];
@@ -95,7 +97,7 @@ impl Setting {
             Self::Fonts | Self::Palette | Self::Background => Category::Appearance,
             Self::LongLines => Category::Editor,
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
-            Self::Sounds => Category::Sounds,
+            Self::Hearing | Self::Sounds => Category::Sounds,
             Self::Extensions => Category::Extensions,
         }
     }
@@ -112,6 +114,7 @@ impl Setting {
             Self::Zoom => tr("Tamaño de todo (zoom)", "Size of everything (zoom)"),
             Self::HighContrast => tr("Alto contraste", "High contrast"),
             Self::ReducedMotion => tr("Reducir movimiento", "Reduce motion"),
+            Self::Hearing => tr("Cuándo suenan", "When they play"),
             Self::Sounds => tr("Sonidos de los agentes", "Agent sounds"),
             Self::Extensions => tr("Extensiones", "Extensions"),
         }
@@ -159,6 +162,10 @@ impl Setting {
                 "Los paneles aparecen de una, sin deslizarse ni girar.",
                 "Panels appear at once, without sliding or spinning.",
             ),
+            Self::Hearing => tr(
+                "Sin foco es toda terminal que no estás mirando, o cualquiera con la ventana atrás.",
+                "Unfocused is any terminal you are not looking at, or all with the window behind.",
+            ),
             Self::Sounds => tr(
                 "Qué suena cuando un agente termina o te pregunta algo.",
                 "What plays when an agent finishes or asks you something.",
@@ -185,6 +192,7 @@ impl Setting {
             Self::Zoom => "zoom escala scale grande big letra vista",
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
+            Self::Hearing => "sonido sound silencio mute agente agent foco focus desactivar",
             Self::Sounds => "sonido sound audio alerta notification",
             Self::Extensions => "plugin lenguaje language lint lsp test",
         }
@@ -215,7 +223,7 @@ pub(super) fn found_settings(query: &str) -> Vec<Setting> {
 }
 
 /// Buttons of which one is the current choice.
-fn segments(children: Vec<Stateful<Div>>) -> Div {
+pub(super) fn segments(children: Vec<Stateful<Div>>) -> Div {
     row()
         .flex_none()
         .p(zpx(3.))
@@ -224,7 +232,7 @@ fn segments(children: Vec<Stateful<Div>>) -> Div {
         .children(children)
 }
 
-fn segment(id: &'static str, name: &'static str, selected: bool) -> Stateful<Div> {
+pub(super) fn segment(id: &'static str, name: &'static str, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
         .px(zpx(12.))
@@ -475,6 +483,7 @@ impl ReviewView {
             Setting::Zoom => Some(self.zoom_choice(cx)),
             Setting::HighContrast => Some(self.contrast_switch(cx)),
             Setting::ReducedMotion => Some(self.motion_switch(cx)),
+            Setting::Hearing => Some(self.hearing_choice(cx)),
             _ => None,
         };
         let card = div()

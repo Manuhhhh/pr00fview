@@ -1,12 +1,16 @@
 //! The sounds of the agents: which file each event plays, chosen in Settings.
 use super::navigation::Field;
+use super::preferences_view::{segment, segments};
 use super::settings::zpx;
 use super::style::{Press, row, select_box, small_button};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{Bounds, Div, PathPromptOptions, Pixels, ScrollHandle, Window, div, prelude::*, rgb};
 use pr00fview_core::{
-    domain::{agent::Chime, clip::Clip},
+    domain::{
+        agent::{Chime, Hearing},
+        clip::Clip,
+    },
     ports::sound::Library,
 };
 use std::{
@@ -76,6 +80,7 @@ type Chosen = [Option<PathBuf>; 2];
 thread_local! {
     /// Read and written on the GPUI thread only.
     static CHOSEN: RefCell<Chosen> = const { RefCell::new([None, None]) };
+    static HEARING: Cell<Hearing> = const { Cell::new(Hearing::Unseen) };
 }
 
 fn chosen() -> Chosen {
@@ -84,6 +89,7 @@ fn chosen() -> Chosen {
 
 pub(super) fn set_stored(stored: &str) {
     CHOSEN.set(from_stored(stored));
+    HEARING.set(Hearing::from_stored(stored));
 }
 
 /// Reads stored lines into the file of each event.
@@ -91,20 +97,25 @@ fn from_stored(stored: &str) -> Chosen {
     EVENTS.map(|(chime, _)| chime.sound(stored).map(Path::to_path_buf))
 }
 
-fn to_stored(chosen: &Chosen) -> String {
-    EVENTS
-        .iter()
-        .zip(chosen)
-        .filter_map(|((chime, _), path)| {
-            Some(format!("{}={}", chime.name(), path.as_ref()?.to_str()?))
-        })
+fn to_stored(chosen: &Chosen, hearing: Hearing) -> String {
+    let when =
+        (hearing != Hearing::default()).then(|| format!("{}={}", Hearing::KEY, hearing.name()));
+    let sounds = EVENTS.iter().zip(chosen).filter_map(|((chime, _), path)| {
+        Some(format!("{}={}", chime.name(), path.as_ref()?.to_str()?))
+    });
+    when.into_iter()
+        .chain(sounds)
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 impl ReviewView {
-    /// Plays what was chosen for `chime`, if anything.
-    pub(super) fn chime(&mut self, chime: Chime, cx: &mut Context<Self>) {
+    /// Plays what was chosen for `chime`, if anything. `on_screen`: the user is looking at
+    /// the terminal it comes from.
+    pub(super) fn chime(&mut self, chime: Chime, on_screen: bool, cx: &mut Context<Self>) {
+        if !HEARING.get().hears(on_screen) {
+            return;
+        }
         let at = EVENTS.iter().position(|e| e.0 == chime);
         if let Some(path) = at.and_then(|at| chosen()[at].clone()) {
             self.play_sound(path, cx);
@@ -136,9 +147,32 @@ impl ReviewView {
     fn store_sound(&mut self, at: usize, path: Option<PathBuf>, cx: &mut Context<Self>) {
         let mut next = chosen();
         next[at] = path;
-        let stored = to_stored(&next);
+        let stored = to_stored(&next, HEARING.get());
         CHOSEN.set(next);
         self.persist(SOUNDS, stored, cx);
+    }
+
+    pub(super) fn hearing_choice(&self, cx: &mut Context<Self>) -> Div {
+        segments(
+            Hearing::ALL
+                .map(|hearing| {
+                    let (id, name) = match hearing {
+                        Hearing::Never => ("sounds-never", tr("Desactivados", "Off")),
+                        Hearing::Unseen => (
+                            "sounds-unseen",
+                            tr("Terminales sin foco", "Unfocused terminals"),
+                        ),
+                        Hearing::Always => ("sounds-always", tr("Siempre", "Always")),
+                    };
+                    segment(id, name, HEARING.get() == hearing).on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            HEARING.set(hearing);
+                            v.persist(SOUNDS, to_stored(&chosen(), hearing), cx);
+                        },
+                    ))
+                })
+                .into(),
+        )
     }
 
     /// Chooses, stores and plays once the file of the event at `at`.
@@ -522,16 +556,20 @@ mod tests {
     fn the_sounds_of_windows_are_there_and_can_be_stored() {
         let chosen = EVENTS.map(|(_, file)| Some(PathBuf::from(file)));
         assert!(chosen.iter().flatten().all(|file| file.is_file()));
-        assert_eq!(from_stored(&to_stored(&chosen)), chosen);
+        assert_eq!(from_stored(&to_stored(&chosen, Hearing::Unseen)), chosen);
     }
 
     #[test]
     fn chosen_sounds_are_stored_and_read_back() {
         let file = std::path::absolute("/sounds/a b=c.oga").unwrap();
         let chosen = [None, Some(file.clone())];
-        let stored = to_stored(&chosen);
+        let stored = to_stored(&chosen, Hearing::Unseen);
         assert_eq!(stored, format!("question={}", file.display()));
         assert_eq!(from_stored(&stored), chosen);
+        // Off, the sounds are remembered for when they are back.
+        let off = to_stored(&chosen, Hearing::Never);
+        assert_eq!(from_stored(&off), chosen);
+        assert_eq!(Hearing::from_stored(&off), Hearing::Never);
         assert_eq!(
             from_stored("finished=relative.oga\nother=/x\n"),
             [None, None]

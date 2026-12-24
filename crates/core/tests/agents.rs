@@ -307,3 +307,19 @@ fn a_workspace_counts_the_agents_still_working_while_another_state_speaks() {
         Some(Activity::AwaitingReply)
     );
 }
+
+#[test]
+fn sounds_are_heard_never_from_unseen_terminals_or_always() {
+    use pr00fview_core::domain::agent::Hearing;
+    for (stored, seen, unseen) in [
+        ("when=never", false, false),
+        ("question=/a.wav", false, true),
+        ("when=unseen", false, true),
+        ("when=always\nquestion=/a.wav", true, true),
+        ("when=sometimes", false, true),
+    ] {
+        let hearing = Hearing::from_stored(stored);
+        assert_eq!(hearing.hears(true), seen, "{stored}");
+        assert_eq!(hearing.hears(false), unseen, "{stored}");
+    }
+}
