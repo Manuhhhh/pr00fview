@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::{keys, windows::WindowRef};
 use gpui::{InputPreference, Keystroke, KeystrokeEvent, Window};
-use pr00fview_core::domain::keymap::Command;
+use pr00fview_core::domain::{activation::Scope, keymap::Command};
 
 /// Presses `text` where every key goes first.
 fn press(text: &'static str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
@@ -137,5 +137,18 @@ fn the_editor_drops_the_keys_it_no_longer_has() {
         assert_eq!(bound(&crate::ui::editor::Undo), ["u"]);
         assert!(bound(&crate::ui::editor::Redo).is_empty());
         assert!(!bound(&crate::ui::editor::Copy).is_empty());
+    });
+}
+
+#[test]
+fn one_list_of_extensions_takes_the_room_and_gives_it_back() {
+    with_window(|v, _, cx| {
+        assert_eq!(v.ext.expanded(), None);
+        v.toggle_expanded(Scope::Off, cx);
+        assert_eq!(v.ext.expanded(), Some(Scope::Off));
+        v.toggle_expanded(Scope::Global, cx);
+        assert_eq!(v.ext.expanded(), Some(Scope::Global));
+        v.toggle_expanded(Scope::Global, cx);
+        assert_eq!(v.ext.expanded(), None);
     });
 }

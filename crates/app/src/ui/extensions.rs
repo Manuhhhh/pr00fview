@@ -218,6 +218,8 @@ pub(super) struct Extensions {
     pub page: ScrollHandle,
     /// The only category the side panel lists; all of them when none.
     pub category: Option<String>,
+    /// The list of the side panel that takes the room of the others.
+    expanded: Option<Scope>,
     /// The list of categories is open.
     pub picking_category: bool,
     /// Where the select is: a press there is not a press outside its list.

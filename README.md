@@ -818,7 +818,7 @@ What ships with Pr00fview is declared the same way, in `extensions/native/<id>/p
 
 The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Installed extensions of data (palettes, icons, grammars with either, or commands) are on in every project until you drag them to **Project** or **Disabled**: then their colors, icons and commands count only there. Uninstalling one deletes its folder after a second press. The built-in palettes are always on.
 
-Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped and asks for its permission again. A category select filters the list.
+Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped and asks for its permission again. A category select filters the list. The **+** beside the title of **Global**, **Project** or **Disabled** gives that list the room of the others, which stay in sight so extensions can still be dragged between them; **−** shares it again.
 
 **File icons** is built in: it gives common types (text, Markdown, executables, archives, media,
 documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be

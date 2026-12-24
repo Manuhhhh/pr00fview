@@ -46,6 +46,17 @@ fn stop_after(from: usize, moved: f32, project: bool) -> Scope {
 /// The height of each of the three stops of a switch.
 const STOP: f32 = 18.;
 
+/// How tall a list stays while another one is expanded: its title and an entry in sight,
+/// so extensions can still be dragged out of it and into it.
+const REDUCED: f32 = 108.;
+
+#[cfg(test)]
+impl super::Extensions {
+    pub(in crate::ui) fn expanded(&self) -> Option<Scope> {
+        self.expanded
+    }
+}
+
 /// The most room the dragged chip takes, and how tall it is.
 const CHIP: (f32, f32) = (220., 40.);
 
@@ -337,14 +348,24 @@ impl ReviewView {
         }
         let lists = SCOPES.into_iter().zip(buckets).map(|(scope, entries)| {
             let count = entries.len().to_string();
+            let expanded = self.ext.expanded == Some(scope);
+            let reduced = self.ext.expanded.is_some() && !expanded;
+            let (sign, tip) = match expanded {
+                true => (Icon::Minus, tr("Repartir el espacio", "Share the space")),
+                false => (Icon::Plus, tr("Expandir esta lista", "Expand this list")),
+            };
             let entries: Vec<Stateful<Div>> = entries
                 .into_iter()
                 .map(|entry| self.movable_entry(entry, cx))
                 .collect();
             div()
                 .id(SharedString::from(format!("scope-list-{}", scope as usize)))
-                .flex_1()
-                .min_h_0()
+                .map(|el| match reduced {
+                    // It gives way in a short window, down to its title.
+                    true => el.h(zpx(REDUCED)).min_h(zpx(26.)),
+                    false => el.flex_1().min_h_0(),
+                })
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .border_t_1()
@@ -365,7 +386,25 @@ impl ReviewView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(scope_label(scope)),
                         )
-                        .child(div().text_color(rgb(ink::muted())).child(count)),
+                        .child(div().text_color(rgb(ink::muted())).child(count))
+                        .child(
+                            row()
+                                .id(SharedString::from(format!(
+                                    "scope-expand-{}",
+                                    scope as usize
+                                )))
+                                .flex_none()
+                                .size(zpx(20.))
+                                .justify_center()
+                                .rounded(zpx(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(ink::selected())))
+                                .tooltip(move |_, cx| cx.new(|_| Hint(tip)).into())
+                                .on_click(
+                                    cx.listener(move |v, _, _, cx| v.toggle_expanded(scope, cx)),
+                                )
+                                .child(icon(sign, ink::muted())),
+                        ),
                 )
                 .child(
                     div()
@@ -386,6 +425,12 @@ impl ReviewView {
             .flex_col()
             .children(lists)
             .children(self.scope_menu(cx))
+    }
+
+    /// Gives a list the room of the others, or shares it again.
+    pub(in crate::ui) fn toggle_expanded(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.ext.expanded = (self.ext.expanded != Some(scope)).then_some(scope);
+        cx.notify();
     }
 
     fn movable_entry(&self, entry: Listed, cx: &mut Context<Self>) -> Stateful<Div> {
