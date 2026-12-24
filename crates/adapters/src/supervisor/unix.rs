@@ -1,14 +1,13 @@
 //! Supervision through a process group, pinned before the tool can run.
 use std::{
-    io::{self, PipeReader, Read, Seek, Write, pipe},
+    io::{self, PipeReader, Read, Write, pipe},
     mem::MaybeUninit,
     net::Shutdown,
     os::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
-    path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
@@ -17,11 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{CapturedOutput, OUTPUT_LIMIT, ProcessOutput, Termination};
-
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
-const REAP_GRACE: Duration = Duration::from_millis(100);
-const IO_BATCH: usize = 64 * 1024;
+use super::{
+    Capture, IO_BATCH, POLL_INTERVAL, ProcessOutput, REAP_GRACE, Termination, check_paths,
+    not_started, private_input,
+};
 
 /// Runs a command with an explicit absolute executable and working directory,
 /// replacing its standard I/O and assigning a new Unix process group. The time
@@ -41,14 +39,7 @@ pub fn run(
     deadline: Duration,
 ) -> io::Result<ProcessOutput> {
     let start = Instant::now();
-    if !Path::new(command.get_program()).is_absolute()
-        || !command.get_current_dir().is_some_and(Path::is_absolute)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "process supervisor requires an absolute executable and working directory",
-        ));
-    }
+    check_paths(&command)?;
     let stop = || {
         if cancelled.load(Ordering::Acquire) {
             Some(Termination::Cancelled)
@@ -62,21 +53,9 @@ pub fn run(
         return Ok(not_started(termination));
     }
 
-    // An anonymous, private input file avoids a producer thread or a blocked
-    // write if the tool never reads its stdin. Nonblocking output pipes avoid
-    // both unbounded temporary file growth and waits for descendants' EOF.
-    let input = if stdin.is_empty() {
-        Stdio::null()
-    } else {
-        let mut input = tempfile::tempfile()?;
-        for chunk in stdin.chunks(IO_BATCH) {
-            if let Some(termination) = stop() {
-                return Ok(not_started(termination));
-            }
-            input.write_all(chunk)?;
-        }
-        input.rewind()?;
-        Stdio::from(input)
+    let input = match private_input(stdin, stop)? {
+        Ok(input) => input,
+        Err(termination) => return Ok(not_started(termination)),
     };
     let (stdout, out_writer) = pipe()?;
     let (stderr, err_writer) = pipe()?;
@@ -462,65 +441,23 @@ impl LaunchHook {
     }
 }
 
-fn not_started(termination: Termination) -> ProcessOutput {
-    ProcessOutput {
-        termination,
-        status: None,
-        stdout: CapturedOutput::default(),
-        stderr: CapturedOutput::default(),
+/// Makes a read of what the tool prints return when there is nothing yet. Only on this end: the
+/// tool still sees a blocking one.
+pub(super) fn never_wait(pipe: &PipeReader) -> io::Result<()> {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: `pipe` owns this open descriptor for both calls.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+            return Err(io::Error::last_os_error());
+        }
     }
+    Ok(())
 }
 
-struct Capture {
-    pipe: PipeReader,
-    output: CapturedOutput,
-}
-
-impl Capture {
-    fn new(pipe: PipeReader) -> io::Result<Self> {
-        let fd = pipe.as_raw_fd();
-        // SAFETY: `pipe` owns this open descriptor for both calls. Set flags
-        // only on the read end; the tool still sees a blocking write end.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(Self {
-            pipe,
-            output: CapturedOutput::default(),
-        })
-    }
-
-    /// Consume at most `budget` bytes, returning whether more might be ready.
-    fn pump(&mut self, mut budget: usize) -> io::Result<bool> {
-        let mut buffer = [0; 8192];
-        while budget != 0 {
-            let amount = budget.min(buffer.len());
-            match self.pipe.read(&mut buffer[..amount]) {
-                Ok(0) => return Ok(false),
-                Ok(read) => {
-                    let retain = read.min(OUTPUT_LIMIT - self.output.bytes.len());
-                    self.output.bytes.extend_from_slice(&buffer[..retain]);
-                    self.output.truncated |= retain != read;
-                    budget -= read;
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(true)
-    }
-
-    fn finish(mut self) -> io::Result<CapturedOutput> {
-        if !self.output.truncated {
-            // Read only enough to fill the prefix and detect any extra byte.
-            self.pump(OUTPUT_LIMIT - self.output.bytes.len() + 1)?;
-        }
-        Ok(self.output)
-    }
+/// Reads what is there, or fails with `WouldBlock`.
+pub(super) fn read_ready(pipe: &mut PipeReader, buffer: &mut [u8]) -> io::Result<usize> {
+    pipe.read(buffer)
 }
 
 fn leader_exited(child: &Child) -> io::Result<bool> {

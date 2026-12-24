@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+use crate::platform::Leader;
+use crate::platform::kill_group;
+
 fn lock(read: &Mutex<Vec<u8>>) -> std::sync::MutexGuard<'_, Vec<u8>> {
     read.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -25,20 +29,7 @@ pub(crate) fn bounded(
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `setsid` is async-signal-safe and nothing else runs between fork and exec.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
-    let mut child = cmd.spawn()?;
+    let mut child = start(cmd)?;
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
         // Aside, so a program that reads nothing cannot hold this one. Dropping the pipe
         // afterwards ends its input.
@@ -75,11 +66,7 @@ pub(crate) fn bounded(
             break status;
         }
         if Instant::now() >= deadline {
-            #[cfg(unix)]
-            // SAFETY: the child leads its own group, and has not been reaped yet.
-            unsafe {
-                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-            }
+            kill_group(&child);
             let _ = child.kill();
             child.wait()?;
             return Ok(None);
@@ -92,11 +79,70 @@ pub(crate) fn bounded(
         let _ = end.recv_timeout(Duration::from_secs(1));
         std::mem::take(&mut *lock(&read))
     };
+    let (stdout, stderr) = (taken(out), taken(err));
+    #[cfg(windows)]
+    child.release();
     Ok(Some(Output {
         status,
-        stdout: taken(out),
-        stderr: taken(err),
+        stdout,
+        stderr,
     }))
+}
+
+/// Starts `cmd` at the head of a session of its own, without the terminal of this program.
+#[cfg(unix)]
+fn start(cmd: &mut Command) -> io::Result<Leader> {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is async-signal-safe and nothing else runs between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
+#[cfg(windows)]
+use crate::platform::spawn_group as start;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{os::windows::process::CommandExt, path::Path};
+
+    fn cmd(dir: &Path, line: &str) -> Command {
+        let mut cmd = Command::new(r"C:\Windows\System32\cmd.exe");
+        cmd.current_dir(dir).raw_arg(format!("/d /c {line}"));
+        cmd
+    }
+
+    #[test]
+    fn what_a_program_leaves_running_goes_on_after_it_but_not_after_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let later =
+            |name| format!("start /b cmd /d /c \"ping -n 4 127.0.0.1 >nul& echo x> {name}\"");
+        let line = format!("{}& echo said& echo why>&2& exit 3", later("kept"));
+        let started = Instant::now();
+        let out = bounded(&mut cmd(dir.path(), &line), None, Duration::from_secs(20));
+        let out = out.unwrap().unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(out.stdout, b"said\r\n");
+        assert_eq!(out.stderr, b"why\r\n");
+        assert!(started.elapsed() < Duration::from_millis(2800));
+
+        let line = format!("{}& ping -n 9 127.0.0.1 >nul", later("late"));
+        let out = bounded(
+            &mut cmd(dir.path(), &line),
+            None,
+            Duration::from_millis(500),
+        );
+        assert!(out.unwrap().is_none());
+        thread::sleep(Duration::from_secs(5));
+        assert!(dir.path().join("kept").exists() && !dir.path().join("late").exists());
+    }
 }
 
 #[cfg(all(test, unix))]

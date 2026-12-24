@@ -133,13 +133,16 @@ pub(crate) fn trashed(ticket: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((kept, ticket.into()))
 }
 
+/// A program of `spawn_group`.
+pub(crate) type Leader = Child;
+
 /// Starts a program at the head of a group of its own, so `kill_group` reaches what it starts.
-pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Leader> {
     command.process_group(0).spawn()
 }
 
 /// Kills a child of `spawn_group`, not reaped yet, with its group.
-pub(crate) fn kill_group(child: &Child) {
+pub(crate) fn kill_group(child: &Leader) {
     // SAFETY: The child leads its own group and is not reaped yet, so the id is its own.
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);

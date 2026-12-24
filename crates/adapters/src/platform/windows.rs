@@ -1,10 +1,11 @@
 //! Pending parts of the port: odd/tasks/windows-support.md.
 use std::{
     fs, io,
+    ops::{Deref, DerefMut},
     os::windows::{
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir, symlink_file},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
+        process::{ChildExt, CommandExt},
     },
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -24,7 +25,17 @@ use windows::{
         Storage::FileSystem::{
             CreateDirectoryW, FILE_FLAG_OPEN_REPARSE_POINT, MOVE_FILE_FLAGS, MoveFileExW,
         },
-        System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken},
+        System::{
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+            },
+            Threading::{
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken,
+                ResumeThread,
+            },
+        },
     },
     core::{HSTRING, PWSTR},
 };
@@ -54,7 +65,7 @@ fn unsupported<T>(what: &str) -> io::Result<T> {
 }
 
 /// The error with its kind, which the one of `windows` does not carry.
-fn system_error(error: windows::core::Error) -> io::Error {
+pub(crate) fn system_error(error: windows::core::Error) -> io::Error {
     // `HRESULT_FROM_WIN32` keeps the code of the system in the low half.
     match error.code().0 as u32 {
         code if code >> 16 == 0x8007 => io::Error::from_raw_os_error((code & 0xffff) as i32),
@@ -226,17 +237,102 @@ pub(crate) fn trashed(ticket: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((ticket.into(), ticket.with_file_name(format!("$I{name}"))))
 }
 
-/// Without a group, what the program starts would outlive it.
-pub(crate) fn spawn_group(_: &mut Command) -> io::Result<Child> {
-    unsupported("running a program that stays open")
+/// A program and the job that holds it with everything it starts. Closing the job, even because
+/// this program ended, kills them all.
+pub(crate) struct Leader {
+    child: Child,
+    job: OwnedHandle,
 }
 
-/// `spawn_group` starts nothing yet.
-pub(crate) fn kill_group(_: &Child) {}
+impl Leader {
+    /// Creates the program without letting it run, already in its job: nothing it starts can
+    /// be left out. Replaces the creation flags of the command.
+    pub(crate) fn suspended(command: &mut Command) -> io::Result<Self> {
+        // SAFETY: the call gives a new handle, which nobody else closes. It is not inherited:
+        // a copy in the program would keep the job open.
+        let job = unsafe {
+            let job = CreateJobObjectW(None, None).map_err(system_error)?;
+            OwnedHandle::from_raw_handle(job.0)
+        };
+        limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        let mut child = command
+            .creation_flags((CREATE_NO_WINDOW | CREATE_SUSPENDED).0)
+            .spawn()?;
+        // SAFETY: both handles are open, and the program has not run yet.
+        let entered = unsafe {
+            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
+        };
+        if let Err(e) = entered {
+            child.kill()?;
+            child.wait()?;
+            return Err(system_error(e));
+        }
+        Ok(Self { child, job })
+    }
+
+    pub(crate) fn resume(&self) -> io::Result<()> {
+        // SAFETY: the handle of the thread lives as long as the child.
+        match unsafe { ResumeThread(HANDLE(self.child.main_thread_handle().as_raw_handle())) } {
+            u32::MAX => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Lets what the program left running go on without it.
+    pub(crate) fn release(self) {
+        let _ = limit(&self.job, JOB_OBJECT_LIMIT::default());
+    }
+}
+
+impl Deref for Leader {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl DerefMut for Leader {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = flags;
+    // SAFETY: the structure is the one this class asks for, and outlives the call.
+    unsafe {
+        SetInformationJobObject(
+            HANDLE(job.as_raw_handle()),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    }
+    .map_err(system_error)
+}
+
+/// Starts a program at the head of a job of its own, so `kill_group` reaches what it starts.
+pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Leader> {
+    let leader = Leader::suspended(command)?;
+    leader.resume()?;
+    Ok(leader)
+}
+
+/// Kills a program of `spawn_group` with everything it started.
+pub(crate) fn kill_group(leader: &Leader) {
+    // SAFETY: the job is open while the leader lives. Killing it twice does nothing.
+    let _ = unsafe { TerminateJobObject(HANDLE(leader.job.as_raw_handle()), 1) };
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
     use windows::Win32::Security::{
         Authorization::{
             ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
@@ -276,6 +372,54 @@ mod tests {
             LocalFree(Some(HLOCAL(descriptor.0)));
             read
         }
+    }
+
+    /// Writes `ran` in `dir`, by a program started by one that ends at once.
+    fn grandchild(dir: &Path) -> Command {
+        let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
+        command.current_dir(dir).raw_arg(
+            "/d /c start /b cmd /d /c \"echo x> begun& ping -n 3 127.0.0.1 >nul& echo x> ran\"",
+        );
+        command
+    }
+
+    fn wait_for(path: &Path) {
+        let start = Instant::now();
+        while !path.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{path:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_group_dies_with_its_leader_unless_it_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let [killed, dropped, released] = ["killed", "dropped", "released"].map(|name| {
+            let dir = dir.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            let mut leader = spawn_group(&mut grandchild(&dir)).unwrap();
+            wait_for(&dir.join("begun"));
+            // The one between them is gone, and its group is not.
+            assert!(leader.wait().unwrap().success());
+            (dir, leader)
+        });
+        kill_group(&killed.1);
+        drop(dropped.1);
+        released.1.release();
+        wait_for(&released.0.join("ran"));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!killed.0.join("ran").exists() && !dropped.0.join("ran").exists());
+    }
+
+    #[test]
+    fn a_program_that_is_not_resumed_never_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut leader = Leader::suspended(&mut grandchild(dir.path())).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(leader.try_wait().unwrap().is_none());
+        drop(leader);
+        thread::sleep(Duration::from_millis(500));
+        assert!(!dir.path().join("begun").exists());
     }
 
     #[test]

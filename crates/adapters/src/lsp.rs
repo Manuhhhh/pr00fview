@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
+    process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
@@ -24,7 +24,7 @@ use pr00fview_core::{
 };
 use serde_json::{Value, json};
 
-use crate::platform::{self, kill_group};
+use crate::platform::{self, Leader, kill_group};
 
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 4 * 1024;
@@ -60,7 +60,7 @@ struct Document {
 pub(crate) type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
 
 /// The process of one server, until whoever kills it first reaps it.
-pub(crate) type Process = Arc<Mutex<Option<Child>>>;
+pub(crate) type Process = Arc<Mutex<Option<Leader>>>;
 
 #[derive(Default)]
 struct Registry {
