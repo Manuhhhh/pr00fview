@@ -419,6 +419,7 @@ fn services_with(
 ) -> Services {
     Services {
         external: Default::default(),
+        extensions: None,
         execution: None,
         providers: Arc::default(),
         load_prefs: Arc::new(|_| Default::default()),
@@ -694,6 +695,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
         });
         let mut services = Arc::new(Services {
             external: Default::default(),
+            extensions: None,
             execution: None,
             providers: Arc::default(),
             load_prefs: Arc::new(|_| Default::default()),

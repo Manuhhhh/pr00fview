@@ -257,6 +257,13 @@ fn setting(label: &'static str) -> Div {
         .child(div().flex_1().child(label))
 }
 
+/// Draws with the palette of that name, keeping the colors chosen by hand on top of it.
+pub(super) fn recolor_with(name: Option<&str>) {
+    let stored = theme::current().to_stored();
+    theme::choose_palette(name);
+    theme::set(Appearance::from_stored(&stored));
+}
+
 impl ReviewView {
     /// Applies a change to one face to everything on screen and stores it.
     pub(super) fn change_typeface(
@@ -697,9 +704,7 @@ impl ReviewView {
 
     /// Draws with another palette, keeping the colors chosen by hand on top of it.
     pub(super) fn choose_palette(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        let stored = theme::current().to_stored();
-        theme::choose_palette(name.as_deref());
-        theme::set(Appearance::from_stored(&stored));
+        recolor_with(name.as_deref());
         self.persist(theme::PALETTE, name.unwrap_or_default(), cx);
         cx.refresh_windows();
     }

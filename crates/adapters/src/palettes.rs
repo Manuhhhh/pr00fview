@@ -1,11 +1,15 @@
 //! Palette extensions: a `palettes.json` at the top of an extension folder declares named
 //! sets of colors. Anything broken is reported and skipped.
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use pr00fview_core::domain::palette::Palette;
 use serde_json::Value;
 
-use crate::highlight::{extension_folders, read_capped};
+use crate::highlight::{folders_without, read_capped};
 
 pub const MANIFEST: &str = "palettes.json";
 /// Most palettes and most colors of one palette read from a manifest.
@@ -16,6 +20,11 @@ const BUILT_IN: &str = include_str!("../../../extensions/native/themes/palettes.
 /// The built-in palettes and those installed below `dir`, sorted by name, an installed one
 /// replacing the built-in one of the same name, and what was ignored.
 pub fn all(dir: Option<&Path>) -> (Vec<Palette>, Vec<String>) {
+    all_without(dir, &BTreeSet::new())
+}
+
+/// [`all`], leaving out the extensions whose folder is in `off`.
+pub fn all_without(dir: Option<&Path>, off: &BTreeSet<String>) -> (Vec<Palette>, Vec<String>) {
     let mut found = BTreeMap::new();
     let mut problems = Vec::new();
     add(
@@ -24,7 +33,7 @@ pub fn all(dir: Option<&Path>) -> (Vec<Palette>, Vec<String>) {
         "built-in themes",
         Ok(BUILT_IN.into()),
     );
-    let (installed, ignored) = load(dir);
+    let (installed, ignored) = load_from(folders_without(dir, off));
     found.extend(installed.into_iter().map(|p| (p.name.clone(), p)));
     problems.extend(ignored);
     (found.into_values().collect(), problems)
@@ -33,9 +42,13 @@ pub fn all(dir: Option<&Path>) -> (Vec<Palette>, Vec<String>) {
 /// The palettes of every extension below `dir`, sorted by name, later folders winning, and
 /// what was ignored.
 pub fn load(dir: Option<&Path>) -> (Vec<Palette>, Vec<String>) {
+    load_from(folders_without(dir, &BTreeSet::new()))
+}
+
+fn load_from(folders: Vec<PathBuf>) -> (Vec<Palette>, Vec<String>) {
     let mut found = BTreeMap::new();
     let mut problems = Vec::new();
-    for folder in dir.map(extension_folders).unwrap_or_default() {
+    for folder in folders {
         let manifest = folder.join(MANIFEST);
         if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
             continue;

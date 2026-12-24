@@ -4,7 +4,10 @@ use gpui::{
     Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
     SharedString, Stateful, Window, div, prelude::*, rgb,
 };
-use pr00fview_core::domain::{activation::Scope, panel::Mode};
+use pr00fview_core::domain::{
+    activation::{Scope, data_id},
+    panel::Mode,
+};
 
 use super::{DOTENV, FLINT, Kind, Listed, MARKDOWN, NATIVE_CONTRACTS};
 use crate::language::tr;
@@ -119,17 +122,17 @@ pub(super) fn padlock(id: &str) -> Stateful<Div> {
 
 impl ReviewView {
     /// The ids an entry switches on and off; `None` for one that is always there.
-    pub(super) fn scoped_ids(&self, entry: &Listed) -> Option<Vec<String>> {
+    pub(in crate::ui) fn scoped_ids(&self, entry: &Listed) -> Option<Vec<String>> {
         self.services.activation.as_ref()?;
         match &entry.kind {
-            Kind::Appearance => None,
+            Kind::Appearance => Some(vec![data_id(&entry.id)]),
             Kind::Stack(parts) => Some(parts.iter().map(|p| p.id.clone()).collect()),
             _ => (!entry.fixed()).then(|| vec![entry.id.clone()]),
         }
     }
 
     /// The list an entry is in: the widest scope of its parts.
-    pub(super) fn bucket(&self, entry: &Listed) -> Scope {
+    pub(in crate::ui) fn bucket(&self, entry: &Listed) -> Scope {
         let Some(ids) = self.scoped_ids(entry) else {
             return Scope::Global;
         };

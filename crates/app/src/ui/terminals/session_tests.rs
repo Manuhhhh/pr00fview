@@ -1130,6 +1130,7 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_leaves_the_projects
             // The switches of the coloring are the process's: every test finds them on.
             global: COLORED.map(String::from).into(),
             project: project.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
         };
         let stored = Stored::default();
         let store = stored.clone();

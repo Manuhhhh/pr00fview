@@ -13,6 +13,7 @@ pub mod drafts;
 pub mod execution;
 pub mod explorer;
 pub mod extension_repository;
+pub mod extension_watch;
 pub mod external;
 pub mod files;
 pub mod git;

@@ -9,6 +9,7 @@ use super::{ReviewView, localize, settings::zpx, theme::ink, tr};
 pub type CheckUpdate = Arc<dyn Fn() -> io::Result<Option<String>> + Send + Sync>;
 pub type InstallUpdate = Arc<dyn Fn(&str) -> io::Result<PathBuf> + Send + Sync>;
 
+#[derive(Clone)]
 pub struct Updates {
     /// The version of a later release, if there is one.
     pub check: CheckUpdate,

@@ -619,7 +619,7 @@ folder with `pr00fview-extension.json` and an executable:
     pr00fview --install extensions/node-test
 
 Installing copies the folder into `$CONFIG/pr00fview/providers/<id>/` and runs
-nothing. Restart Pr00fview, then use **Settings → Extensions** to **Allow…** it
+nothing. An open Pr00fview lists it within a few seconds; use **Settings → Extensions** to **Allow…** it
 and confirm, once per project. **From then on it runs, with your permissions,
 when you open files. It is not a sandbox.** Changing its installed files takes the
 permission away; code it loads from elsewhere is not covered. To remove it, delete
@@ -795,7 +795,9 @@ rust-analyzer, TypeScript Language Server (`.ts`, `.tsx`) and the Lean server (`
 
 What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring, the monochrome palette and the Ocean and Blood themes. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
 
-The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Palettes are presets chosen in Settings and are never switched off: an installed palette or icon extension can only be uninstalled, which deletes its folder after a second press (icons change at the next start), and the built-in monochrome palette cannot be removed. A category select filters the list.
+The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Installed extensions of data (palettes, icons, grammars with either, or commands) are on in every project until you drag them to **Project** or **Disabled**: then their colors, icons and commands count only there. Uninstalling one deletes its folder after a second press. The built-in palettes are always on.
+
+Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped and asks for its permission again. A category select filters the list.
 
 **File icons** is built in: it gives common types (text, Markdown, executables, archives, media,
 documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be

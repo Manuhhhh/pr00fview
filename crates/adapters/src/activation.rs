@@ -69,32 +69,36 @@ fn project_file(root: &Path) -> io::Result<PathBuf> {
 }
 
 fn read(path: &Path) -> io::Result<BTreeSet<String>> {
+    Ok(read_both(path)?.0)
+}
+
+/// What is on, and which data extensions are not.
+fn read_both(path: &Path) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e),
     };
     let mut text = String::new();
     file.take(MAX_BYTES).read_to_string(&mut text)?;
     let value: Value = serde_json::from_str(&text).map_err(io::Error::other)?;
-    let listed = value["active"]
-        .as_array()
-        .ok_or_else(|| io::Error::other("no \"active\" list"))?;
-    let mut ids: BTreeSet<String> = listed
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let texts = |list: &Vec<Value>| -> BTreeSet<String> {
+        let texts = list.iter().filter_map(Value::as_str);
+        texts.map(str::to_owned).collect()
+    };
+    let listed = value["active"].as_array();
+    let mut ids = texts(listed.ok_or_else(|| io::Error::other("no \"active\" list"))?);
     // What showed both kinds of clause keeps showing them.
     if value.get("version").is_none() && ids.contains(EFFECTS_ID) {
         ids.insert(REFINEMENTS_ID.to_owned());
     }
-    Ok(ids)
+    let withheld = value["withheld"].as_array().map(texts);
+    Ok((ids, withheld.unwrap_or_default()))
 }
 
 /// The list for every project, with what the user has not chosen about yet.
-fn read_global(path: &Path) -> io::Result<BTreeSet<String>> {
-    let mut ids = read(path)?;
+fn read_global(path: &Path) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let (mut ids, withheld) = read_both(path)?;
     let version = match fs::read(path) {
         Ok(text) => serde_json::from_slice::<Value>(&text)?["version"].as_u64(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -103,14 +107,17 @@ fn read_global(path: &Path) -> io::Result<BTreeSet<String>> {
     if version.unwrap_or(0) < VERSION {
         ids.extend(FROM_THE_START.map(str::to_owned));
     }
-    Ok(ids)
+    Ok((ids, withheld))
 }
 
-fn write(path: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
+fn write(path: &Path, ids: &BTreeSet<String>, withheld: &BTreeSet<String>) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let text =
-        serde_json::to_string_pretty(&serde_json::json!({ "active": ids, "version": VERSION }))?;
+    let mut value = serde_json::json!({ "active": ids, "version": VERSION });
+    if !withheld.is_empty() {
+        value["withheld"] = serde_json::json!(withheld);
+    }
+    let text = serde_json::to_string_pretty(&value)?;
     let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
     io::Write::write_all(&mut temporary, format!("{text}\n").as_bytes())?;
     temporary.persist(path).map_err(|e| e.error)?;
@@ -120,17 +127,21 @@ fn write(path: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
 /// What is on for `root`, and why part of it could not be read.
 pub fn load_in(config: &Path, root: Option<&Path>) -> (Activation, Vec<String>) {
     let mut problems = Vec::new();
-    let mut kept = |list: io::Result<BTreeSet<String>>| {
-        list.unwrap_or_else(|e| {
+    let mut kept = |lists: io::Result<(BTreeSet<String>, BTreeSet<String>)>| {
+        lists.unwrap_or_else(|e| {
             problems.push(e.to_string());
-            BTreeSet::new()
+            Default::default()
         })
     };
+    let (global, withheld) = kept(read_global(&global_file(config)));
+    // Only the user says what is off everywhere else: a checkout does not.
+    let (project, _) = root.map_or_else(Default::default, |root| {
+        kept(project_file(root).and_then(|path| read_both(&path)))
+    });
     let activation = Activation {
-        global: kept(read_global(&global_file(config))),
-        project: root.map_or_else(BTreeSet::new, |root| {
-            kept(project_file(root).and_then(|path| read(&path)))
-        }),
+        global,
+        project,
+        withheld,
     };
     (activation, problems)
 }
@@ -139,8 +150,10 @@ pub fn load_in(config: &Path, root: Option<&Path>) -> (Activation, Vec<String>) 
 pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) -> io::Result<()> {
     let global = global_file(config);
     let project = root.map(project_file).transpose()?;
+    let (active, withheld) = read_global(&global)?;
     let before = Activation {
-        global: read_global(&global)?,
+        global: active,
+        withheld,
         project: match &project {
             Some(path) => read(path)?,
             None => BTreeSet::new(),
@@ -150,14 +163,16 @@ pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) 
     for id in ids {
         after.set(id, scope);
     }
-    if after.global != before.global {
+    if (&after.global, &after.withheld) != (&before.global, &before.withheld) {
         if let Some(folder) = global.parent() {
             platform::create_user_dirs(folder)?;
         }
-        write(&global, &after.global)?;
+        write(&global, &after.global, &after.withheld)?;
     }
     match project {
-        Some(path) if after.project != before.project => write(&path, &after.project),
+        Some(path) if after.project != before.project => {
+            write(&path, &after.project, &BTreeSet::new())
+        }
         None if scope == Scope::Project => Err(io::Error::other("no project is open")),
         _ => Ok(()),
     }
@@ -260,6 +275,38 @@ mod tests {
         fs::write(&list, "{").unwrap();
         let (broken, problems) = load_in(&config, None);
         assert!(!broken.active("sql") && problems.len() == 1);
+    }
+
+    #[test]
+    fn a_data_extension_moved_to_a_project_is_off_in_the_others() {
+        use pr00fview_core::domain::activation::data_id;
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, one, two) = (
+            tmp.path().join("config"),
+            tmp.path().join("one"),
+            tmp.path().join("two"),
+        );
+        fs::create_dir_all(&one).unwrap();
+        fs::create_dir_all(&two).unwrap();
+        let ids = [data_id("dotnet")];
+        let scope = |root: &Path| load_in(&config, Some(root)).0.scope(&ids[0]);
+        assert_eq!((scope(&one), scope(&two)), (Scope::Global, Scope::Global));
+        set_in(&config, Some(&one), &ids, Scope::Project).unwrap();
+        assert_eq!((scope(&one), scope(&two)), (Scope::Project, Scope::Off));
+        // The other lists are written without losing it.
+        set_in(&config, None, &["rust".to_owned()], Scope::Global).unwrap();
+        assert_eq!((scope(&one), scope(&two)), (Scope::Project, Scope::Off));
+        // The file of a checkout turns nothing off.
+        let theirs = two.join(".pr00fview").join(FILE);
+        fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        fs::write(
+            theirs,
+            r#"{"active":[],"withheld":["data:mine"],"version":3}"#,
+        )
+        .unwrap();
+        assert!(load_in(&config, Some(&two)).0.active("data:mine"));
+        set_in(&config, Some(&one), &ids, Scope::Global).unwrap();
+        assert_eq!((scope(&one), scope(&two)), (Scope::Global, Scope::Global));
     }
 
     #[test]

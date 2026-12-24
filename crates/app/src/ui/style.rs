@@ -6,7 +6,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     ops::Range,
-    sync::{Arc, OnceLock},
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
     time::{Duration, Instant},
 };
 
@@ -811,9 +811,14 @@ struct Shown {
     logo_of: Option<String>,
 }
 
-/// Icons of the installed extensions and of each built-in one, set once before the window
-/// opens. None is written here: without a declaration a file or folder gets the plain glyph.
-static ICONS: OnceLock<Registry> = OnceLock::new();
+/// Icons of the installed extensions and of each built-in one, set before the window opens
+/// and again when the installed ones change. None is written here: without a declaration a
+/// file or folder gets the plain glyph.
+static ICONS: RwLock<Option<Registry>> = RwLock::new(None);
+
+fn icons() -> RwLockReadGuard<'static, Option<Registry>> {
+    ICONS.read().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct Registry {
     installed: Shown,
@@ -848,22 +853,33 @@ fn shown(set: IconSet) -> Shown {
 
 pub fn set_file_icons(installed: IconSet, built_in: Vec<(&'static str, IconSet)>) {
     let built_in = built_in.into_iter().map(|(id, set)| (id, shown(set)));
-    let _ = ICONS.set(Registry {
+    let registry = Registry {
         installed: shown(installed),
         built_in: built_in.collect(),
-    });
+    };
+    *ICONS.write().unwrap_or_else(PoisonError::into_inner) = Some(registry);
+}
+
+/// Replaces the icons of the installed extensions; the built-in ones stay.
+pub(super) fn set_installed_icons(installed: IconSet) {
+    let installed = shown(installed);
+    if let Some(registry) = &mut *ICONS.write().unwrap_or_else(PoisonError::into_inner) {
+        registry.installed = installed;
+    }
 }
 
 /// The first declaration among the installed extensions, then the built-in ones that are on.
-fn declared(find: impl Fn(&Shown) -> Option<&Mark>) -> Option<&'static Mark> {
-    let icons = ICONS.get()?;
-    find(&icons.installed).or_else(|| {
+fn declared(find: impl Fn(&Shown) -> Option<&Mark>) -> Option<Mark> {
+    let icons = icons();
+    let icons = icons.as_ref()?;
+    let found = find(&icons.installed).or_else(|| {
         icons
             .built_in
             .iter()
             .filter(|(id, _)| super::settings::coloring_on(id) != Some(false))
             .find_map(|(_, set)| find(set))
-    })
+    });
+    found.cloned()
 }
 
 /// `mark` in a square of `size`, or `fallback` where its image cannot be drawn.
@@ -902,7 +918,7 @@ fn plain(glyph: Icon) -> Div {
 pub fn folder_icon(path: &std::path::Path) -> Div {
     let name = path.file_name().and_then(|name| name.to_str());
     match name.and_then(|name| declared(|set| set.folders.named(name))) {
-        Some(mark) => drawn(mark, 16., || plain(Icon::Folder).into_any_element()),
+        Some(mark) => drawn(&mark, 16., || plain(Icon::Folder).into_any_element()),
         None => plain(Icon::Folder),
     }
 }
@@ -910,7 +926,7 @@ pub fn folder_icon(path: &std::path::Path) -> Div {
 /// The same mark in the tree, quick open, results and file headings.
 pub fn file_icon(path: &std::path::Path) -> Div {
     match declared(|set| set.files.find(path)) {
-        Some(mark) => drawn(mark, 16., || plain(Icon::File).into_any_element()),
+        Some(mark) => drawn(&mark, 16., || plain(Icon::File).into_any_element()),
         None => plain(Icon::File),
     }
 }
@@ -918,7 +934,8 @@ pub fn file_icon(path: &std::path::Path) -> Div {
 /// The logo of a built-in extension, at the size of the list's icons. It shows whether the
 /// extension is on or off. See `extensions/native/NOTICE.md`.
 pub fn brand_mark(id: &str) -> Option<Div> {
-    let built_in = &ICONS.get()?.built_in;
+    let icons = icons();
+    let built_in = &icons.as_ref()?.built_in;
     let set = |id: &str| built_in.iter().find(|(owner, _)| *owner == id);
     // A language's stack and server go by the name of the language.
     let name = id.strip_prefix("stack-").unwrap_or(id);

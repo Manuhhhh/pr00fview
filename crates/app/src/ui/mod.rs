@@ -28,6 +28,7 @@ pub use extensions::{AppearanceInfo, External, NativeInfo, Prefs};
 pub use lint::LinterInfo;
 pub use lsp::ServerInfo;
 pub use navigation::set_always_shown;
+pub use reloading::{ExtensionSource, LoadedExtensions};
 pub use settings::colored;
 #[cfg(test)]
 pub use settings::set_coloring;
@@ -41,6 +42,7 @@ mod panel;
 mod panes;
 mod preferences_view;
 mod recheck;
+mod reloading;
 mod scrollbar;
 mod settings;
 mod side_slide;
@@ -108,9 +110,12 @@ fn home() -> Option<PathBuf> {
 
 /// Blocking capabilities supplied by the composition root. The window runs them on the
 /// background executor and never touches the filesystem itself.
+#[derive(Clone)]
 pub struct Services {
     /// Installed providers; empty when none are installed.
     pub external: extensions::External,
+    /// Reads the installed extensions again while the window is open. `None` never does.
+    pub extensions: Option<ExtensionSource>,
     pub functions: fn(&str) -> Vec<pr00fview_core::domain::symbols::RustFn>,
     pub declarations: fn(&str) -> Vec<pr00fview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
@@ -176,6 +181,7 @@ pub struct Services {
 }
 
 /// Reads and writes the activation of a project; both block.
+#[derive(Clone)]
 pub struct Activations {
     pub load: LoadActivation,
     pub set: SetActivation,
@@ -196,6 +202,7 @@ pub type ReadText = Arc<dyn Fn(&Path, &Path) -> io::Result<Vec<u8>> + Send + Syn
 
 /// The blocking operations on the accepted statements of one target. `root` is the
 /// workspace root; the composition root derives the baseline key from it and the target.
+#[derive(Clone)]
 pub struct StatementServices {
     pub check: CheckStatements,
     pub accept: AcceptStatements,
@@ -3251,6 +3258,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         v.terminals.window_active = window.is_window_active();
                         v.watch_disk(cx);
                         v.watch_drafts(cx);
+                        v.watch_extensions(cx);
                         let view = cx.entity().downgrade();
                         window.on_window_should_close(cx, move |_, cx| {
                             view.update(cx, |v, cx| v.flush_drafts(cx)).ok();

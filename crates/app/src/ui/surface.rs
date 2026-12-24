@@ -2,7 +2,7 @@
 //! sent back. Nothing starts until its panel is opened.
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
     path::Path,
     rc::Rc,
@@ -615,6 +615,18 @@ impl ReviewView {
             if !self.active(&id) {
                 self.stop_surface(&id, cx);
             }
+        }
+    }
+
+    /// The extensions `ids` are not as they were. The one on screen starts again, which asks
+    /// for its permission when that no longer holds.
+    pub(super) fn surface_changed(&mut self, ids: &BTreeSet<String>, cx: &mut Context<Self>) {
+        let shown = match self.nav.open_panel() {
+            Some(Panel::Extension(at)) => self.panel_info(at).cloned(),
+            _ => None,
+        };
+        if let Some(info) = shown.filter(|info| ids.contains(&info.id)) {
+            self.start_surface(&info, cx);
         }
     }
 
@@ -1723,7 +1735,7 @@ mod tests {
     use std::{cell::RefCell, sync::Mutex, time::Duration};
 
     use pr00fview_core::{
-        domain::activation::{Activation, Scope},
+        domain::activation::{Activation, Scope, data_id},
         ports::surface::Woken,
     };
 
@@ -2109,6 +2121,152 @@ mod tests {
                     matches!(state, State::Stopped(why) if why == "it exited")
                         && v.notice.as_deref() == Some("bye")
                 }),
+            ],
+        );
+    }
+
+    /// Extensions read again as `next` leaves what the window has now.
+    fn reloading(
+        v: &mut ReviewView,
+        stamp: &[(&str, u64)],
+        next: impl Fn(&mut crate::ui::External) + Send + Sync + 'static,
+    ) {
+        let external = v.services.external.clone();
+        let stamp: crate::ui::reloading::Stamp = stamp
+            .iter()
+            .map(|(id, number)| (Path::new("installed").join(id), *number))
+            .collect();
+        let look = stamp.clone();
+        let services = Arc::get_mut(&mut v.services).unwrap();
+        services.extensions = Some(crate::ui::ExtensionSource {
+            seen: Default::default(),
+            off: Default::default(),
+            stamp: Arc::new(move || look.clone()),
+            load: Arc::new(move |activation| {
+                let mut external = external.clone();
+                next(&mut external);
+                let packs = external.appearances.iter().map(|p| p.folder.clone());
+                crate::ui::LoadedExtensions {
+                    stamp: stamp.clone(),
+                    off: packs.filter(|f| !activation.active(&data_id(f))).collect(),
+                    external,
+                    execution: None,
+                    palettes: Vec::new(),
+                    icons: Default::default(),
+                }
+            }),
+        });
+    }
+
+    fn demo_in(v: &ReviewView) -> Option<usize> {
+        let panels = &v.services.external.panels;
+        panels.iter().position(|p| p.id == "demo")
+    }
+
+    #[test]
+    fn an_extension_installed_meanwhile_leaves_the_open_panel_running() {
+        let fake = Arc::new(Fake::default());
+        let kept = fake.clone();
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(|v, _, cx| {
+                    v.ext.seen = [("installed/demo".into(), 1)].into();
+                    reloading(v, &[("demo", 1), ("another", 1)], |external| {
+                        let mut first = external.panels[0].clone();
+                        first.id = "another".into();
+                        external.panels.insert(0, first);
+                    });
+                    v.reload_extensions(cx);
+                }),
+                Box::new(|v, _, _| demo_in(v) == Some(1)),
+                once(move |v, _, _| {
+                    assert_eq!(v.surface_id(), Some("demo"));
+                    assert!(shows(v, Place::Side) && !v.ext.reloading);
+                    assert_eq!(*kept.stopped.lock().unwrap(), 0);
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_program_that_changed_stops_and_asks_again_and_one_removed_leaves_the_bar() {
+        let fake = Arc::new(Fake::default());
+        let (first, last) = (fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            false,
+            vec![
+                once(|v, w, cx| {
+                    let services = Arc::get_mut(&mut v.services).unwrap();
+                    services.external.allowed = Arc::new(|_| ["demo".to_owned()].into());
+                    open(v, w, cx);
+                }),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(|v, _, cx| {
+                    v.ext.seen = [("installed/demo".into(), 1)].into();
+                    v.ext.confirming = Some("demo".into());
+                    // Its files are others, so what was allowed no longer is.
+                    reloading(v, &[("demo", 2)], |external| {
+                        external.allowed = Arc::new(|_| Default::default());
+                    });
+                    v.reload_extensions(cx);
+                }),
+                Box::new(|v, _, _| {
+                    let denied = v.surface().map(|s| matches!(s.state, State::Denied));
+                    denied == Some(true)
+                }),
+                Box::new(move |_, _, _| *first.stopped.lock().unwrap() == 1),
+                once(|v, _, cx| {
+                    assert_eq!(v.ext.confirming, None);
+                    reloading(v, &[], |external| external.panels.clear());
+                    v.reload_extensions(cx);
+                }),
+                Box::new(|v, _, _| demo_in(v).is_none()),
+                once(move |v, _, _| {
+                    assert!(v.nav.shows(Panel::Files) && v.surfaces.open.is_empty());
+                    assert_eq!(*last.stopped.lock().unwrap(), 1);
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_change_on_disk_is_noticed_and_a_data_extension_moves_between_the_lists() {
+        with_panel(
+            &Arc::default(),
+            true,
+            vec![
+                once(|v, _, cx| {
+                    reloading(v, &[("icons", 1)], |external| {
+                        external.appearances = vec![crate::ui::AppearanceInfo {
+                            folder: "icons".into(),
+                            palettes: false,
+                            icons: true,
+                            actions: Vec::new(),
+                        }];
+                    });
+                    v.watch_extensions(cx);
+                }),
+                once(|v, _, _| assert!(v.services.external.appearances.is_empty())),
+                Box::new(|v, _, _| !v.services.external.appearances.is_empty()),
+                once(|v, _, cx| {
+                    let listed = v.listed_extensions("");
+                    let entry = listed.iter().find(|e| e.id == "icons").unwrap();
+                    assert_eq!(v.bucket(entry), Scope::Global);
+                    let ids = v.scoped_ids(entry).expect("it can be dragged");
+                    v.place(ids, Scope::Project, cx);
+                    assert_eq!(v.bucket(entry), Scope::Project);
+                    assert!(v.ext.off.is_empty() && !v.ext.reloading);
+                    let ids = v.scoped_ids(entry).unwrap();
+                    v.place(ids, Scope::Off, cx);
+                    assert_eq!(v.bucket(entry), Scope::Off);
+                    assert!(v.ext.reloading);
+                }),
+                Box::new(|v, _, _| v.ext.off.contains("icons") && !v.ext.reloading),
             ],
         );
     }

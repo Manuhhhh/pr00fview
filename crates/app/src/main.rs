@@ -9,9 +9,10 @@ mod reading;
 mod ui;
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     process,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,6 +27,7 @@ use pr00fview_core::application::{
 };
 use pr00fview_core::{
     domain::{
+        activation::{Activation, data_id},
         highlight::{LineSpans, fit},
         remote::extension_link,
     },
@@ -33,7 +35,7 @@ use pr00fview_core::{
 };
 use verify_core::{
     baseline::FsBaseline,
-    extension_repository, external,
+    extension_repository, extension_watch, external,
     files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
@@ -66,7 +68,38 @@ const FIRST_SCREEN_LINES: usize = 120;
 /// grammar state of that prefix is remembered, so coloring the whole file next costs only the
 /// remaining lines.
 /// Leaves a language uncolored while its native coloring is switched off.
-struct Switched(Arc<SyntectHighlighter>);
+struct Switched(Arc<dyn Highlighter + Send + Sync>);
+
+/// The grammars in use, replaced as a whole when the installed extensions change.
+struct Grammars(RwLock<Arc<SyntectHighlighter>>);
+
+impl Grammars {
+    /// Those of `off` are left out.
+    fn new(off: BTreeSet<String>) -> Self {
+        let first = SyntectHighlighter::without(extensions_dir(), off);
+        Self(RwLock::new(Arc::new(first)))
+    }
+
+    fn current(&self) -> Arc<SyntectHighlighter> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Reads them again. What is being colored meanwhile ends with the ones it began with.
+    fn reload(&self, off: BTreeSet<String>) {
+        let fresh = Arc::new(SyntectHighlighter::without(extensions_dir(), off));
+        fresh.highlight("rs", "");
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = fresh;
+    }
+}
+
+impl Highlighter for Grammars {
+    fn highlight(&self, name: &str, text: &str) -> Vec<LineSpans> {
+        self.current().highlight(name, text)
+    }
+}
 
 impl Highlighter for Switched {
     fn highlight(&self, name: &str, text: &str) -> Vec<LineSpans> {
@@ -128,37 +161,44 @@ fn main() {
     {
         *root = absolute;
     }
+    let open = match &mode {
+        cli::Mode::Workspace(root) => root.as_deref(),
+        _ => None,
+    };
+    let (activation, _) = verify_core::activation::load(open);
     // Grammars load on the first review, on the background executor, not here.
-    let colors = Arc::new(SyntectHighlighter::new(extensions_dir()));
+    let grammars = Arc::new(Grammars::new(switched_off(&activation)));
     // Load the grammars while the window opens: the first file then waits less for them.
     // `OnceLock` makes a review that arrives meanwhile wait for the same load, not repeat it.
-    let warm = colors.clone();
+    let warm = grammars.clone();
     std::thread::spawn(move || {
         warm.highlight("rs", "");
     });
-    let colors = Arc::new(Switched(colors));
+    let colors = Arc::new(Switched(grammars.clone()));
     let typing_colors = colors.clone();
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
-    let added = installed_providers();
+    // One list for all the reloads: closing the window ends every program of it.
+    let processes = external::ServerProcesses::default();
+    let extensions = load_extensions(&processes, &activation);
     let services = ui::Services {
-        external: ui::External {
-            natives: native_extensions(),
-            appearances: appearance_extensions(),
-            actions: verify_core::actions::built_in(),
-            add: Arc::new(add_extension),
-            add_link: Arc::new(|link| extension_repository::install(link, &add_extension)),
-            uninstall: Arc::new(|folder| {
-                let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
-                verify_core::appearance::uninstall(&dir, folder)?;
-                Ok(verify_core::palettes::all(Some(&dir)).0)
+        external: extensions.external,
+        execution: extensions.execution,
+        extensions: Some(ui::ExtensionSource {
+            seen: extensions.stamp,
+            off: extensions.off,
+            stamp: Arc::new(extension_stamp),
+            load: Arc::new({
+                // One at a time, so what was read last is what stays.
+                let turn = Mutex::new(());
+                move |activation| {
+                    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                    let loaded = load_extensions(&processes, activation);
+                    grammars.reload(loaded.off.clone());
+                    loaded
+                }
             }),
-            ..external_services(added.clone())
-        },
-        execution: Some(Arc::new(external::Runs::new(
-            added,
-            Arc::new(verify_core::execution::LocalExecution),
-        ))),
+        }),
         providers: Arc::new(vec![
             Box::new(verify_core::vitest::Vitest),
             Box::new(verify_core::tla::TlaTs),
@@ -265,22 +305,16 @@ fn main() {
     if let Ok(code) = verify_core::preferences::language() {
         language::Language::from_code(&code).select();
     }
-    let (palettes, mut problems) = verify_core::palettes::all(extensions_dir().as_deref());
-    problems.extend(ui::set_palettes(palettes));
-    for problem in problems {
+    for problem in ui::set_palettes(extensions.palettes) {
         eprintln!("pr00fview: extension ignored: {problem}");
     }
     ui::load_preferences(verify_core::preferences::preference);
-    let (icons, problems) = verify_core::icons::load(extensions_dir().as_deref());
-    for problem in problems {
-        eprintln!("pr00fview: extension ignored: {problem}");
-    }
     let built_in = verify_core::icons::built_in();
     let shown = built_in
         .iter()
         .flat_map(|(_, set)| set.always_shown.clone());
     ui::set_always_shown(shown.collect());
-    ui::set_file_icons(icons, built_in);
+    ui::set_file_icons(extensions.icons, built_in);
     ui::run(mode, services, verify_core::terminal::start_for_user());
 }
 
@@ -376,6 +410,63 @@ fn undo_target_statements(root: &Path, target: &Target) -> Result<(), String> {
     undo_statements(&FsBaseline::new(root), &key)
 }
 
+/// What the folders of the installed extensions hold now.
+fn extension_stamp() -> extension_watch::Stamp {
+    let places = [extensions_dir(), external::directory().ok()];
+    extension_watch::stamp(&places.into_iter().flatten().collect::<Vec<_>>())
+}
+
+/// The folders of the data extensions that are not on.
+fn switched_off(activation: &Activation) -> BTreeSet<String> {
+    let packs = verify_core::appearance::installed(extensions_dir().as_deref());
+    let folders = packs.into_iter().map(|p| p.folder);
+    folders
+        .filter(|folder| !activation.active(&data_id(folder)))
+        .collect()
+}
+
+/// Everything the installed extensions bring, but their grammars. Runs nothing from them.
+fn load_extensions(
+    processes: &external::ServerProcesses,
+    activation: &Activation,
+) -> ui::LoadedExtensions {
+    // Taken first: what changes while the rest is read counts as a change.
+    let stamp = extension_stamp();
+    let (dir, off) = (extensions_dir(), switched_off(activation));
+    let added = installed_providers();
+    let (palettes, mut problems) = verify_core::palettes::all_without(dir.as_deref(), &off);
+    let (icons, more) = verify_core::icons::load_without(dir.as_deref(), &off);
+    problems.extend(more);
+    for problem in problems {
+        eprintln!("pr00fview: extension ignored: {problem}");
+    }
+    ui::LoadedExtensions {
+        stamp,
+        off: off.clone(),
+        external: ui::External {
+            natives: native_extensions(),
+            appearances: appearance_extensions(),
+            actions: verify_core::actions::built_in(),
+            add: Arc::new(add_extension),
+            add_link: Arc::new(|link| extension_repository::install(link, &add_extension)),
+            uninstall: Arc::new({
+                move |folder| {
+                    let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
+                    verify_core::appearance::uninstall(&dir, folder)?;
+                    Ok(verify_core::palettes::all_without(Some(&dir), &off).0)
+                }
+            }),
+            ..external_services(added.clone(), processes.clone())
+        },
+        execution: Some(Arc::new(external::Runs::new(
+            added,
+            Arc::new(verify_core::execution::LocalExecution),
+        ))),
+        palettes,
+        icons,
+    }
+}
+
 /// The installed palettes and icons, which can only be removed.
 fn appearance_extensions() -> Vec<ui::AppearanceInfo> {
     verify_core::appearance::installed(extensions_dir().as_deref())
@@ -415,7 +506,10 @@ fn installed_providers() -> Arc<Vec<external::Installed>> {
 }
 
 /// What the interface needs to list, allow and start them.
-fn external_services(installed: Arc<Vec<external::Installed>>) -> ui::External {
+fn external_services(
+    installed: Arc<Vec<external::Installed>>,
+    processes: external::ServerProcesses,
+) -> ui::External {
     let names = installed
         .iter()
         .filter(|i| i.category.is_some())
@@ -473,7 +567,6 @@ fn external_services(installed: Arc<Vec<external::Installed>>) -> ui::External {
     }));
     let natives = Arc::new([launched.clone(), checking.clone()].concat());
     let (linting, serving) = (installed.clone(), installed.clone());
-    let processes = external::ServerProcesses::default();
     let killing = processes.clone();
     let (opening, started) = (installed.clone(), processes.clone());
     let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);

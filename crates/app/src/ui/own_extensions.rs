@@ -230,14 +230,17 @@ impl ReviewView {
             this.update(cx, |v, cx| {
                 // One of a folder may end while a repository is still on its way.
                 v.ext.downloading &= !downloads;
+                if done.is_ok() {
+                    v.reload_extensions(cx);
+                }
                 v.notice = Some(match done {
                     Ok(installed) => {
                         let places: Vec<_> =
                             installed.iter().map(|p| p.display().to_string()).collect();
                         let installed = places.join(", ");
                         localize!(
-                            "Instalada en {installed}. Reiniciá Pr00fview para cargarla.",
-                            "Installed in {installed}. Restart Pr00fview to load it."
+                            "Instalada en {installed}. Ya está en la lista de extensiones.",
+                            "Installed in {installed}. It is in the list of extensions now."
                         )
                     }
                     Err(e) => localize!("No se pudo instalar: {e}", "Could not install: {e}"),

@@ -13,6 +13,7 @@ use gpui::{
     Anchor, Div, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*, relative, rgb,
 };
 use pr00fview_core::domain::actions::{Action, ActionKind};
+use pr00fview_core::domain::activation::data_id;
 use pr00fview_core::domain::panel::Mode;
 
 /// Built-in test commands the panel runs itself, with a result on each test. The others,
@@ -228,8 +229,14 @@ impl ReviewView {
                 },
             })
         });
-        let installed = external.appearances.iter().map(|p| Source {
-            id: &p.folder,
+        let moved_by: Vec<String> = external
+            .appearances
+            .iter()
+            .map(|p| data_id(&p.folder))
+            .collect();
+        let installed = external.appearances.iter().zip(&moved_by);
+        let installed = installed.map(|(p, id)| Source {
+            id,
             built_in: false,
             actions: &p.actions,
             cargo: &compiler,

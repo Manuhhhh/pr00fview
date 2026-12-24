@@ -19,7 +19,7 @@ use pr00fview_core::{
     },
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -232,8 +232,15 @@ pub(super) struct Extensions {
     pub downloading: bool,
     /// Where the «+» is, like `select`.
     pub plus: ScrollHandle,
-    /// Appearance extensions removed since the start.
+    /// Appearance extensions removed since they were last read.
     pub removed: HashSet<String>,
+    /// What the folders of the extensions held when they were last read.
+    pub seen: super::reloading::Stamp,
+    /// The data extensions that were off then.
+    pub off: BTreeSet<String>,
+    /// Counts the times they were asked to be read again; only the last one is used.
+    pub reload_epoch: u64,
+    pub reloading: bool,
     /// Built-in tools not found, as of the last look.
     pub missing: HashMap<String, Option<String>>,
     pub installing: HashSet<String>,
@@ -625,6 +632,7 @@ impl ReviewView {
         for id in settings::COLORED {
             settings::set_coloring(id, self.scoped_active(id));
         }
+        self.reload_moved(cx);
         self.schedule_highlight_after(std::time::Duration::ZERO, cx);
         self.reload_git(cx);
         // Both diffs keep the colors they were read with.
@@ -1691,6 +1699,7 @@ impl ReviewView {
                         theme::set_palettes(palettes);
                         v.choose_palette(chosen, cx);
                         v.ext.removed.insert(folder);
+                        v.reload_extensions(cx);
                     }
                     Err(e) => {
                         v.notice = Some(localize!(

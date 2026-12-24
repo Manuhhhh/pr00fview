@@ -4,7 +4,7 @@
 //! `*.sublime-syntax` grammars and optional `*.tmTheme` themes. Anything broken is reported
 //! once and skipped; highlighting then degrades to uncolored text and never fails a review.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     env,
     ffi::OsStr,
     fs,
@@ -78,6 +78,8 @@ pub fn extensions_dir_from(
 /// the theme are loaded on first use, once, so starting the app stays fast.
 pub struct SyntectHighlighter {
     dir: Option<PathBuf>,
+    /// The folders of `dir` that are left out.
+    off: BTreeSet<String>,
     state: Arc<OnceLock<State>>,
     memo: Mutex<Memo>,
     /// Starts on the first long text. It owns the `Session`s, which cannot leave a thread.
@@ -128,8 +130,14 @@ struct State {
 
 impl SyntectHighlighter {
     pub fn new(extensions: Option<PathBuf>) -> Self {
+        Self::without(extensions, BTreeSet::new())
+    }
+
+    /// [`Self::new`], leaving out the extensions whose folder is in `off`.
+    pub fn without(extensions: Option<PathBuf>, off: BTreeSet<String>) -> Self {
         Self {
             dir: extensions,
+            off,
             state: Arc::new(OnceLock::new()),
             memo: Mutex::default(),
             worker: Mutex::default(),
@@ -158,7 +166,7 @@ impl SyntectHighlighter {
 
     fn state(&self) -> &State {
         self.state.get_or_init(|| {
-            let state = State::load(self.dir.as_deref());
+            let state = State::load(self.dir.as_deref(), &self.off);
             for problem in &state.problems {
                 eprintln!("pr00fview: extension ignored: {problem}");
             }
@@ -389,7 +397,7 @@ fn spans_of(line: &str, styled: &[(syntect::highlighting::Style, &str)]) -> Line
 }
 
 impl State {
-    fn load(dir: Option<&Path>) -> Self {
+    fn load(dir: Option<&Path>, off: &BTreeSet<String>) -> Self {
         let mut problems = Vec::new();
         let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
         for (language, grammar) in [
@@ -406,7 +414,7 @@ impl State {
             }
         }
         let mut theme = None;
-        for ext in dir.map(extension_folders).unwrap_or_default() {
+        for ext in folders_without(dir, off) {
             let folder = ext.display().to_string();
             let files = match files_in(&ext) {
                 Ok(files) => files,
@@ -510,6 +518,16 @@ pub(crate) fn extension_folders(dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect();
     found.sort();
+    found
+}
+
+/// Those of `dir` whose name is not in `off`.
+pub(crate) fn folders_without(dir: Option<&Path>, off: &BTreeSet<String>) -> Vec<PathBuf> {
+    let mut found = dir.map(extension_folders).unwrap_or_default();
+    found.retain(|f| {
+        let name = f.file_name().and_then(OsStr::to_str);
+        name.is_none_or(|name| !off.contains(name))
+    });
     found
 }
 

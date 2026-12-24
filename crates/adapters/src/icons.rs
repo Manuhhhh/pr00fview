@@ -2,12 +2,12 @@
 //! whole file names or suffixes (`icons`) and folder names (`folders`) to an SVG or PNG file
 //! beside it, or to a `{"label", "background", "color"}` square. Its `logo` marks the
 //! extension in the list. Anything broken is reported and skipped.
-use std::{ffi::OsStr, fs, path::Path, sync::Arc};
+use std::{collections::BTreeSet, ffi::OsStr, fs, path::Path, sync::Arc};
 
 use pr00fview_core::domain::icons::{Art, IconImage, IconKind, IconSet};
 use serde_json::{Map, Value};
 
-use crate::highlight::{extension_folders, read_capped};
+use crate::highlight::{folders_without, read_capped};
 
 pub const MANIFEST: &str = "icons.json";
 /// Largest icon file; many are loaded at startup.
@@ -21,9 +21,14 @@ const MAX_LABEL: usize = 3;
 
 /// The icons of every extension below `dir`, later folders winning, and what was ignored.
 pub fn load(dir: Option<&Path>) -> (IconSet, Vec<String>) {
+    load_without(dir, &BTreeSet::new())
+}
+
+/// [`load`], leaving out the extensions whose folder is in `off`.
+pub fn load_without(dir: Option<&Path>, off: &BTreeSet<String>) -> (IconSet, Vec<String>) {
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     let mut problems = Vec::new();
-    for folder in dir.map(extension_folders).unwrap_or_default() {
+    for folder in folders_without(dir, off) {
         let manifest = folder.join(MANIFEST);
         if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
             continue;
