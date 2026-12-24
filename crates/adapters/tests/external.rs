@@ -385,6 +385,22 @@ fn a_run_that_does_not_account_for_every_test_never_says_that_it_passed() {
 }
 
 #[test]
+fn a_failure_outside_the_listed_tests_is_not_hidden_by_them() {
+    let run = |failed: &str| {
+        let answer = format!(
+            r#"{{"protocol":1,"failed":{failed},"results":[{{"key":"one","status":"passed"}}],"warnings":["after hook"]}}"#
+        );
+        Setup::running(&format!("cat > request.json; echo '{answer}'")).run(&["one"], false)
+    };
+    let report = run("true").unwrap();
+    assert_eq!(report.summary, "Demo tests failed");
+    assert_eq!(report.diagnostics, ["after hook"]);
+    assert_eq!(report.rows[0].outcome.status, Status::Passed);
+    assert_eq!(run("false").unwrap().summary, "Demo tests passed");
+    assert!(run("\"no\"").unwrap_err().contains("failed must be"));
+}
+
+#[test]
 fn one_wrong_result_rejects_all_of_them() {
     for (results, expected) in [
         (

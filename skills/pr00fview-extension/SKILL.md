@@ -60,7 +60,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
 2. Installable provider: copy `extensions/node-test/`, or `extensions/panel-example/` for a panel.
    - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
    - `command[0]` is an executable file of the folder. For Windows add a `.cmd` with the same name next to it: `@node "%~dp0provider.mjs" %*`.
-   - A provider that runs tests gives one result per requested key and exits with 0 even when a test fails. Leave out a test whose result is unknown: never report it as passed.
+   - A provider that runs tests gives one result per requested key and exits with 0 even when a test fails. Leave out a test whose result is unknown: never report it as passed. Say `"failed": true` when a hook or an unlisted test failed.
    - Paths in the messages use `/` on every system.
    - Panel: the program stays running and draws by sending blocks, one JSON message per line.
      - stdout is only protocol: write logs to stderr and flush each line. One invalid message stops it.

@@ -113,13 +113,17 @@ pub(crate) fn replace(files: Vec<(NamedTempFile, PathBuf)>) -> io::Result<()> {
             new.persist(&target).map_err(|e| e.error)
         });
         if let Err(error) = placed {
+            let mut stuck = String::new();
             for (aside, target) in done.iter().rev() {
-                fs::rename(aside, target).map_err(|stuck| {
+                if let Err(why) = fs::rename(aside, target) {
                     let (aside, target) = (aside.display(), target.display());
-                    io::Error::other(format!("{error}; rename {aside} to {target}: {stuck}"))
-                })?;
+                    stuck.push_str(&format!("; rename {aside} to {target}: {why}"));
+                }
             }
-            return Err(error);
+            return Err(match stuck.is_empty() {
+                true => error,
+                false => io::Error::other(format!("{error}{stuck}")),
+            });
         }
     }
     for (aside, _) in done {

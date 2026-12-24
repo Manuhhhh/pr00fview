@@ -22,14 +22,19 @@ async function results({ root, file, tests }) {
   const asked = new Set(tests)
   const found = new Map()
   const repeated = new Set()
+  const warnings = []
+  const message = (details) => details?.error?.cause?.message ?? details?.error?.message ?? ''
   const record = (event, status) => {
     const { name, details } = event
-    if (details?.type === 'suite' || !asked.has(name)) return
+    if (details?.type === 'suite' || !asked.has(name)) {
+      // A hook, or a test that is not listed: the file did not pass, whatever the others say.
+      if (status === 'failed') warnings.push(`${name}: ${message(details)}`)
+      return
+    }
     if (found.has(name)) repeated.add(name)
     if (event.skip !== undefined && event.skip !== false) status = 'skipped'
     else if (event.todo !== undefined && event.todo !== false) status = 'pending'
-    const error = details?.error
-    found.set(name, { key: name, status, detail: error?.cause?.message ?? error?.message ?? '' })
+    found.set(name, { key: name, status, detail: message(details) })
   }
   const events = run({ files: [join(process.cwd(), root, file)] })
   for await (const { type, data } of events) {
@@ -38,7 +43,7 @@ async function results({ root, file, tests }) {
   }
   // Two tests with one name cannot be told apart, so neither gets a result.
   for (const name of repeated) found.delete(name)
-  return { results: [...found.values()], warnings: [] }
+  return { results: [...found.values()], failed: warnings.length > 0, warnings }
 }
 
 const request = JSON.parse(readFileSync(0, 'utf8'))

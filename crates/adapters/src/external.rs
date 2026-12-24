@@ -539,9 +539,9 @@ fn run_tests(
         "tests": asked,
     });
     let stdout = program.ask(&question, cancel, RUN_DEADLINE)?;
-    let (cases, mut diagnostics) =
+    let (cases, broken, mut diagnostics) =
         results(&asked, &stdout).map_err(|problem| format!("{name}: {problem}"))?;
-    let failed = cases.iter().any(|(_, o)| o.status == Status::Failed);
+    let failed = broken || cases.iter().any(|(_, o)| o.status == Status::Failed);
     let rows_told = attribute_rows(request, cases);
     let silent = rows - rows_told.len();
     if silent > 0 {
@@ -564,8 +564,8 @@ fn run_tests(
     })
 }
 
-/// The outcome of each key, and the warnings.
-type Told = (Vec<(String, Outcome)>, Vec<String>);
+/// The outcome of each key, whether something else of the file failed, and the warnings.
+type Told = (Vec<(String, Outcome)>, bool, Vec<String>);
 
 /// How each test ended, and what else it had to say. One malformed, unknown or repeated
 /// result rejects the whole answer: the others would be no more reliable.
@@ -608,7 +608,12 @@ fn results(asked: &[&str], bytes: &[u8]) -> Result<Told, String> {
         }
     }
     let told = found.into_iter().map(|(key, o)| (key.to_owned(), o));
-    Ok((told.collect(), warnings(&value)))
+    let broken = match &value["failed"] {
+        Value::Null => false,
+        Value::Bool(broken) => *broken,
+        _ => return Err("invalid answer: failed must be true or false".into()),
+    };
+    Ok((told.collect(), broken, warnings(&value)))
 }
 
 /// The linter for one workspace; `None` for anything else.

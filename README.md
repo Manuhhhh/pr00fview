@@ -638,7 +638,8 @@ not be told apart:
 is a result: the program still ends with 0, and any other exit is an error of its own. A run
 has 10 minutes and 1 MiB of answer, and **Cancel** ends it. A result that was not asked for,
 repeated or malformed rejects the whole answer, and a test without a result is shown as such,
-never as passed. Pr00fview cannot tell what the program read, so results are shown as those of
+never as passed. Add `"failed": true` when something else of the file failed, such as a
+hook or a test that is not listed, and say what in `warnings`. Pr00fview cannot tell what the program read, so results are shown as those of
 the last run. They are never verification evidence.
 
 ### Linters

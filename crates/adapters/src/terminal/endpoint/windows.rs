@@ -26,18 +26,23 @@ use windows::{
     Win32::{
         Foundation::{
             ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-            ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+            ERROR_PIPE_CONNECTED, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, HLOCAL, LocalFree,
+            SetHandleInformation, WAIT_OBJECT_0,
         },
         Security::{
-            Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
-            GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+            Authorization::{
+                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo,
+                SDDL_REVISION_1, SE_KERNEL_OBJECT,
+            },
+            GetTokenInformation, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
         },
         Storage::FileSystem::{
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
             SECURITY_IDENTIFICATION, WriteFile,
         },
         System::{
+            Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
@@ -49,7 +54,7 @@ use windows::{
             },
         },
     },
-    core::HSTRING,
+    core::{HSTRING, PWSTR},
 };
 
 const BUFFER: u32 = 64 * 1024;
@@ -278,6 +283,46 @@ fn check_owner(pipe: &OwnedHandle) -> io::Result<()> {
     }
 }
 
+/// Refuses, as administrator, a pipe created by a program that is not one: the system only lets
+/// those with this level give it.
+fn check_label(pipe: &OwnedHandle) -> io::Result<()> {
+    let (mut descriptor, mut text) = (PSECURITY_DESCRIPTOR::default(), PWSTR::null());
+    // SAFETY: the text is read before it is freed; each is freed once.
+    let label = unsafe {
+        GetSecurityInfo(
+            HANDLE(pipe.as_raw_handle()),
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut descriptor),
+        )
+        .ok()
+        .map_err(system_error)?;
+        let written = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            SDDL_REVISION_1,
+            LABEL_SECURITY_INFORMATION,
+            &mut text,
+            None,
+        );
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        written.map_err(system_error)?;
+        let label = text.to_string();
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        label.map_err(io::Error::other)?
+    };
+    if label.contains(";;;HI)") {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "The terminals of the administrator are being served by a program that is not one",
+        ))
+    }
+}
+
 pub fn connect(address: &Address) -> io::Result<Stream> {
     let open = || {
         fs::OpenOptions::new()
@@ -303,6 +348,9 @@ pub fn connect(address: &Address) -> io::Result<Stream> {
     };
     let pipe = OwnedHandle::from(opened?);
     check_owner(&pipe)?;
+    if elevated()? {
+        check_label(&pipe)?;
+    }
     Stream::new(pipe)
 }
 
@@ -399,6 +447,16 @@ pub fn listen(env: &Env) -> io::Result<Option<(Listener, Serving)>> {
 pub fn spawn_apart(command: &mut Command, env: &Env) -> io::Result<Child> {
     let root = super::super::pty::variable(env, "SystemRoot");
     command.current_dir(root.unwrap_or_else(|| r"C:\".into()));
+    // A new program gets every handle that can be inherited, not only the ones it is told to use:
+    // whoever reads what this one prints would wait for the end of that other one.
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: it only changes a mark of a handle of this program; without one, it fails.
+        unsafe {
+            if let Ok(handle) = GetStdHandle(which) {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            }
+        }
+    }
     let mut start = |flags| command.creation_flags(flags).spawn();
     match start((CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).0) {
         // Whoever started this program does not let anything leave its job.
@@ -412,8 +470,58 @@ mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
+        process::Stdio,
         thread,
     };
+
+    /// Starts a program apart when the next test runs it again, and does nothing otherwise.
+    #[test]
+    fn helper_that_starts_one_apart() {
+        if std::env::var_os("PR00FVIEW_TEST_APART").is_some() {
+            let mut command = Command::new("ping");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = spawn_apart(&mut command, &Env::from_iter(std::env::vars_os())).unwrap();
+            println!("apart={}=", child.id());
+        }
+    }
+
+    #[test]
+    fn what_starts_apart_does_not_hold_the_output_of_the_window() {
+        let name = "terminal::endpoint::windows::tests::helper_that_starts_one_apart";
+        let start = Instant::now();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("PR00FVIEW_TEST_APART", "1")
+            .output()
+            .unwrap();
+        let took = start.elapsed();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        let id = out.split('=').nth(1).expect("the helper ran").to_owned();
+        let killed = Command::new("taskkill").args(["/F", "/PID", &id]).output();
+        assert!(killed.unwrap().status.success(), "it was still running");
+        assert!(took < Duration::from_secs(15), "{took:?}");
+    }
+
+    #[test]
+    fn an_administrator_refuses_the_pipe_of_a_program_that_is_not_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let listener = |rules| Listener {
+            address: prepare(&env(folder.path())).unwrap(),
+            rules,
+            next: None,
+        };
+        let plain = format!("O:{0}D:P(A;;FA;;;{0})", user().unwrap());
+        let pipe = listener(plain).create(true).unwrap();
+        check_owner(&pipe).unwrap();
+        assert!(check_label(&pipe).is_err());
+        drop(pipe);
+        let pipe = listener(rules().unwrap()).create(true).unwrap();
+        assert_eq!(check_label(&pipe).is_ok(), elevated().unwrap());
+    }
 
     fn env(folder: &Path) -> Env {
         Env::from([("XDG_RUNTIME_DIR".into(), folder.into())])
