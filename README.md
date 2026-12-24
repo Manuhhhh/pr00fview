@@ -485,7 +485,7 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 
 The code and the terminal take about 70% of the width; the contracts and the diff take the rest until you drag the divider (double click resets it). The editor, the contracts and tests panel, the diff, its file list and the terminal history have scrollbars you can drag or click to jump.
 
-Along the scrollbar of the open file, lines mark where a text appears: the selected fragment as it is written (light blue), what **Ctrl+F** finds (amber) and what the **Search** panel looks for while it is open (violet), both ignoring case. A white notch beside the bar is the middle of the screen: a mark level with it is in the middle of what you see. The same colors light the matches in the text, over the lines on screen. In a file with covered values a selection is not marked and nothing is lit in the text. The file is searched in the background.
+Along the scrollbar of the open file, lines mark where a text appears: the selected fragment as it is written (light blue), what **Ctrl+F** finds (amber) and what the **Search** panel looks for while it is open (violet), both ignoring case. While the bar is held, a white notch fades in beside it at the middle of the screen: a mark level with it is in the middle of what you see. The same colors light the matches in the text, over the lines on screen. In a file with covered values a selection is not marked and nothing is lit in the text. The file is searched in the background.
 
 ## Zoom
 

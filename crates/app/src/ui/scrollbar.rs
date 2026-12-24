@@ -6,7 +6,11 @@ use gpui::{
     Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, canvas, fill, point,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// Wide enough to hit without aiming.
 pub(super) const WIDTH: f32 = 12.;
@@ -17,6 +21,49 @@ const MIN_THUMB: f32 = 40.;
 const TICK: f32 = 2.;
 /// How far the notch of the middle stands out of the bar.
 const NOTCH: f32 = 6.;
+
+/// How long the notch takes to appear and to leave.
+const FADE: Duration = Duration::from_millis(160);
+
+/// How much the notch shows: it comes in while the bar is held and leaves when it is let go.
+#[derive(Clone, Copy)]
+struct Fade {
+    shown: bool,
+    /// The opacity it had when `shown` last changed, and when that was.
+    from: f32,
+    since: Instant,
+}
+
+impl Fade {
+    fn hidden(now: Instant) -> Self {
+        Self {
+            shown: false,
+            from: 0.,
+            since: now,
+        }
+    }
+
+    /// The opacity at `now`, moving steadily from the last one to all or nothing.
+    fn opacity(&self, now: Instant) -> f32 {
+        let moved = now.duration_since(self.since).as_secs_f32() / FADE.as_secs_f32();
+        if self.shown {
+            (self.from + moved).min(1.)
+        } else {
+            (self.from - moved).max(0.)
+        }
+    }
+
+    /// A change halfway goes on from the opacity it had.
+    fn turn(&mut self, shown: bool, now: Instant) {
+        if self.shown != shown {
+            (self.from, self.shown, self.since) = (self.opacity(now), shown, now);
+        }
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.opacity(now) != f32::from(u8::from(self.shown))
+    }
+}
 
 /// The marks of a bar: given the height of what scrolls and the length of the track, the
 /// middle of each one on it with its color. The last ones are drawn over the others.
@@ -152,9 +199,10 @@ fn upright(id: ElementId, scrolled: Scrolled, ticks: Option<Ticks>) -> Div {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
-                    paint(&id, &scrolled, bounds, false, ticks.is_some(), window, cx);
+                    let held = paint(&id, &scrolled, bounds, false, ticks.is_some(), window, cx);
                     if let Some(ticks) = &ticks {
-                        paint_ticks(&scrolled, ticks, bounds, window, cx);
+                        let notch = notch_opacity(&id, held, window, cx);
+                        paint_ticks(&scrolled, ticks, bounds, notch, window, cx);
                     }
                 },
             )
@@ -181,17 +229,36 @@ pub(super) fn sideways(id: impl Into<ElementId>, scrolled: Scrolled) -> impl Int
                         point(bounds.left(), bottom - zpx(WIDTH)),
                         point(bounds.right() - zpx(WIDTH), bottom),
                     );
-                    paint(&id, &scrolled, bar, true, true, window, cx)
+                    paint(&id, &scrolled, bar, true, true, window, cx);
                 },
             )
             .size_full(),
         )
 }
 
+/// How much the notch of the bar `id` shows now, asking for more frames while it changes.
+fn notch_opacity(id: &ElementId, held: bool, window: &mut Window, cx: &mut App) -> f32 {
+    if settings::reduced_motion() {
+        return f32::from(u8::from(held));
+    }
+    let now = Instant::now();
+    let key = ElementId::from((id.clone(), "notch"));
+    let fade = window.use_keyed_state(key, cx, |_, _| Fade::hidden(now));
+    let fade = fade.update(cx, |fade, _| {
+        fade.turn(held, now);
+        *fade
+    });
+    if fade.moving(now) {
+        window.request_animation_frame();
+    }
+    fade.opacity(now)
+}
+
 fn paint_ticks(
     scrolled: &Scrolled,
     ticks: &Ticks,
     bounds: Bounds<Pixels>,
+    notch: f32,
     window: &mut Window,
     cx: &App,
 ) {
@@ -215,11 +282,16 @@ fn paint_ticks(
         }
     }
     // Beside the bar, so it never hides the mark it is level with.
-    let at = middle(track, viewport, max, offset);
-    let notch = line(bounds.left() - zpx(NOTCH), bounds.left(), at);
-    window.paint_quad(fill(notch, rgb(ink::white())));
+    if notch > 0. {
+        let at = middle(track, viewport, max, offset);
+        let shape = line(bounds.left() - zpx(NOTCH), bounds.left(), at);
+        let mut color = rgb(ink::white());
+        color.a = notch;
+        window.paint_quad(fill(shape, color));
+    }
 }
 
+/// Paints the thumb and handles its presses. True while it is held.
 fn paint(
     id: &ElementId,
     scrolled: &Scrolled,
@@ -228,7 +300,7 @@ fn paint(
     square: bool,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> bool {
     // Where in the thumb it was taken; survives the frames drawn while dragging.
     let held = window.use_keyed_state(id.clone(), cx, |_, _| None::<f32>);
     let (viewport, max, offset) = scrolled.read();
@@ -243,9 +315,10 @@ fn paint(
         bounds.size.height
     });
     let Some((at, length)) = thumb(track, viewport, max, offset) else {
-        return;
+        return false;
     };
-    let color = if held.read(cx).is_some() {
+    let is_held = held.read(cx).is_some();
+    let color = if is_held {
         rgba(ink::thumb_held())
     } else {
         rgba(ink::thumb())
@@ -320,6 +393,7 @@ fn paint(
             window.refresh();
         }
     });
+    is_held
 }
 
 // Only Linux opens windows without a screen.
@@ -364,6 +438,25 @@ mod tests {
             let at = middle(track, viewport, max, offset);
             assert!(at > top && at < top + length, "{at}");
         }
+    }
+
+    #[test]
+    fn the_notch_fades_in_while_held_and_out_from_where_it_was() {
+        let start = Instant::now();
+        let at = |share: f32| start + FADE.mul_f32(share);
+        let mut fade = Fade::hidden(start);
+        assert!(fade.opacity(at(5.)) == 0. && !fade.moving(at(5.)));
+        fade.turn(true, start);
+        assert!(fade.opacity(start) == 0. && fade.moving(start));
+        assert!((fade.opacity(at(0.5)) - 0.5).abs() < 0.01);
+        assert!(fade.opacity(at(1.5)) == 1. && !fade.moving(at(1.5)));
+        // Holding on does not start it again.
+        fade.turn(true, at(0.5));
+        assert!((fade.opacity(at(0.75)) - 0.75).abs() < 0.01);
+        // Let go before it was all in.
+        fade.turn(false, at(0.75));
+        assert!((fade.opacity(at(1.)) - 0.5).abs() < 0.01);
+        assert!(fade.opacity(at(2.)) == 0. && !fade.moving(at(2.)));
     }
 
     struct Rows(ListState);
