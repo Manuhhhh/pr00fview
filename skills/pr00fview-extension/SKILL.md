@@ -1,10 +1,10 @@
 ---
 name: pr00fview-extension
-description: "Trigger: create extension, nueva extensión, provider, linter, LSP, grammar, palette, icons. Build Pr00fview extensions."
+description: "Trigger: create extension, nueva extensión, provider, linter, LSP, panel, side bar, grammar, palette, icons. Build Pr00fview extensions."
 license: Apache-2.0
 metadata:
   author: "Manuhhhh"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Activation Contract
@@ -22,12 +22,14 @@ Use when adding or changing a Pr00fview extension, installable or built in.
 
 Ask these one at a time, wait for each answer and skip those already answered. Write nothing until they are settled.
 
-1. What should the extension do? List tests or properties, lint, serve a language (LSP), run, check, test or lint commands, color syntax, give files icons, or add a color palette.
-2. Which files is it for? Suffixes or whole names, such as `.py` or `Makefile`.
+1. What should the extension do? List tests or properties, lint, serve a language (LSP), run, check, test or lint commands, add a panel of its own to the side bar, color syntax, give files icons, or add a color palette.
+2. Which files is it for? Suffixes or whole names, such as `.py` or `Makefile`. Skip it for a panel.
 3. Which tool does it rely on, if any, and is it installed? Programs only.
 4. Install it for yourself, or ship it built into Pr00fview?
 5. What id and display name? Offer one from the answers.
 6. For colors or icons: which colors or art, and is any of it third party? Ask for its license.
+
+7. For a panel: what is listed at the side, what opens over the code, and which actions change something outside the panel? Those need a `confirm`.
 
 Then summarize the kind, files and behavior and get a yes.
 
@@ -37,6 +39,7 @@ Then summarize the kind, files and behavior and get a yes.
 |------|------|-------|-------------|
 | List tests or properties | Provider | manifest + executable | `providers/<id>/` |
 | Lint or language server | Provider | manifest + executable | `providers/<id>/` |
+| A panel in the side bar | Provider | manifest with `icon` + executable | `providers/<id>/` |
 | Commands in the footer | Data | `actions.json` | `extensions/<folder>/` |
 | Colors, icons, palettes | Data | `*.sublime-syntax`, `*.tmTheme`, `icons.json`, `palettes.json` | `extensions/<folder>/` |
 | Ships with the app | Built-in | `extensions/native/<id>/` + Rust wiring | compiled in |
@@ -53,10 +56,19 @@ Running and testing are separate pieces:
 
 Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr00fview`.
 
-1. Read the matching README section: "Installed providers", "Linters", "Language servers" or "Extensions". It defines protocol, formats and limits.
-2. Installable provider: copy `extensions/node-test/`.
-   - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`), `detect.file_suffixes`, `command`; `lsp` also needs `language`.
+1. Read the matching README section: "Installed providers", "Linters", "Language servers", "Panels" or "Extensions". It defines protocol, formats and limits.
+2. Installable provider: copy `extensions/node-test/`, or `extensions/panel-example/` for a panel.
+   - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
    - `command[0]` is an executable file of the folder.
+   - Panel: the program stays running and draws by sending blocks, one JSON message per line.
+     - stdout is only protocol: write logs to stderr and flush each line. One invalid message stops it.
+     - Raise `revision` when what an event refers to changes, and ignore events with another one.
+     - Values come in `fields`. A field keeps what the user writes until its `value` changes; to empty it, change its `id`.
+     - Keep answering while slow work runs: render its state with a way to cancel it.
+     - Show what is nested as one `list` with `depth`, `open` and `icon`, not as several lists. Put what acts on an item in its `actions`, what is always at hand in the `actions` of the view, and add an `input` with `filters` when the list can be long.
+     - With nothing to show yet, say so in a `center` with the button to start. Put long forms in the main place.
+     - Ask for secrets with `secret: true` and never store or print them. Put errors above the fields.
+     - Show `en` or `es` as `language` says.
    - Flat folder: regular files only, max 64 files, 2 MiB each. The install folder name equals `id`.
 3. Data extension: put the files at the folder top level. `extensions/lean4` is the grammar example.
    - `actions.json`: see README "Commands"; `extensions/native/rust-tests/actions.json` is the example. Show the user every command line before installing.
@@ -68,9 +80,10 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - `natives()` and `RESERVED` in `crates/adapters/src/external.rs`
    - `built_in()` in `crates/adapters/src/icons.rs`, listing every icon file
    - description, and `STACKS` for a language part, in `crates/app/src/ui/extensions.rs`
+   - for a panel, `category: "panel"` and `icon` in the manifest, a `PanelProgram` (`crates/core/src/ports/surface.rs`) in `crates/adapters`, and its id in the `panel` closure of `crates/app/src/main.rs`; `crates/adapters/src/sql/` is the example. Do its work on its own thread
    - expected list in `crates/adapters/tests/native.rs`
    - attribution in `extensions/native/NOTICE.md` for third-party art
-5. Try an installable one with disposable config: `env -u PR00FVIEW_EXTENSIONS XDG_CONFIG_HOME="$(mktemp -d)" ./flint run -p pr00fview -- --install <folder>`. Installing runs nothing.
+5. Try an installable one with disposable config: `env -u PR00FVIEW_EXTENSIONS XDG_CONFIG_HOME="$(mktemp -d)" ./flint run -p pr00fview -- --install <folder>`. Installing runs nothing. For a panel, switch it on, press its button, allow it and use every action once.
 6. Built-in: run `./flint test --locked -p verify-core --test native`. It changes a public contract or compiled code, so follow the risk table in `AGENTS.md`.
 7. Check that it stands alone: with every other extension off, open one of its files and confirm that all it offers appears. For a built-in with commands, pin it with a test like `flint_alone_offers_its_commands_even_when_cargo_is_the_compiler`.
 8. Update the README when behavior, ids or formats change.
@@ -84,3 +97,4 @@ Return the extension kind, files changed, checks run and checks skipped.
 - `../../README.md`
 - `../../AGENTS.md`
 - `../../extensions/node-test/provider.mjs`
+- `../../extensions/panel-example/panel.mjs`

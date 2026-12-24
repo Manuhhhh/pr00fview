@@ -345,7 +345,11 @@ impl ReviewView {
         }
         self.nav.rescale(ratio);
         self.remeasure_theorems();
-        for list in self.nav.lists().chain([self.terminals.diff.list()]) {
+        for list in self
+            .nav
+            .lists()
+            .chain([self.terminals.diff.list(), self.markdown.list()])
+        {
             remeasure(list);
         }
         self.persist(ZOOM, after.to_string(), cx);

@@ -167,21 +167,24 @@ impl ReviewView {
             editor.set_squiggles(squiggles);
             editor.set_diff(None);
         });
+        let reading = self.markdown_shown();
         div()
             .flex()
             .flex_col()
             .min_h_0()
             .min_w_0()
             .flex_1()
-            .when(self.find.open, |el| el.child(self.find_bar(cx)))
-            .child(
+            .when(self.find.open && !reading, |el| el.child(self.find_bar(cx)))
+            .child(if reading {
+                self.markdown_page(cx)
+            } else {
                 self.text_surface(ink::page(), div().flex_1().min_h_0())
                     .py(zpx(16.))
                     .font_family(theme::family(Face::Text, self.mono))
                     .text_size(zpx(theme::text_size(13.)))
                     .line_height(zpx(theme::text_line(23.)))
-                    .child(draft.editor.clone()),
-            )
+                    .child(draft.editor.clone())
+            })
             .children(self.lint_panel(draft, cx))
             .children(self.lsp_panel(draft))
     }

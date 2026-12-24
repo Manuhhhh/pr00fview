@@ -1069,3 +1069,150 @@ fn what_a_ctrl_click_opens_is_underlined_under_the_pointer() {
     });
     assert!(done.get(), "the script did not finish");
 }
+
+/// `/w/web` holds a Cargo program; any other folder is empty.
+struct WebProject;
+
+impl pr00fview_core::ports::navigation::Navigation for WebProject {
+    fn files(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(match root == Path::new("/w/web") {
+            true => ["Cargo.toml", "src/main.rs"].map(PathBuf::from).into(),
+            false => vec![],
+        })
+    }
+    fn search(
+        &self,
+        _: &Path,
+        _: &[PathBuf],
+        _: &str,
+    ) -> Vec<pr00fview_core::ports::navigation::Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<pr00fview_core::ports::navigation::Change>> {
+        Ok(vec![])
+    }
+    fn diff(&self, _: &Path, _: &pr00fview_core::ports::navigation::Change) -> io::Result<String> {
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn a_terminal_of_another_workspace_brings_its_extensions_and_leaves_the_projects_alone() {
+    use crate::ui::{Activations, Pending, settings::COLORED, trust::Then};
+    use pr00fview_core::domain::{actions::*, activation::*};
+    type Stored = Arc<Mutex<Vec<(Option<PathBuf>, Vec<String>, Scope)>>>;
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.navigation = Arc::new(WebProject);
+        services.external.actions = vec![(
+            "rust-tests".into(),
+            vec![Action {
+                kind: ActionKind::Run,
+                label: "Dev".into(),
+                command: "{cargo} run".into(),
+                suffixes: vec![".rs".into()],
+                contains: None,
+                in_package: true,
+                project: false,
+            }],
+        )];
+        let activation = |project: &[&str]| Activation {
+            // The switches of the coloring are the process's: every test finds them on.
+            global: COLORED.map(String::from).into(),
+            project: project.iter().map(|id| id.to_string()).collect(),
+        };
+        let stored = Stored::default();
+        let store = stored.clone();
+        services.activation = Some(Activations {
+            load: Arc::new(move |root| {
+                let on: &[&str] = match root == Some(Path::new("/w/web")) {
+                    true => &["rust-tests"],
+                    false => &["bun"],
+                };
+                (activation(on), vec![])
+            }),
+            set: Arc::new(move |root, ids, scope| {
+                let root = root.map(Path::to_owned);
+                store.lock().unwrap().push((root, ids.to_vec(), scope));
+                Ok(())
+            }),
+        });
+        let view = cx.new(|cx| test_view(services, Path::new("/w/api"), vec![], cx));
+        let ids = view.update(cx, |v, cx| {
+            v.load_activation(cx);
+            connected(v, cx).1
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async || executor.timer(std::time::Duration::from_millis(200)).await;
+            let lines = |v: &ReviewView, cx: &App| -> Vec<String> {
+                v.offered(cx).into_iter().map(|o| o.line).collect()
+            };
+            wait().await;
+            // The terminal of the project itself changes nothing.
+            view.update(cx, |v, cx| {
+                v.show_terminal(ids[0].0, cx);
+                v.follow_terminal(cx);
+                assert!(v.ext.visited.is_none() && v.scoped_active("bun"));
+                assert!(lines(v, cx).is_empty());
+                v.show_terminal(ids[1].0, cx);
+                v.follow_terminal(cx);
+                // Until it is read, nothing of the project passes for the workspace's.
+                assert!(lines(v, cx).is_empty() && !v.scoped_active("bun"));
+            });
+            wait().await;
+            view.update(cx, |v, cx| {
+                assert!(v.scoped_active("rust-tests") && !v.scoped_active("bun"));
+                assert!(v.active("bun") && !v.active("rust-tests"));
+                assert_eq!(lines(v, cx), ["cargo run"]);
+                assert_eq!(v.scoped_root(), Some(&PathBuf::from("/w/web")));
+                // Trusting the project says nothing of the workspace.
+                assert!(v.folder_trusted && v.trusted_for(Then::Verify, cx));
+                let then = Then::Command {
+                    folder: "/w/web".into(),
+                    line: "cargo run".into(),
+                };
+                assert!(!v.trusted_for(then.clone(), cx));
+                let Some(Pending::Trust(ask)) = v.discard.take() else {
+                    panic!("it did not ask");
+                };
+                assert_eq!(ask.root, Path::new("/w/web"));
+                v.remember_trust(&ask, true, cx);
+                assert!(v.folder_trusted && v.trusted_for(then, cx));
+                // What is switched here is stored there.
+                v.place(vec!["rust-tests".into()], Scope::Off, cx);
+                assert!(lines(v, cx).is_empty());
+            });
+            wait().await;
+            assert_eq!(
+                *stored.lock().unwrap(),
+                [(
+                    Some(PathBuf::from("/w/web")),
+                    vec!["rust-tests".to_owned()],
+                    Scope::Off
+                )]
+            );
+            view.update(cx, |v, cx| {
+                v.leave_terminal(cx);
+                v.follow_terminal(cx);
+                assert!(v.ext.visited.is_none() && v.scoped_active("bun"));
+                assert_eq!(v.scoped_root(), Some(&PathBuf::from("/w/api")));
+            });
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        stop_after(cx, 5000, |_| {});
+    });
+    assert!(done.get(), "the script did not finish");
+}

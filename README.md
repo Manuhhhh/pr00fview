@@ -3,7 +3,7 @@
 A desktop workspace for reviewing code that agents write: read and edit it, compare
 every Git change, run terminals beside it and relate the code to what checks it.
 It is not tied to one language: [extensions](#extensions) add syntax colors, language
-servers, linters and lists of the tests or properties of the language you use.
+servers, linters, panels of their own and lists of the tests or properties of the language you use.
 
 Support for Rust, Lean (with Aeneas), TypeScript, Blood, Vitest, TLA-ts and Bun comes
 built in only because those are the ones I use. You can switch it off.
@@ -31,6 +31,7 @@ This project came about for the love of it, with the initiative of inventing a t
 | Review and edit what changed | [Git changes](#git-changes) |
 | Find text in the project | [Search](#search) |
 | Run a shell or a coding agent | [Terminals](#terminals) |
+| Browse and query a database | [SQL](#sql) |
 | Check Rust against its Lean contracts | [Verification states](#verification-states), [Statement changes](#statement-changes) |
 | Build from source | [Local development](#local-development) |
 
@@ -143,7 +144,8 @@ Click a title, or press **F10** (not while a terminal has the keyboard); with a 
 
 ## Workspace navigation
 
-The three icons on the left toggle **Explorer**, **Git changes** and **Search**.
+The icons on the left toggle **Explorer**, **Git changes**, **Search** and **Extensions**; an
+extension that is on may [add its own](#panels) below them.
 Drag the vertical dividers to resize the sidebar and the right pane. Double-click
 a divider to restore its default width. The panes stack when space is tight.
 
@@ -309,11 +311,18 @@ is edited, saved or reloaded in Pr00fview, but a change made elsewhere may go un
 
 ## Turning extensions on
 
-Every extension starts disabled, except palettes, **File icons** and **.env**: those are always on and carry a padlock. In **Extensions** each entry is **Disabled**, **Project** (this
+Every extension starts disabled, except **SQL**, which starts in **Global** and can be switched off, and palettes, **File icons**, **.env** and **Markdown**: those are always on and carry a padlock. In **Extensions** each entry is **Disabled**, **Project** (this
 workspace only) or **Global** (every workspace, until disabled or uninstalled). The global list
 is in the user configuration and the project's in `.pr00fview/extensions.json`, hidden from the
 explorer. That file travels with a checkout, so it only says what is on: permission to run a
 language server or a linter is kept in the user configuration and is still asked for.
+
+A terminal over the whole window whose workspace is outside the open project brings the extensions
+of its own folder: the panel shows and changes what is on there, the coloring of its diff follows
+it, and **Run**, **Check**, **Tests** and **Lint** type the commands of that folder, once you trust
+it. The open project keeps its own, back as soon as you leave the terminal. Results in the test
+panel, linters and language servers stay with the open project, and installed providers do not run
+for a workspace seen only through its terminal.
 
 ## Terminals
 
@@ -393,11 +402,11 @@ When the program in a tab's foreground is a coding agent, the row and the tab na
 | --- | --- | --- |
 | Codex | `codex` | Recognized; no status reported on its start screen |
 | Claude Code | `claude` | Recognized; asks for the status protocol, no state seen on its start screen |
-| OpenCode | `opencode` | Recognized; reported `idle` in an earlier prototype |
-| Antigravity CLI | `agy` | Not installed: from its documented command only, unverified |
+| OpenCode | `opencode` | 2.6.7: recognized; reported a whole turn (working, waiting for a permission, working, at rest) against a stand-in model |
+| Antigravity CLI | `agy` | 1.6.3: recognized; reported that it was waiting for the sign-in, the rest unseen without an account. It reports since 1.4.0, unless `AGY_CLI_OSC7501=off` |
 | Pi | `pi` | Recognized; reported `idle` |
 
-The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Waiting for response**, **Done** or **Error**; otherwise **No status**. No agent has been observed reporting those four with a real session; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Pr00fview never answers or approves anything. **Settings → Agent sounds** plays a sound when an agent in any terminal finishes and when it asks something, except for the terminal on screen while the window is focused. Each event has a list with **None**, the desktop sound, four that come with Pr00fview and your own. **Add your own sound…** opens an audio file as a waveform: drag to choose up to 10 seconds (or click to take 10 seconds from there, and drag an edge to adjust), use **+** and **−** to zoom and the wheel to move along, **Play** to listen, name it and **Save**. Own sounds are kept in `$XDG_CONFIG_HOME/pr00fview/audio` and can be deleted. Reading and cutting audio needs `ffmpeg`. Sounds are off until chosen. They need the agent to report its state, an open window and `pw-play` or `paplay`. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
+The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Waiting for response**, **Done** or **Error**; otherwise **No status**. OpenCode goes back to **No status** when it finishes the turn on its screen. **Done** and **Error** have not been observed with a real agent; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Pr00fview never answers or approves anything. **Settings → Agent sounds** plays a sound when an agent in any terminal finishes and when it asks something, except for the terminal on screen while the window is focused. Each event has a list with **None**, the desktop sound, four that come with Pr00fview and your own. **Add your own sound…** opens an audio file as a waveform: drag to choose up to 10 seconds (or click to take 10 seconds from there, and drag an edge to adjust), use **+** and **−** to zoom and the wheel to move along, **Play** to listen, name it and **Save**. Own sounds are kept in `$XDG_CONFIG_HOME/pr00fview/audio` and can be deleted. Reading and cutting audio needs `ffmpeg`. Sounds are off until chosen. They need the agent to report its state, an open window and `pw-play` or `paplay`. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
 
 #### Agents that coordinate
 
@@ -629,6 +638,65 @@ workspace or grant the permission again. A request has 10 seconds (the handshake
 document 4 MiB, a message 8 MiB, a file 1,000 diagnostics and a hover 4,000 characters.
 A diagnostic is never verification evidence.
 
+### Panels
+
+A folder whose manifest says `"category": "panel"` adds a button to the left bar with a panel of
+its own. The program sends what to show as data and Pr00fview draws it, in its own style; there
+is no HTML. `extensions/panel-example` is a complete one, in Node.
+
+    {"manifest":1,"protocol":1,"id":"panel-example","name":"Checklist","category":"panel",
+     "icon":[[[2,4],[3,5],[5,2]],[[8,4],[14,4]]],"command":["panel.mjs"]}
+
+`icon` is a list of lines, each a list of points of a 16 by 16 grid (0 to 16).
+`detect.file_suffixes` is optional and not used to open it.
+
+Installing and **Allow…** work as above. The program starts, in the workspace, when you open its
+panel, and stays running while the panel is hidden: one per workspace, until you change workspace,
+switch it off, revoke the permission or quit. **It runs with your permissions and is not a
+sandbox.**
+
+Protocol 1 is one JSON message per line. Pr00fview writes to stdin:
+
+    {"protocol":1,"type":"open","workspace":"/path","language":"en"}
+    {"type":"event","place":"side","revision":3,"id":"add","action":"press",
+     "fields":{"name":"what is written","all":true}}
+
+and the program writes to stdout, whenever it wants:
+
+    {"type":"render","place":"side","title":"Checklist","revision":3,"blocks":[…]}
+    {"type":"notice","text":"Saved"}
+
+- `place` is `side` (the panel) or `main` (over the code, until the user closes it). A `render`
+  replaces all of its place; `"blocks": null` empties it.
+- `revision` is a number of the program's. It comes back in each event, to drop those about a view
+  that is no longer there.
+- `fields` holds what every input, toggle and select of that place has. A field keeps what the
+  user wrote until a `render` gives it another `value`. To empty one, give it another `id`: the
+  field in its place keeps the keyboard.
+- `language` is `en` or `es`.
+
+| `kind` | Fields | `action` and what it adds |
+| --- | --- | --- |
+| `heading` | `text` | |
+| `text` | `text`, `tone` (`normal`, `muted`, `good`, `bad`), `code` | |
+| `input` | `id`, `label`, `value`, `placeholder`, `secret`, `lines`, `filters` (the `id` of a list that shows only what matches it as it is written) | `submit` on **Enter**, or **Ctrl+Enter** with several `lines` |
+| `toggle` | `id`, `label`, `on` | `turn`: `value` |
+| `select` | `id`, `label`, `options` (`value`, `label`), `value` | `choose`: `value` |
+| `button` | `id`, `label`, `enabled`, `primary`, `confirm` (a question asked first), `icon`, `compact` (only the icon, with the label on hover), `on` (the choice in force, as a tab) | `press` |
+| `row` | `blocks`, side by side; no rows or centers inside | |
+| `center` | `blocks`, in a narrow column in the middle; no centers inside | |
+| `list` | `id`, `items` (`id`, `label`, `detail`, `depth`, `open`, `selected`, `icon`, `dim`, `actions`) | `item`: `item` |
+| `table` | `id`, `columns`, `rows` (text or `null`), `selected` | `cell`: `row`, `column`; `column`: `column` |
+
+`actions`, in a view (beside its title) or in an item (seen under the pointer), are up to 8
+buttons that show only their `icon`. The icons are `add`, `close`, `refresh`, `search`, `edit`, `trash`,
+`power`, `play`, `history`, `previous`, `next`, `file`, `folder`, `server`, `database`, `table`, `view`,
+`key`, `console` and `check`. The `id` of every block and button of a view is its own.
+
+Closing the main place sends `close`. Right-clicking a row of a table copies it. A message has 8 MiB, a
+view 1,000 blocks, a list 10,000 items and a table 5,000 rows of 500 columns; A program that sends anything invalid, or ends, is stopped and the panel says why, with
+the end of its stderr.
+
 ## Native Lean theorems
 
 **Settings → Extensions** also lists **Lean**, the theorem list read from `.lean`
@@ -660,6 +728,50 @@ The **Extensions** button of the activity bar opens the same list in the side pa
 **File icons** is built in: it gives common types (text, Markdown, executables, archives, media,
 documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be
 uninstalled. Rust outlines `target`, TypeScript `node_modules`, Lean `.lake` and Blood `.blood`.
+
+**Markdown** is built in and always on. With a `.md` or `.markdown` file open, **Preview** in the
+footer shows it formatted (headings, lists, tasks, tables, quotes, colored code, links and front
+matter) and **Edit text** goes back to the editor; the choice lasts for the next Markdown files
+until Pr00fview closes. The page follows the edits before they are saved. Searching, or going to a
+line, shows the text. A link opens the browser, a heading of the page or a file of the project; one
+that leaves the project is refused. Images of the project are shown (not SVG); those of the web are
+never downloaded, and their description stands for them, as it does for an image that cannot be
+read. Of HTML only the text and the images are shown. Text on the page cannot be selected.
+
+### SQL
+
+**SQL** is built in and on from the start; [switch it off](#turning-extensions-on) if you do not use it.
+Nothing connects until you ask. Its button opens a
+panel that connects to PostgreSQL or to a SQLite file.
+
+- **Connect.** With no connections yet, **Add connection** opens a form; the **+** beside the title
+  adds more. They are listed as a tree and several can be open at once: press one to go to it, and
+  it is as you left it. A known server asks only for its password, unless you kept it. On each row, under the pointer,
+  are **Disconnect** and **Remove**, which never touches the database.
+- **Settings.** SSL is used when the server offers it, always, or never. The certificate is checked
+  against those the system trusts, so a server with one of its own making needs **Never**; only
+  **Always** refuses a server without SSL. A relative SQLite file is read from the workspace. With
+  **Remember the connection** its data is kept in the user configuration (`sql.json`), never the
+  password.
+- **Password.** With **Save the password in the keyring** it is kept, encrypted, by the keyring of
+  the desktop (GNOME Keyring, KWallet or KeePassXC), and the connection opens without asking.
+  It leaves the keyring when you switch that off and connect, or remove the connection. While the
+  keyring is unlocked, other programs of your session can read it. Without a keyring, the
+  password is asked for each time.
+- **Browse.** Under a connection are its databases, schemas, tables and views, with a search over
+  them; press another database of the server to go to it. A table opens over the code, 100 rows
+  at a time: press a column to sort and write a condition to filter. **Structure** shows columns,
+  indexes and definitions.
+- **Edit.** Press a row to change or delete it, or **New row** to add one; each value can be `NULL`.
+  Only tables with a primary key can be edited.
+- **Query.** Any number of statements, run with **Ctrl+Enter**, with their results one under
+  another (the first 1,000 rows of each, and the last 6 results) and the last 30 queries at hand. **Cancel** stops one
+  that takes long. **New table** and **Add column** open a query written to be completed.
+  The title says the database it runs on.
+
+Queries run as written, with the permissions of the user of the database: nothing undoes a
+`DELETE`. Deleting a row or a table asks first. Switching the extension off, or changing
+workspace, closes the connection.
 
 **.env** is built in and always on. It colors `.env` files and gives them an icon, along with
 `.env.example`, `env.template`, `.envrc` and the like. The values of a file named `.env` or

@@ -46,8 +46,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let key = event.keystroke.key.as_str();
-        let hidden = self.git_view_shown() && !self.git_edits_draft();
-        if self.terminals.shown || hidden || self.editor.is_none() {
+        if self.terminals.shown || self.draft_hidden() || self.editor.is_none() {
             return None;
         }
         if key == "f" && event.keystroke.modifiers == Modifiers::control() {
@@ -82,6 +81,8 @@ impl ReviewView {
         };
         let editor = draft.editor.read(cx);
         let selected = editor.text()[editor.selection()].to_string();
+        // What it finds is selected in the text.
+        self.markdown.on = false;
         self.find.open = true;
         if !selected.is_empty() && !selected.contains('\n') {
             self.find.query.update(cx, |input, cx| {

@@ -161,7 +161,10 @@ impl ReviewView {
         command: &str,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        let root = self.root.clone().unwrap_or_else(|| folder.to_path_buf());
+        let root = self
+            .scoped_root()
+            .cloned()
+            .unwrap_or_else(|| folder.to_path_buf());
         let project = root.file_name().unwrap_or(root.as_os_str());
         let name = format!("{} · run", project.to_string_lossy());
         let sessions = &mut self.terminals.sessions;
@@ -237,8 +240,10 @@ impl ReviewView {
         let button = footer_button;
         // Offered where the project can be checked, whichever file is open: the check
         // runs over the whole project.
-        let verifies =
-            self.native_contracts_enabled() && self.root.is_some() && self.missing.is_none();
+        let verifies = self.ext.visited.is_none()
+            && self.native_contracts_enabled()
+            && self.root.is_some()
+            && self.missing.is_none();
         let verifying = self.activity == Activity::Verifying;
         row()
             .flex_none()
@@ -258,6 +263,7 @@ impl ReviewView {
                 ))
             }))
             .children(self.env_button(cx))
+            .children(self.markdown_button(cx))
             .children(self.action_buttons(cx))
     }
 }

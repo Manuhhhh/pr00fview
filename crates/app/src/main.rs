@@ -193,6 +193,7 @@ fn main() {
         declarations: verify_core::lean::parse_theorems,
         functions: verify_core::rust::parse_functions,
         explain: |text| verify_core::reading::parse_reading(text).map(reading::describe),
+        markdown: verify_core::markdown::parse,
         discover: Arc::new(|root| match discover(&FsFiles, root) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => Ok(Vec::new()),
             result => result,
@@ -408,7 +409,7 @@ fn external_services() -> ui::External {
         .collect();
     let mut linters: Vec<ui::LinterInfo> = installed
         .iter()
-        .filter(|i| i.category.is_none() && i.language.is_none())
+        .filter(|i| i.is_linter())
         .map(|i| ui::LinterInfo {
             id: i.id.clone(),
             name: i.name.clone(),
@@ -422,6 +423,19 @@ fn external_services() -> ui::External {
             id: i.id.clone(),
             name: i.name.clone(),
             suffixes: i.suffixes().to_vec(),
+        })
+        .collect();
+    let shipped = external::natives().into_iter();
+    let shipped = shipped.filter_map(|n| Some((n.id, n.name, n.panel?, true)));
+    let added = installed.iter();
+    let added = added.filter_map(|i| Some((i.id.clone(), i.name.clone(), i.panel.clone()?, false)));
+    let panels = shipped
+        .chain(added)
+        .map(|(id, name, icon, built_in)| ui::PanelInfo {
+            id,
+            name,
+            icon,
+            built_in,
         })
         .collect();
     // An installed program keeps its id: the built-in tool of that id steps aside.
@@ -445,6 +459,7 @@ fn external_services() -> ui::External {
     let (linting, serving) = (installed.clone(), installed.clone());
     let processes = external::ServerProcesses::default();
     let killing = processes.clone();
+    let (opening, started) = (installed.clone(), processes.clone());
     let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);
     let bundled = natives.iter().map(|n| n.id.to_owned()).collect();
     let (looked, known, allowing) = (natives.clone(), natives.clone(), natives.clone());
@@ -482,6 +497,16 @@ fn external_services() -> ui::External {
                         .map(|n| n.bind(root, grant(n.id), &processes)),
                 )
                 .collect()
+        }),
+        panels,
+        panel: Arc::new(move |root, id| {
+            if id == verify_core::sql::ID {
+                return verify_core::sql::program(root);
+            }
+            let (root, found) = (root?, opening.iter().find(|i| i.id == id)?);
+            let grants = external::grants(root);
+            let grant = grants.get(id).map(String::as_str);
+            external::bind_panel(found, root, grant, &started)
         }),
         kill_servers: Arc::new(move || killing.kill_all()),
         lint: Arc::new(move |root| {

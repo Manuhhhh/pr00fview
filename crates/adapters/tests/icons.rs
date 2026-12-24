@@ -133,7 +133,17 @@ fn every_built_in_declaration_reads_whole() {
     let shipped = verify_core::icons::built_in();
     for (id, set) in &shipped {
         assert!(set.logo.is_some() || set.logo_of.is_some(), "{id}");
-        if ["themes", "monochrome", "file-icons", "dotenv", "docker"].contains(id) {
+        if [
+            "themes",
+            "monochrome",
+            "file-icons",
+            "dotenv",
+            "docker",
+            "markdown",
+            "sql",
+        ]
+        .contains(id)
+        {
             assert!(matches!(set.logo.as_deref(), Some(Art::Image(_))), "{id}");
         }
     }

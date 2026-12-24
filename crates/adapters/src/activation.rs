@@ -12,8 +12,11 @@ use crate::blood_contracts::{EFFECTS_ID, REFINEMENTS_ID};
 
 const FILE: &str = "extensions.json";
 const MAX_BYTES: u64 = 64 * 1024;
-/// The format written now. A list without it predates the split of the Blood contracts.
-const VERSION: u64 = 2;
+/// The format written now. A list without it predates the split of the Blood contracts, and
+/// one before 3 what is on from the start.
+const VERSION: u64 = 3;
+/// On for every project until the user says otherwise.
+const FROM_THE_START: [&str; 1] = [crate::sql::ID];
 
 fn project_file(root: &Path) -> io::Result<PathBuf> {
     let folder = root.join(".pr00fview");
@@ -50,6 +53,20 @@ fn read(path: &Path) -> io::Result<BTreeSet<String>> {
     Ok(ids)
 }
 
+/// The list for every project, with what the user has not chosen about yet.
+fn read_global(path: &Path) -> io::Result<BTreeSet<String>> {
+    let mut ids = read(path)?;
+    let version = match fs::read(path) {
+        Ok(text) => serde_json::from_slice::<Value>(&text)?["version"].as_u64(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if version.unwrap_or(0) < VERSION {
+        ids.extend(FROM_THE_START.map(str::to_owned));
+    }
+    Ok(ids)
+}
+
 fn write(path: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
@@ -64,15 +81,17 @@ fn write(path: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
 /// What is on for `root`, and why part of it could not be read.
 pub fn load_in(config: &Path, root: Option<&Path>) -> (Activation, Vec<String>) {
     let mut problems = Vec::new();
-    let mut kept = |path: io::Result<PathBuf>| {
-        path.and_then(|path| read(&path)).unwrap_or_else(|e| {
+    let mut kept = |list: io::Result<BTreeSet<String>>| {
+        list.unwrap_or_else(|e| {
             problems.push(e.to_string());
             BTreeSet::new()
         })
     };
     let activation = Activation {
-        global: kept(Ok(config.join(FILE))),
-        project: root.map_or_else(BTreeSet::new, |root| kept(project_file(root))),
+        global: kept(read_global(&config.join(FILE))),
+        project: root.map_or_else(BTreeSet::new, |root| {
+            kept(project_file(root).and_then(|path| read(&path)))
+        }),
     };
     (activation, problems)
 }
@@ -82,7 +101,7 @@ pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) 
     let global_file = config.join(FILE);
     let project = root.map(project_file).transpose()?;
     let before = Activation {
-        global: read(&global_file)?,
+        global: read_global(&global_file)?,
         project: match &project {
             Some(path) => read(path)?,
             None => BTreeSet::new(),
@@ -131,6 +150,33 @@ mod tests {
     }
 
     #[test]
+    fn sql_is_on_from_the_start_until_it_is_switched_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = (tmp.path().join("config"), tmp.path().join("project"));
+        fs::create_dir_all(&root).unwrap();
+        let sql = ["sql".to_owned()];
+        let scope = || load_in(&config, Some(&root)).0.scope("sql");
+        assert_eq!(scope(), Scope::Global);
+        // Another choice says nothing about it.
+        set_in(&config, Some(&root), &["rust".to_owned()], Scope::Global).unwrap();
+        assert_eq!(scope(), Scope::Global);
+        set_in(&config, Some(&root), &sql, Scope::Off).unwrap();
+        assert_eq!(scope(), Scope::Off);
+        set_in(&config, Some(&root), &sql, Scope::Project).unwrap();
+        assert_eq!(scope(), Scope::Project);
+        assert!(!load_in(&config, None).0.active("sql"));
+
+        // A list from before SQL never chose; one that cannot be read turns nothing on.
+        let list = config.join(FILE);
+        fs::write(&list, r#"{"active":["bun"],"version":2}"#).unwrap();
+        let (kept, _) = load_in(&config, None);
+        assert!(kept.active("sql") && kept.active("bun"));
+        fs::write(&list, "{").unwrap();
+        let (broken, problems) = load_in(&config, None);
+        assert!(!broken.active("sql") && problems.len() == 1);
+    }
+
+    #[test]
     fn each_scope_is_kept_apart_and_a_link_is_not_written_through() {
         let tmp = tempfile::tempdir().unwrap();
         let (config, root) = (tmp.path().join("config"), tmp.path().join("project"));
@@ -146,7 +192,9 @@ mod tests {
         let (elsewhere, _) = load_in(&config, Some(tmp.path()));
         assert!(elsewhere.active("rust") && !elsewhere.active("bun"));
         set_in(&config, Some(&root), &ids(&["rust", "bun"]), Scope::Off).unwrap();
-        assert_eq!(load_in(&config, Some(&root)).0, Activation::default());
+        let (none, _) = load_in(&config, Some(&root));
+        assert_eq!(none.scope("rust"), Scope::Off);
+        assert_eq!(none.scope("bun"), Scope::Off);
 
         let other = tmp.path().join("linked");
         fs::create_dir_all(&other).unwrap();

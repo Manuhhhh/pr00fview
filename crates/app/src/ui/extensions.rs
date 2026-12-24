@@ -1,5 +1,6 @@
 //! Settings → Extensions: one row per integration and the preference behind it.
 use super::preferences_view::Category as Page;
+use super::surface::{BindPanel, PanelInfo};
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful};
@@ -23,6 +24,7 @@ use std::{
 };
 
 mod board;
+pub(super) mod visited;
 
 /// The native Lean integration. It has no provider: the theorem catalog is its reader.
 pub(super) const LEAN: &str = "lean";
@@ -33,6 +35,7 @@ const NATIVE_CONTRACTS: &str = "native-aeneas";
 pub(super) const FLINT: &str = "flint";
 /// Always on, so that no value is shown for want of turning it on.
 const DOTENV: &str = "dotenv";
+const MARKDOWN: &str = "markdown";
 
 pub type Bind = Arc<dyn Fn(&Path, Arc<AtomicBool>) -> Vec<Box<dyn Provider>> + Send + Sync>;
 pub type Allowed = Arc<dyn Fn(&Path) -> HashSet<String> + Send + Sync>;
@@ -43,10 +46,11 @@ pub type BindServers = Arc<dyn Fn(&Path) -> Vec<Box<dyn LanguageServer>> + Send 
 
 /// What a program that is not a provider does, for the permission it asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Runs {
+pub(super) enum Runs {
     Provider,
     Linter,
     Server,
+    Panel,
 }
 
 /// An integration that ships with Pr00fview, as its manifest declares it.
@@ -117,7 +121,10 @@ pub struct External {
     pub servers: Vec<ServerInfo>,
     /// The language servers for a workspace.
     pub serve: BindServers,
-    /// Kills every server process before returning, and lets no other one start.
+    /// The extensions with a panel of their own, in the order of their buttons.
+    pub panels: Vec<PanelInfo>,
+    pub panel: BindPanel,
+    /// Kills every server and panel process before returning, and lets no other one start.
     pub kill_servers: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -143,6 +150,8 @@ impl Default for External {
             lint: Arc::new(|_| Vec::new()),
             servers: Vec::new(),
             serve: Arc::new(|_| Vec::new()),
+            panels: Vec::new(),
+            panel: Arc::new(|_, _| None),
             kill_servers: Arc::new(|| {}),
         }
     }
@@ -163,6 +172,8 @@ pub(super) struct Programs {
 pub(super) struct Extensions {
     pub settings: Prefs,
     pub activation: Activation,
+    /// The workspace of the terminal on screen, when it is not the project.
+    pub visited: Option<visited::Visited>,
     /// What detection found, per provider that ran in the last gather.
     pub detections: HashMap<String, Vec<Detection>>,
     /// The packages with something to run, as of the last gather.
@@ -350,6 +361,8 @@ fn category_label(category: &str) -> &'static str {
         "coloring" => tr("Coloreado", "Coloring"),
         "palette" => tr("Paleta", "Palette"),
         "icons" => tr("Iconos", "Icons"),
+        "viewer" => tr("Visores", "Viewers"),
+        "panel" => tr("Paneles", "Panels"),
         "linter" => "Linter",
         "lsp" => "LSP",
         _ => tr("Otras", "Other"),
@@ -593,7 +606,7 @@ impl ReviewView {
     /// Turns everything that depends on the activation on or off.
     pub(super) fn apply_activation(&mut self, cx: &mut Context<Self>) {
         for id in settings::COLORED {
-            settings::set_coloring(id, self.active(id));
+            settings::set_coloring(id, self.scoped_active(id));
         }
         self.schedule_highlight_after(std::time::Duration::ZERO, cx);
         self.reload_git(cx);
@@ -606,6 +619,7 @@ impl ReviewView {
         self.reload_catalog(cx);
         self.load_panel(cx);
         self.lsp_apply_activation(cx);
+        self.surfaces_apply_activation(cx);
         cx.refresh_windows();
     }
 
@@ -739,6 +753,7 @@ impl ReviewView {
         self.ext.cancel.store(true, Ordering::Relaxed);
         self.cancel_lint();
         self.lsp_block(id, cx);
+        self.stop_surface(id, cx);
         self.gathered = Default::default();
         let (store, id) = (self.services.external.allow.clone(), id.to_owned());
         let server = id.clone();
@@ -759,6 +774,7 @@ impl ReviewView {
                     ));
                 }
                 v.lsp_unblock(&server, cx);
+                v.surface_permitted(&server, cx);
                 v.load_panel(cx);
                 cx.notify();
             })
@@ -768,7 +784,13 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn permission_line(&self, id: &str, allowed: bool, runs: Runs, cx: &mut Context<Self>) -> Div {
+    pub(super) fn permission_line(
+        &self,
+        id: &str,
+        allowed: bool,
+        runs: Runs,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let confirming = self.ext.confirming.as_deref() == Some(id);
         let (state, action) = match (allowed, confirming) {
             (true, _) => (
@@ -799,6 +821,10 @@ impl ReviewView {
                         "Correrá con tus permisos al abrir un archivo suyo, sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación, y puede ejecutar código del proyecto (scripts de compilación, macros); no es un sandbox",
                         "It will run with your permissions once you open a file it serves, keeps running until you switch projects, revoke it or quit, and may execute code of the project (build scripts, macros); it is not a sandbox",
                     ),
+                    Runs::Panel => tr(
+                        "Correrá con tus permisos al abrir su panel y sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación; no es un sandbox",
+                        "It will run with your permissions once you open its panel and keeps running until you switch projects, revoke it or quit; it is not a sandbox",
+                    ),
                 },
                 tr("Confirmar", "Confirm"),
             ),
@@ -809,12 +835,14 @@ impl ReviewView {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .text_size(zpx(12.))
                     .text_color(rgb(ink::muted()))
                     .child(state),
             )
             .child(
                 self.small_button(SharedString::from(format!("ext-allow-{id}")), action)
+                    .flex_none()
                     .on_click(cx.listener(move |v, _, _, cx| v.set_permission(&id, !allowed, cx))),
             )
     }
@@ -1023,6 +1051,11 @@ impl ReviewView {
             .servers
             .iter()
             .map(|s| program(&s.id, &s.name, "LSP", &s.suffixes, Runs::Server));
+        let panels = external.panels.iter().filter(|p| !p.built_in);
+        let panels = panels.map(|p| Listed {
+            description: tr("Panel en la barra lateral", "Panel in the side bar").into(),
+            ..program(&p.id, &p.name, "Panel", &[], Runs::Panel)
+        });
         let natives = self.natives_without_row().map(|n| Listed {
             category: n.category.clone(),
             id: n.id.clone(),
@@ -1031,6 +1064,14 @@ impl ReviewView {
                 _ if n.id == DOTENV => tr(
                     "Archivos .env con sus valores ocultos",
                     ".env files with their values hidden",
+                ),
+                "viewer" => tr(
+                    "Archivos .md con formato, desde el pie",
+                    "Formatted .md files, from the footer",
+                ),
+                "panel" => tr(
+                    "Bases PostgreSQL y SQLite: tablas, datos y consultas",
+                    "PostgreSQL and SQLite: tables, data and queries",
                 ),
                 "contracts" => tr("Contratos de Lean para Rust", "Lean contracts for Rust"),
                 "coloring" => tr("Coloreado de sintaxis", "Syntax coloring"),
@@ -1070,6 +1111,7 @@ impl ReviewView {
         let all = rows
             .chain(linters)
             .chain(servers)
+            .chain(panels)
             .chain(natives)
             .chain(packs)
             .collect();
@@ -1209,6 +1251,22 @@ impl ReviewView {
             .flex()
             .flex_col()
             .child(self.category_select(cx))
+            .children(self.ext.visited.as_ref().map(|visited| {
+                let folder = visited.folder.file_name();
+                let folder = folder.unwrap_or(visited.folder.as_os_str());
+                div()
+                    .flex_none()
+                    .px(zpx(12.))
+                    .pb(zpx(6.))
+                    .truncate()
+                    .text_size(zpx(12.))
+                    .text_color(rgb(ink::muted()))
+                    .child(localize!(
+                        "Del workspace {}",
+                        "Of the workspace {}",
+                        folder.to_string_lossy()
+                    ))
+            }))
             .child(lists)
     }
 

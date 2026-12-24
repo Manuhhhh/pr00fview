@@ -22,6 +22,7 @@ mod flash;
 mod framing;
 mod lint;
 mod lsp;
+mod markdown;
 mod menubar;
 pub use extensions::{AppearanceInfo, External, NativeInfo, Prefs};
 pub use lint::LinterInfo;
@@ -31,6 +32,7 @@ pub use settings::colored;
 #[cfg(test)]
 pub use settings::set_coloring;
 pub use style::set_file_icons;
+pub use surface::PanelInfo;
 pub use theme::set_palettes;
 pub use update::Updates;
 mod navigation;
@@ -50,6 +52,7 @@ use pr00fview_core::ports::navigation::Navigation;
 use settings::{zf, zpx};
 mod style;
 mod summary;
+mod surface;
 mod terminal_diff;
 mod terminals;
 mod theme;
@@ -105,6 +108,8 @@ pub struct Services {
     pub functions: fn(&str) -> Vec<pr00fview_core::domain::symbols::RustFn>,
     pub declarations: fn(&str) -> Vec<pr00fview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
+    /// Parses Markdown. Never called on the GPUI thread.
+    pub markdown: fn(&str) -> Vec<pr00fview_core::domain::markdown::Block>,
     pub save_language: fn(&str) -> io::Result<()>,
     /// Stores one interface preference by name. Blocking.
     pub save_preference: fn(&str, &str) -> io::Result<()>,
@@ -728,8 +733,12 @@ struct ReviewView {
     focus: FocusHandle,
     /// Draft of the open file: the source pane is always its editor. Written only by `save`.
     editor: Option<Draft>,
+    /// The panels of the extensions.
+    surfaces: surface::Surfaces,
     /// The values of the `.env` file on screen were asked for; opening a file covers them.
     env_shown: bool,
+    /// The Markdown file on screen as its reader sees it, while asked for.
+    markdown: markdown::Reader,
     /// A draft discard or a trusted run waiting for the modal's answer.
     discard: Option<Pending>,
     /// Bumped by every text change so only the last debounced recolor runs.
@@ -1500,6 +1509,7 @@ impl ReviewView {
         self.notice = None;
         self.current = None;
         self.stop_servers(cx);
+        self.stop_surfaces(cx);
         self.review = empty_review();
         self.review_outdated = false;
         // Never leave a previous root's draft editable in the new workspace.
@@ -2446,6 +2456,7 @@ impl ReviewView {
         if self.discard.is_none()
             && (self.nav.captures(window, cx)
                 || self.terminals.captures(window, cx)
+                || self.surface_captures(window, cx)
                 || (self.find.captures(window, cx) && !event.keystroke.modifiers.control))
         {
             return;
@@ -2476,8 +2487,7 @@ impl ReviewView {
             self.draft_modified(cx),
         );
         // The draft is hidden behind the terminal or a comparison: nothing saves it from there.
-        let hidden = self.git_view_shown() && !self.git_edits_draft();
-        if (self.terminals.shown || hidden) && route == KeyRoute::Save {
+        if (self.terminals.shown || self.draft_hidden()) && route == KeyRoute::Save {
             return;
         }
         match route {
@@ -2493,7 +2503,7 @@ impl ReviewView {
             KeyRoute::Shortcut => {}
         }
         // The review is hidden: its shortcuts must not act on it.
-        if self.terminals.shown || self.git_view_shown() {
+        if self.terminals.shown || self.code_covered() {
             return;
         }
         let step = match event.keystroke.key.as_str() {
@@ -2587,9 +2597,8 @@ impl ReviewView {
                         .rounded(zpx(6.))
                         .bg(rgb(ink::segments()))
                         .children(views.into_iter().map(|(view, label)| {
-                            let active = view == self.view
-                                && !self.terminals.shown
-                                && !self.git_view_shown();
+                            let active =
+                                view == self.view && !self.terminals.shown && !self.code_covered();
                             div()
                                 .id(label)
                                 .px(zpx(10.))
@@ -2622,6 +2631,7 @@ impl ReviewView {
     /// The Rust / Both / Lean choice; it goes back to the code.
     fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.leave_terminal(cx);
+        self.surface_behind();
         if self.git_view_shown() {
             self.close_git_view(cx);
         }
@@ -2976,6 +2986,7 @@ impl Render for ReviewView {
                 cx,
             );
         }
+        self.surface_focus(window, cx);
         let view = self.shown_view();
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
@@ -2989,6 +3000,8 @@ impl Render for ReviewView {
         let stacked = widths.stacked;
         self.git_scrolled(cx);
         self.git_prepare(f32::from(width) - layout_left(widths.side), window, cx);
+        self.follow_terminal(cx);
+        self.prepare_markdown(cx);
         let dirty = self.draft_modified(cx);
         let verdicts = self
             .evidence
@@ -3069,7 +3082,7 @@ impl Render for ReviewView {
                             .children({
                                 let aside = (!self.terminals.shown
                                     && !self.settings_shown()
-                                    && !self.git_view_shown())
+                                    && !self.code_covered())
                                 .then(|| self.file_actions(cx))
                                 .flatten();
                                 self.file_bar(aside, cx)
@@ -3088,6 +3101,7 @@ impl Render for ReviewView {
                                     .min_h_0()
                                     .child(self.settings_view(cx)),
                                 _ if self.git_view_shown() => self.git_diff(cx),
+                                _ if self.surface_shown() => self.surface_view(cx),
                                 Some(_) => {
                                     div()
                                         .flex()
@@ -3287,6 +3301,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         statement_styles: Vec::new(),
                         colors: true,
                         env_shown: false,
+                        surfaces: Default::default(),
+                        markdown: Default::default(),
                         evidence: Evidence::default(),
                         invalidated_evidence: HashMap::new(),
                         states: ReviewStates::default(),

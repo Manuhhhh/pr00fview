@@ -199,16 +199,17 @@ fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> 
 
 impl ReviewView {
     pub(super) fn offered(&self, cx: &gpui::App) -> Vec<Offer> {
-        let Some(root) = self.root.as_ref() else {
+        let Some(root) = self.scoped_root() else {
             return Vec::new();
         };
+        let visited = self.visited_commands();
         // Its path is typed as it reads; one that cannot be is not offered.
         let local = root.join(FLINT);
         let flint = match local.is_file() {
             true => local.to_str().map(quoted),
             false => Some(FLINT.to_owned()),
         };
-        let compiler = match self.ext.settings.get(FLINT).map(|p| p.0) {
+        let compiler = match self.scoped_settings().get(FLINT).map(|p| p.0) {
             Some(Mode::On) => flint.clone(),
             _ => Some("cargo".to_owned()),
         };
@@ -238,14 +239,20 @@ impl ReviewView {
             .filter(|s| {
                 // Flint's mode only says which compiler takes Cargo's place.
                 let on = match s.id {
-                    FLINT => self.active(FLINT),
-                    id => self.extension_mode(id) != Mode::Off,
+                    FLINT => self.scoped_active(FLINT),
+                    id => self.scoped_mode(id) != Mode::Off,
                 };
                 on && !s.actions.is_empty()
             })
             .collect();
         if sources.is_empty() {
             return Vec::new();
+        }
+        // The open file is of the project, not of the workspace on screen.
+        if let Some(commands) = visited {
+            return commands.map_or_else(Vec::new, |c| {
+                project_offers(&sources, &c.programs, &c.folders, &c.suffixes)
+            });
         }
         let open = self.editor.as_ref().and_then(|draft| {
             let file = draft.path.strip_prefix(root).ok()?.to_str()?;
@@ -278,7 +285,7 @@ impl ReviewView {
         self.terminals.actions_menu = None;
         match way {
             Way::Type(offer) => {
-                if let Some(root) = self.root.clone() {
+                if let Some(root) = self.scoped_root().cloned() {
                     let folder = root.join(offer.folder);
                     let then = super::trust::Then::Command {
                         folder: folder.clone(),
@@ -298,9 +305,11 @@ impl ReviewView {
 
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
-        let lintable = self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
-        let tested = self.file_tests().is_some();
-        let listed = !self.runnable_tests().is_empty();
+        // The panel and the linters are of the project.
+        let here = self.ext.visited.is_none();
+        let lintable = here && self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
+        let tested = here && self.file_tests().is_some();
+        let listed = here && !self.runnable_tests().is_empty();
         let kinds = [
             (
                 ActionKind::Run,

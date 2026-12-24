@@ -25,11 +25,15 @@ pub(super) struct Ask {
 impl ReviewView {
     /// Whether `then` may run now. When it may not, asks, and confirming runs it.
     pub(super) fn trusted_for(&mut self, then: Then, cx: &mut Context<Self>) -> bool {
-        if self.folder_trusted {
+        // A command is of the workspace on screen; the rest is always of the project.
+        let visited = self.ext.visited.as_ref();
+        let visited = visited.filter(|_| matches!(then, Then::Command { .. }));
+        if visited.map_or(self.folder_trusted, |v| v.trusted) {
             return true;
         }
+        let root = visited.map(|v| &v.folder).or(self.root.as_ref()).cloned();
         if self.discard.is_none()
-            && let Some(root) = self.root.clone()
+            && let Some(root) = root
         {
             self.ask(
                 Pending::Trust(Ask {
@@ -43,7 +47,11 @@ impl ReviewView {
     }
 
     pub(super) fn remember_trust(&mut self, ask: &Ask, trusted: bool, cx: &mut Context<Self>) {
-        self.folder_trusted = trusted && self.root.as_ref() == Some(&ask.root);
+        let visited = self.ext.visited.as_mut();
+        match visited.filter(|v| v.folder == ask.root) {
+            Some(visited) => visited.trusted = trusted,
+            None => self.folder_trusted = trusted && self.root.as_ref() == Some(&ask.root),
+        }
         let (store, root) = (
             self.services.external.remember_trust.clone(),
             ask.root.clone(),
@@ -69,7 +77,7 @@ impl ReviewView {
         let Some(Pending::Trust(ask)) = self.discard.take() else {
             return;
         };
-        if self.root.as_ref() == Some(&ask.root) {
+        if self.root.as_ref() == Some(&ask.root) || self.scoped_root() == Some(&ask.root) {
             self.remember_trust(&ask, true, cx);
             match ask.then {
                 Some(Then::Verify) => self.start_verify(cx),

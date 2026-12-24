@@ -1,0 +1,2115 @@
+//! The panels extensions add to the side bar: their blocks drawn, and what is done there
+//! sent back. Nothing starts until its panel is opened.
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::Path,
+    rc::Rc,
+    sync::Arc,
+};
+
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight,
+    KeystrokeEvent, ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, Render,
+    ScrollHandle, SharedString, UniformListScrollHandle, Window, div, point, prelude::*, px, rgb,
+    uniform_list,
+};
+use pr00fview_core::{
+    domain::surface::{
+        Action, Block, Button, Event, Glyph, Input, Item, Place, Strokes, Table, Tone, Update,
+        Value, View, column_widths, matching, row_text,
+    },
+    ports::surface::{PanelProgram, PanelSession},
+};
+
+use super::{
+    ReviewView,
+    editor::{Editor, Pan, TextChanged},
+    extensions::Runs,
+    navigation::Panel,
+    scrollbar::{Scrolled, scrollbar, sideways},
+    settings::{zf, zpx},
+    style::*,
+    theme::ink,
+};
+use crate::language::{Language, tr};
+
+/// An extension with a panel of its own.
+#[derive(Clone)]
+pub struct PanelInfo {
+    pub id: String,
+    pub name: String,
+    pub icon: Strokes,
+    /// Shipped with Pr00fview: it asks for no permission and needs no project.
+    pub built_in: bool,
+}
+
+/// The program of a panel in a workspace.
+pub type BindPanel =
+    Arc<dyn Fn(Option<&Path>, &str) -> Option<Box<dyn PanelProgram>> + Send + Sync>;
+
+const ROW: f32 = 24.;
+/// Height of an item of a list.
+const ITEM: f32 = 26.;
+/// Rows a long list keeps in view when there is little room.
+const LEAST_ROWS: f32 = 7.;
+/// Width of a character of a table, which is in the font of the code.
+const CHARACTER: f32 = 7.4;
+
+#[derive(Default)]
+pub(super) struct Surfaces {
+    open: HashMap<String, Surface>,
+    /// Starts so far: what an older one says is dropped.
+    runs: usize,
+    /// The main place covers the code. Opening a file takes it away; acting on the panel
+    /// brings it back.
+    front: bool,
+    /// The field that takes the keyboard when it is drawn.
+    focus: Option<Entity<Editor>>,
+    /// Fields that left with another in their place, which keeps the keyboard they had.
+    replaced: Vec<Replaced>,
+}
+
+/// A field that left and the one in its place.
+type Replaced = (Entity<Editor>, Entity<Editor>);
+
+enum State {
+    Starting,
+    Running(Box<dyn PanelSession>),
+    /// Not allowed to run in this project.
+    Denied,
+    NoProject,
+    Stopped(String),
+}
+
+struct Surface {
+    run: usize,
+    state: State,
+    side: Option<Shown>,
+    main: Option<Shown>,
+    fields: HashMap<(Place, String), Field>,
+    /// The button whose question is on screen.
+    confirming: Option<(Place, String)>,
+    /// The select whose list is open.
+    picking: Option<(Place, String)>,
+    /// The user did something and its answer is on its way.
+    asked: bool,
+}
+
+/// A view with what is long taken out of it, to be drawn by rows.
+struct Shown {
+    view: View,
+    items: HashMap<String, Rc<Vec<Item>>>,
+    tables: HashMap<String, Rc<Grid>>,
+    scroll: ScrollHandle,
+    rows: HashMap<String, UniformListScrollHandle>,
+    across: HashMap<String, ScrollHandle>,
+}
+
+struct Grid {
+    table: Table,
+    widths: Vec<f32>,
+}
+
+enum Field {
+    /// The text it was last given, apart from what was written since.
+    Text(String, Entity<Editor>),
+    On(bool, bool),
+    Choice(String, String, ScrollHandle),
+}
+
+impl Shown {
+    fn new(mut view: View, before: Option<Self>) -> Self {
+        let mut shown = Self {
+            items: HashMap::new(),
+            tables: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            rows: HashMap::new(),
+            across: HashMap::new(),
+            view: View::default(),
+        };
+        // What keeps its id keeps its scroll.
+        if let Some(before) = before {
+            shown.scroll = before.scroll;
+            shown.rows = before.rows;
+            shown.across = before.across;
+        }
+        for block in view.each_mut() {
+            match block {
+                Block::List { id, items } => {
+                    let items = std::mem::take(items);
+                    shown.items.insert(id.clone(), Rc::new(items));
+                }
+                Block::Table(table) => {
+                    let id = table.id.clone();
+                    let widths = column_widths(table);
+                    let grid = Grid {
+                        widths: (widths.into_iter())
+                            .map(|w| w as f32 * CHARACTER + 18.)
+                            .collect(),
+                        table: std::mem::take(table),
+                    };
+                    table.id.clone_from(&id);
+                    shown.tables.insert(id, Rc::new(grid));
+                }
+                _ => {}
+            }
+        }
+        let (items, tables) = (&shown.items, &shown.tables);
+        shown
+            .rows
+            .retain(|id, _| items.contains_key(id) || tables.contains_key(id));
+        shown.across.retain(|id, _| tables.contains_key(id));
+        for id in items.keys().chain(tables.keys()) {
+            shown.rows.entry(id.clone()).or_default();
+        }
+        for id in tables.keys() {
+            shown.across.entry(id.clone()).or_default();
+        }
+        shown.view = view;
+        shown
+    }
+}
+
+impl Surface {
+    fn shown(&self, place: Place) -> Option<&Shown> {
+        match place {
+            Place::Side => self.side.as_ref(),
+            Place::Main => self.main.as_ref(),
+        }
+    }
+
+    /// What every field holds; where both places have one id, that of `place` counts.
+    fn fields(&self, place: Place, cx: &App) -> BTreeMap<String, Value> {
+        let mut out = BTreeMap::new();
+        for own in [false, true] {
+            for ((at, id), field) in &self.fields {
+                if (*at == place) != own {
+                    continue;
+                }
+                let value = match field {
+                    Field::Text(_, editor) => Value::Text(editor.read(cx).text().to_owned()),
+                    Field::On(_, on) => Value::On(*on),
+                    Field::Choice(_, value, _) => Value::Text(value.clone()),
+                };
+                out.insert(id.clone(), value);
+            }
+        }
+        out
+    }
+
+    /// The fields of `place` follow `view`: those that stay keep what was written, unless
+    /// they are given something else. Returns the new one to write in, of several lines or a
+    /// password asked for first, and, for each that
+    /// left, the one in its place.
+    fn follow(
+        &mut self,
+        place: Place,
+        view: Option<&View>,
+        cx: &mut Context<ReviewView>,
+    ) -> (Option<Entity<Editor>>, Vec<Replaced>) {
+        let inputs = |view: &View| -> Vec<String> {
+            let inputs = view.each().filter_map(|block| match block {
+                Block::Input(input) => Some(input.id.clone()),
+                _ => None,
+            });
+            inputs.collect()
+        };
+        let before = self.shown(place).map(|s| inputs(&s.view));
+        let now = view.map(inputs).unwrap_or_default();
+        let mut old = HashMap::new();
+        for (key, field) in std::mem::take(&mut self.fields) {
+            match key.0 == place {
+                true => old.insert(key.1, field),
+                false => self.fields.insert((place_other(place), key.1), field),
+            };
+        }
+        let mut large = None;
+        let first = now.first().cloned();
+        for block in view.into_iter().flat_map(View::each) {
+            let (id, field) = match block {
+                Block::Input(input) => {
+                    let several = several_lines(input);
+                    let field = match old.remove(&input.id) {
+                        Some(Field::Text(given, editor)) => {
+                            if given != input.value {
+                                editor.update(cx, |e, cx| e.reload(input.value.clone(), cx));
+                            }
+                            Field::Text(input.value.clone(), editor)
+                        }
+                        _ => {
+                            let editor = cx.new(|cx| {
+                                let mut editor = match several {
+                                    true => Editor::text_box(cx),
+                                    false => Editor::search_input(cx),
+                                };
+                                editor.set_secret(input.secret);
+                                editor.reload(input.value.clone(), cx);
+                                editor
+                            });
+                            cx.subscribe(&editor, |_, _, _: &TextChanged, cx| cx.notify())
+                                .detach();
+                            if several || input.secret && first.as_ref() == Some(&input.id) {
+                                large.get_or_insert(editor.clone());
+                            }
+                            Field::Text(input.value.clone(), editor)
+                        }
+                    };
+                    (&input.id, field)
+                }
+                Block::Toggle { id, on, .. } => {
+                    let now = match old.remove(id) {
+                        Some(Field::On(given, now)) if given == *on => now,
+                        _ => *on,
+                    };
+                    (id, Field::On(*on, now))
+                }
+                Block::Select { id, value, .. } => {
+                    let field = match old.remove(id) {
+                        Some(Field::Choice(given, now, handle)) => {
+                            let now = if given == *value { now } else { value.clone() };
+                            Field::Choice(value.clone(), now, handle)
+                        }
+                        _ => Field::Choice(value.clone(), value.clone(), ScrollHandle::new()),
+                    };
+                    (id, field)
+                }
+                _ => continue,
+            };
+            self.fields.insert((place, id.clone()), field);
+        }
+        let pairs = before.unwrap_or_default().into_iter().zip(now);
+        let replaced = pairs.filter_map(|(before, now)| {
+            match (old.remove(&before)?, self.fields.get(&(place, now))?) {
+                (Field::Text(_, gone), Field::Text(_, editor)) => Some((gone, editor.clone())),
+                _ => None,
+            }
+        });
+        (large, replaced.collect())
+    }
+}
+
+fn place_other(place: Place) -> Place {
+    match place {
+        Place::Side => Place::Main,
+        Place::Main => Place::Side,
+    }
+}
+
+fn several_lines(input: &Input) -> bool {
+    !input.secret && (input.lines > 1 || input.value.contains('\n'))
+}
+
+fn drawn(glyph: Glyph) -> Icon {
+    match glyph {
+        Glyph::Add => Icon::Plus,
+        Glyph::Close => Icon::Close,
+        Glyph::Refresh => Icon::Refresh,
+        Glyph::Search => Icon::Search,
+        Glyph::Edit => Icon::Edit,
+        Glyph::Trash => Icon::Trash,
+        Glyph::Power => Icon::Power,
+        Glyph::Play => Icon::Play,
+        Glyph::History => Icon::History,
+        Glyph::Previous => Icon::Left,
+        Glyph::Next => Icon::Right,
+        Glyph::File => Icon::File,
+        Glyph::Folder => Icon::Folder,
+        Glyph::Server => Icon::Server,
+        Glyph::Database => Icon::Database,
+        Glyph::Table => Icon::Table,
+        Glyph::View => Icon::Eye,
+        Glyph::Key => Icon::Key,
+        Glyph::Console => Icon::Terminal,
+        Glyph::Check => Icon::Check,
+    }
+}
+
+/// The color of a drawing in a list: what is of one kind shares it. None is that of a state.
+fn tint(glyph: Glyph) -> u32 {
+    let [blue, _, purple, teal, yellow, ..] = ink::variables();
+    match glyph {
+        Glyph::Table => blue,
+        Glyph::View => purple,
+        Glyph::Server | Glyph::Database => teal,
+        Glyph::Key => yellow,
+        _ => ink::muted(),
+    }
+}
+
+/// The tooltip of something named by an extension.
+struct Named(SharedString);
+
+impl Render for Named {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(zpx(8.))
+            .py(zpx(4.))
+            .bg(rgb(ink::selected()))
+            .text_color(rgb(ink::white()))
+            .text_size(zpx(12.))
+            .rounded(zpx(4.))
+            .child(self.0.clone())
+    }
+}
+
+impl ReviewView {
+    fn panel_info(&self, at: usize) -> Option<&PanelInfo> {
+        self.services.external.panels.get(at)
+    }
+
+    /// The extension whose panel is in the side bar.
+    fn surface_id(&self) -> Option<&str> {
+        match self.nav.open_panel() {
+            Some(Panel::Extension(at)) => self.panel_info(at).map(|p| p.id.as_str()),
+            _ => None,
+        }
+    }
+
+    fn surface(&self) -> Option<&Surface> {
+        self.surfaces.open.get(self.surface_id()?)
+    }
+
+    fn surface_mut(&mut self) -> Option<&mut Surface> {
+        let id = self.surface_id()?.to_owned();
+        self.surfaces.open.get_mut(&id)
+    }
+
+    /// The main place of an extension covers the code.
+    pub(super) fn surface_shown(&self) -> bool {
+        self.surfaces.front && self.surface().is_some_and(|s| s.main.is_some())
+    }
+
+    /// Something else covers the code: its shortcuts and its bars are not on screen.
+    pub(super) fn code_covered(&self) -> bool {
+        self.git_view_shown() || self.surface_shown()
+    }
+
+    /// The draft is not on screen: nothing typed or saved may reach it.
+    pub(super) fn draft_hidden(&self) -> bool {
+        self.code_covered() && !self.git_edits_draft()
+    }
+
+    /// The code comes back. The panel stays, and what it showed too.
+    pub(super) fn surface_behind(&mut self) {
+        self.surfaces.front = false;
+    }
+
+    /// The buttons of the side bar for the extensions that are on.
+    pub(super) fn surface_rail(&self) -> Vec<(usize, &PanelInfo)> {
+        let panels = self.services.external.panels.iter().enumerate();
+        panels.filter(|(_, p)| self.active(&p.id)).collect()
+    }
+
+    pub(super) fn surface_button(
+        &self,
+        at: usize,
+        info: &PanelInfo,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let panel = Panel::Extension(at);
+        let active = self.nav.shows(panel);
+        let name = SharedString::from(info.name.clone());
+        row()
+            .id(("extension-panel", at))
+            .h(zpx(44.))
+            .flex_none()
+            .justify_center()
+            .border_l_2()
+            .border_color(rgb(if active { ink::white() } else { ink::panel() }))
+            .when(active, |el| el.bg(rgb(ink::selected())))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::hover())))
+            .tooltip(move |_, cx| cx.new(|_| Named(name.clone())).into())
+            .on_click(cx.listener(move |v, _, window, cx| v.toggle_panel(panel, window, cx)))
+            .child(drawing(
+                info.icon.clone(),
+                if active { ink::white() } else { ink::muted() },
+            ))
+    }
+
+    /// Its panel was opened: the program starts, unless it already runs.
+    pub(super) fn open_surface(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.surfaces.front = true;
+        let Some(info) = self.panel_info(at).cloned() else {
+            return;
+        };
+        let again =
+            |s: &Surface| matches!(s.state, State::Denied | State::NoProject) || s.side.is_none();
+        match self.surfaces.open.get(&info.id) {
+            Some(s) if matches!(s.state, State::Starting) || !again(s) => {}
+            _ => self.start_surface(&info, cx),
+        }
+    }
+
+    fn start_surface(&mut self, info: &PanelInfo, cx: &mut Context<Self>) {
+        self.stop_surface(&info.id, cx);
+        self.surfaces.runs += 1;
+        let run = self.surfaces.runs;
+        let root = self.root.clone();
+        let waiting = !info.built_in && root.is_none();
+        self.surfaces.open.insert(
+            info.id.clone(),
+            Surface {
+                run,
+                state: match waiting {
+                    true => State::NoProject,
+                    false => State::Starting,
+                },
+                side: None,
+                main: None,
+                fields: HashMap::new(),
+                confirming: None,
+                picking: None,
+                asked: false,
+            },
+        );
+        cx.notify();
+        if waiting {
+            return;
+        }
+        let external = &self.services.external;
+        let (bind, allowed) = (external.panel.clone(), external.allowed.clone());
+        let (id, built_in) = (info.id.clone(), info.built_in);
+        let language = match Language::current() {
+            Language::Spanish => "es",
+            Language::English => "en",
+        };
+        let (wake, woken) = smol::channel::bounded(1);
+        let job = cx.background_executor().spawn({
+            let id = id.clone();
+            async move {
+                let root = root.as_deref();
+                if !built_in && !root.is_some_and(|root| allowed(root).contains(&id)) {
+                    return Ok(None);
+                }
+                let program = bind(root, &id).ok_or_else(|| "not found".to_owned())?;
+                // One pending wake is enough: `poll` takes everything.
+                let woken = Box::new(move || {
+                    wake.try_send(()).ok();
+                });
+                program.start(language, woken).map(Some)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let started = job.await;
+            let running = this.update(cx, |v, cx| {
+                cx.notify();
+                let Some(surface) = v.surfaces.open.get_mut(&id).filter(|s| s.run == run) else {
+                    // Closed meanwhile.
+                    if let Ok(Some(session)) = started {
+                        cx.background_executor()
+                            .spawn(async move { session.stop() })
+                            .detach();
+                    }
+                    return false;
+                };
+                surface.state = match started {
+                    Ok(Some(session)) => State::Running(session),
+                    Ok(None) => State::Denied,
+                    Err(why) => State::Stopped(why),
+                };
+                v.poll_surface(&id, run, cx)
+            });
+            if !running.unwrap_or(false) {
+                return;
+            }
+            while woken.recv().await.is_ok() {
+                let running = this.update(cx, |v, cx| v.poll_surface(&id, run, cx));
+                if !running.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Takes what the program sent; false once it is over.
+    fn poll_surface(&mut self, id: &str, run: usize, cx: &mut Context<Self>) -> bool {
+        let shown = self.surface_id() == Some(id);
+        let Some(surface) = self.surfaces.open.get_mut(id).filter(|s| s.run == run) else {
+            return false;
+        };
+        let State::Running(session) = &surface.state else {
+            return false;
+        };
+        let (updates, problem) = (session.poll(), session.problem());
+        let mut said = None;
+        let mut arrived = false;
+        for update in updates {
+            match update {
+                Update::Notice(text) => said = Some(text),
+                Update::Show(place, view) => {
+                    surface.confirming = surface.confirming.take().filter(|c| c.0 != place);
+                    surface.picking = surface.picking.take().filter(|p| p.0 != place);
+                    let (large, replaced) = surface.follow(place, view.as_ref(), cx);
+                    if shown {
+                        self.surfaces.replaced.extend(replaced);
+                    }
+                    let slot = match place {
+                        Place::Side => &mut surface.side,
+                        Place::Main => &mut surface.main,
+                    };
+                    let before = slot.take();
+                    *slot = view.map(|view| Shown::new(view, before));
+                    if place == Place::Main && surface.main.is_some() {
+                        let asked = std::mem::take(&mut surface.asked);
+                        arrived |= asked;
+                        if asked && shown && large.is_some() {
+                            self.surfaces.focus = large;
+                        }
+                    }
+                }
+            }
+        }
+        let running = problem.is_none();
+        if let Some(problem) = problem {
+            surface.state = State::Stopped(problem);
+            surface.main = None;
+            surface.side = None;
+            surface.fields.clear();
+        }
+        if said.is_some() {
+            self.notice = said;
+        }
+        // The answer to what was done in the panel shows itself over the code.
+        if arrived && shown && !self.surfaces.front {
+            self.surfaces.front = true;
+        }
+        if arrived && shown {
+            self.nav.settings = false;
+            self.leave_terminal(cx);
+            // What the editor held of the keyboard would write out of sight.
+            self.refocus |= self.surfaces.focus.is_none() && self.find.open;
+            self.find.open = false;
+        }
+        cx.notify();
+        running
+    }
+
+    pub(super) fn stop_surface(&mut self, id: &str, cx: &mut Context<Self>) {
+        let stopped = self.surfaces.open.remove(id);
+        if let Some(State::Running(session)) = stopped.map(|s| s.state) {
+            // Killing a program waits for it.
+            cx.background_executor()
+                .spawn(async move { session.stop() })
+                .detach();
+        }
+    }
+
+    /// The project is being left: each panel starts again in the next one.
+    pub(super) fn stop_surfaces(&mut self, cx: &mut Context<Self>) {
+        for id in self.surfaces.open.keys().cloned().collect::<Vec<_>>() {
+            self.stop_surface(&id, cx);
+        }
+        self.surfaces.front = false;
+    }
+
+    /// Those switched off stop, and their panel leaves the side bar.
+    pub(super) fn surfaces_apply_activation(&mut self, cx: &mut Context<Self>) {
+        if self.surface_id().is_some_and(|id| !self.active(id)) {
+            self.nav.show_files();
+        }
+        for id in self.surfaces.open.keys().cloned().collect::<Vec<_>>() {
+            if !self.active(&id) {
+                self.stop_surface(&id, cx);
+            }
+        }
+    }
+
+    /// The permission of `id` was written: a panel that waits for it starts.
+    pub(super) fn surface_permitted(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.stop_surface(id, cx);
+        if self.surface_id() == Some(id)
+            && let Some(Panel::Extension(at)) = self.nav.open_panel()
+        {
+            self.open_surface(at, cx);
+        }
+    }
+
+    fn surface_act(&mut self, place: Place, id: &str, action: Action, cx: &mut Context<Self>) {
+        let Some(surface) = self.surface_mut() else {
+            return;
+        };
+        surface.confirming = None;
+        surface.picking = None;
+        let (State::Running(session), Some(shown)) = (&surface.state, surface.shown(place)) else {
+            return;
+        };
+        let sent = session.send(Event {
+            place,
+            revision: shown.view.revision,
+            id: id.to_owned(),
+            action,
+            fields: surface.fields(place, cx),
+        });
+        surface.asked = true;
+        if let Err(problem) = sent {
+            self.notice = Some(problem);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_surface(&mut self, cx: &mut Context<Self>) {
+        self.surface_act(Place::Main, "", Action::Close, cx);
+        if let Some(surface) = self.surface_mut() {
+            surface.asked = false;
+        }
+        self.surfaces.front = false;
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// The field that has the keyboard.
+    fn surface_field(&self, window: &Window, cx: &App) -> Option<(Place, String)> {
+        let surface = self.surface()?;
+        let mut fields = surface.fields.iter();
+        fields.find_map(|(key, field)| match field {
+            Field::Text(_, editor) if editor.focus_handle(cx).is_focused(window) => {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn surface_captures(&self, window: &Window, cx: &App) -> bool {
+        self.surface_field(window, cx).is_some()
+    }
+
+    /// `Some(true)`: the key was the panel's. `Some(false)`: it is text for one of its fields.
+    pub(super) fn surface_key(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let Some((place, id)) = self.surface_field(window, cx) else {
+            let closes = key == "escape"
+                && modifiers == Modifiers::default()
+                && self.surface_shown()
+                && !self.settings_shown()
+                && !self.terminals.shown
+                && self.nav.focused(window, cx).is_none();
+            if closes {
+                self.close_surface(cx);
+            }
+            return closes.then_some(true);
+        };
+        let Some(shown) = self.surface().and_then(|s| s.shown(place)) else {
+            return Some(false);
+        };
+        let inputs = shown.view.each().filter_map(|block| match block {
+            Block::Input(input) => Some((input.id.clone(), several_lines(input))),
+            _ => None,
+        });
+        let inputs: Vec<_> = inputs.collect();
+        let Some(at) = inputs.iter().position(|(other, _)| *other == id) else {
+            return Some(false);
+        };
+        let several = inputs[at].1;
+        match key {
+            "escape" => window.focus(&self.focus, cx),
+            "enter" if modifiers == Modifiers::control() || !several && !modifiers.modified() => {
+                self.surface_act(place, &id, Action::Submit, cx);
+            }
+            "tab" if !several && (!modifiers.modified() || modifiers == Modifiers::shift()) => {
+                let step = if modifiers.shift { inputs.len() - 1 } else { 1 };
+                let next = &inputs[(at + step) % inputs.len()].0;
+                let field = self
+                    .surface()
+                    .and_then(|s| s.fields.get(&(place, next.clone())));
+                if let Some(Field::Text(_, editor)) = field {
+                    let editor = editor.clone();
+                    window.focus(&editor.focus_handle(cx), cx);
+                    editor.update(cx, |e, cx| e.select_all(cx));
+                }
+            }
+            _ => return Some(false),
+        }
+        cx.notify();
+        Some(true)
+    }
+
+    /// Gives the keyboard to the field that just arrived, and takes it from a hidden draft.
+    pub(super) fn surface_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (gone, editor) in std::mem::take(&mut self.surfaces.replaced) {
+            if gone.focus_handle(cx).is_focused(window) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        }
+        if let Some(editor) = self.surfaces.focus.take()
+            && self.surface_shown()
+        {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+        let hidden = |d: &super::Draft| d.editor.focus_handle(cx).is_focused(window);
+        if self.surface_shown() && self.editor.as_ref().is_some_and(hidden) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// The name of the open panel, or the title it gave itself.
+    pub(super) fn surface_title(&self, at: usize) -> SharedString {
+        let Some(info) = self.panel_info(at) else {
+            return SharedString::default();
+        };
+        let surface = self.surfaces.open.get(&info.id);
+        let title = surface.and_then(|s| s.side.as_ref()).map(|s| &s.view.title);
+        let title = title.filter(|t| !t.is_empty()).unwrap_or(&info.name);
+        SharedString::from(title.clone())
+    }
+
+    /// Starts an installed panel again, as after changing its files.
+    pub(super) fn surface_restart(
+        &self,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let info = self.panel_info(at).filter(|p| !p.built_in)?.clone();
+        Some(
+            div()
+                .id("restart-panel")
+                .p(zpx(4.))
+                .rounded(zpx(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .tooltip(|_, cx| cx.new(|_| Hint(tr("Reiniciar", "Restart"))).into())
+                .child(icon(Icon::Refresh, ink::muted()))
+                .on_click(cx.listener(move |v, _, _, cx| v.start_surface(&info, cx))),
+        )
+    }
+
+    /// The side place.
+    pub(super) fn surface_panel(&self, at: usize, cx: &mut Context<Self>) -> Div {
+        let body = div().flex().flex_col().flex_1().min_h_0();
+        let Some(info) = self.panel_info(at) else {
+            return body;
+        };
+        let note = |text: String, color| {
+            div()
+                .px(zpx(12.))
+                .py(zpx(6.))
+                .text_size(zpx(12.))
+                .text_color(rgb(color))
+                .child(text)
+        };
+        let surface = self.surfaces.open.get(&info.id);
+        let wait = |text: &str| note(text.to_owned(), ink::muted());
+        match surface.map(|s| &s.state) {
+            None | Some(State::Starting) => body.child(wait(tr("Abriendo…", "Opening…"))),
+            Some(State::NoProject) => body.child(wait(tr(
+                "Abrí un proyecto para usar esta extensión",
+                "Open a project to use this extension",
+            ))),
+            Some(State::Denied) => body.child(div().px(zpx(12.)).child(self.permission_line(
+                &info.id,
+                false,
+                Runs::Panel,
+                cx,
+            ))),
+            Some(State::Stopped(why)) => {
+                let info = info.clone();
+                body.child(note(why.clone(), ink::red())).child(
+                    row().px(zpx(12.)).child(
+                        small_button("panel-again", tr("Reintentar", "Try again").into(), true)
+                            .on_click(cx.listener(move |v, _, _, cx| v.start_surface(&info, cx))),
+                    ),
+                )
+            }
+            Some(State::Running(_)) => match surface.filter(|s| s.side.is_some()) {
+                Some(surface) => body.child(self.surface_blocks(surface, Place::Side, cx)),
+                None => body.child(wait(tr("Abriendo…", "Opening…"))),
+            },
+        }
+    }
+
+    /// The main place, over the code.
+    pub(super) fn surface_view(&self, cx: &mut Context<Self>) -> Div {
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgb(ink::panel()));
+        let Some((surface, shown)) = self.surface().and_then(|s| Some((s, s.main.as_ref()?)))
+        else {
+            return body;
+        };
+        let bar = row()
+            .flex_none()
+            .h(zpx(36.))
+            .px(zpx(12.))
+            .gap(zpx(8.))
+            .border_b_1()
+            .border_color(rgb(ink::line()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(shown.view.title.clone()),
+            )
+            .children(self.surface_actions(Place::Main, cx))
+            .child(
+                tool_button(
+                    "surface-close",
+                    Icon::Close,
+                    tr("Cerrar · Esc", "Close · Esc"),
+                    ink::white(),
+                    true,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.close_surface(cx))),
+            );
+        body.child(bar)
+            .child(self.surface_blocks(surface, Place::Main, cx))
+    }
+
+    fn surface_blocks(&self, surface: &Surface, place: Place, cx: &mut Context<Self>) -> Div {
+        let room = div().relative().flex().flex_col().flex_1().min_h_0();
+        let Some(shown) = surface.shown(place) else {
+            return room;
+        };
+        let name = match place {
+            Place::Side => "surface-side",
+            Place::Main => "surface-main",
+        };
+        let blocks = shown.view.blocks.iter().enumerate();
+        let blocks: Vec<AnyElement> = blocks
+            .map(|(at, block)| self.surface_block(surface, shown, place, (at, 0), block, cx))
+            .collect();
+        room.child(
+            div()
+                .id(name)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(zpx(8.))
+                .px(zpx(12.))
+                .pb(zpx(12.))
+                .when(place == Place::Main, |el| el.pt(zpx(12.)))
+                .overflow_y_scroll()
+                .track_scroll(&shown.scroll)
+                .children(blocks),
+        )
+        .child(scrollbar(
+            SharedString::from(format!("{name}-bar")),
+            Scrolled::Area(shown.scroll.clone()),
+        ))
+    }
+
+    fn surface_block(
+        &self,
+        surface: &Surface,
+        shown: &Shown,
+        place: Place,
+        at: (usize, usize),
+        block: &Block,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match block {
+            Block::Heading(text) => div()
+                .flex_none()
+                .pt(zpx(4.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(ink::white()))
+                .child(text.clone())
+                .into_any_element(),
+            Block::Text { text, tone, code } => {
+                let color = match tone {
+                    Tone::Normal => ink::text(),
+                    Tone::Muted => ink::muted(),
+                    Tone::Good => ink::green(),
+                    Tone::Bad => ink::red(),
+                };
+                let color = super::theme::legible(color, super::theme::surface(ink::panel()));
+                match code {
+                    true => self.surface_code(place, at, text, color, cx),
+                    false => div()
+                        .flex_none()
+                        .min_w_0()
+                        .text_size(zpx(12.))
+                        .when(at.1 > 0, |el| el.line_height(zpx(28.)))
+                        .text_color(rgb(color))
+                        .child(text.clone())
+                        .into_any_element(),
+                }
+            }
+            Block::Input(input) => self.surface_input(surface, place, input, at.1 > 0, cx),
+            Block::Toggle { id, label, .. } => {
+                let key = (place, id.clone());
+                let on = matches!(surface.fields.get(&key), Some(Field::On(_, true)));
+                let id = id.clone();
+                row()
+                    .flex_none()
+                    .gap(zpx(8.))
+                    .when(at.1 > 0, |el| el.h(zpx(28.)))
+                    .text_size(zpx(12.))
+                    .child(
+                        switch(SharedString::from(format!("{place:?}-{id}")), on).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                if let Some(surface) = v.surface_mut()
+                                    && let Some(Field::On(_, now)) =
+                                        surface.fields.get_mut(&(place, id.clone()))
+                                {
+                                    *now = !on;
+                                    v.surface_act(place, &id, Action::Turn(!on), cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .child(label.clone())
+                    .into_any_element()
+            }
+            Block::Select {
+                id, label, options, ..
+            } => {
+                // In the column of a form it is as wide as the fields.
+                let wide = at.0 >= 1_000;
+                self.surface_select(surface, place, (id, label), options, wide, cx)
+            }
+            // As tall as the fields it is beside.
+            Block::Button(button) if button.compact && at.1 > 0 => row()
+                .h(zpx(28.))
+                .child(self.surface_press(surface, place, button, cx))
+                .into_any_element(),
+            Block::Button(button) => self.surface_press(surface, place, button, cx),
+            Block::Row(inside) => {
+                let inside = inside.iter().enumerate();
+                let inside: Vec<AnyElement> = inside
+                    .map(|(i, block)| {
+                        self.surface_block(surface, shown, place, (at.0, i + 1), block, cx)
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(zpx(6.))
+                    .children(inside)
+                    .into_any_element()
+            }
+            Block::Center(inside) => {
+                // A form reads from its left; a message, from the middle.
+                let form = inside
+                    .iter()
+                    .any(|b| matches!(b, Block::Input(_) | Block::Row(_)));
+                let inside = inside.iter().enumerate().map(|(i, block)| {
+                    // Apart from the numbers of the blocks outside.
+                    let at = ((at.0 + 1) * 1_000 + i, 0);
+                    let drawn = self.surface_block(surface, shown, place, at, block, cx);
+                    match block {
+                        Block::Button(_) => row().flex_none().justify_center().child(drawn),
+                        Block::Text { code: false, .. } if !form => {
+                            div().flex_none().text_center().child(drawn)
+                        }
+                        _ => div().flex().flex_col().flex_none().child(drawn),
+                    }
+                });
+                let inside: Vec<Div> = inside.collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_grow_1()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(10.))
+                            .w_full()
+                            .max_w(zpx(400.))
+                            .children(inside),
+                    )
+                    .into_any_element()
+            }
+            Block::List { id, .. } => self.surface_list(surface, shown, place, id, cx),
+            Block::Table(table) => self.surface_table(shown, place, &table.id, cx),
+        }
+    }
+
+    /// Text to be read as it is, with a button to copy it.
+    fn surface_code(
+        &self,
+        place: Place,
+        at: (usize, usize),
+        text: &str,
+        color: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let copied = text.to_owned();
+        let name = format!("{place:?}-code-{}-{}", at.0, at.1);
+        div()
+            .flex_none()
+            .min_w_0()
+            .relative()
+            .rounded(zpx(4.))
+            .border_1()
+            .border_color(rgb(ink::line()))
+            .bg(rgb(ink::page()))
+            .child(
+                div()
+                    .id(SharedString::from(name.clone()))
+                    .max_h(zpx(260.))
+                    .overflow_y_scroll()
+                    .p(zpx(8.))
+                    .pr(zpx(64.))
+                    .font_family(self.mono)
+                    .text_size(zpx(12.))
+                    .text_color(rgb(color))
+                    .children(text.lines().map(|line| match line {
+                        "" => div().child(" "),
+                        line => div().child(line.to_owned()),
+                    })),
+            )
+            .child(
+                div().absolute().top(zpx(6.)).right(zpx(6.)).child(
+                    small_button(
+                        SharedString::from(format!("{name}-copy")),
+                        tr("Copiar", "Copy").into(),
+                        true,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                    })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn surface_input(
+        &self,
+        surface: &Surface,
+        place: Place,
+        input: &Input,
+        in_row: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(Field::Text(_, editor)) = surface.fields.get(&(place, input.id.clone())) else {
+            return div().into_any_element();
+        };
+        let several = several_lines(input);
+        let filters = !input.filters.is_empty();
+        let empty = editor.read(cx).text().is_empty();
+        let focus = editor.focus_handle(cx);
+        let height = match several {
+            true => input.lines.max(3) as f32 * 20. + 10.,
+            false => 28.,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(zpx(3.))
+            .min_w(zpx(120.))
+            // In a row it takes what the others leave.
+            .when(in_row, |el| el.flex_grow_1())
+            .when(!input.label.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(zpx(11.))
+                        .text_color(rgb(ink::muted()))
+                        .child(input.label.clone()),
+                )
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("{place:?}-{}", input.id)))
+                    .relative()
+                    .flex()
+                    .h(zpx(height))
+                    .px(zpx(7.))
+                    .py(zpx(3.))
+                    .border_1()
+                    .border_color(rgb(ink::border()))
+                    .rounded(zpx(4.))
+                    .bg(rgb(ink::page()))
+                    .overflow_hidden()
+                    .cursor_text()
+                    .text_size(zpx(12.))
+                    .when(several, |el| el.font_family(self.mono))
+                    .line_height(zpx(20.))
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+                    .when(filters, |el| {
+                        let mark = icon(Icon::Search, ink::muted());
+                        el.child(row().flex_none().mr(zpx(6.)).child(mark))
+                    })
+                    .when(empty, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(zpx(if filters { 29. } else { 7. }))
+                                .right_0()
+                                .truncate()
+                                .text_color(rgb(ink::muted()))
+                                .child(input.placeholder.clone()),
+                        )
+                    })
+                    .child(div().min_w_0().flex_1().child(editor.clone())),
+            )
+            .into_any_element()
+    }
+
+    fn surface_select(
+        &self,
+        surface: &Surface,
+        place: Place,
+        (id, label): (&str, &str),
+        options: &[(String, String)],
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = (place, id.to_owned());
+        let Some(Field::Choice(_, value, handle)) = surface.fields.get(&key) else {
+            return div().into_any_element();
+        };
+        let chosen = options.iter().find(|(v, _)| v == value);
+        let chosen = chosen.map_or(value, |(_, label)| label).clone();
+        let choices = (surface.picking.as_ref() == Some(&key)).then(|| {
+            let each = options.iter().map(|(option, label)| {
+                let (key, picked) = (key.clone(), option.clone());
+                let pick = cx.listener(move |v, _: &gpui::ClickEvent, _, cx| {
+                    if let Some(surface) = v.surface_mut()
+                        && let Some(Field::Choice(_, now, _)) = surface.fields.get_mut(&key)
+                    {
+                        now.clone_from(&picked);
+                        v.surface_act(place, &key.1, Action::Choose(picked.clone()), cx);
+                    }
+                });
+                (label.clone(), option == value, Box::new(pick) as Press)
+            });
+            each.collect()
+        });
+        let toggle = cx.listener(move |v, _: &gpui::ClickEvent, _, cx| {
+            if let Some(surface) = v.surface_mut() {
+                surface.picking = match surface.picking.as_ref() == Some(&key) {
+                    true => None,
+                    false => Some(key.clone()),
+                };
+                cx.notify();
+            }
+        });
+        let me = cx.entity().downgrade();
+        let dismiss: Dismiss = Box::new(move |_, cx| {
+            me.update(cx, |v, cx| {
+                if let Some(surface) = v.surface_mut() {
+                    surface.picking = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        div()
+            .id(SharedString::from(format!("{place:?}-{id}")))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .max_w_full()
+            .gap(zpx(3.))
+            .text_size(zpx(12.))
+            .when(!label.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(zpx(11.))
+                        .text_color(rgb(ink::muted()))
+                        .child(label.to_owned()),
+                )
+            })
+            .child(
+                select_box(
+                    "surface-select",
+                    chosen,
+                    handle,
+                    choices,
+                    Box::new(toggle),
+                    dismiss,
+                )
+                .when(wide, |el| el.w_full())
+                .max_w_full(),
+            )
+            .into_any_element()
+    }
+
+    fn surface_press(
+        &self,
+        surface: &Surface,
+        place: Place,
+        button: &Button,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if button.compact && button.icon.is_some() {
+            return self.surface_tool(surface, place, button, cx);
+        }
+        let key = (place, button.id.clone());
+        let press = |name: &str, label: String, strong: bool| {
+            let color = match (button.enabled, button.on || strong) {
+                (false, _) => ink::disabled(),
+                (_, true) => ink::white(),
+                _ => ink::text(),
+            };
+            let edge = if button.enabled && strong {
+                ink::white()
+            } else {
+                ink::line()
+            };
+            let mark = button.icon.filter(|_| name != "no");
+            row()
+                .id(SharedString::from(format!(
+                    "{place:?}-{}-{name}",
+                    button.id
+                )))
+                .flex_none()
+                .self_start()
+                .h(zpx(28.))
+                .px(zpx(8.))
+                .gap(zpx(6.))
+                .rounded(zpx(4.))
+                .border_1()
+                .border_color(rgb(edge))
+                .when(strong || button.on, |el| el.bg(rgb(ink::selected())))
+                .text_size(zpx(12.))
+                .text_color(rgb(color))
+                .when(button.enabled, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(rgb(ink::active())))
+                })
+                .children(mark.map(|mark| sized_icon(drawn(mark), color, 0.85)))
+                .child(label)
+        };
+        let send = cx.listener({
+            let id = button.id.clone();
+            move |v, _: &gpui::ClickEvent, _, cx| v.surface_act(place, &id, Action::Press, cx)
+        });
+        let question = button.confirm.as_ref().filter(|_| button.enabled);
+        let Some(question) = question else {
+            return press("press", button.label.clone(), button.primary)
+                .when(button.enabled, |el| el.on_click(send))
+                .into_any_element();
+        };
+        if surface.confirming.as_ref() != Some(&key) {
+            return press("ask", button.label.clone(), button.primary)
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(surface) = v.surface_mut() {
+                        surface.confirming = Some(key.clone());
+                        cx.notify();
+                    }
+                }))
+                .into_any_element();
+        }
+        row()
+            .flex_wrap()
+            .gap(zpx(8.))
+            .text_size(zpx(12.))
+            .child(div().text_color(rgb(ink::amber())).child(question.clone()))
+            .child(press("sure", button.label.clone(), true).on_click(send))
+            .child(
+                press("no", tr("Cancelar", "Cancel").into(), false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        if let Some(surface) = v.surface_mut() {
+                            surface.confirming = None;
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
+            .into_any_element()
+    }
+
+    /// A button that is only an icon. One that asks first turns into its question's answer.
+    fn surface_tool(
+        &self,
+        surface: &Surface,
+        place: Place,
+        button: &Button,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = (place, button.id.clone());
+        let asking = surface.confirming.as_ref() == Some(&key);
+        let hint = SharedString::from(match &button.confirm {
+            Some(question) if asking => question.clone(),
+            _ => button.label.clone(),
+        });
+        let color = match (button.enabled, button.on) {
+            (false, _) => ink::disabled(),
+            (_, true) => ink::white(),
+            _ => ink::muted(),
+        };
+        let asks = button.confirm.is_some() && !asking;
+        let id = button.id.clone();
+        row()
+            .id(SharedString::from(format!("{place:?}-{id}-tool")))
+            .flex_none()
+            .justify_center()
+            .h(zpx(22.))
+            .min_w(zpx(22.))
+            .rounded(zpx(4.))
+            .tooltip(move |_, cx| cx.new(|_| Named(hint.clone())).into())
+            .when(button.on, |el| el.bg(rgb(ink::selected())))
+            .map(|el| match (asking, button.icon) {
+                (false, Some(mark)) => el.child(sized_icon(drawn(mark), color, 0.9)),
+                _ => el
+                    .px(zpx(6.))
+                    .border_1()
+                    .border_color(rgb(ink::amber()))
+                    .text_size(zpx(11.))
+                    .text_color(rgb(ink::amber()))
+                    .child(format!("{}?", button.label)),
+            })
+            .when(button.enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::active())))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        // What it stands on is not pressed too.
+                        cx.stop_propagation();
+                        match v.surface_mut() {
+                            Some(surface) if asks => {
+                                surface.confirming = Some((place, id.clone()));
+                                cx.notify();
+                            }
+                            _ => v.surface_act(place, &id, Action::Press, cx),
+                        }
+                    }))
+            })
+            .when(asking, |el| {
+                el.on_hover(cx.listener(move |v, inside: &bool, _, cx| {
+                    if !inside && let Some(surface) = v.surface_mut() {
+                        surface.confirming = None;
+                        cx.notify();
+                    }
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// The buttons beside the title of a place.
+    pub(super) fn surface_actions(&self, place: Place, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown = self.surface().and_then(|s| Some((s, s.shown(place)?)));
+        let Some((surface, shown)) = shown else {
+            return Vec::new();
+        };
+        let actions = shown.view.actions.iter();
+        actions
+            .map(|button| self.surface_tool(surface, place, button, cx))
+            .collect()
+    }
+
+    /// Something of `count` rows and `above` more: as tall as it is, or what room is left.
+    fn surface_rows(count: usize, height: f32, above: f32) -> Div {
+        let whole = count as f32 * height + above;
+        let least = whole.min(LEAST_ROWS * height + above);
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h(zpx(least))
+            .max_h(zpx(whole))
+    }
+
+    fn surface_list(
+        &self,
+        surface: &Surface,
+        shown: &Shown,
+        place: Place,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (Some(items), Some(scroll)) = (shown.items.get(id), shown.rows.get(id)) else {
+            return div().into_any_element();
+        };
+        let filter = shown.view.each().find_map(|block| match block {
+            Block::Input(input) if input.filters == id => {
+                match surface.fields.get(&(place, input.id.clone()))? {
+                    Field::Text(_, editor) => Some(editor.read(cx).text().trim().to_owned()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let items = match filter.filter(|text| !text.is_empty()) {
+            Some(text) => Rc::new(matching(items, &text)),
+            None => items.clone(),
+        };
+        if items.is_empty() {
+            return div()
+                .flex_none()
+                .text_size(zpx(12.))
+                .text_color(rgb(ink::muted()))
+                .child(tr("Nada coincide", "Nothing matches"))
+                .into_any_element();
+        }
+        let (rows, list) = (items.clone(), id.to_owned());
+        // Those that hold nothing line up with those that do.
+        let folds = items.iter().any(|item| item.open.is_some());
+        let draw = cx.processor(move |v: &mut Self, range: Range<usize>, _, cx| {
+            range
+                .map(|at| v.surface_item(place, &list, &rows[at], (at, folds), cx))
+                .collect()
+        });
+        let name = SharedString::from(format!("{place:?}-{id}"));
+        Self::surface_rows(items.len(), ITEM, 0.)
+            // The mark of the chosen one goes almost to the edges.
+            .mx(zpx(-6.))
+            .child(
+                uniform_list(name.clone(), items.len(), draw)
+                    .with_sizing_behavior(ListSizingBehavior::Auto)
+                    .flex_1()
+                    .min_h_0()
+                    .track_scroll(scroll),
+            )
+            .child(scrollbar(
+                SharedString::from(format!("{name}-bar")),
+                Scrolled::Area(scroll.0.borrow().base_handle.clone()),
+            ))
+            .into_any_element()
+    }
+
+    fn surface_item(
+        &self,
+        place: Place,
+        list: &str,
+        item: &Item,
+        (at, folds): (usize, bool),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const STEP: f32 = 14.;
+        const EDGE: f32 = 6.;
+        let group = SharedString::from(format!("{place:?}-{list}-{at}"));
+        let color = match (item.dim, item.selected) {
+            (true, _) => ink::muted(),
+            (_, true) => ink::white(),
+            _ => ink::text(),
+        };
+        let surface = self.surface();
+        let asking = surface.and_then(|s| s.confirming.as_ref());
+        let asking =
+            asking.is_some_and(|c| c.0 == place && item.actions.iter().any(|a| a.id == c.1));
+        let actions: Vec<AnyElement> = surface.map_or_else(Vec::new, |surface| {
+            let each = item.actions.iter();
+            each.map(|button| self.surface_tool(surface, place, button, cx))
+                .collect()
+        });
+        let guides = (0..item.depth).map(|depth| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(zpx(EDGE + 7. + depth as f32 * STEP))
+                .w(px(1.))
+                .bg(rgb(ink::line()))
+        });
+        let fold = item.open.map(|open| {
+            let mark = if open { Icon::Down } else { Icon::Right };
+            sized_icon(mark, ink::muted(), 0.85)
+        });
+        let (list, id) = (list.to_owned(), item.id.clone());
+        row()
+            .id(at)
+            .group(group.clone())
+            .relative()
+            .h(zpx(ITEM))
+            .w_full()
+            .pl(zpx(EDGE + item.depth as f32 * STEP))
+            .pr(zpx(12.))
+            .gap(zpx(6.))
+            .rounded(zpx(4.))
+            .cursor_pointer()
+            .text_color(rgb(color))
+            .when(item.selected, |el| el.bg(rgb(ink::selected())))
+            .hover(|s| s.bg(rgb(ink::hover())))
+            .children(guides)
+            .when(folds, |el| {
+                el.child(row().flex_none().w(zpx(14.)).children(fold))
+            })
+            .children(item.icon.map(|glyph| {
+                let tint = if item.dim { ink::muted() } else { tint(glyph) };
+                sized_icon(drawn(glyph), tint, 0.9)
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(item.label.clone()),
+            )
+            .when(!item.detail.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_size(zpx(11.))
+                        .text_color(rgb(ink::muted()))
+                        .child(item.detail.clone()),
+                )
+            })
+            .when(!actions.is_empty(), |el| {
+                el.child(
+                    row()
+                        .absolute()
+                        .right(zpx(8.))
+                        .h_full()
+                        .pl(zpx(6.))
+                        .gap(zpx(2.))
+                        .bg(rgb(ink::hover()))
+                        .when(!asking, |el| {
+                            el.invisible().group_hover(group, |s| s.visible())
+                        })
+                        .children(actions),
+                )
+            })
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.surface_act(place, &list, Action::Item(id.clone()), cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Only the rows in view are drawn; it scrolls sideways when its columns do not fit.
+    fn surface_table(
+        &self,
+        shown: &Shown,
+        place: Place,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (Some(grid), Some(scroll), Some(across)) = (
+            shown.tables.get(id),
+            shown.rows.get(id),
+            shown.across.get(id),
+        ) else {
+            return div().into_any_element();
+        };
+        let width: f32 = grid.widths.iter().sum();
+        let cell = |width: f32| {
+            div()
+                .flex_none()
+                .w(zpx(width))
+                .h_full()
+                .px(zpx(8.))
+                .line_height(zpx(ROW))
+                .truncate()
+                .border_r_1()
+                .border_color(rgb(ink::line()))
+        };
+        let titles = grid.table.columns.iter().zip(&grid.widths).enumerate();
+        let titles = titles.map(|(at, (title, width))| {
+            let table = id.to_owned();
+            cell(*width)
+                .id(("title", at))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(title.clone())
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.surface_act(place, &table, Action::Column(at), cx);
+                }))
+        });
+        let head = div()
+            .flex()
+            .flex_none()
+            .h(zpx(ROW + 1.))
+            .border_b_1()
+            .border_color(rgb(ink::border()))
+            .text_color(rgb(ink::white()))
+            .children(titles.collect::<Vec<_>>());
+        let (rows, table) = (grid.clone(), id.to_owned());
+        let draw = cx.processor(move |_, range: Range<usize>, _, cx| {
+            range
+                .map(|at| {
+                    let values = &rows.table.rows[at];
+                    let copied = rows.clone();
+                    let cells = values.iter().zip(&rows.widths).enumerate();
+                    let cells = cells.map(|(column, (value, width))| {
+                        let table = table.clone();
+                        let line = value.as_deref().map(|v| v.lines().next().unwrap_or(""));
+                        cell(*width)
+                            .id(("cell", column))
+                            .when(line.is_none(), |el| {
+                                el.italic().text_color(rgb(ink::disabled()))
+                            })
+                            .child(line.unwrap_or("NULL").to_owned())
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                let cell = Action::Cell { row: at, column };
+                                v.surface_act(place, &table, cell, cx);
+                            }))
+                    });
+                    let cells: Vec<_> = cells.collect();
+                    div()
+                        .id(at)
+                        .flex()
+                        .h(zpx(ROW))
+                        .cursor_pointer()
+                        .border_b_1()
+                        .border_color(rgb(ink::line()))
+                        .when(rows.table.selected == Some(at), |el| {
+                            el.bg(rgb(ink::selected()))
+                        })
+                        .hover(|s| s.bg(rgb(ink::hover())))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |v, _: &MouseDownEvent, _, cx| {
+                                let text = row_text(&copied.table.rows[at]);
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                v.notice = Some(tr("Fila copiada", "Row copied").into());
+                                cx.notify();
+                            }),
+                        )
+                        .children(cells)
+                })
+                .collect()
+        });
+        let name = SharedString::from(format!("{place:?}-{id}"));
+        let pan = Rc::new(Cell::new(Pan {
+            offset: -f32::from(across.offset().x),
+            max: across.max_offset().x.into(),
+            view: across.bounds().size.width.into(),
+        }));
+        let me = cx.entity().downgrade();
+        let handle = across.clone();
+        let jump = Rc::new(move |to: usize, cx: &mut App| {
+            handle.set_offset(point(px(-(to as f32)), handle.offset().y));
+            me.update(cx, |_, cx| cx.notify()).ok();
+        });
+        // Room for the bar at the bottom.
+        let extra = ROW + 1. + super::scrollbar::WIDTH;
+        Self::surface_rows(grid.table.rows.len(), ROW, extra)
+            .font_family(self.mono)
+            .text_size(zpx(12.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{name}-across")))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(across)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .w(px(zf(width)))
+                            .child(head)
+                            .child(
+                                uniform_list(name.clone(), grid.table.rows.len(), draw)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .track_scroll(scroll),
+                            )
+                            .child(div().flex_none().h(zpx(super::scrollbar::WIDTH))),
+                    ),
+            )
+            .child(scrollbar(
+                SharedString::from(format!("{name}-bar")),
+                Scrolled::Area(scroll.0.borrow().base_handle.clone()),
+            ))
+            .child(sideways(
+                SharedString::from(format!("{name}-pan")),
+                Scrolled::Pan(pan, jump),
+            ))
+            .into_any_element()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{cell::RefCell, sync::Mutex, time::Duration};
+
+    use pr00fview_core::{
+        domain::activation::{Activation, Scope},
+        ports::surface::Woken,
+    };
+
+    use super::super::editor_regressions::plain_view;
+    use super::*;
+
+    /// A program that says what it is told to and remembers what it hears.
+    #[derive(Default)]
+    struct Fake {
+        waiting: Mutex<Vec<Update>>,
+        heard: Mutex<Vec<Event>>,
+        stopped: Mutex<usize>,
+        woken: Mutex<Option<Woken>>,
+        problem: Mutex<Option<String>>,
+    }
+
+    impl Fake {
+        fn say(&self, update: Update) {
+            self.waiting.lock().unwrap().push(update);
+            if let Some(woken) = &*self.woken.lock().unwrap() {
+                woken();
+            }
+        }
+    }
+
+    struct Handle(Arc<Fake>);
+
+    impl PanelProgram for Handle {
+        fn id(&self) -> &str {
+            "demo"
+        }
+        fn start(&self, _: &str, woken: Woken) -> Result<Box<dyn PanelSession>, String> {
+            *self.0.woken.lock().unwrap() = Some(woken);
+            self.0.say(Update::Show(Place::Side, Some(form("a"))));
+            Ok(Box::new(Handle(self.0.clone())))
+        }
+    }
+
+    impl PanelSession for Handle {
+        fn send(&self, event: Event) -> Result<(), String> {
+            self.0.heard.lock().unwrap().push(event);
+            Ok(())
+        }
+        fn poll(&self) -> Vec<Update> {
+            std::mem::take(&mut self.0.waiting.lock().unwrap())
+        }
+        fn problem(&self) -> Option<String> {
+            self.0.problem.lock().unwrap().clone()
+        }
+        fn stop(&self) {
+            *self.0.stopped.lock().unwrap() += 1;
+        }
+    }
+
+    fn input(id: &str, value: &str, secret: bool, lines: usize) -> Block {
+        Block::Input(Input {
+            id: id.into(),
+            value: value.into(),
+            secret,
+            lines,
+            ..Input::default()
+        })
+    }
+
+    fn form(host: &str) -> View {
+        View {
+            title: "Demo".into(),
+            revision: 4,
+            blocks: vec![
+                Block::Row(vec![input("host", host, false, 1)]),
+                input("password", "", true, 1),
+                Block::Toggle {
+                    id: "save".into(),
+                    label: "Save".into(),
+                    on: false,
+                },
+                Block::Select {
+                    id: "kind".into(),
+                    label: "Kind".into(),
+                    options: vec![("x".into(), "X".into()), ("y".into(), "Y".into())],
+                    value: "x".into(),
+                },
+                Block::Button(Button {
+                    id: "go".into(),
+                    label: "Go".into(),
+                    enabled: true,
+                    primary: true,
+                    confirm: Some("Sure?".into()),
+                    ..Button::default()
+                }),
+                Block::List {
+                    id: "tree".into(),
+                    items: (0..500)
+                        .map(|at| Item {
+                            id: at.to_string(),
+                            label: format!("table {at}"),
+                            detail: "view".into(),
+                            depth: at % 3,
+                            open: Some(true),
+                            selected: at == 2,
+                            icon: Some(Glyph::Table),
+                            actions: vec![Button {
+                                id: format!("drop-{at}"),
+                                label: "Drop".into(),
+                                enabled: true,
+                                icon: Some(Glyph::Trash),
+                                compact: true,
+                                ..Button::default()
+                            }],
+                            ..Item::default()
+                        })
+                        .collect(),
+                },
+            ],
+            ..View::default()
+        }
+    }
+
+    fn grid() -> View {
+        let row = |at: usize| vec![Some(format!("{at}\nmore")), None, Some("w".repeat(90))];
+        View {
+            title: "Rows".into(),
+            revision: 1,
+            blocks: vec![
+                input("sql", "SELECT 1", false, 6),
+                Block::Text {
+                    text: "ok\n\nend".into(),
+                    tone: Tone::Good,
+                    code: true,
+                },
+                Block::Table(Table {
+                    id: "rows".into(),
+                    columns: vec!["a".into(), "b".into(), "c".into()],
+                    rows: (0..2_000).map(row).collect(),
+                    selected: Some(1),
+                }),
+            ],
+            ..View::default()
+        }
+    }
+
+    type Step = Box<dyn FnMut(&mut ReviewView, &mut Window, &mut Context<ReviewView>) -> bool>;
+
+    /// Runs `steps` on a window with the panel of `fake`, each repeated until it is true.
+    fn with_panel(fake: &Arc<Fake>, built_in: bool, mut steps: Vec<Step>) {
+        let (fake, done) = (fake.clone(), Rc::new(RefCell::new(0)));
+        let (count, reached) = (steps.len(), done.clone());
+        gpui_platform::headless().run(move |cx| {
+            let open = cx.open_window(Default::default(), move |_, cx| {
+                cx.new(|cx| {
+                    let mut view = plain_view(Path::new("demo"), "x", cx);
+                    let services = Arc::get_mut(&mut view.services).unwrap();
+                    services.external.panels = vec![PanelInfo {
+                        id: "demo".into(),
+                        name: "Demo".into(),
+                        icon: vec![vec![(1, 1), (9, 9)]],
+                        built_in,
+                    }];
+                    let program = fake.clone();
+                    services.external.panel =
+                        Arc::new(move |_, _| Some(Box::new(Handle(program.clone()))));
+                    services.activation = Some(crate::ui::Activations {
+                        load: Arc::new(|_| Default::default()),
+                        set: Arc::new(|_, _, _| Ok(())),
+                    });
+                    view.ext.activation = Activation::default();
+                    view.ext.activation.set("demo", Scope::Global);
+                    view
+                })
+            });
+            cx.spawn(async move |cx| {
+                let window = open.await.expect("window");
+                for step in &mut steps {
+                    for turn in 0.. {
+                        let ready = cx.update(|cx| {
+                            let ready = window.update(cx, |v, w, cx| step(v, w, cx)).unwrap();
+                            // Drawn after each step: a block that cannot be laid out fails here.
+                            gpui::AnyWindowHandle::from(window)
+                                .update(cx, |_, w, cx| {
+                                    w.refresh();
+                                    w.draw(cx).clear(cx);
+                                })
+                                .unwrap();
+                            ready
+                        });
+                        if ready {
+                            break;
+                        }
+                        assert!(turn < 200, "step {} never happened", reached.borrow());
+                        cx.background_executor()
+                            .timer(Duration::from_millis(10))
+                            .await;
+                    }
+                    *reached.borrow_mut() += 1;
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert_eq!(*done.borrow(), count);
+    }
+
+    fn once(
+        then: impl Fn(&mut ReviewView, &mut Window, &mut Context<ReviewView>) + 'static,
+    ) -> Step {
+        Box::new(move |v, w, cx| {
+            then(v, w, cx);
+            true
+        })
+    }
+
+    fn written(v: &ReviewView, id: &str) -> Entity<Editor> {
+        let fields = &v.surface().unwrap().fields;
+        let field = fields.iter().find(|((_, name), _)| name == id).unwrap().1;
+        match field {
+            Field::Text(_, editor) => editor.clone(),
+            _ => panic!("{id} is no text"),
+        }
+    }
+
+    fn shows(v: &ReviewView, place: Place) -> bool {
+        v.surface().is_some_and(|s| s.shown(place).is_some())
+    }
+
+    fn open(v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
+        v.toggle_panel(Panel::Extension(0), w, cx);
+    }
+
+    #[test]
+    fn a_panel_starts_when_opened_and_hears_what_its_fields_hold() {
+        let fake = Arc::new(Fake::default());
+        let (saying, hearing, renaming) = (fake.clone(), fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(|v, _, _| {
+                    assert_eq!(v.surface_rail().len(), 1);
+                    assert!(v.surfaces.open.is_empty());
+                }),
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(|v, _, cx| {
+                    written(v, "host").update(cx, |e, cx| e.type_text("b", cx));
+                    let password = written(v, "password");
+                    password.update(cx, |e, cx| {
+                        e.type_text("ñ1", cx);
+                        e.select_all(cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+                        e.copy(cx);
+                        e.cut(cx);
+                        assert_eq!((e.text(), e.painted()), ("ñ1", "***"));
+                    });
+                    let kept = cx.read_from_clipboard().and_then(|c| c.text());
+                    assert_ne!(kept.as_deref(), Some("ñ1"));
+                    v.surface_act(Place::Side, "go", Action::Press, cx);
+                }),
+                once(move |_, _, _| {
+                    let heard = hearing.heard.lock().unwrap();
+                    let event = heard.last().unwrap();
+                    assert_eq!((event.revision, event.id.as_str()), (4, "go"));
+                    let text = |t: &str| Value::Text(t.into());
+                    let fields = [
+                        ("host", text("ba")),
+                        ("kind", text("x")),
+                        ("password", text("ñ1")),
+                        ("save", Value::On(false)),
+                    ];
+                    assert_eq!(event.fields, fields.map(|(k, v)| (k.into(), v)).into());
+                    drop(heard);
+                    // The same value again keeps what was written; another one replaces it.
+                    hearing.say(Update::Show(Place::Side, Some(form("a"))));
+                }),
+                Box::new(|v, _, cx| written(v, "host").read(cx).text() == "ba"),
+                once(move |_, _, _| saying.say(Update::Show(Place::Side, Some(form("c"))))),
+                Box::new(|v, _, cx| written(v, "host").read(cx).text() == "c"),
+                // A field that takes the place of another keeps the keyboard.
+                once(move |v, w, cx| {
+                    let host = written(v, "host");
+                    w.focus(&host.focus_handle(cx), cx);
+                    let mut view = form("c");
+                    view.blocks[0] = input("host-2", "", false, 1);
+                    renaming.say(Update::Show(Place::Side, Some(view)));
+                }),
+                Box::new(|v, w, cx| v.surface_field(w, cx) == Some((Place::Side, "host-2".into()))),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_main_place_covers_the_code_until_it_is_left() {
+        let fake = Arc::new(Fake::default());
+        let (saying, again, hearing) = (fake.clone(), fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |v, _, cx| {
+                    v.surface_act(Place::Side, "tree", Action::Item("3".into()), cx);
+                    saying.say(Update::Show(Place::Main, Some(grid())));
+                }),
+                Box::new(|v, _, _| v.surface_shown()),
+                // The query that arrived has the keyboard: a space is text, not a shortcut.
+                Box::new(|v, w, cx| v.surface_captures(w, cx)),
+                once(|v, w, cx| {
+                    let mut key = |name: &'static str| {
+                        let event = KeystrokeEvent {
+                            keystroke: gpui::Keystroke::parse(name).unwrap(),
+                            action: None,
+                            context_stack: Vec::new(),
+                            input_preference: gpui::InputPreference::CharacterInput,
+                        };
+                        v.surface_key(&event, w, cx)
+                    };
+                    assert_eq!([key("space"), key("enter")], [Some(false); 2]);
+                    assert_eq!(key("ctrl-enter"), Some(true));
+                }),
+                once(|v, _, cx| {
+                    assert!(v.draft_hidden());
+                    v.show_view(crate::ui::View::Both, cx);
+                    assert!(!v.surface_shown() && shows(v, Place::Main));
+                }),
+                once(move |v, _, cx| {
+                    v.surface_act(Place::Side, "tree", Action::Item("4".into()), cx);
+                    again.say(Update::Show(Place::Main, Some(grid())));
+                }),
+                Box::new(|v, _, _| v.surface_shown()),
+                once(move |v, _, cx| {
+                    v.close_surface(cx);
+                    assert!(!v.surface_shown());
+                    let heard = hearing.heard.lock().unwrap();
+                    assert_eq!(heard.last().unwrap().action, Action::Close);
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn switching_the_extension_off_stops_it_and_takes_its_button_away() {
+        let fake = Arc::new(Fake::default());
+        let stopped = fake.clone();
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(|v, _, cx| {
+                    v.set_activation(vec!["demo".into()], Scope::Off, cx);
+                    assert!(v.surface_rail().is_empty() && v.nav.shows(Panel::Files));
+                    assert!(v.surfaces.open.is_empty());
+                }),
+                Box::new(move |_, _, _| *stopped.stopped.lock().unwrap() == 1),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_installed_panel_waits_for_its_permission_and_says_why_it_ended() {
+        let fake = Arc::new(Fake::default());
+        let (quiet, ending) = (fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            false,
+            vec![
+                once(open),
+                Box::new(|v, _, _| matches!(v.surface().unwrap().state, State::Denied)),
+                once(move |v, _, cx| {
+                    assert!(quiet.woken.lock().unwrap().is_none());
+                    let services = Arc::get_mut(&mut v.services).unwrap();
+                    services.external.allowed = Arc::new(|_| ["demo".to_owned()].into());
+                    v.surface_permitted("demo", cx);
+                }),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |_, _, _| {
+                    *ending.problem.lock().unwrap() = Some("it exited".into());
+                    ending.say(Update::Notice("bye".into()));
+                }),
+                Box::new(|v, _, _| {
+                    let state = &v.surface().unwrap().state;
+                    matches!(state, State::Stopped(why) if why == "it exited")
+                        && v.notice.as_deref() == Some("bye")
+                }),
+            ],
+        );
+    }
+}

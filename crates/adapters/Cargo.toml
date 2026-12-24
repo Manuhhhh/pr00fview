@@ -9,11 +9,19 @@ repository.workspace = true
 alacritty_terminal = "0.26"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 libc = "0.2.192"
+oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 pr00fview-core = { path = "../core" }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 serde_json = "1.0.157"
 smol = "2.0.2"
 syntect = { version = "5.3.0", default-features = false, features = ["default-onig", "yaml-load", "plist-load"] }
 tempfile = "3.27.0"
+tokio = { version = "1.55", default-features = false, features = ["rt", "net", "time"] }
+tokio-postgres = "0.7.19"
+tokio-postgres-rustls = { version = "0.14.0", default-features = false }
 trash = "5"
 
 # Std-only harness: see benches/README.md.

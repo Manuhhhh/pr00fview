@@ -342,7 +342,7 @@ impl ReviewView {
         Facts {
             has_root: root,
             terminal,
-            diff_shown: self.git_view_shown(),
+            diff_shown: self.code_covered(),
             diff_edits: self.git_edits_draft(),
             terminal_selected: self.terminals.selected.is_some(),
             diff_open: self.terminals.diff.open,

@@ -23,7 +23,7 @@ pub(super) struct Loaded {
     epoch: u64,
 }
 
-fn render_image(picture: Picture) -> Option<Arc<RenderImage>> {
+pub(super) fn render_image(picture: Picture) -> Option<Arc<RenderImage>> {
     let buffer = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }

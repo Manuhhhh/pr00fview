@@ -303,6 +303,8 @@ impl ReviewView {
         }
         let window = if self.git_view_shown() {
             WindowRef::Diff(self.git_selected()?)
+        } else if self.surface_shown() {
+            return None;
         } else {
             WindowRef::File(self.editor.as_ref()?.path.clone())
         };
@@ -610,6 +612,7 @@ impl ReviewView {
         self.editor.as_ref().is_some_and(|d| {
             gpui::Focusable::focus_handle(d.editor.read(cx), cx).contains_focused(window, cx)
         }) || self.nav.captures(window, cx)
+            || self.surface_captures(window, cx)
             || self.find.captures(window, cx)
             || self.terminals.typing(window, cx)
             || self

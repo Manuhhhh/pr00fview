@@ -1,5 +1,6 @@
 //! Which panel the right pane offers. Lean and the gathered providers each add a category;
 //! with none, only the editor remains.
+use super::extensions::Programs;
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rgb};
@@ -111,6 +112,50 @@ fn project_folders(
         outermost(files, &["lakefile.lean", "lakefile.toml"]),
     );
     folders
+}
+
+/// The file name endings of the commands that some of `files` has.
+fn present_suffixes(external: &super::External, files: &[PathBuf]) -> HashSet<String> {
+    let built_in = external.actions.iter().flat_map(|(_, actions)| actions);
+    let installed = external.appearances.iter().flat_map(|p| &p.actions);
+    let all: HashSet<&String> = built_in
+        .chain(installed)
+        .flat_map(|a| &a.suffixes)
+        .collect();
+    all.into_iter()
+        .filter(|s| files.iter().any(|f| claims(s, f)))
+        .cloned()
+        .collect()
+}
+
+/// Where the commands of the project in `root` run, from its files alone: only built-in
+/// providers look at it, and nothing of the project is run. Blocking.
+pub(super) fn project_commands(
+    services: &super::Services,
+    root: &Path,
+) -> super::extensions::visited::Commands {
+    let files = services.navigation.files(root).unwrap_or_default();
+    let reader = ServiceReader {
+        root: root.to_owned(),
+        read: services.read_text.clone(),
+    };
+    let inventory = Inventory {
+        root,
+        files: &files,
+    };
+    let found: Vec<_> = services
+        .providers
+        .iter()
+        .filter_map(|p| Some((p.id().to_owned(), p.detect(&inventory).ok()?)))
+        .collect();
+    super::extensions::visited::Commands {
+        programs: Programs {
+            cargo: cargo_programs(&files, &reader),
+            blood: blood_programs(&files, &reader),
+        },
+        folders: project_folders(&files, &found),
+        suffixes: present_suffixes(&services.external, &files),
+    }
 }
 
 /// The Cargo packages with a program to run: Cargo's usual files, or a `[[bin]]`.
@@ -772,12 +817,6 @@ impl ReviewView {
             self.services.read_text.clone(),
             self.services.tool_status.clone(),
         );
-        let built_in = external.actions.iter().flat_map(|(_, actions)| actions);
-        let installed = external.appearances.iter().flat_map(|p| &p.actions);
-        let suffixes: HashSet<String> = built_in
-            .chain(installed)
-            .flat_map(|a| a.suffixes.clone())
-            .collect();
         let job = cx.background_executor().spawn(async move {
             let inventory = Inventory {
                 root: &root,
@@ -809,18 +848,12 @@ impl ReviewView {
             let mut detections = std::mem::take(&mut gathered.detections);
             // Flint lists no tests, so no provider finds the packages its commands run in.
             detections.push((super::extensions::FLINT.to_owned(), cargo_packages(&files)));
-            let programs = super::extensions::Programs {
+            let programs = Programs {
                 cargo: cargo_programs(&files, &reader),
                 blood: blood_programs(&files, &reader),
             };
             let folders = project_folders(&files, &detections);
-            let suffixes: HashSet<String> = suffixes
-                .into_iter()
-                .filter(|s| {
-                    let named = |f: &PathBuf| claims(s, f);
-                    files.iter().any(named)
-                })
-                .collect();
+            let suffixes = present_suffixes(&external, &files);
             let listed = gathered
                 .categories()
                 .into_iter()

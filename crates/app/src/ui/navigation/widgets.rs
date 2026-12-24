@@ -143,6 +143,7 @@ impl ReviewView {
         window.focus(&self.focus, cx);
         match self.nav.panel {
             Some(Panel::Git) => self.open_git(cx),
+            Some(Panel::Extension(at)) => self.open_surface(at, cx),
             Some(Panel::Search) => {
                 window.focus(&self.nav.field(Field::Code).focus_handle(cx), cx);
                 self.search_code(self.nav.query(Field::Code, cx).to_owned(), cx);
@@ -202,6 +203,12 @@ impl ReviewView {
                         ))
                 }),
             )
+            .children(
+                self.surface_rail()
+                    .into_iter()
+                    .map(|(at, info)| self.surface_button(at, info, cx))
+                    .collect::<Vec<_>>(),
+            )
             .map(|el| match collapsed || self.side.sliding {
                 true => el.child(self.fading_rail(cx)),
                 false => el.child(div().flex_1()),
@@ -255,13 +262,15 @@ impl ReviewView {
 
     pub(in crate::ui) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let panel = self.nav.panel.or(self.side.panel).unwrap_or(Panel::Files);
-        let label = match panel {
-            Panel::Files => tr("Explorador", "Explorer"),
-            Panel::Git => tr("Cambios de Git", "Git changes"),
-            Panel::Search => tr("Buscar", "Search"),
-            Panel::Extensions => tr("Extensiones", "Extensions"),
-            Panel::Settings => tr("Configuración", "Settings"),
+        let label: SharedString = match panel {
+            Panel::Files => tr("Explorador", "Explorer").into(),
+            Panel::Git => tr("Cambios de Git", "Git changes").into(),
+            Panel::Search => tr("Buscar", "Search").into(),
+            Panel::Extensions => tr("Extensiones", "Extensions").into(),
+            Panel::Settings => tr("Configuración", "Settings").into(),
+            Panel::Extension(at) => self.surface_title(at),
         };
+        let own = matches!(panel, Panel::Extension(_));
         div()
             .flex_none()
             .flex()
@@ -306,29 +315,49 @@ impl ReviewView {
                                 })),
                         )
                     })
-                    .when(!matches!(panel, Panel::Files | Panel::Settings), |el| {
-                        // The changes follow the disk by themselves: an icon is enough.
-                        let button = match panel {
-                            Panel::Git | Panel::Extensions => div()
-                                .id("refresh")
-                                .p(zpx(4.))
-                                .rounded(zpx(4.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(ink::selected())))
-                                .child(icon(Icon::Refresh, ink::muted())),
-                            _ => small_button("refresh", tr("Actualizar", "Refresh").into(), true),
-                        };
-                        el.child(button.on_click(cx.listener(move |v, _, _, cx| {
-                            match panel {
-                                Panel::Git => v.load_changes(cx),
-                                Panel::Extensions => v.load_extension_prefs(cx),
-                                _ => v.index_files(cx),
-                            }
-                            cx.notify();
-                        })))
-                    }),
+                    .children(match panel {
+                        Panel::Extension(_) => {
+                            self.surface_actions(pr00fview_core::domain::surface::Place::Side, cx)
+                        }
+                        _ => Vec::new(),
+                    })
+                    .when_some(
+                        match panel {
+                            Panel::Extension(at) => self.surface_restart(at, cx),
+                            _ => None,
+                        },
+                        |el, button| el.child(button),
+                    )
+                    .when(
+                        !own && !matches!(panel, Panel::Files | Panel::Settings),
+                        |el| {
+                            // The changes follow the disk by themselves: an icon is enough.
+                            let button = match panel {
+                                Panel::Git | Panel::Extensions => div()
+                                    .id("refresh")
+                                    .p(zpx(4.))
+                                    .rounded(zpx(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(ink::selected())))
+                                    .child(icon(Icon::Refresh, ink::muted())),
+                                _ => small_button(
+                                    "refresh",
+                                    tr("Actualizar", "Refresh").into(),
+                                    true,
+                                ),
+                            };
+                            el.child(button.on_click(cx.listener(move |v, _, _, cx| {
+                                match panel {
+                                    Panel::Git => v.load_changes(cx),
+                                    Panel::Extensions => v.load_extension_prefs(cx),
+                                    _ => v.index_files(cx),
+                                }
+                                cx.notify();
+                            })))
+                        },
+                    ),
             )
-            .when(panel != Panel::Git, |el| {
+            .when(panel != Panel::Git && !own, |el| {
                 let (field, label) = match panel {
                     Panel::Files => (Field::Files, tr("Buscar archivos", "Find files")),
                     Panel::Extensions => (
@@ -352,6 +381,7 @@ impl ReviewView {
                 Panel::Search => self.hits(cx),
                 Panel::Extensions => self.extensions_panel(cx),
                 Panel::Settings => self.settings_categories(cx),
+                Panel::Extension(at) => self.surface_panel(at, cx),
             })
             .child(self.terminal_block(cx))
     }

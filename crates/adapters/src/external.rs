@@ -1,6 +1,6 @@
-//! Installable providers, linters and language servers: a folder with a manifest and a program.
-//! Providers and linters speak a versioned line of JSON over stdin and stdout; language servers
-//! speak LSP. Installing, compatibility and permission to run are
+//! Installable providers, linters, language servers and panels: a folder with a manifest and a
+//! program. Providers and linters speak a versioned line of JSON over stdin and stdout; language
+//! servers speak LSP and panels exchange lines of JSON while they are open. Installing, compatibility and permission to run are
 //! separate: installing only copies, the manifest decides compatibility and detection, and
 //! the program starts only with a per-project grant for its exact installed files.
 //!
@@ -19,19 +19,21 @@ use pr00fview_core::{
     domain::{
         diagnostic::{Diagnostic, Severity},
         panel::{Category, Declaration, Identity, Relation},
+        surface::Strokes,
     },
     ports::{
         extension::{Detection, Discovery, Inventory, Provider, ProviderError},
         files::FileReader,
         lint::Linter,
         lsp::{LanguageServer, LanguageSession},
+        surface::{PanelProgram, PanelSession, Woken},
     },
 };
 use serde_json::{Value, json};
 
 pub use crate::lsp::ServerProcesses;
 use crate::{
-    lsp, preferences,
+    lsp, panels, preferences,
     sha256::{Sha256, sha256_hex},
     supervisor::{self, Termination},
 };
@@ -50,9 +52,11 @@ pub(crate) const MAX_DIAGNOSTICS: usize = 1_000;
 pub(crate) const MAX_MESSAGE_CHARS: usize = 2_000;
 /// A server may index the project before it answers the handshake.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
-const RESERVED: [&str; 17] = [
+const RESERVED: [&str; 19] = [
+    "sql",
     "docker",
     "dotenv",
+    "markdown",
     "themes",
     "vitest",
     "file-icons",
@@ -75,10 +79,12 @@ const RESERVED: [&str; 17] = [
 pub struct Installed {
     pub id: String,
     pub name: String,
-    /// The panel a provider feeds; `None` is a linter or a language server.
+    /// The panel a provider feeds; `None` is a linter, a language server or a panel.
     pub category: Option<Category>,
     /// The LSP language id of a language server; `None` for everything else.
     pub language: Option<String>,
+    /// The drawing of an extension that has a panel of its own; `None` for everything else.
+    pub panel: Option<Strokes>,
     pub folder: PathBuf,
     suffixes: Vec<String>,
     command: Vec<String>,
@@ -88,6 +94,10 @@ impl Installed {
     /// The file name endings it works on.
     pub fn suffixes(&self) -> &[String] {
         &self.suffixes
+    }
+
+    pub fn is_linter(&self) -> bool {
+        self.category.is_none() && self.language.is_none() && self.panel.is_none()
     }
 }
 
@@ -159,6 +169,8 @@ pub struct Native {
     pub name: String,
     pub category: String,
     pub suffixes: Vec<String>,
+    /// The drawing of one with a panel of its own.
+    pub panel: Option<Strokes>,
 }
 
 macro_rules! native {
@@ -187,6 +199,8 @@ pub fn natives() -> Vec<Native> {
         "lean-coloring",
         "dotenv",
         "docker",
+        "markdown",
+        "sql",
         "file-icons",
         "monochrome",
         "themes"
@@ -199,9 +213,21 @@ pub fn natives() -> Vec<Native> {
             name: text(&value["name"])?,
             category: text(&value["category"])?,
             suffixes: list(&value["detect"]["file_suffixes"]).unwrap_or_default(),
+            panel: drawing(&value).ok()?,
         })
     })
     .collect()
+}
+
+/// The drawing of a `panel`; `None` for the other categories.
+fn drawing(value: &Value) -> io::Result<Option<Strokes>> {
+    if value["category"].as_str() != Some("panel") {
+        return Ok(None);
+    }
+    let drawn = panels::strokes(&value["icon"]);
+    drawn.map(Some).ok_or_else(|| {
+        refuse("icon must be lines of at least two [x, y] points, each from 0 to 16")
+    })
 }
 
 fn manifest(folder: &Path) -> io::Result<Installed> {
@@ -218,10 +244,10 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
     let category = match value["category"].as_str() {
         Some("tests") => Some(Category::Tests),
         Some("properties") => Some(Category::Properties),
-        Some("linter" | "lsp") => None,
+        Some("linter" | "lsp" | "panel") => None,
         _ => {
             return Err(refuse(
-                "category must be \"tests\", \"properties\", \"linter\" or \"lsp\"",
+                "category must be \"tests\", \"properties\", \"linter\", \"lsp\" or \"panel\"",
             ));
         }
     };
@@ -236,10 +262,17 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
     if program.permissions().mode() & 0o111 == 0 {
         return Err(refuse(format!("{} is not executable", command[0])));
     }
+    let panel = drawing(&value)?;
+    // A panel is opened by the user, not by a file.
+    let suffixes = match (list(&value["detect"]["file_suffixes"]), &panel) {
+        (Some(suffixes), _) => suffixes,
+        (None, Some(_)) => Vec::new(),
+        (None, None) => return Err(refuse("detect.file_suffixes is missing")),
+    };
     Ok(Installed {
         name: text(&value["name"]).ok_or_else(|| refuse("name is missing"))?,
-        suffixes: list(&value["detect"]["file_suffixes"])
-            .ok_or_else(|| refuse("detect.file_suffixes is missing"))?,
+        suffixes,
+        panel,
         folder: folder.to_owned(),
         id,
         category,
@@ -392,7 +425,7 @@ pub fn bind_linter(
     workspace: &Path,
     grant: Option<&str>,
 ) -> Option<Box<dyn Linter>> {
-    (installed.category.is_none() && installed.language.is_none()).then(|| {
+    installed.is_linter().then(|| {
         Box::new(ExternalLinter(Program::new(installed, workspace, grant))) as Box<dyn Linter>
     })
 }
@@ -471,6 +504,47 @@ impl LanguageServer for ExternalServer {
             request: self.request,
         };
         let session = lsp::Session::start(launch, &self.processes, cancel)?;
+        Ok(Box::new(session))
+    }
+}
+
+/// The program of a panel in one workspace; `None` for anything else. Its process is
+/// registered in `processes`.
+pub fn bind_panel(
+    installed: &Installed,
+    workspace: &Path,
+    grant: Option<&str>,
+    processes: &ServerProcesses,
+) -> Option<Box<dyn PanelProgram>> {
+    installed.panel.is_some().then(|| {
+        Box::new(ExternalPanel {
+            program: Program::new(installed, workspace, grant),
+            processes: processes.clone(),
+        }) as Box<dyn PanelProgram>
+    })
+}
+
+struct ExternalPanel {
+    program: Program,
+    processes: ServerProcesses,
+}
+
+impl PanelProgram for ExternalPanel {
+    fn id(&self) -> &str {
+        &self.program.installed.id
+    }
+
+    fn start(&self, language: &str, woken: Woken) -> Result<Box<dyn PanelSession>, String> {
+        self.program.permitted()?;
+        let installed = &self.program.installed;
+        let launch = panels::Launch {
+            name: installed.name.clone(),
+            program: installed.folder.join(&installed.command[0]),
+            args: installed.command[1..].to_vec(),
+            workspace: self.program.workspace.clone(),
+            language: language.to_owned(),
+        };
+        let session = panels::Session::start(launch, &self.processes, woken)?;
         Ok(Box::new(session))
     }
 }

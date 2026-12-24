@@ -1355,6 +1355,7 @@ impl ReviewView {
     pub(in crate::ui) fn drop_git_view(&mut self, cx: &mut Context<Self>) {
         // A commit still on its way must not cover what is asked for now.
         self.nav.git.history.cancel_opening();
+        self.surface_behind();
         self.env_shown &= self.nav.git.view.is_none();
         if self.nav.git.view.take().is_some()
             && let Some(draft) = &self.editor

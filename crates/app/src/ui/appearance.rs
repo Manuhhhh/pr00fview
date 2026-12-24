@@ -293,7 +293,11 @@ impl ReviewView {
         }
         if fonts {
             self.remeasure_theorems();
-            for list in self.nav.lists().chain([self.terminals.diff.list()]) {
+            for list in self
+                .nav
+                .lists()
+                .chain([self.terminals.diff.list(), self.markdown.list()])
+            {
                 remeasure(list);
             }
         }

@@ -136,6 +136,8 @@ fn test_view(
         statement_styles: Vec::new(),
         colors: false,
         env_shown: false,
+        surfaces: Default::default(),
+        markdown: Default::default(),
         evidence: Evidence::default(),
         invalidated_evidence: HashMap::new(),
         states: ReviewStates::default(),
@@ -428,6 +430,7 @@ fn services_with(
         declarations: |_| vec![],
         functions: |_| vec![],
         explain: |_| None,
+        markdown: |_| vec![],
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
         pictures: Arc::new(NoPictures),
@@ -702,6 +705,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             declarations: |_| vec![],
             functions: |_| vec![],
             explain: |_| None,
+            markdown: |_| vec![],
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
             pictures: Arc::new(NoPictures),
@@ -785,6 +789,8 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 statement_styles: Vec::new(),
                 colors: false,
                 env_shown: false,
+                surfaces: Default::default(),
+                markdown: Default::default(),
                 evidence,
                 invalidated_evidence: HashMap::new(),
                 states: ReviewStates::default(),
@@ -3693,6 +3699,8 @@ mod installed_providers {
             lint: Arc::new(|_| Vec::new()),
             servers: Vec::new(),
             serve: Arc::new(|_| Vec::new()),
+            panels: Vec::new(),
+            panel: Arc::new(|_, _| None),
             kill_servers: Arc::new(|| {}),
             names: vec![("demo".into(), "Demo tests".into())],
             bind: Arc::new(move |_, _| {
@@ -5133,7 +5141,14 @@ mod native_switches {
                 Arc::new(|_, _, _| Ok(())),
                 Arc::new(|_, _| Ok(())),
             );
-            let ids = ["rust", "dotenv", "file-icons", "monochrome", "themes"];
+            let ids = [
+                "rust",
+                "dotenv",
+                "file-icons",
+                "markdown",
+                "monochrome",
+                "themes",
+            ];
             services.external.natives = ids
                 .map(|id| crate::ui::NativeInfo {
                     id: id.into(),

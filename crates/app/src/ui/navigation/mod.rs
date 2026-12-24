@@ -36,6 +36,8 @@ pub(super) enum Panel {
     Git,
     Search,
     Extensions,
+    /// The panel of an extension, by its place among those with one.
+    Extension(usize),
     Settings,
 }
 
@@ -390,6 +392,10 @@ impl Navigator {
 
     pub(super) fn close_panel(&mut self) {
         self.panel = None;
+    }
+
+    pub(super) fn show_files(&mut self) {
+        self.panel = Some(Panel::Files);
     }
 
     /// Opens the side bar on the files when it is closed.
@@ -881,6 +887,9 @@ impl ReviewView {
         if self.view == View::Lean {
             self.view = View::Both;
         }
+        if line.is_some() {
+            self.markdown.on = false;
+        }
         if let Some(line) = line
             && let Some(draft) = &self.editor
         {
@@ -1011,6 +1020,17 @@ impl ReviewView {
                 None => {}
             }
             match self.terminal_key(event, window, cx) {
+                Some(true) => {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => return,
+                None => {}
+            }
+        }
+        if self.nav.quick.is_none() && self.nav.preview.is_none() {
+            match self.surface_key(event, window, cx) {
                 Some(true) => {
                     window.prevent_default();
                     cx.stop_propagation();

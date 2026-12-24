@@ -506,6 +506,13 @@ pub enum Icon {
     Dock,
     Eye,
     Lock,
+    Table,
+    Database,
+    Server,
+    Key,
+    Edit,
+    Trash,
+    Power,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
@@ -515,7 +522,7 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
 /// `scale` times the usual 16 px.
 pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
     // Each stroke uses a 16 px grid. The logo pairs two facing pages.
-    let lines: &[&[(i8, i8)]] = match icon {
+    let lines: &'static [&'static [(i8, i8)]] = match icon {
         Icon::Settings => &[
             &[
                 (6, 1),
@@ -667,6 +674,65 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
             &[(2, 9), (14, 9)],
             &[(4, 11), (12, 11)],
         ],
+        Icon::Table => &[
+            &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
+            &[(2, 6), (14, 6)],
+            &[(7, 6), (7, 13)],
+            &[(2, 10), (14, 10)],
+        ],
+        Icon::Database => &[
+            &[
+                (3, 4),
+                (5, 2),
+                (8, 2),
+                (11, 2),
+                (13, 4),
+                (11, 6),
+                (8, 6),
+                (5, 6),
+                (3, 4),
+            ],
+            &[(3, 4), (3, 12), (5, 14), (11, 14), (13, 12), (13, 4)],
+            &[(3, 8), (5, 10), (11, 10), (13, 8)],
+        ],
+        Icon::Server => &[
+            &[(2, 2), (14, 2), (14, 7), (2, 7), (2, 2)],
+            &[(2, 9), (14, 9), (14, 14), (2, 14), (2, 9)],
+            &[(4, 4), (5, 5)],
+            &[(4, 11), (5, 12)],
+        ],
+        Icon::Key => &[
+            &[(5, 5), (8, 8), (5, 11), (2, 8), (5, 5)],
+            &[(8, 8), (14, 8), (14, 11)],
+            &[(11, 8), (11, 10)],
+        ],
+        Icon::Edit => &[
+            &[(3, 13), (4, 9), (11, 2), (14, 5), (7, 12), (3, 13)],
+            &[(9, 4), (12, 7)],
+        ],
+        Icon::Trash => &[
+            &[(2, 4), (14, 4)],
+            &[(6, 4), (6, 2), (10, 2), (10, 4)],
+            &[(4, 4), (5, 14), (11, 14), (12, 4)],
+            &[(7, 7), (7, 11)],
+            &[(9, 7), (9, 11)],
+        ],
+        Icon::Power => &[
+            &[(8, 1), (8, 7)],
+            &[
+                (5, 3),
+                (3, 5),
+                (2, 8),
+                (3, 11),
+                (5, 13),
+                (8, 14),
+                (11, 13),
+                (13, 11),
+                (14, 8),
+                (13, 5),
+                (11, 3),
+            ],
+        ],
         Icon::Terminal => &[
             &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
             &[(4, 6), (6, 8), (4, 10)],
@@ -689,10 +755,25 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
             &[(13, 2), (13, 6), (9, 6)],
         ],
     };
+    let filled = matches!(icon, Icon::Logo);
+    strokes(lines, filled, color, scale)
+}
+
+/// The icon an extension draws for its panel.
+pub fn drawing(lines: pr00fview_core::domain::surface::Strokes, color: u32) -> impl IntoElement {
+    strokes(lines, false, color, 1.)
+}
+
+fn strokes<L: AsRef<[(i8, i8)]> + 'static>(
+    lines: impl AsRef<[L]> + 'static,
+    filled: bool,
+    color: u32,
+    scale: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let mut path = if matches!(icon, Icon::Logo) {
+            let mut path = if filled {
                 PathBuilder::fill()
             } else {
                 PathBuilder::stroke(zpx(1.5))
@@ -700,7 +781,8 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
             let at = |(x, y): (i8, i8)| {
                 bounds.origin + point(zpx(f32::from(x) * scale), zpx(f32::from(y) * scale))
             };
-            for line in lines {
+            for line in lines.as_ref() {
+                let line = line.as_ref();
                 path.move_to(at(line[0]));
                 for &p in &line[1..] {
                     path.line_to(at(p));

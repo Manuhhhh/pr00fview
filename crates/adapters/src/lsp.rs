@@ -60,10 +60,10 @@ struct Document {
     diagnostics: Vec<Diagnostic>,
 }
 
-type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
+pub(crate) type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
 
 /// The process of one server, until whoever kills it first reaps it.
-type Process = Arc<Mutex<Option<Child>>>;
+pub(crate) type Process = Arc<Mutex<Option<Child>>>;
 
 #[derive(Default)]
 struct Registry {
@@ -86,7 +86,7 @@ impl ServerProcesses {
     }
 
     /// Spawns and registers in one step, so no process is missed by `kill_all`.
-    fn spawn(&self, command: &mut Command) -> io::Result<(Pipes, Process)> {
+    pub(crate) fn spawn(&self, command: &mut Command) -> io::Result<(Pipes, Process)> {
         let mut registry = lock(&self.0);
         if registry.closed {
             return Err(io::Error::other("the app is closing"));
@@ -102,7 +102,7 @@ impl ServerProcesses {
 
 /// Kills and reaps, holding the lock: a concurrent caller returns only once it is done,
 /// and nobody signals a reaped, reusable id.
-fn end(process: &Process) {
+pub(crate) fn end(process: &Process) {
     let mut slot = lock(process);
     if let Some(mut child) = slot.take() {
         kill_group(&child);
@@ -134,7 +134,7 @@ struct Shared {
     silent: AtomicBool,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

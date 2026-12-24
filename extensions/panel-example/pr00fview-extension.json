@@ -1,0 +1,14 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "panel-example",
+  "name": "Checklist",
+  "category": "panel",
+  "icon": [
+    [[2, 4], [3, 5], [5, 2]],
+    [[8, 4], [14, 4]],
+    [[2, 11], [3, 12], [5, 9]],
+    [[8, 11], [14, 11]]
+  ],
+  "command": ["panel.mjs"]
+}

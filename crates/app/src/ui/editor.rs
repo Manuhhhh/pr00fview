@@ -559,6 +559,8 @@ pub struct Editor {
     /// What is painted in place of the text while the values of a `.env` file are covered.
     /// Offsets are the same in both.
     cover: Option<String>,
+    /// A password: all of it is covered, always, and it is never copied.
+    secret: bool,
     /// The line whose value is being written: it is not covered until the cursor leaves it.
     writing: Option<usize>,
     /// The same for the old side of a comparison, and the side it was made from.
@@ -622,6 +624,7 @@ impl Editor {
             old_column: None,
             read_only: false,
             cover: None,
+            secret: false,
             writing: None,
             old_cover: None,
             layout: Layout::default(),
@@ -679,9 +682,20 @@ impl Editor {
         }
     }
 
+    /// Makes it the field of a password, or of any text.
+    pub fn set_secret(&mut self, secret: bool) {
+        self.secret = secret;
+        self.cover = secret.then(String::new);
+        self.cover_again();
+    }
+
     /// Covers the text again, all of it but the line being written.
     fn cover_again(&mut self) {
         if self.cover.is_none() {
+            return;
+        }
+        if self.secret {
+            self.cover = Some("*".repeat(self.buffer.text().len()));
             return;
         }
         let text = self.buffer.text();
@@ -718,7 +732,7 @@ impl Editor {
     /// Follows the line being written after an edit or a move of the cursor. `before` is the
     /// line and the lines there were, for an edit that starts a value.
     fn follow_writing(&mut self, before: Option<(usize, usize)>) {
-        if self.cover.is_none() {
+        if self.cover.is_none() || self.secret {
             return;
         }
         let (line, lines) = (self.line(), self.buffer.line_count());
@@ -747,7 +761,7 @@ impl Editor {
     }
 
     /// The text as painted.
-    fn painted(&self) -> &str {
+    pub(super) fn painted(&self) -> &str {
         self.cover.as_deref().unwrap_or(self.buffer.text())
     }
 
@@ -1681,7 +1695,7 @@ impl Editor {
 
     fn selected_text(&self) -> Option<String> {
         let range = self.buffer.selection();
-        (!range.is_empty()).then(|| self.buffer.text()[range].to_string())
+        (!range.is_empty() && !self.secret).then(|| self.buffer.text()[range].to_string())
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {

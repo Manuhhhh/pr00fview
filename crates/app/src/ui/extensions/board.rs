@@ -6,7 +6,7 @@ use gpui::{
 };
 use pr00fview_core::domain::{activation::Scope, panel::Mode};
 
-use super::{DOTENV, FLINT, Kind, Listed, NATIVE_CONTRACTS};
+use super::{DOTENV, FLINT, Kind, Listed, MARKDOWN, NATIVE_CONTRACTS};
 use crate::language::tr;
 use crate::ui::{ReviewView, settings::zpx, style::*, theme::ink};
 
@@ -90,8 +90,8 @@ impl Render for Dragged {
 }
 
 /// What ships with Pr00fview and is always on: palettes are chosen in Settings, and neither
-/// the file icons nor `.env` files can be turned off.
-const FIXED: [&str; 4] = ["themes", "monochrome", "file-icons", DOTENV];
+/// the file icons, `.env` files nor the Markdown reader can be turned off.
+const FIXED: [&str; 5] = ["themes", "monochrome", "file-icons", DOTENV, MARKDOWN];
 
 impl Listed {
     /// Whether it cannot be turned off.
@@ -133,7 +133,7 @@ impl ReviewView {
         let Some(ids) = self.scoped_ids(entry) else {
             return Scope::Global;
         };
-        let of = |scope| ids.iter().any(|id| self.ext.activation.scope(id) == scope);
+        let of = |scope| ids.iter().any(|id| self.scoped(id) == scope);
         if of(Scope::Global) {
             Scope::Global
         } else if of(Scope::Project) {
@@ -145,6 +145,9 @@ impl ReviewView {
 
     /// Moves extensions to a list. One that is turned on is not left switched off.
     pub(crate) fn place(&mut self, ids: Vec<String>, scope: Scope, cx: &mut Context<Self>) {
+        if self.ext.visited.is_some() {
+            return self.place_visited(ids, scope, cx);
+        }
         if scope == Scope::Project && self.root.is_none() {
             return;
         }
@@ -167,13 +170,13 @@ impl ReviewView {
 
     /// Whether the switch of an entry is on; `None` when it has none.
     fn switched(&self, entry: &Listed) -> Option<bool> {
-        let off = |id: &str| self.extension_mode(id) == Mode::Off;
+        let off = |id: &str| self.scoped_mode(id) == Mode::Off;
         match (self.scoped_ids(entry), &entry.kind) {
             (Some(ids), _) => {
                 let single = ids.len() == 1;
                 let off = single
                     && match ids[0].as_str() {
-                        "aeneas-lean" => !self.native_contracts_enabled(),
+                        "aeneas-lean" => off(NATIVE_CONTRACTS),
                         "cargo" | FLINT => false,
                         id => off(id),
                     };
@@ -219,7 +222,7 @@ impl ReviewView {
             Scope::Off => (ink::switch_off(), tr("Apagada", "Off")),
         };
         let zones = SCOPES.into_iter().enumerate().map(|(i, scope)| {
-            let offered = scope != Scope::Project || self.root.is_some();
+            let offered = scope != Scope::Project || self.scoped_root().is_some();
             let (id, ids) = (id.clone(), ids.clone());
             div()
                 .id(SharedString::from(format!("{name}-stop-{i}")))
@@ -280,7 +283,7 @@ impl ReviewView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let project = self.root.is_some();
+        let project = self.scoped_root().is_some();
         let Some(held) = &mut self.ext.sliding else {
             return;
         };
@@ -308,10 +311,7 @@ impl ReviewView {
         let entries = self.listed_extensions("");
         let now = entries.iter().find(|e| e.id == held.id);
         if now.is_some_and(|e| self.standing(e) != held.at) {
-            match held.at {
-                Scope::Off => self.set_activation(held.ids, Scope::Off, cx),
-                scope => self.place(held.ids, scope, cx),
-            }
+            self.place(held.ids, held.at, cx);
         }
         cx.notify();
     }
@@ -439,7 +439,8 @@ impl ReviewView {
                 ("scope-off", tr("Desactivar", "Disable")),
             ];
             for (scope, (name, label)) in SCOPES.into_iter().zip(labels) {
-                let offered = scope != current && (scope != Scope::Project || self.root.is_some());
+                let offered =
+                    scope != current && (scope != Scope::Project || self.scoped_root().is_some());
                 let mark = if scope == current { "✓ " } else { "" };
                 let ids = ids.clone();
                 panel = panel.child(menu_entry(name, format!("{mark}{label}"), offered).when(

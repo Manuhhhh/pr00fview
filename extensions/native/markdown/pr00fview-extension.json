@@ -1,0 +1,13 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "markdown",
+  "name": "Markdown",
+  "category": "viewer",
+  "detect": {
+    "file_suffixes": [
+      ".md",
+      ".markdown"
+    ]
+  }
+}
