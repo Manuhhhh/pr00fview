@@ -1,0 +1,15 @@
+{
+  "logo": "logo.svg",
+  "icons": {
+    "angular.json": "logo.svg",
+    "component.html": "logo.svg",
+    "component.ts": "logo.svg",
+    "service.ts": "logo.svg",
+    "module.ts": "logo.svg",
+    "directive.ts": "logo.svg",
+    "pipe.ts": "logo.svg",
+    "guard.ts": "logo.svg",
+    "interceptor.ts": "logo.svg",
+    "resolver.ts": "logo.svg"
+  }
+}

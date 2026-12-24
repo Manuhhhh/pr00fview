@@ -158,6 +158,11 @@ fn every_built_in_declaration_reads_whole() {
     for (owner, name) in [
         ("rust", "a.rs"),
         ("typescript", "a.js"),
+        ("react", "a.jsx"),
+        ("react", "a.tsx"),
+        ("angular", "angular.json"),
+        ("angular", "app.component.html"),
+        ("angular", "app.service.ts"),
         ("blood", "a.blood"),
         ("lean-coloring", "a.lean"),
         ("dotenv", ".env"),

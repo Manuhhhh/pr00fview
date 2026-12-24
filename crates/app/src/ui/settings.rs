@@ -202,11 +202,28 @@ impl Coloring {
 }
 
 /// The ids the switches of `COLORINGS` are for.
-pub const COLORED: [&str; 5] = ["rust", "typescript", "lean-coloring", "blood", "docker"];
+pub const COLORED: [&str; 7] = [
+    "rust",
+    "typescript",
+    "react",
+    ANGULAR,
+    "lean-coloring",
+    "blood",
+    "docker",
+];
 
-static COLORINGS: [Coloring; 5] = [
+const ANGULAR: &str = "angular";
+
+static COLORINGS: [Coloring; 7] = [
     Coloring::new("rust", "rust-coloring", &["rs"]),
-    Coloring::new("typescript", "typescript-coloring", &["ts", "tsx"]),
+    Coloring::new(
+        "typescript",
+        "typescript-coloring",
+        &["ts", "mts", "cts", "js", "mjs", "cjs"],
+    ),
+    Coloring::new("react", "react-coloring", &["tsx", "jsx"]),
+    // Off, its files are plain HTML and not plain text: see `read_as`.
+    Coloring::new(ANGULAR, "angular-coloring", &[]),
     Coloring::new("lean-coloring", "lean-coloring", &["lean"]),
     Coloring::new("blood", "blood-coloring", &["blood"]),
     Coloring::new("docker", "docker-coloring", &[DOCKERFILE]),
@@ -226,6 +243,15 @@ pub fn set_coloring(id: &str, on: bool) -> Option<&'static str> {
     let found = coloring(id)?;
     found.on.store(on, Ordering::Relaxed);
     Some(found.preference)
+}
+
+/// The name to color a file by: a page is a template while Angular is on.
+pub fn read_as(name: &str) -> &str {
+    let page = name.rsplit('.').next().is_some_and(|s| s == "html");
+    match page && coloring_on(ANGULAR) == Some(true) {
+        true => "component.html",
+        false => name,
+    }
 }
 
 /// Whether a file, named whole or by its suffix, is to be colored.

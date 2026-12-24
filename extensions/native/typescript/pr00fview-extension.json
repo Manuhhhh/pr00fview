@@ -7,7 +7,11 @@
   "detect": {
     "file_suffixes": [
       ".ts",
-      ".tsx"
+      ".mts",
+      ".cts",
+      ".js",
+      ".mjs",
+      ".cjs"
     ]
   }
 }

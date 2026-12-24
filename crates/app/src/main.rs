@@ -106,7 +106,7 @@ impl Highlighter for Switched {
         if !ui::colored(name) {
             return text.lines().map(|_| Vec::new()).collect();
         }
-        self.0.highlight(name, text)
+        self.0.highlight(ui::read_as(name), text)
     }
 }
 
@@ -756,6 +756,15 @@ mod tests {
         assert!(!colored("a.rs", "fn a() {}"));
         assert!(colored("a.lean", "theorem a : True := trivial"));
         ui::set_coloring("rust", true);
+
+        // A page is a template only while Angular is on, and never plain text.
+        let (page, bound) = ("a.html", "<a *ngIf=\"b()\">c</a>");
+        let template = colors.highlight(page, bound);
+        assert_eq!(template, colors.highlight("a.component.html", bound));
+        ui::set_coloring("angular", false);
+        assert!(colored(page, bound) && colors.highlight(page, bound) != template);
+        ui::set_coloring("typescript", false);
+        assert!(!colored("a.mjs", "let a = 1") && colored("a.jsx", "let a = 1"));
     }
 
     #[test]

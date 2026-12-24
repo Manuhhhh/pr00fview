@@ -29,9 +29,9 @@ pub use lint::LinterInfo;
 pub use lsp::ServerInfo;
 pub use navigation::set_always_shown;
 pub use reloading::{ExtensionSource, LoadedExtensions};
-pub use settings::colored;
 #[cfg(test)]
 pub use settings::set_coloring;
+pub use settings::{colored, read_as};
 pub use style::set_file_icons;
 pub use surface::PanelInfo;
 pub use theme::set_palettes;

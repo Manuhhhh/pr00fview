@@ -1,0 +1,144 @@
+%YAML 1.2
+---
+# Angular templates: HTML with bindings, interpolation and control flow. While the Angular
+# extension is on, every `.html` file is read as `component.html`.
+name: Angular
+file_extensions: [component.html]
+scope: text.html.angular
+
+variables:
+  # `*ngIf`, `[value]`, `[(ngModel)]`, `(click)` and `#name`.
+  binding: '\*[A-Za-z][\w-]*|\[[^\]\s]+\]|\([^)\s]+\)|#[A-Za-z][\w-]*'
+
+contexts:
+  main:
+    - match: '<!--'
+      push: comment
+    - match: '(?i)<!doctype[^>]*>'
+      scope: comment.block.angular
+    - match: '(<)(script)\b'
+      captures:
+        1: punctuation.definition.tag.angular
+        2: entity.name.tag.angular
+      push: [script, tag]
+    - match: '(<)(style)\b'
+      captures:
+        1: punctuation.definition.tag.angular
+        2: entity.name.tag.angular
+      push: [style, tag]
+    - match: '(</?)([A-Za-z][\w:-]*)'
+      captures:
+        1: punctuation.definition.tag.angular
+        2: entity.name.tag.angular
+      push: tag
+    - match: '\{\{'
+      scope: keyword.operator.angular
+      push: interpolation
+    - match: '(?<!\w)(@(?:if|else if|for|switch|case|defer|placeholder|loading))\s*(?=\()'
+      captures:
+        1: keyword.control.angular
+      push: head
+    - match: '(?<!\w)@let\b'
+      scope: keyword.control.angular
+      push: declaration
+    - match: '(?<!\w)@(?:if|else if|else|for|empty|switch|case|default|defer|placeholder|loading|error)\b'
+      scope: keyword.control.angular
+    - match: '&#?[A-Za-z0-9]+;'
+      scope: constant.character.entity.angular
+
+  comment:
+    - meta_scope: comment.block.angular
+    - match: '-->'
+      pop: true
+
+  script:
+    - match: '(?=</script)'
+      pop: true
+    - include: scope:source.ts
+
+  style:
+    - match: '(?=</style)'
+      pop: true
+    - include: scope:source.css
+
+  tag:
+    - match: '/?>'
+      scope: punctuation.definition.tag.angular
+      pop: true
+    - match: '({{binding}})\s*(=)\s*(")'
+      captures:
+        1: entity.name.function.angular
+        2: keyword.operator.angular
+        3: string.quoted.double.angular
+      push: double_expression
+    - match: '({{binding}})\s*(=)\s*('')'
+      captures:
+        1: entity.name.function.angular
+        2: keyword.operator.angular
+        3: string.quoted.single.angular
+      push: single_expression
+    - match: '{{binding}}'
+      scope: entity.name.function.angular
+    - match: '"'
+      push: double_quoted
+    - match: ''''
+      push: single_quoted
+    - match: '='
+      scope: keyword.operator.angular
+    - match: '[^\s=>"''/]+'
+      scope: entity.other.attribute-name.angular
+
+  double_expression:
+    - match: '"'
+      scope: string.quoted.double.angular
+      pop: true
+    - include: scope:source.ts
+
+  single_expression:
+    - match: ''''
+      scope: string.quoted.single.angular
+      pop: true
+    - include: scope:source.ts
+
+  double_quoted:
+    - meta_scope: string.quoted.double.angular
+    - match: '"'
+      pop: true
+    - match: '\{\{'
+      scope: keyword.operator.angular
+      push: quoted_interpolation
+
+  single_quoted:
+    - meta_scope: string.quoted.single.angular
+    - match: ''''
+      pop: true
+    - match: '\{\{'
+      scope: keyword.operator.angular
+      push: quoted_interpolation
+
+  quoted_interpolation:
+    - clear_scopes: 1
+    - include: interpolation
+
+  interpolation:
+    - match: '\}\}'
+      scope: keyword.operator.angular
+      pop: true
+    - include: scope:source.ts
+
+  # The parentheses after `@if` and the like.
+  head:
+    - match: '\('
+      set: parentheses
+
+  parentheses:
+    - match: '\)'
+      pop: true
+    - match: '\('
+      push: parentheses
+    - include: scope:source.ts
+
+  declaration:
+    - match: ';'
+      pop: true
+    - include: scope:source.ts

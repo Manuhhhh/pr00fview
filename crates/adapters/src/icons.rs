@@ -88,6 +88,9 @@ pub fn built_in() -> Vec<(&'static str, IconSet)> {
     let shipped = [
         built_in!("rust", "logo.svg", "file.svg", "target.svg"),
         built_in!("rust-tests"),
+        // Before the languages whose files they also claim.
+        built_in!("react", "logo.svg"),
+        built_in!("angular", "logo.svg"),
         built_in!("typescript", "logo.svg", "modules.svg"),
         built_in!("vitest", "logo.svg"),
         built_in!("bun", "logo.svg"),

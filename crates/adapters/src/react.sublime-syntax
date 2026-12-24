@@ -1,0 +1,94 @@
+%YAML 1.2
+---
+# JSX over the TypeScript grammar. Text between tags is text: nothing in it is a keyword.
+name: React
+file_extensions: [tsx, jsx]
+scope: source.tsx
+
+variables:
+  tag: '[A-Za-z_$][A-Za-z0-9_$.:-]*'
+  # Where an expression starts. After a name a `<` compares, or opens type arguments.
+  start: '(?:^|(?<=[\s(,=:?&|\[{};>]))'
+
+contexts:
+  main:
+    - match: '{{start}}<>'
+      scope: punctuation.definition.tag.tsx
+      push: children
+    # `<T,>`, `<T extends U>` and the type `<T>(…) => …` are type parameters.
+    - match: '{{start}}(<)(?![A-Z][A-Za-z0-9_$]*(?:\s*,|\s+extends\b|>\())({{tag}})(?=\s|/?>|<|$)'
+      captures:
+        1: punctuation.definition.tag.tsx
+        2: entity.name.tag.tsx
+      push: tag
+    - include: scope:source.ts
+
+  tag:
+    - match: '/>'
+      scope: punctuation.definition.tag.tsx
+      pop: true
+    - match: '>'
+      scope: punctuation.definition.tag.tsx
+      set: children
+    - match: '\{'
+      push: braces
+    - match: '"'
+      push: double_quoted
+    - match: ''''
+      push: single_quoted
+    - match: '/\*'
+      push: comment
+    - match: '//.*$'
+      scope: comment.line.double-slash.tsx
+    - match: '<[^<>]*>'
+      scope: storage.type.tsx
+    - match: '[A-Za-z_$][A-Za-z0-9_$:-]*'
+      scope: entity.other.attribute-name.tsx
+    - match: '='
+      scope: keyword.operator.tsx
+
+  children:
+    - match: '</'
+      scope: punctuation.definition.tag.tsx
+      set: closing
+    - match: '<>'
+      scope: punctuation.definition.tag.tsx
+      push: children
+    - match: '(<)({{tag}})'
+      captures:
+        1: punctuation.definition.tag.tsx
+        2: entity.name.tag.tsx
+      push: tag
+    - match: '\{'
+      push: braces
+    - match: '&#?[A-Za-z0-9]+;'
+      scope: constant.character.entity.tsx
+
+  closing:
+    - match: '>'
+      scope: punctuation.definition.tag.tsx
+      pop: true
+    - match: '{{tag}}'
+      scope: entity.name.tag.tsx
+
+  braces:
+    - match: '\}'
+      pop: true
+    - match: '\{'
+      push: braces
+    - include: main
+
+  double_quoted:
+    - meta_scope: string.quoted.double.tsx
+    - match: '"'
+      pop: true
+
+  single_quoted:
+    - meta_scope: string.quoted.single.tsx
+    - match: ''''
+      pop: true
+
+  comment:
+    - meta_scope: comment.block.tsx
+    - match: '\*/'
+      pop: true

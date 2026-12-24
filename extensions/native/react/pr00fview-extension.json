@@ -1,0 +1,13 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "react",
+  "name": "React",
+  "category": "coloring",
+  "detect": {
+    "file_suffixes": [
+      ".tsx",
+      ".jsx"
+    ]
+  }
+}

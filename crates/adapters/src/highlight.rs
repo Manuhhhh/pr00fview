@@ -407,6 +407,8 @@ impl State {
             ("Lean", include_str!("lean.sublime-syntax")),
             ("TOML", include_str!("toml.sublime-syntax")),
             ("TypeScript", include_str!("typescript.sublime-syntax")),
+            ("React", include_str!("react.sublime-syntax")),
+            ("Angular", include_str!("angular.sublime-syntax")),
         ] {
             match parse_syntax(grammar) {
                 Ok(definition) => builder.add(definition),

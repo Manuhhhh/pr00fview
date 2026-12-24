@@ -16,8 +16,10 @@ use crate::{
 const FILE: &str = "extensions.json";
 const MAX_BYTES: u64 = 64 * 1024;
 /// The format written now. A list without it predates the split of the Blood contracts, and
-/// one before 3 what is on from the start.
-const VERSION: u64 = 3;
+/// one before 3 what is on from the start. Before 4, TypeScript also colored what React does.
+const VERSION: u64 = 4;
+const SINCE_THE_START: u64 = 3;
+const REACT_APART: u64 = 4;
 /// On for every project until the user says otherwise.
 const FROM_THE_START: [&str; 1] = [crate::sql::ID];
 
@@ -92,6 +94,9 @@ fn read_both(path: &Path) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
     if value.get("version").is_none() && ids.contains(EFFECTS_ID) {
         ids.insert(REFINEMENTS_ID.to_owned());
     }
+    if value["version"].as_u64().unwrap_or(0) < REACT_APART && ids.contains("typescript") {
+        ids.insert("react".to_owned());
+    }
     let withheld = value["withheld"].as_array().map(texts);
     Ok((ids, withheld.unwrap_or_default()))
 }
@@ -104,7 +109,7 @@ fn read_global(path: &Path) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> 
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    if version.unwrap_or(0) < VERSION {
+    if version.unwrap_or(0) < SINCE_THE_START {
         ids.extend(FROM_THE_START.map(str::to_owned));
     }
     Ok((ids, withheld))
@@ -204,6 +209,21 @@ mod tests {
         set_in(config, None, &off, Scope::Off).unwrap();
         let (kept, _) = load_in(config, None);
         assert!(kept.active("blood-contracts") && !kept.active("blood-refinements"));
+    }
+
+    #[test]
+    fn a_list_from_before_react_keeps_coloring_its_files_until_it_is_switched_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, react) = (tmp.path(), ["react".to_owned()]);
+        let list = config.join("pr00fview").join(FILE);
+        fs::create_dir_all(list.parent().unwrap()).unwrap();
+        fs::write(&list, r#"{"active":["typescript"],"version":3}"#).unwrap();
+        let kept = || load_in(config, None).0;
+        // SQL was switched off there, and stays so.
+        assert!(kept().active("react") && !kept().active("sql"));
+        set_in(config, None, &react, Scope::Off).unwrap();
+        assert!(kept().active("typescript") && !kept().active("react"));
+        assert!(!kept().active("sql") && !kept().active("angular"));
     }
 
     #[test]
