@@ -9,3 +9,5 @@ see the [press kit](https://angular.dev/press-kit). The names and
 logos are trademarks of their owners and only identify the tools.
 
 `blood/logo.png` identifies the [Blood](https://blood-lang.org/) language; the user supplied it.
+
+`flint/logo.svg`, a stone and its sparks, was drawn for Pr00fview; it is not an official logo of Flint.

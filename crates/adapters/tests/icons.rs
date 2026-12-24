@@ -192,6 +192,7 @@ fn every_built_in_declaration_reads_whole() {
             "docker",
             "markdown",
             "sql",
+            "flint",
         ]
         .contains(id)
         {
@@ -204,6 +205,7 @@ fn every_built_in_declaration_reads_whole() {
     };
     for (owner, name) in [
         ("rust", "a.rs"),
+        ("flint", "flint"),
         ("typescript", "a.js"),
         ("react", "a.jsx"),
         ("react", "a.tsx"),

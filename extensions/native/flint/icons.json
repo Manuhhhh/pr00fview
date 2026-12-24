@@ -1,7 +1,6 @@
 {
-  "logo": {
-    "label": "Fl",
-    "background": "#57606a",
-    "color": "#ffffff"
+  "logo": "logo.svg",
+  "icons": {
+    "flint": "logo.svg"
   }
 }

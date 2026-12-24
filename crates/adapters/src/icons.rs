@@ -145,7 +145,7 @@ pub fn built_in() -> Vec<(&'static str, IconSet)> {
         built_in!("aeneas-lean"),
         built_in!("tla-ts"),
         built_in!("cargo"),
-        built_in!("flint"),
+        built_in!("flint", "logo.svg"),
         built_in!("monochrome", "logo.svg"),
         built_in!("themes", "logo.svg"),
         built_in!(
