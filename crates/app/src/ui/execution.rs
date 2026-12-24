@@ -103,13 +103,15 @@ pub(super) struct State {
 
 impl ReviewView {
     pub(super) fn execution_allowed(&self, category: Category, file: &Identity) -> bool {
-        matches!(
-            (category, file.provider.as_str()),
-            (
-                Category::Tests,
-                "vitest" | "rust-tests" | "blood-tests" | "bun"
-            ) | (Category::Properties, "tla-ts")
-        ) && self.services.execution.is_some()
+        let external = &self.services.external;
+        let runs = match (category, file.provider.as_str()) {
+            (Category::Tests, "vitest" | "rust-tests" | "blood-tests" | "bun")
+            | (Category::Properties, "tla-ts") => true,
+            // An installed one is offered only while it may run in this project.
+            (Category::Tests, id) => external.runners.contains(id) && self.ext.allowed.contains(id),
+            _ => false,
+        };
+        runs && self.services.execution.is_some()
             && self.root.as_ref().is_some_and(|root| root.is_absolute())
             && !self.ext.pending
             && self.extension_mode(&file.provider) != Mode::Off

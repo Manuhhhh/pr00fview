@@ -1,11 +1,11 @@
 //! Runs the tests of one Blood file and reads the report `blood test` writes as JSON.
-use std::{env, path::PathBuf, process::Command, sync::atomic::AtomicBool, time::Duration};
+use std::{env, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
 use pr00fview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
 use serde_json::Value;
 
 use super::{cancelled, relative, report, resolve};
-use crate::{native_lsp, supervisor};
+use crate::{native_lsp, platform, supervisor};
 
 const DEADLINE: Duration = Duration::from_secs(10 * 60);
 pub(super) const UNPINNED: &str = "Blood toolchain and dependencies are not pinned";
@@ -29,10 +29,9 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
         .iter()
         .flat_map(env::split_paths)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("blood"))
-        .find(|file: &PathBuf| file.is_file())
+        .find_map(|dir| platform::program_in(&dir, "blood"))
         .ok_or("blood was not found")?;
-    let mut command = Command::new(program);
+    let mut command = platform::program(program);
     command
         .current_dir(&package)
         // A cached verdict would be shown as if the test had just run.

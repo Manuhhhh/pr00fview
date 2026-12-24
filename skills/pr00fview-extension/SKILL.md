@@ -4,7 +4,7 @@ description: "Trigger: create extension, nueva extensión, provider, linter, LSP
 license: Apache-2.0
 metadata:
   author: "Manuhhhh"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Activation Contract
@@ -50,7 +50,7 @@ Running and testing are separate pieces:
 |--------|-------|
 | A run, check, test or lint button | `actions.json`. It types the line into a terminal; a `test` command marks no result on any test. |
 | Tests listed in the panel | A provider: installable, or built in as Rust. |
-| ✓ or × on each listed test | A runner built into `crates/adapters/src/execution/` and allowed in `execution_allowed` (`crates/app/src/ui/execution.rs`). An installed provider only lists. |
+| ✓ or × on each listed test | Installable: `"runs": true` in the manifest and an answer to `"method": "run"`, as in `extensions/node-test`. Built in: a runner in `crates/adapters/src/execution/`, allowed in `execution_allowed` (`crates/app/src/ui/execution.rs`). |
 
 ## Execution Steps
 
@@ -60,6 +60,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
 2. Installable provider: copy `extensions/node-test/`, or `extensions/panel-example/` for a panel.
    - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
    - `command[0]` is an executable file of the folder. For Windows add a `.cmd` with the same name next to it: `@node "%~dp0provider.mjs" %*`.
+   - A provider that runs tests gives one result per requested key and exits with 0 even when a test fails. Leave out a test whose result is unknown: never report it as passed.
    - Paths in the messages use `/` on every system.
    - Panel: the program stays running and draws by sending blocks, one JSON message per line.
      - stdout is only protocol: write logs to stderr and flush each line. One invalid message stops it.

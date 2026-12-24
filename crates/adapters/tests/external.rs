@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::{
+    collections::HashMap,
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -8,8 +9,12 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::panel::Category,
+    domain::{
+        execution::{RunReport, RunRequest, Status},
+        panel::{Category, Declaration, Identity, Relation},
+    },
     ports::{
+        execution::Execution,
         extension::{Inventory, Provider},
         files::FileReader,
     },
@@ -257,4 +262,233 @@ fn permissions_are_kept_per_project_apart_from_preferences() {
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
     assert!(external::set_grant_in(config, one, "demo", Some("abc")).is_err());
+}
+
+/// Answers that every test passed, so what reaches it is seen.
+struct BuiltIn;
+impl Execution for BuiltIn {
+    fn run(&self, request: &RunRequest, _: &AtomicBool) -> Result<RunReport, String> {
+        Err(format!("built in: {}", request.file.provider))
+    }
+    fn fingerprint(&self, _: &RunRequest) -> Result<String, String> {
+        Ok("built in".into())
+    }
+}
+
+impl Setup {
+    /// The manifest says that it also runs tests.
+    fn running(script: &str) -> Self {
+        let setup = Self::new(script);
+        let manifest = MANIFEST.replace(r#""category""#, r#""runs":true,"category""#);
+        fs::write(setup.source.join("pr00fview-extension.json"), manifest).unwrap();
+        setup
+    }
+
+    fn results(results: &str) -> Self {
+        Self::running(&format!(
+            "cat > request.json\ncat <<'ANSWER'\n{{\"protocol\":1,\"results\":{results}}}\nANSWER"
+        ))
+    }
+
+    fn request(&self, provider: &str, keys: &[&str]) -> RunRequest {
+        let identity = |key: &str| Identity {
+            provider: provider.into(),
+            root: PathBuf::new(),
+            path: "a.demo".into(),
+            key: key.into(),
+        };
+        let row = |key: &&str| Declaration {
+            identity: identity(key),
+            label: (*key).into(),
+            line: 1,
+            relation: Relation::Unlinked,
+            links: Vec::new(),
+        };
+        RunRequest {
+            workspace: self.workspace.clone(),
+            file: identity(""),
+            rows: keys.iter().map(row).collect(),
+        }
+    }
+
+    /// Runs `keys` with the permission of the files as they were installed.
+    fn run(&self, keys: &[&str], cancel: bool) -> Result<RunReport, String> {
+        let installed = Arc::new(vec![self.installed()]);
+        fs::write(
+            self.workspace.join("grant"),
+            external::digest(&installed[0]).unwrap(),
+        )
+        .unwrap();
+        external::Runs::with_grants(installed, Arc::new(BuiltIn), |workspace| {
+            let grant = fs::read_to_string(workspace.join("grant")).unwrap();
+            HashMap::from([("demo".to_owned(), grant)])
+        })
+        .run(&self.request("demo", keys), &AtomicBool::new(cancel))
+    }
+}
+
+#[test]
+fn an_installed_provider_gives_each_test_its_own_result() {
+    let setup = Setup::results(
+        r#"[{"key":"two","status":"failed","detail":"boom"},{"key":"one","status":"passed"},
+        {"key":"three","status":"skipped"}]"#,
+    );
+    let report = setup.run(&["one", "two", "three", "four"], false).unwrap();
+    let rows: Vec<_> = report
+        .rows
+        .iter()
+        .map(|r| {
+            let (status, detail) = (r.outcome.status, r.outcome.detail.as_str());
+            (r.identity.key.as_str(), status, detail)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("one", Status::Passed, ""),
+            ("two", Status::Failed, "boom"),
+            ("three", Status::Skipped, ""),
+        ]
+    );
+    assert_eq!(report.summary, "Demo tests failed");
+    assert_eq!(report.diagnostics, ["1 listed tests without a result"]);
+    assert_eq!(report.fingerprint, None);
+    let request = fs::read_to_string(setup.workspace.join("request.json")).unwrap();
+    let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(
+        request,
+        serde_json::json!({"protocol":1,"method":"run","root":"","file":"a.demo",
+            "tests":["one","two","three","four"]})
+    );
+}
+
+#[test]
+fn a_run_that_does_not_account_for_every_test_never_says_that_it_passed() {
+    for (results, expected) in [
+        ("[]", "Demo tests ran none of this file's tests"),
+        (
+            r#"[{"key":"one","status":"skipped"},{"key":"two","status":"pending"}]"#,
+            "Demo tests ran none of this file's tests",
+        ),
+        (
+            r#"[{"key":"one","status":"passed"}]"#,
+            "Demo tests did not say how every test ended",
+        ),
+        (
+            r#"[{"key":"one","status":"passed"},{"key":"two","status":"passed"}]"#,
+            "Demo tests passed",
+        ),
+    ] {
+        let report = Setup::results(results).run(&["one", "two"], false).unwrap();
+        assert_eq!(report.summary, expected, "{results}");
+    }
+}
+
+#[test]
+fn one_wrong_result_rejects_all_of_them() {
+    for (results, expected) in [
+        (
+            r#"[{"key":"one","status":"passed"},{"key":"x","status":"passed"}]"#,
+            "not asked",
+        ),
+        (
+            r#"[{"key":"one","status":"passed"},{"key":"one","status":"passed"}]"#,
+            "two results",
+        ),
+        (
+            r#"[{"key":"one","status":"passed"},{"key":"one","status":"failed"}]"#,
+            "two results",
+        ),
+        (r#"[{"key":"one","status":"ok"}]"#, "status"),
+        (r#"[{"key":"one","status":"proved"}]"#, "status"),
+        (r#"[{"key":"one"}]"#, "status"),
+        (r#"[{"status":"passed"}]"#, "key"),
+        (r#"[{"key":"one","status":"passed","detail":3}]"#, "detail"),
+        ("7", "results"),
+    ] {
+        let error = Setup::results(results).run(&["one"], false).unwrap_err();
+        assert!(error.contains(expected), "{results}: {error}");
+    }
+    let answer = r#"{"protocol":1,"results":[{"key":"one","status":"passed"}]}"#;
+    let failing = Setup::running(&format!("echo '{answer}'; exit 1"));
+    assert!(failing.run(&["one"], false).unwrap_err().contains("failed"));
+}
+
+#[test]
+fn tests_with_one_name_are_not_run_as_if_they_were_one() {
+    let setup = Setup::results(r#"[{"key":"one","status":"passed"}]"#);
+    let report = setup.run(&["one", "twin", "twin"], false).unwrap();
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(
+        report.summary,
+        "Demo tests did not say how every test ended"
+    );
+    let request = fs::read_to_string(setup.workspace.join("request.json")).unwrap();
+    assert!(!request.contains("twin"), "{request}");
+    let setup = Setup::results("[]");
+    assert!(setup.run(&["twin", "twin"], false).is_err());
+    assert!(!setup.launched());
+}
+
+#[test]
+fn tests_run_only_with_permission_and_only_where_the_manifest_says_so() {
+    let run = |setup: &Setup, grants: fn(&Path) -> HashMap<String, String>, provider: &str| {
+        let installed = Arc::new(external::installed(&setup.providers).0);
+        let runs = external::Runs::with_grants(installed, Arc::new(BuiltIn), grants);
+        let request = setup.request(provider, &["one"]);
+        let error = runs.run(&request, &AtomicBool::new(false)).unwrap_err();
+        assert!(!setup.launched());
+        (error, runs.fingerprint(&request))
+    };
+    let setup = Setup::results("[]");
+    setup.installed();
+    let (error, fingerprint) = run(&setup, |_| HashMap::new(), "demo");
+    assert!(error.contains("not allowed"), "{error}");
+    assert!(fingerprint.is_err());
+    let old = |_: &Path| HashMap::from([("demo".to_owned(), "of other files".to_owned())]);
+    assert!(run(&setup, old, "demo").0.contains("changed"));
+    // The rest is still run by what ships with Pr00fview.
+    let (error, fingerprint) = run(&setup, old, "vitest");
+    assert_eq!(
+        (error.as_str(), fingerprint),
+        ("built in: vitest", Ok("built in".into()))
+    );
+    let lists = Setup::answering(ANSWER);
+    lists.installed();
+    assert_eq!(run(&lists, old, "demo").0, "built in: demo");
+}
+
+#[test]
+fn a_cancelled_run_gives_no_result() {
+    let setup = Setup::results(r#"[{"key":"one","status":"passed"}]"#);
+    let report = setup.run(&["one"], true).unwrap();
+    assert_eq!(
+        (report.rows.len(), report.summary.as_str()),
+        (0, "Demo tests cancelled")
+    );
+    assert!(!setup.launched());
+}
+
+#[test]
+fn only_a_provider_of_tests_says_that_it_runs() {
+    for (from, to) in [
+        (
+            r#""category":"tests""#,
+            r#""runs":"yes","category":"tests""#,
+        ),
+        (
+            r#""category":"tests""#,
+            r#""runs":true,"category":"properties""#,
+        ),
+        (
+            r#""category":"tests""#,
+            r#""runs":true,"category":"linter""#,
+        ),
+    ] {
+        let setup = Setup::answering(ANSWER);
+        let manifest = MANIFEST.replace(from, to);
+        fs::write(setup.source.join("pr00fview-extension.json"), manifest).unwrap();
+        let why = external::install(&setup.source, &setup.providers).unwrap_err();
+        assert!(why.to_string().contains("runs"), "{to}: {why}");
+    }
 }

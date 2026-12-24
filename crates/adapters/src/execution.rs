@@ -2,14 +2,17 @@
 //! these adapters run trusted project code, not sandboxed code.
 mod blood;
 mod bun;
+#[cfg(unix)]
 mod fingerprint;
 mod rust;
+#[cfg(unix)]
+mod target;
+#[cfg(unix)]
 mod tla;
+#[cfg(unix)]
 mod vitest;
 
 use std::{
-    fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -19,6 +22,18 @@ use pr00fview_core::{
     ports::execution::Execution,
 };
 
+#[cfg(unix)]
+use target::Target;
+
+use crate::platform;
+
+/// The tools that npm installs in a project are started on Windows by a script, which neither
+/// says exactly what it will run nor can be kept from changing meanwhile.
+#[cfg(windows)]
+fn unpinnable(provider: &str) -> String {
+    format!("running {provider} is not available on Windows")
+}
+
 /// The built-in local execution providers, separate from passive discovery.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalExecution;
@@ -26,8 +41,12 @@ pub struct LocalExecution;
 impl Execution for LocalExecution {
     fn run(&self, request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport, String> {
         match request.file.provider.as_str() {
+            #[cfg(unix)]
             vitest::ID => vitest::run(request, cancel),
+            #[cfg(unix)]
             tla::ID => tla::run(request, cancel),
+            #[cfg(windows)]
+            name @ ("vitest" | crate::tla::ID) => Err(unpinnable(name)),
             crate::rust_tests::ID => rust::run(request, cancel),
             crate::blood_tests::ID => blood::run(request, cancel),
             crate::bun::ID => bun::run(request, cancel),
@@ -37,8 +56,12 @@ impl Execution for LocalExecution {
 
     fn fingerprint(&self, request: &RunRequest) -> Result<String, String> {
         match request.file.provider.as_str() {
+            #[cfg(unix)]
             vitest::ID => vitest::fingerprint(&Target::resolve(request, vitest::ID)?),
+            #[cfg(unix)]
             tla::ID => tla::fingerprint(request),
+            #[cfg(windows)]
+            name @ ("vitest" | crate::tla::ID) => Err(unpinnable(name)),
             crate::rust_tests::ID => Err(rust::UNPINNED.into()),
             crate::blood_tests::ID => Err(blood::UNPINNED.into()),
             crate::bun::ID => Err(bun::UNPINNED.into()),
@@ -47,89 +70,23 @@ impl Execution for LocalExecution {
     }
 }
 
-struct Target {
-    workspace: PathBuf,
-    package: PathBuf,
-    file: PathBuf,
-    launcher: PathBuf,
-    executable: PathBuf,
-}
-
-impl Target {
-    fn resolve(request: &RunRequest, tool: &str) -> Result<Self, String> {
-        if !request.workspace.is_absolute()
-            || !relative(&request.file.root)
-            || !relative(&request.file.path)
-            || request.file.path.as_os_str().is_empty()
-        {
-            return Err("expected an absolute workspace and relative package/file paths".into());
-        }
-        let workspace = resolve(&request.workspace)?;
-        let package = workspace.join(&request.file.root);
-        if !package.is_dir() || resolve(&package)? != package {
-            return Err("package is not a directory confined to the workspace".into());
-        }
-        let file = package.join(&request.file.path);
-        if resolve(&file)? != file || !file.is_file() {
-            return Err("selected file is not a regular file confined to the package".into());
-        }
-        let launcher = match local_launcher(&package, tool)? {
-            Some(path) => Some(path),
-            None if package != workspace => local_launcher(&workspace, tool)?,
-            None => None,
-        }
-        .ok_or_else(|| format!("missing local tool: {tool}"))?;
-        let executable = resolve(&launcher)?;
-        if !executable.starts_with(&workspace)
-            || !fs::metadata(&executable)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        {
-            return Err(format!(
-                "not a confined local executable: {}",
-                launcher.display()
-            ));
-        }
-        Ok(Self {
-            workspace,
-            package,
-            file,
-            launcher,
-            executable,
-        })
-    }
-}
-
-// Only an absent entry allows fallback. In particular, a broken launcher
-// symlink is present and must be rejected when its target is resolved.
-fn local_launcher(root: &Path, tool: &str) -> Result<Option<PathBuf>, String> {
-    let mut path = root.to_path_buf();
-    for name in ["node_modules", ".bin", tool] {
-        path.push(name);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if name == tool || meta.is_dir() => {}
-            Ok(_) => return Err(format!("unconfined tool directory: {}", path.display())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
-    }
-    Ok(Some(path))
-}
-
 fn resolve(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))
+    platform::real_path(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn relative(path: &Path) -> bool {
+pub(crate) fn relative(path: &Path) -> bool {
+    // Windows reads both separators and writes its own.
+    #[cfg(windows)]
+    let path = Path::new(&path.as_os_str().to_string_lossy().replace('/', "\\")).to_owned();
     path.components().all(|c| matches!(c, Component::Normal(_)))
         && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
 }
 
-fn cancelled(cancel: &AtomicBool) -> bool {
+pub(crate) fn cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Acquire)
 }
 
-fn report(summary: &str, diagnostics: Vec<String>) -> RunReport {
+pub(crate) fn report(summary: &str, diagnostics: Vec<String>) -> RunReport {
     RunReport {
         summary: summary.into(),
         diagnostics,

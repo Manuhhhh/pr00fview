@@ -3703,6 +3703,7 @@ mod installed_providers {
             panel: Arc::new(|_, _| None),
             kill_servers: Arc::new(|| {}),
             names: vec![("demo".into(), "Demo tests".into())],
+            runners: Default::default(),
             bind: Arc::new(move |_, _| {
                 let rows = usize::from(granted(&bound));
                 vec![many("demo", Category::Tests, rows, 0)]

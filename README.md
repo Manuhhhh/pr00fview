@@ -600,8 +600,24 @@ and one response on stdout:
 
 `{"protocol":1,"error":"…"}` reports a failure. `text` is the saved file, `path`
 must be one that was sent and `links` is optional. A read has 10 seconds and 4 MiB
-of sources; any malformed entry rejects the whole answer. Installed providers only
-list declarations: Pr00fview does not run their tests yet.
+of sources; any malformed entry rejects the whole answer.
+
+A provider of `tests` whose manifest also says `"runs": true` runs what it lists. While it is
+allowed, its files get the same run buttons as the built-in ones, and the same question
+before running a project that is not trusted yet. It starts in the workspace and gets the
+`key` of each listed test of one file; a key listed twice is left out, as its results could
+not be told apart:
+
+    {"protocol":1,"method":"run","root":"","file":"a.test.mjs","tests":["suite > case"]}
+    {"protocol":1,"results":[{"key":"suite > case","status":"failed","detail":"…"}],
+     "warnings":[]}
+
+`status` is `passed`, `failed`, `skipped` or `pending`, and `detail` is optional. A failed test
+is a result: the program still ends with 0, and any other exit is an error of its own. A run
+has 10 minutes and 1 MiB of answer, and **Cancel** ends it. A result that was not asked for,
+repeated or malformed rejects the whole answer, and a test without a result is shown as such,
+never as passed. Pr00fview cannot tell what the program read, so results are shown as those of
+the last run. They are never verification evidence.
 
 ### Linters
 

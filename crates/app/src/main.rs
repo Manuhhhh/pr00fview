@@ -137,6 +137,7 @@ fn main() {
     let typing_colors = colors.clone();
     let last: LastRun = Arc::default();
     let (verify_last, refresh_last) = (last.clone(), last);
+    let added = installed_providers();
     let services = ui::Services {
         external: ui::External {
             natives: native_extensions(),
@@ -148,9 +149,12 @@ fn main() {
                 verify_core::appearance::uninstall(&dir, folder)?;
                 Ok(verify_core::palettes::all(Some(&dir)).0)
             }),
-            ..external_services()
+            ..external_services(added.clone())
         },
-        execution: Some(Arc::new(verify_core::execution::LocalExecution)),
+        execution: Some(Arc::new(external::Runs::new(
+            added,
+            Arc::new(verify_core::execution::LocalExecution),
+        ))),
         providers: Arc::new(vec![
             Box::new(verify_core::vitest::Vitest),
             Box::new(verify_core::tla::TlaTs),
@@ -395,7 +399,7 @@ fn native_extensions() -> Vec<ui::NativeInfo> {
 }
 
 /// The providers installed by the user. Listing them runs nothing from them.
-fn external_services() -> ui::External {
+fn installed_providers() -> Arc<Vec<external::Installed>> {
     let (installed, problems) = match external::directory() {
         Ok(directory) => external::installed(&directory),
         Err(_) => Default::default(),
@@ -403,12 +407,18 @@ fn external_services() -> ui::External {
     for problem in problems {
         eprintln!("pr00fview: ignored extension: {problem}");
     }
-    let installed = Arc::new(installed);
+    Arc::new(installed)
+}
+
+/// What the interface needs to list, allow and start them.
+fn external_services(installed: Arc<Vec<external::Installed>>) -> ui::External {
     let names = installed
         .iter()
         .filter(|i| i.category.is_some())
         .map(|i| (i.id.clone(), i.name.clone()))
         .collect();
+    let runners = installed.iter().filter(|i| i.runs);
+    let runners = runners.map(|i| i.id.clone()).collect();
     let mut linters: Vec<ui::LinterInfo> = installed
         .iter()
         .filter(|i| i.is_linter())
@@ -469,6 +479,7 @@ fn external_services() -> ui::External {
         natives: Vec::new(),
         actions: Vec::new(),
         names,
+        runners,
         linters,
         servers,
         bundled,

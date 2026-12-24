@@ -2,10 +2,8 @@
 //! It never falls back from one to the other: a Cargo pass is not a Flint pass.
 use std::{
     collections::HashMap,
-    env, fs,
-    os::unix::fs::PermissionsExt,
+    env,
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::atomic::AtomicBool,
     time::Duration,
 };
@@ -16,7 +14,7 @@ use pr00fview_core::domain::{
 };
 
 use super::{cancelled, relative, report, resolve};
-use crate::{project_prefs, supervisor};
+use crate::{platform, project_prefs, supervisor};
 
 /// Building can take long before the first test runs.
 const DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -58,7 +56,7 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
         return Ok(report(&format!("{tool} test cancelled"), Vec::new()));
     }
     let program = program(tool, &workspace, &package)?;
-    let mut command = Command::new(program);
+    let mut command = platform::program(program);
     command
         .current_dir(&package)
         .env("CARGO_TERM_COLOR", "never")
@@ -165,23 +163,20 @@ fn select(file: &Path, has_library: bool) -> Result<Selection, String> {
 
 /// Flint may be the project's own launcher; Cargo is always the machine's.
 fn program(tool: &str, workspace: &Path, package: &Path) -> Result<PathBuf, String> {
-    let runnable = |file: &PathBuf| {
-        fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
     let local = (tool == "flint")
-        .then(|| [package.join(tool), workspace.join(tool)])
+        .then_some([package, workspace])
         .into_iter()
-        .flatten();
+        .flatten()
+        .map(Path::to_owned);
     let path = env::var_os("PATH").unwrap_or_default();
-    let home = env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo/bin"));
+    let home = platform::home().map(|home| home.join(".cargo/bin"));
     local
         .chain(
             env::split_paths(&path)
                 .chain(home)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(tool)),
+                .filter(|dir| dir.is_absolute()),
         )
-        .find(runnable)
+        .find_map(|dir| platform::program_in(&dir, tool).filter(|file| platform::runs(file)))
         .ok_or_else(|| format!("{tool} was not found"))
 }
 

@@ -4,6 +4,7 @@
   "id": "node-test",
   "name": "node:test",
   "category": "tests",
+  "runs": true,
   "detect": { "file_suffixes": [".test.mjs"] },
   "command": ["provider.mjs"]
 }

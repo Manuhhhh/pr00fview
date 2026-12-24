@@ -105,6 +105,8 @@ pub struct External {
     pub install: Install,
     /// Id and display name of each one.
     pub names: Vec<(String, String)>,
+    /// Ids of the installed ones that also run the tests they list.
+    pub runners: HashSet<String>,
     /// The providers for a workspace; the flag cancels their running reads.
     pub bind: Bind,
     /// Ids allowed to run their current files in a workspace.
@@ -140,6 +142,7 @@ impl Default for External {
             missing: Arc::new(|_| HashMap::new()),
             install: Arc::new(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
             names: Vec::new(),
+            runners: HashSet::new(),
             bind: Arc::new(|_, _| Vec::new()),
             allowed: Arc::new(|_| HashSet::new()),
             // Unwired: nothing is trusted, and no folder is asked about on opening.

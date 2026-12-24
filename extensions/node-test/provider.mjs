@@ -1,21 +1,46 @@
 #!/usr/bin/env node
-// Example Pr00fview provider, protocol 1: lists literal `test('name')` and `it('name')` calls.
-// One request arrives on stdin and one response leaves on stdout, both as JSON.
+// Example Pr00fview provider, protocol 1: lists literal `test('name')` and `it('name')` calls,
+// and runs them. One request arrives on stdin and one response leaves on stdout, both as JSON.
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { run } from 'node:test'
+
+function discover({ files }) {
+  const call = /^\s*(?:test|it)(?:\.\w+)?\(\s*(['"])((?:\\.|(?!\1).)*)\1/
+  const declarations = []
+  for (const { path, text } of files) {
+    text.split('\n').forEach((line, index) => {
+      const name = line.match(call)?.[2]
+      if (name) declarations.push({ path, key: name, label: name, line: index + 1 })
+    })
+  }
+  return { declarations, warnings: ['Only literal names on the line of the call are listed.'] }
+}
+
+// It starts in the workspace. A failed test is a result, not a failure of this program.
+async function results({ root, file, tests }) {
+  const asked = new Set(tests)
+  const found = new Map()
+  const repeated = new Set()
+  const record = (event, status) => {
+    const { name, details } = event
+    if (details?.type === 'suite' || !asked.has(name)) return
+    if (found.has(name)) repeated.add(name)
+    if (event.skip !== undefined && event.skip !== false) status = 'skipped'
+    else if (event.todo !== undefined && event.todo !== false) status = 'pending'
+    const error = details?.error
+    found.set(name, { key: name, status, detail: error?.cause?.message ?? error?.message ?? '' })
+  }
+  const events = run({ files: [join(process.cwd(), root, file)] })
+  for await (const { type, data } of events) {
+    if (type === 'test:pass') record(data, 'passed')
+    if (type === 'test:fail') record(data, 'failed')
+  }
+  // Two tests with one name cannot be told apart, so neither gets a result.
+  for (const name of repeated) found.delete(name)
+  return { results: [...found.values()], warnings: [] }
+}
 
 const request = JSON.parse(readFileSync(0, 'utf8'))
-const call = /^\s*(?:test|it)(?:\.\w+)?\(\s*(['"])((?:\\.|(?!\1).)*)\1/
-const declarations = []
-for (const { path, text } of request.files) {
-  text.split('\n').forEach((line, index) => {
-    const name = line.match(call)?.[2]
-    if (name) declarations.push({ path, key: name, label: name, line: index + 1 })
-  })
-}
-process.stdout.write(
-  JSON.stringify({
-    protocol: 1,
-    declarations,
-    warnings: ['Only literal names on the line of the call are listed.'],
-  }),
-)
+const answer = request.method === 'run' ? await results(request) : discover(request)
+process.stdout.write(JSON.stringify({ protocol: 1, ...answer }))

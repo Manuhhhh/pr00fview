@@ -159,6 +159,7 @@ fn fixture(
         Arc::new(|_, _| unreachable!()),
     );
     services.execution = Some(fake);
+    services.external.runners.insert("runs".into());
     services.providers = Arc::new(vec![Box::new(Cases(provider, category))]);
     let root = Path::new("/execution-workspace");
     let view = cx.new(|cx| test_view(services, root, vec![], cx));
@@ -769,5 +770,22 @@ fn an_untrusted_folder_asks_before_verifying_and_a_trusted_one_does_not_ask() {
             assert!(v.activity == Activity::Executing);
         });
         until(cx, view, |v| v.activity == Activity::Idle, |cx| cx.quit());
+    });
+}
+
+#[test]
+fn an_installed_provider_runs_only_while_it_is_allowed_and_says_that_it_can() {
+    gpui_platform::headless().run(|cx| {
+        for (provider, runs) in [("runs", true), ("only-lists", false)] {
+            let (view, file) = fixture(cx, Arc::default(), provider, Category::Tests);
+            view.update(cx, |v, _| {
+                assert!(!v.execution_allowed(Category::Tests, &file));
+                v.ext.allowed.insert(provider.into());
+                assert_eq!(v.execution_allowed(Category::Tests, &file), runs);
+                assert!(!v.execution_allowed(Category::Properties, &file));
+            });
+        }
+        let (view, _) = fixture(cx, Arc::default(), "runs", Category::Tests);
+        until(cx, view, |_| true, |cx| cx.quit());
     });
 }

@@ -16,10 +16,12 @@ use std::{
 use pr00fview_core::{
     domain::{
         diagnostic::{Diagnostic, Severity},
+        execution::{Outcome, RunReport, RunRequest, Status, attribute_rows},
         panel::{Category, Declaration, Identity, Relation},
         surface::Strokes,
     },
     ports::{
+        execution::Execution,
         extension::{Detection, Discovery, Inventory, Provider, ProviderError},
         files::FileReader,
         lint::Linter,
@@ -31,6 +33,7 @@ use serde_json::{Value, json};
 
 pub use crate::lsp::ServerProcesses;
 use crate::{
+    execution::{cancelled, relative, report},
     lsp, panels, platform, preferences,
     sha256::{Sha256, sha256_hex},
     supervisor::{self, Termination},
@@ -48,6 +51,8 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const LINT_DEADLINE: Duration = Duration::from_secs(60);
 pub(crate) const MAX_DIAGNOSTICS: usize = 1_000;
 pub(crate) const MAX_MESSAGE_CHARS: usize = 2_000;
+/// Running tests may build the project first.
+const RUN_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// A server may index the project before it answers the handshake.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 const RESERVED: [&str; 19] = [
@@ -84,6 +89,8 @@ pub struct Installed {
     /// The drawing of an extension that has a panel of its own; `None` for everything else.
     pub panel: Option<Strokes>,
     pub folder: PathBuf,
+    /// Whether it also runs the tests it lists.
+    pub runs: bool,
     suffixes: Vec<String>,
     command: Vec<String>,
 }
@@ -264,6 +271,15 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
         };
         refuse(format!("{} is not executable{hint}", command[0]))
     })?;
+    let runs = match &value["runs"] {
+        Value::Null | Value::Bool(false) => false,
+        Value::Bool(true) if category == Some(Category::Tests) => true,
+        _ => {
+            return Err(refuse(
+                "runs is true or false, and only for category \"tests\"",
+            ));
+        }
+    };
     let panel = drawing(&value)?;
     // A panel is opened by the user, not by a file.
     let suffixes = match (list(&value["detect"]["file_suffixes"]), &panel) {
@@ -279,6 +295,7 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
         id,
         category,
         language,
+        runs,
         command,
     })
 }
@@ -419,6 +436,179 @@ pub fn bind(
         program: Program::new(installed, workspace, grant),
         cancel,
     }))
+}
+
+/// The permissions stored for a workspace, by provider id.
+type Grants = fn(&Path) -> HashMap<String, String>;
+
+/// Runs the tests of the installed providers that can, and leaves the rest to `others`.
+pub struct Runs {
+    installed: Arc<Vec<Installed>>,
+    others: Arc<dyn Execution>,
+    grants: Grants,
+}
+
+impl Runs {
+    pub fn new(installed: Arc<Vec<Installed>>, others: Arc<dyn Execution>) -> Self {
+        Self::with_grants(installed, others, grants)
+    }
+
+    /// [`Runs::new`] with other permissions than those of the user configuration.
+    pub fn with_grants(
+        installed: Arc<Vec<Installed>>,
+        others: Arc<dyn Execution>,
+        grants: Grants,
+    ) -> Self {
+        Self {
+            installed,
+            others,
+            grants,
+        }
+    }
+
+    fn of(&self, provider: &str) -> Option<&Installed> {
+        self.installed.iter().find(|i| i.runs && i.id == provider)
+    }
+}
+
+impl Execution for Runs {
+    fn run(&self, request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport, String> {
+        let Some(installed) = self.of(&request.file.provider) else {
+            return self.others.run(request, cancel);
+        };
+        let grants = (self.grants)(&request.workspace);
+        let grant = grants.get(&installed.id).map(String::as_str);
+        run_tests(
+            &Program::new(installed, &request.workspace, grant),
+            request,
+            cancel,
+        )
+    }
+
+    fn fingerprint(&self, request: &RunRequest) -> Result<String, String> {
+        match self.of(&request.file.provider) {
+            // Nobody knows what it reads, nor which tools it calls.
+            Some(installed) => Err(format!("{}: its inputs are not known", installed.name)),
+            None => self.others.fingerprint(request),
+        }
+    }
+}
+
+fn run_tests(
+    program: &Program,
+    request: &RunRequest,
+    cancel: &AtomicBool,
+) -> Result<RunReport, String> {
+    let (name, file) = (&program.installed.name, &request.file);
+    if !request.workspace.is_absolute() || !relative(&file.root) || !relative(&file.path) {
+        return Err("expected an absolute workspace and relative package/file paths".into());
+    }
+    let (Some(root), Some(path)) = (
+        platform::portable(&file.root),
+        platform::portable(&file.path),
+    ) else {
+        return Err(format!("{name}: {} cannot be sent", file.path.display()));
+    };
+    if cancelled(cancel) {
+        return Ok(report(&format!("{name} cancelled"), Vec::new()));
+    }
+    program.permitted()?;
+    let of_file =
+        |row: &&Declaration| row.identity.root == file.root && row.identity.path == file.path;
+    let rows = request.rows.iter().filter(of_file).count();
+    // What is listed twice under one name could not be told apart in the answer.
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in request.rows.iter().filter(of_file) {
+        *times.entry(&row.identity.key).or_default() += 1;
+    }
+    let asked: Vec<&str> = request
+        .rows
+        .iter()
+        .filter(of_file)
+        .map(|row| row.identity.key.as_str())
+        .filter(|key| times[key] == 1)
+        .collect();
+    if asked.is_empty() {
+        return Err("no tests with a name of their own are listed for this file".into());
+    }
+    let question = json!({
+        "protocol": VERSION,
+        "method": "run",
+        "root": root,
+        "file": path,
+        "tests": asked,
+    });
+    let stdout = program.ask(&question, cancel, RUN_DEADLINE)?;
+    let (cases, mut diagnostics) =
+        results(&asked, &stdout).map_err(|problem| format!("{name}: {problem}"))?;
+    let failed = cases.iter().any(|(_, o)| o.status == Status::Failed);
+    let rows_told = attribute_rows(request, cases);
+    let silent = rows - rows_told.len();
+    if silent > 0 {
+        diagnostics.push(format!("{silent} listed tests without a result"));
+    }
+    let ran = rows_told
+        .iter()
+        .any(|r| matches!(r.outcome.status, Status::Passed | Status::Failed));
+    let summary = match () {
+        () if failed => format!("{name} failed"),
+        () if !ran => format!("{name} ran none of this file's tests"),
+        () if silent > 0 => format!("{name} did not say how every test ended"),
+        () => format!("{name} passed"),
+    };
+    Ok(RunReport {
+        summary,
+        diagnostics,
+        rows: rows_told,
+        fingerprint: None,
+    })
+}
+
+/// The outcome of each key, and the warnings.
+type Told = (Vec<(String, Outcome)>, Vec<String>);
+
+/// How each test ended, and what else it had to say. One malformed, unknown or repeated
+/// result rejects the whole answer: the others would be no more reliable.
+fn results(asked: &[&str], bytes: &[u8]) -> Result<Told, String> {
+    let value = answered(bytes)?;
+    let listed = value["results"]
+        .as_array()
+        .ok_or("invalid answer: results is missing")?;
+    let mut found: BTreeMap<&str, Outcome> = BTreeMap::new();
+    for item in listed {
+        let key = item["key"]
+            .as_str()
+            .ok_or("invalid answer: key is missing")?;
+        if !asked.contains(&key) {
+            return Err(format!("invalid answer: {key} was not asked for"));
+        }
+        let status = match item["status"].as_str() {
+            Some("passed") => Status::Passed,
+            Some("failed") => Status::Failed,
+            Some("skipped") => Status::Skipped,
+            Some("pending") => Status::Pending,
+            _ => {
+                return Err(
+                    "invalid answer: status must be passed, failed, skipped or pending".into(),
+                );
+            }
+        };
+        let detail = match &item["detail"] {
+            Value::Null => String::new(),
+            Value::String(detail) => detail.clone(),
+            _ => return Err("invalid answer: detail must be text".into()),
+        };
+        let outcome = Outcome {
+            status,
+            detail,
+            trace: Vec::new(),
+        };
+        if found.insert(key, outcome).is_some() {
+            return Err(format!("invalid answer: {key} has two results"));
+        }
+    }
+    let told = found.into_iter().map(|(key, o)| (key.to_owned(), o));
+    Ok((told.collect(), warnings(&value)))
 }
 
 /// The linter for one workspace; `None` for anything else.
@@ -846,15 +1036,14 @@ fn answer(id: &str, root: &Path, known: &[&str], bytes: &[u8]) -> Result<Discove
             links,
         });
     }
-    let warnings = value["warnings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
     Ok(Discovery {
         declarations,
-        warnings,
+        warnings: warnings(&value),
     })
+}
+
+fn warnings(value: &Value) -> Vec<String> {
+    let listed = value["warnings"].as_array().into_iter().flatten();
+    let texts = listed.filter_map(Value::as_str);
+    texts.map(str::to_owned).collect()
 }

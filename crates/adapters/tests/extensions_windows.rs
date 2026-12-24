@@ -2,6 +2,7 @@
 //! Extensions made from scratch with what every Windows has: a `.cmd` that starts PowerShell.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool, mpsc},
@@ -10,8 +11,12 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::surface::{Place, Update},
-    ports::{extension::Inventory, lsp::Position},
+    domain::{
+        execution::{RunRequest, Status},
+        panel::{Declaration, Identity, Relation},
+        surface::{Place, Update},
+    },
+    ports::{execution::Execution, extension::Inventory, lsp::Position},
 };
 use verify_core::{external, files::ProjectFiles};
 
@@ -266,4 +271,92 @@ while ([Console]::In.ReadLine() -ne $null) {}
     };
     assert_eq!((view.title.as_str(), view.revision), ("T", 7));
     assert!(setup.workspace.join("opened.txt").exists());
+}
+
+/// Fails unless it was asked with the paths of the protocol.
+const RUNNER: &str = r#"
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+if ($request.method -ne 'run' -or $request.file -ne 'src/a.demo') { exit 3 }
+$results = $request.tests | ForEach-Object { '{"key":"' + $_ + '","status":"passed"}' }
+'{"protocol":1,"results":[' + ($results -join ',') + ']}'
+"#;
+
+#[test]
+fn an_installed_provider_runs_its_tests() {
+    let setup = Setup::new(r#""tests","runs":true"#, r#"["run.cmd"]"#, RUNNER);
+    let (installed, digest) = setup.installed();
+    fs::write(setup.workspace.join("grant"), digest).unwrap();
+    let others = Arc::new(verify_core::execution::LocalExecution);
+    let runs = external::Runs::with_grants(Arc::new(vec![installed]), others, |workspace| {
+        let grant = fs::read_to_string(workspace.join("grant")).unwrap();
+        HashMap::from([("demo".to_owned(), grant)])
+    });
+    let report = runs.run(
+        &request(&setup.workspace, "demo", r"src\a.demo"),
+        &false.into(),
+    );
+    let report = report.unwrap();
+    assert_eq!(report.summary, "Demo passed");
+    assert_eq!(report.rows[0].outcome.status, Status::Passed);
+}
+
+fn request(workspace: &Path, provider: &str, file: &str) -> RunRequest {
+    let identity = |key: &str| Identity {
+        provider: provider.into(),
+        root: PathBuf::new(),
+        path: file.into(),
+        key: key.into(),
+    };
+    RunRequest {
+        workspace: workspace.to_owned(),
+        file: identity(""),
+        rows: vec![Declaration {
+            identity: identity("works"),
+            label: "works".into(),
+            line: 1,
+            relation: Relation::Unlinked,
+            links: Vec::new(),
+        }],
+    }
+}
+
+#[test]
+fn cargo_runs_the_tests_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("a workspace ñ");
+    fs::create_dir_all(workspace.join("src")).unwrap();
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    fs::write(workspace.join("Cargo.toml"), manifest).unwrap();
+    fs::write(workspace.join("src/lib.rs"), "#[test]\nfn works() {}\n").unwrap();
+    let run = |file| {
+        let request = request(&workspace, verify_core::rust_tests::ID, file);
+        verify_core::execution::LocalExecution.run(&request, &false.into())
+    };
+    let report = run(r"src\lib.rs").unwrap();
+    assert_eq!(
+        report.summary, "cargo test passed",
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(report.rows[0].outcome.status, Status::Passed);
+    assert_eq!(report.fingerprint, None);
+    for outside in [
+        r"..\x.rs",
+        r"C:\x.rs",
+        r"src\..\src\lib.rs",
+        r"\x.rs",
+        "src/./lib.rs",
+    ] {
+        assert!(run(outside).unwrap_err().contains("relative"), "{outside}");
+    }
+}
+
+#[test]
+fn what_npm_installs_is_refused_instead_of_run_without_knowing_what_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    for provider in ["vitest", "tla-ts"] {
+        let request = request(dir.path(), provider, "a.test.ts");
+        let run = verify_core::execution::LocalExecution.run(&request, &false.into());
+        assert!(run.unwrap_err().contains("not available on Windows"));
+    }
 }

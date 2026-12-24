@@ -1,13 +1,13 @@
 //! Runs one test file with `bun test` and reads the JUnit report it writes.
 use std::{
-    collections::HashMap, env, fs, io::Read, path::PathBuf, process::Command,
-    sync::atomic::AtomicBool, time::Duration,
+    collections::HashMap, env, fs, io::Read, path::PathBuf, sync::atomic::AtomicBool,
+    time::Duration,
 };
 
 use pr00fview_core::domain::execution::{Outcome, RunReport, RunRequest, Status, attribute_rows};
 
 use super::{cancelled, relative, report, resolve};
-use crate::{native_lsp, supervisor};
+use crate::{native_lsp, platform, supervisor};
 
 const DEADLINE: Duration = Duration::from_secs(60);
 const REPORT_LIMIT: u64 = 4 * 1024 * 1024;
@@ -28,14 +28,13 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
     if cancelled(cancel) {
         return Ok(report("bun test cancelled", Vec::new()));
     }
-    let home = env::var_os("HOME").map(|home| PathBuf::from(home).join(".bun/bin"));
+    let home = platform::home().map(|home| home.join(".bun/bin"));
     let program = native_lsp::search_path()
         .iter()
         .flat_map(env::split_paths)
         .chain(home)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("bun"))
-        .find(|file| file.is_file())
+        .find_map(|dir| platform::program_in(&dir, "bun"))
         .ok_or("bun was not found")?;
     let scratch = tempfile::Builder::new()
         .prefix("pr00fview-bun-")
@@ -44,7 +43,7 @@ pub(super) fn run(request: &RunRequest, cancel: &AtomicBool) -> Result<RunReport
     let output = resolve(scratch.path())?.join("result.xml");
     let mut outfile = std::ffi::OsString::from("--reporter-outfile=");
     outfile.push(&output);
-    let mut command = Command::new(program);
+    let mut command = platform::program(program);
     command
         .current_dir(&package)
         .arg("test")

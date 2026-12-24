@@ -10,10 +10,6 @@ mod bounded;
 pub mod bun;
 mod cache;
 pub mod drafts;
-#[cfg(unix)]
-pub mod execution;
-#[cfg(windows)]
-#[path = "execution/unavailable.rs"]
 pub mod execution;
 pub mod explorer;
 pub mod external;
