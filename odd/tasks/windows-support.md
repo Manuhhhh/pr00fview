@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2, T3, T4 y T17 hechas**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2, T3, T4, T5, T6, T8 y T17 hechas**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -66,7 +66,7 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
   - `navigation.rs`, `git_write.rs`, `bounded.rs`, `explorer.rs`. Comprobar `core.hooksPath=/dev/null` con Git for Windows.
   - `MoveFileExW` sin `MOVEFILE_REPLACE_EXISTING` en vez de `renameat2`. Cubrir los renombrados que solo cambian mayúsculas.
   - Añadir `.gitattributes` para que los fixtures no cambien de bytes al clonar.
-- [ ] **T5 · Ventana y CLI** (S3) · ~250 · inline · depende de T2 · Risk: item 3 (contrato de la CLI) · **consolas hechas (L16); faltan icono del `.exe` y revisión manual**
+- [x] **T5 · Ventana y CLI** (S3) · ~250 · inline · depende de T2 · Risk: item 3 (contrato de la CLI) · **quedan sin probar IME, escalado y dos monitores (L20)**
   - Subsistema gráfico con conexión a la consola que lo inició, o un segundo ejecutable de consola si eso no conserva la salida y los códigos.
   - `CREATE_NO_WINDOW` en un único punto de creación de procesos. Icono y metadatos del `.exe`.
   - Revisión manual: atajos, AltGr y teclas muertas, IME, escalado, dos monitores, tema claro y oscuro.
@@ -75,11 +75,11 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
 
 Resultado: linters, servidores LSP y proveedores creados por el usuario funcionan en Windows. Las extensiones de solo datos (colores, iconos, paletas) ya funcionan al cerrar la fase 1.
 
-- [ ] **T6 · Supervisor de procesos** (S8) · ~500 · inline · depende de T2 · Risk: item 4 (concurrencia)
+- [x] **T6 · Supervisor de procesos** (S8) · ~500 · inline · depende de T2 · Risk: item 4 (concurrencia)
   - `supervisor.rs`, `bounded.rs`, `runner.rs`, `lsp.rs` con Job Objects y `KILL_ON_JOB_CLOSE`.
   - El proceso entra al job al crearse (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) o arranca suspendido. Asignarlo después de `spawn` deja la carrera que S8 prohíbe.
   - Tests: nietos que sobreviven al padre, salida retenida, cancelación durante el arranque.
-- [ ] **T8 · Crear y usar extensiones en Windows** (S9) · ~350 · inline · depende de T3 y T6 · Risk: item 2 (ejecución de programas)
+- [x] **T8 · Crear y usar extensiones en Windows** (S9) · ~350 · inline · depende de T3 y T6 · Risk: item 2 (ejecución de programas)
   - `external.rs`: en Windows, "ejecutable" se decide por extensión de archivo (`.exe`, `.cmd`) y no por el bit de permisos. El hash del permiso no cambia en Linux.
   - `lsp.rs`: URI `file:///C:/…` y cierre del servidor con todo su árbol de procesos.
   - Ejemplo que funcione en ambos sistemas a partir de `extensions/node-test`, con un lanzador `.cmd`. Actualizar `skills/pr00fview-extension/SKILL.md` y el README.
@@ -191,3 +191,8 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - T17: `sql/vault/credential_manager.rs` usa el Administrador de credenciales con el crate `windows` que ya estaba; ninguna dependencia nueva. Ese almacén no distingue mayúsculas en los nombres, así que cada entrada se identifica por un resumen SHA-256 del servidor, el puerto, el usuario y la base exactos. No viaja con un perfil móvil y admite contraseñas de hasta 2560 bytes.
   - El test contra el almacén real pasó en la sesión de escritorio de la VM y no dejó entradas. Por SSH ese almacén no responde.
   - Linux: 310 + 487 + 421 pasan, clippy limpio. Windows: 791 pasan, 0 fallan. Sin probar: guardar una contraseña desde la ventana contra un servidor PostgreSQL en Windows. Sin verificador independiente (Risk: items 1 y 2).
+- **L20 (2026-12-24) · Pedidos del usuario:** "dale, seguí con T5 y T6" y luego "encargate de todos los pendienntes, yo me voy a dormir". Sin permiso para publicar.
+  - T5: `crates/app/build.rs` pone el icono y la versión con `embed-resource`, que GPUI ya traía. En la ventana real, con teclado español: AltGr (`|@#[]{}\`), tildes, `ñ`, `ü` y mayúsculas correctos. Error encontrado y corregido: el espacio que cierra una tecla muerta se perdía. IME, escalado y dos monitores no se probaron: la VM tiene un monitor, sin IME instalado, y cambiarlo es configuración del usuario.
+  - T6: `platform::Leader` crea el proceso suspendido, lo mete en un job con `KILL_ON_JOB_CLOSE` y recién entonces lo deja correr. Quitando el job fallan 4 tests, así que lo comprueban. Lo que deja corriendo un hook de Git sigue vivo, como en Linux. `runner.rs` (la comprobación de Lean es un script de shell) sigue sin estar disponible.
+  - T8: si `command[0]` es un script de otro sistema, en Windows corre el `.exe` o `.cmd` con su mismo nombre; el manifiesto no cambia. Proveedor, linter, servidor LSP y panel creados desde cero pasan en Windows (`extensions_windows.rs`). `cmd.exe` buscaba herramientas primero en la carpeta del proyecto: un repositorio ajeno podía colar la suya. Cerrado y con test que falla sin el arreglo. `hadolint` se instala en Windows con la suma de su release 2.17.0.
+  - Linux: 310 + 487 + 422 pasan. Windows: 813 pasan, 0 fallan, clippy limpio.
