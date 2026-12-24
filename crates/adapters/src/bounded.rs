@@ -99,7 +99,7 @@ pub(crate) fn bounded(
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

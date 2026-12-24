@@ -23,8 +23,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
-    process::{self, Command},
-    time::{SystemTime, UNIX_EPOCH},
+    process::Command,
 };
 
 /// Package names as Cargo knows them. `crates/adapters` is `verify-core`.
@@ -453,11 +452,14 @@ struct TempDir(PathBuf);
 #[cfg(unix)]
 impl TempDir {
     fn new(tag: &str) -> io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path = env::temp_dir().join(format!("pr00fview-arch-{tag}-{}-{nanos}", process::id()));
+        let path = env::temp_dir().join(format!(
+            "pr00fview-arch-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
         fs::create_dir(&path)?;
         Ok(Self(path))
     }

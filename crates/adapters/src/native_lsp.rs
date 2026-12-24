@@ -68,12 +68,7 @@ fn tools_dir(data: &Path) -> PathBuf {
 }
 
 fn data_dir() -> Option<PathBuf> {
-    let var = |name| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-    };
-    var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))
+    platform::folder(platform::Folder::Data)
 }
 
 /// Where servers are looked for: `PATH`, then what Pr00fview installed, then Mason's.
@@ -86,8 +81,8 @@ pub fn search_path() -> Option<OsString> {
         dirs.push(tools_dir(&data).join("bin"));
         dirs.push(data.join("nvim/mason/bin"));
     }
-    if let Some(home) = env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".blood/bin"));
+    if let Some(home) = platform::home() {
+        dirs.push(home.join(".blood/bin"));
     }
     env::join_paths(dirs).ok()
 }

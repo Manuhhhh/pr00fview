@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::*;
+use pr00fview_core::domain::files::plain;
 use pr00fview_core::domain::pointed::{Pointed, links};
 
 /// Files come and go: what was found is looked for again after this long.
@@ -61,8 +62,8 @@ impl Links {
 
 /// The file or folder a printed path names, from the folder it was printed in.
 pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
-    let path = match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+    let path = match (path.strip_prefix("~/"), home()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     };
     // Joining an absolute path keeps it as it is.
@@ -70,6 +71,7 @@ pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
         .map_or(path.clone(), |f| f.join(&path))
         .canonicalize()
         .ok()
+        .map(plain)
 }
 
 /// Whether a printed word can be underlined. The name of a folder is also a common word, so it

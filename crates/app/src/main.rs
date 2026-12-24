@@ -802,6 +802,7 @@ mod tests {
 /// temporary directory, the real providers and the real per-project preference store over a
 /// temporary configuration directory. Only T3 installs executable test doubles.
 #[cfg(test)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod t2_support {
     use super::*;
     use pr00fview_core::domain::panel::Mode;

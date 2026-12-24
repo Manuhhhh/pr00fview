@@ -13,7 +13,11 @@
 //! ```
 //!
 //! `Off` winning over everything else is applied by the core; this only stores.
-use crate::{preferences, sha256::sha256_hex};
+use crate::{
+    platform::{self, known_path as canonical},
+    preferences,
+    sha256::sha256_hex,
+};
 use pr00fview_core::domain::panel::Mode;
 use std::{
     collections::HashMap,
@@ -121,8 +125,7 @@ pub fn save_in(
         };
         out.push_str(&format!("{id} {mode}\n"));
         for file in &p.manual_files {
-            let text = file
-                .to_str()
+            let text = platform::portable(file)
                 .filter(|t| !t.contains('\n'))
                 .ok_or_else(|| invalid("Manual file path cannot be stored"))?;
             out.push_str(&format!("{id} file {text}\n"));
@@ -139,10 +142,6 @@ pub fn set_mode_in(config_dir: &Path, root: &Path, provider: &str, mode: Mode) -
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_string())
-}
-
-fn canonical(root: &Path) -> PathBuf {
-    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
 fn file_path(config_dir: &Path, root: &Path) -> PathBuf {

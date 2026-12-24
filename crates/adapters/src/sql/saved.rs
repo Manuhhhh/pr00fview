@@ -106,5 +106,5 @@ pub(super) fn load(path: &Path) -> io::Result<Vec<(Connection, bool)>> {
 pub(super) fn save(path: &Path, all: &[(Connection, bool)]) -> io::Result<()> {
     let list: Vec<Value> = all.iter().map(|(c, kept)| c.json(*kept)).collect();
     let text = serde_json::to_vec_pretty(&json!({ "version": 1, "connections": list }))?;
-    preferences::write_atomic(path, &text)
+    preferences::write_private(path, &text)
 }

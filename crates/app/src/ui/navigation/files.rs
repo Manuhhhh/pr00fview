@@ -187,7 +187,7 @@ mod tests {
         );
         assert_eq!(
             rows.iter()
-                .map(|r| (r.path.to_str().unwrap(), r.depth, r.folder))
+                .map(|r| (r.path.clone(), r.depth, r.folder))
                 .collect::<Vec<_>>(),
             [
                 ("a", 0, true),
@@ -197,6 +197,7 @@ mod tests {
                 ("b/src/lib.rs", 2, false),
                 ("root.rs", 0, false)
             ]
+            .map(|(path, depth, folder)| (PathBuf::from(path), depth, folder))
         );
     }
     #[test]

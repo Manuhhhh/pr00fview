@@ -386,21 +386,15 @@ fn validate(v: &Verdict) -> Result<(), String> {
 
 // ---- Disk ----
 
-/// The user's own cache directory (`$XDG_CACHE_HOME` or `$HOME/.cache`).
+/// The user's own cache directory (`$XDG_CACHE_HOME` or `~/.cache`, `%LOCALAPPDATA%`
+/// on Windows).
 pub(crate) fn home() -> Result<PathBuf, String> {
-    let absolute = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    absolute("XDG_CACHE_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
-        .ok_or_else(|| "no user cache directory".into())
+    platform::folder(platform::Folder::Cache).ok_or_else(|| "no user cache directory".into())
 }
 
 /// Where the entries of `project` are.
 pub(crate) fn dir(home: &Path, project: &Path) -> PathBuf {
-    let project = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    let project = platform::known_path(project);
     home.join("pr00fview/verify")
         .join(sha256_hex(project.as_os_str().as_encoded_bytes()))
 }

@@ -45,7 +45,7 @@ impl ReviewView {
         .detach();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn press_update(&mut self, cx: &mut Context<Self>) {
         self.install_update(cx);
     }

@@ -70,10 +70,9 @@ impl FsBaseline {
     }
 }
 
-fn key_text(key: &Path) -> Result<&str, String> {
-    let text = key
-        .to_str()
-        .ok_or_else(|| "baseline key is not valid UTF-8".to_string())?;
+fn key_text(key: &Path) -> Result<String, String> {
+    let text =
+        platform::portable(key).ok_or_else(|| "baseline key is not valid UTF-8".to_string())?;
     if text.contains(['\n', '\r']) {
         return Err("baseline key contains a line break".into());
     }
@@ -186,7 +185,7 @@ fn decode(key: &str, bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
 
 impl StatementBaseline for FsBaseline {
     fn load(&self, key: &Path) -> Result<Option<Vec<(String, String)>>, String> {
-        let key = key_text(key).map_err(|e| format!("baseline not read: {e}"))?;
+        let key = &key_text(key).map_err(|e| format!("baseline not read: {e}"))?;
         self.refuse_symlinked_dirs()
             .map_err(|e| format!("baseline not read: {e}"))?;
         let path = self.path(key);
@@ -206,7 +205,7 @@ impl StatementBaseline for FsBaseline {
 
     fn save(&self, key: &Path, entries: &[(String, String)]) -> Result<(), String> {
         let fail = |e: &dyn std::fmt::Display| format!("baseline not written: {e}");
-        let key = key_text(key).map_err(|e| fail(&e))?;
+        let key = &key_text(key).map_err(|e| fail(&e))?;
         let bytes = encode(key, entries).map_err(|e| fail(&e))?;
         self.refuse_symlinked_dirs().map_err(|e| fail(&e))?;
         let dir = self.dir();
@@ -237,7 +236,7 @@ impl StatementBaseline for FsBaseline {
 
     fn clear(&self, key: &Path) -> Result<(), String> {
         let fail = |e: &dyn std::fmt::Display| format!("baseline not cleared: {e}");
-        let key = key_text(key).map_err(|e| fail(&e))?;
+        let key = &key_text(key).map_err(|e| fail(&e))?;
         self.refuse_symlinked_dirs().map_err(|e| fail(&e))?;
         let dir = self.dir();
         let path = self.path(key);
@@ -266,7 +265,7 @@ impl StatementBaseline for FsBaseline {
     }
 
     fn has_previous(&self, key: &Path) -> Result<bool, String> {
-        let key = key_text(key).map_err(|e| format!("previous baseline not read: {e}"))?;
+        let key = &key_text(key).map_err(|e| format!("previous baseline not read: {e}"))?;
         self.refuse_symlinked_dirs()
             .map_err(|e| format!("previous baseline not read: {e}"))?;
         Ok(read_previous(&self.prev_path(key), key)?.is_some())
@@ -274,7 +273,7 @@ impl StatementBaseline for FsBaseline {
 
     fn undo(&self, key: &Path) -> Result<(), String> {
         let fail = |e: &dyn std::fmt::Display| format!("undo failed: {e}");
-        let key = key_text(key).map_err(|e| fail(&e))?;
+        let key = &key_text(key).map_err(|e| fail(&e))?;
         self.refuse_symlinked_dirs().map_err(|e| fail(&e))?;
         let prev_path = self.prev_path(key);
         let path = self.path(key);

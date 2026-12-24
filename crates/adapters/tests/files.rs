@@ -41,7 +41,10 @@ fn lists_matching_files_sorted_and_recursive_on_request() {
             .list(&dir.0, "rs", recursive)
             .unwrap()
             .iter()
-            .map(|p| p.strip_prefix(&dir.0).unwrap().to_str().unwrap().to_owned())
+            .map(|p| {
+                let p = p.strip_prefix(&dir.0).unwrap();
+                p.to_str().unwrap().replace(std::path::MAIN_SEPARATOR, "/")
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(names(false), ["a.rs", "b.rs"]);

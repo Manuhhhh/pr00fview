@@ -4,8 +4,7 @@
 //! unless the sums are signed by a key built into this app and the AppImage matches them.
 //! The network is `curl` and the signature is checked by `ssh-keygen`.
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -69,19 +68,19 @@ fn signed(signers: &str, text: &[u8], signature: &[u8]) -> io::Result<bool> {
     let (allowed, sig) = (folder.path().join("signers"), folder.path().join("sig"));
     fs::write(&allowed, signers)?;
     fs::write(&sig, signature)?;
-    let mut child = Command::new("ssh-keygen")
+    // The `ssh-keygen` of Windows never sees the end of a pipe, but it does of a file.
+    let content = folder.path().join("text");
+    fs::write(&content, text)?;
+    let status = Command::new("ssh-keygen")
         .args(["-Y", "verify", "-I", SIGNER, "-n", NAMESPACE, "-f"])
         .arg(&allowed)
         .arg("-s")
         .arg(&sig)
-        .stdin(Stdio::piped())
+        .stdin(fs::File::open(&content)?)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(text)?;
-    }
-    Ok(child.wait()?.success())
+        .status()?;
+    Ok(status.success())
 }
 
 /// The sum listed for exactly `name`.
@@ -183,6 +182,7 @@ fn place(file: tempfile::NamedTempFile, sum: &str, target: &Path) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn only_a_later_version_is_an_update() {

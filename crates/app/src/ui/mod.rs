@@ -100,6 +100,12 @@ use pr00fview_core::{
 };
 use style::*;
 
+/// The user's own folder, as `~` means it.
+fn home() -> Option<PathBuf> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable).map(PathBuf::from)
+}
+
 /// Blocking capabilities supplied by the composition root. The window runs them on the
 /// background executor and never touches the filesystem itself.
 pub struct Services {

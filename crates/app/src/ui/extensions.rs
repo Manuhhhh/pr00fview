@@ -59,7 +59,7 @@ pub struct NativeInfo {
     pub id: String,
     pub name: String,
     pub category: String,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(test, target_os = "linux")), allow(dead_code))]
     pub suffixes: Vec<String>,
 }
 
@@ -343,7 +343,7 @@ pub(super) fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn built_in() -> &'static str {
     tr("Extensión nativa", "Built-in extension")
 }
@@ -483,7 +483,7 @@ impl ReviewView {
     }
 
     /// What each of them is, as one line.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn native_lines(&self) -> Vec<String> {
         self.natives_without_row()
             .map(|n| {
@@ -848,7 +848,7 @@ impl ReviewView {
     }
 
     /// The open file, relative to the workspace, becomes one of the integration's files.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn use_open_file(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(root), Some(open)) = (&self.root, self.editor.as_ref().map(|d| &d.path)) else {
             return;

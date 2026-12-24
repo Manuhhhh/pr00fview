@@ -46,7 +46,8 @@ const THEME: &str = "tmTheme";
 const DEFAULT_THEME: &str = "base16-eighties.dark";
 
 /// Where extensions are installed: `$PR00FVIEW_EXTENSIONS`, else
-/// `$XDG_CONFIG_HOME/pr00fview/extensions`, else `~/.config/pr00fview/extensions`.
+/// `$XDG_CONFIG_HOME/pr00fview/extensions`, else `~/.config/pr00fview/extensions`
+/// (`%APPDATA%\pr00fview\extensions` on Windows).
 /// Empty variables count as unset.
 pub fn extensions_dir() -> Option<PathBuf> {
     let var = |name| {
@@ -54,11 +55,12 @@ pub fn extensions_dir() -> Option<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    extensions_dir_from(
-        var("PR00FVIEW_EXTENSIONS"),
-        var("XDG_CONFIG_HOME"),
-        var("HOME"),
-    )
+    let config = var("XDG_CONFIG_HOME");
+    #[cfg(windows)]
+    let config = config
+        .filter(|path| path.is_absolute())
+        .or_else(|| var("APPDATA"));
+    extensions_dir_from(var("PR00FVIEW_EXTENSIONS"), config, var("HOME"))
 }
 
 pub fn extensions_dir_from(

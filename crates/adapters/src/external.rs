@@ -348,7 +348,7 @@ pub fn digest(installed: &Installed) -> io::Result<String> {
 }
 
 fn grant_path(config: &Path, root: &Path) -> PathBuf {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = platform::known_path(root);
     let key = sha256_hex(root.as_os_str().as_encoded_bytes());
     config.join("pr00fview/grants").join(format!("{key}.txt"))
 }
@@ -387,7 +387,7 @@ pub fn set_grant_in(config: &Path, root: &Path, id: &str, digest: Option<&str>) 
         .iter()
         .map(|(id, digest)| format!("{id} {digest}\n"))
         .collect();
-    preferences::write_atomic(&path, text.as_bytes())
+    preferences::write_private(&path, text.as_bytes())
 }
 
 /// [`grants_in`] the user configuration.

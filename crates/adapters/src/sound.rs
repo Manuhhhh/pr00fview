@@ -318,6 +318,7 @@ mod tests {
         assert!(!kept.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_file_or_player_is_an_error_and_the_next_player_is_tried() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");

@@ -2,13 +2,13 @@
 //! project itself.
 use std::{fs, io, path::Path, path::PathBuf};
 
-use crate::{preferences, sha256::sha256_hex};
+use crate::{platform, preferences, sha256::sha256_hex};
 
 const TRUSTED: &str = "trusted";
 const UNTRUSTED: &str = "untrusted";
 
 fn answer_file(config: &Path, root: &Path) -> PathBuf {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = platform::known_path(root);
     let key = sha256_hex(root.as_os_str().as_encoded_bytes());
     config.join("pr00fview/trust").join(key)
 }
@@ -25,7 +25,7 @@ pub fn answer_in(config: &Path, root: &Path) -> Option<bool> {
 
 pub fn remember_in(config: &Path, root: &Path, trusted: bool) -> io::Result<()> {
     let answer = if trusted { TRUSTED } else { UNTRUSTED };
-    preferences::write_atomic(&answer_file(config, root), format!("{answer}\n").as_bytes())
+    preferences::write_private(&answer_file(config, root), format!("{answer}\n").as_bytes())
 }
 
 /// [`answer_in`] the user configuration.

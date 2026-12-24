@@ -1,5 +1,6 @@
 use std::{fs, path::Path};
 
+use pr00fview_core::domain::files::plain;
 use pr00fview_core::ports::recent::RecentWorkspaces;
 use verify_core::recent::UserRecent;
 
@@ -48,7 +49,7 @@ fn a_folder_is_listed_once_however_it_is_spelled() {
     store.remember(&a).unwrap();
     store.remember(&b).unwrap();
     store.remember(&b.join("../a")).unwrap();
-    assert_eq!(roots(&store), [b, a.canonicalize().unwrap()]);
+    assert_eq!(roots(&store), [b, plain(a.canonicalize().unwrap())]);
 }
 
 #[test]

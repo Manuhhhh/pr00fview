@@ -507,9 +507,10 @@ mod tests {
 
     #[test]
     fn chosen_sounds_are_stored_and_read_back() {
-        let chosen = [None, Some(PathBuf::from("/sounds/a b=c.oga"))];
+        let file = std::path::absolute("/sounds/a b=c.oga").unwrap();
+        let chosen = [None, Some(file.clone())];
         let stored = to_stored(&chosen);
-        assert_eq!(stored, "question=/sounds/a b=c.oga");
+        assert_eq!(stored, format!("question={}", file.display()));
         assert_eq!(from_stored(&stored), chosen);
         assert_eq!(
             from_stored("finished=relative.oga\nother=/x\n"),

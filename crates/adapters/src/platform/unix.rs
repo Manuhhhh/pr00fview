@@ -12,6 +12,25 @@ use std::{
 
 pub(crate) use std::os::unix::fs::symlink;
 
+use super::{Folder, absolute};
+
+pub(super) const HOME: &str = "HOME";
+
+pub(super) fn usual_folder(which: Folder) -> Option<PathBuf> {
+    let below = match which {
+        Folder::Config => ".config",
+        Folder::State => ".local/state",
+        Folder::Cache => ".cache",
+        Folder::Data => ".local/share",
+    };
+    Some(absolute(HOME)?.join(below))
+}
+
+/// A relative path as stored in a file that other systems may read.
+pub(crate) fn portable(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_owned)
+}
+
 /// A path as Git or a server wrote it.
 pub(crate) fn path_of(bytes: &[u8]) -> PathBuf {
     OsStr::from_bytes(bytes).into()
@@ -35,6 +54,11 @@ pub(crate) fn create_private_dirs(path: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
+}
+
+/// Creates a folder of the user's configuration, whose files are private by themselves.
+pub(crate) fn create_user_dirs(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)
 }
 
 /// Its last write and its last change, in seconds and nanoseconds. The change also moves

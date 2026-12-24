@@ -5882,6 +5882,7 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "trash",
+ "windows 0.62.2",
 ]
 
 [[package]]

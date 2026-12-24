@@ -456,7 +456,7 @@ impl ReviewView {
         .detach();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn execution_checking(&self) -> bool {
         self.execution.checking
     }

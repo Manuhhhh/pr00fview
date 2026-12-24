@@ -1,4 +1,6 @@
 //! The Rust test runner against the machine's Cargo, on a package written here.
+#![cfg(unix)]
+
 use std::{fs, sync::atomic::AtomicBool};
 
 use pr00fview_core::{

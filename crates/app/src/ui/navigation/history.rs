@@ -121,12 +121,12 @@ impl ReviewView {
         view.map_or_else(Default::default, |v| v.0)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn history_tab(&self) -> bool {
         self.git_tab() == GitTab::History
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn show_history(&mut self, history: bool, cx: &mut Context<Self>) {
         let tab = if history {
             GitTab::History

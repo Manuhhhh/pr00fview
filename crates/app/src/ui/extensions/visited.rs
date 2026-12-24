@@ -1,7 +1,7 @@
 //! The extensions of the workspace whose terminal is on screen, when it is not the open
 //! project: what is on there, and the commands its files offer. The project keeps its own.
 use super::{Prefs, Programs};
-use crate::ui::{Context, ReviewView, localize, panel, settings};
+use crate::ui::{Context, ReviewView, home, localize, panel, settings};
 use pr00fview_core::domain::{
     activation::{Activation, Scope},
     panel::Mode,
@@ -34,7 +34,7 @@ pub(in crate::ui) struct Commands {
 
 /// Whether listing the files of `folder` would go through everything the user has.
 fn holds_home(folder: &Path) -> bool {
-    std::env::var_os("HOME").is_some_and(|home| Path::new(&home).starts_with(folder))
+    home().is_some_and(|home| home.starts_with(folder))
 }
 
 impl ReviewView {

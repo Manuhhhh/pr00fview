@@ -357,7 +357,7 @@ impl ReviewView {
     fn new_session_folder(&self) -> PathBuf {
         self.root
             .clone()
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(home)
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 

@@ -1,22 +1,17 @@
 //! Per-user settings live outside the workspace, alongside the extensions directory.
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
-/// The absolute per-user configuration directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
+use crate::platform::{self, Folder};
+
+/// The absolute per-user configuration directory (`$XDG_CONFIG_HOME`, or
+/// `~/.config`, `%APPDATA%` on Windows).
 pub(crate) fn config_dir() -> io::Result<PathBuf> {
-    env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(".config"))
-        })
+    platform::folder(Folder::Config)
         .ok_or_else(|| io::Error::other("No user configuration directory"))
 }
 
@@ -65,6 +60,14 @@ pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(".unread");
     write_atomic(&path.with_file_name(name), &fs::read(path)?)
+}
+
+/// [`write_atomic`] for what only the user may read, below the user's own folders.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        platform::create_user_dirs(parent)?;
+    }
+    write_atomic(path, bytes)
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {

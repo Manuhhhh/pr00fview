@@ -553,7 +553,7 @@ impl Session {
             return Err(format!("{name} cancelled"));
         }
         let failed = |e: io::Error| format!("{name} could not start: {e}");
-        let root = fs::canonicalize(&launch.workspace).map_err(failed)?;
+        let root = platform::real_path(&launch.workspace).map_err(failed)?;
         let mut command = Command::new(&launch.program);
         command
             .args(&launch.args)
@@ -708,7 +708,7 @@ impl Session {
             .into_iter()
             .map(|(uri, edits)| {
                 let named = path_of(uri).ok_or_else(|| refused("invalid rename answer"))?;
-                let real = fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+                let real = platform::known_path(&named);
                 let path = real
                     .strip_prefix(&self.shared.root)
                     .ok()
@@ -746,7 +746,7 @@ impl Session {
         let line = usize::try_from(range["start"]["line"].as_u64()?).ok()?;
         let unit = usize::try_from(range["start"]["character"].as_u64()?).ok()?;
         let named = path_of(uri)?;
-        let real = fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+        let real = platform::known_path(&named);
         let inside = real
             .strip_prefix(&self.shared.root)
             .ok()

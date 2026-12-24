@@ -1,8 +1,12 @@
 //! Unsaved edits in the user's state folder, one private file per workspace.
-use crate::{preferences::write_atomic, sha256::sha256_hex};
+use crate::{
+    platform::{self, Folder},
+    preferences::write_private,
+    sha256::sha256_hex,
+};
 use pr00fview_core::ports::drafts::{Drafts, Unsaved};
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -11,17 +15,10 @@ pub struct UserDrafts {
 }
 
 impl UserDrafts {
-    /// Under `$XDG_STATE_HOME`, else `~/.local/state`.
+    /// Under `$XDG_STATE_HOME`, else `~/.local/state`, `%LOCALAPPDATA%` on Windows.
     pub fn for_user() -> Self {
-        let absolute = |name| {
-            env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let state = absolute("XDG_STATE_HOME")
-            .or_else(|| absolute("HOME").map(|home| home.join(".local/state")));
         Self {
-            folder: state.map(|s| s.join("pr00fview/drafts")),
+            folder: platform::folder(Folder::State).map(|s| s.join("pr00fview/drafts")),
         }
     }
 
@@ -33,6 +30,9 @@ impl UserDrafts {
 
     fn file(&self, root: &Path) -> io::Result<PathBuf> {
         let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        // One folder has several spellings here, and its drafts must be found from any.
+        #[cfg(windows)]
+        let root = &platform::known_path(root);
         let name = sha256_hex(root.as_os_str().as_encoded_bytes());
         Ok(folder.join(format!("{name}.json")))
     }
@@ -83,6 +83,6 @@ impl Drafts for UserDrafts {
             .iter()
             .filter_map(|d| Some((d.path.to_str()?, &d.baseline, &d.text)))
             .collect();
-        write_atomic(&file, &serde_json::to_vec(&stored)?)
+        write_private(&file, &serde_json::to_vec(&stored)?)
     }
 }

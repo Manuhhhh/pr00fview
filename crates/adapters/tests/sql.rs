@@ -499,7 +499,7 @@ fn a_file_that_is_no_database_says_so() {
 fn a_long_statement_can_be_cancelled() {
     let folder = tempfile::tempdir().unwrap();
     let mut panel = Panel::new(folder.path(), folder.path());
-    panel.connect_file(":memory:", true);
+    panel.connect_file("long.db", true);
     cancelled(
         &mut panel,
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n",

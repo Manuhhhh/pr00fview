@@ -10,7 +10,7 @@ use pr00fview_core::{
     ports::recent::{Recent, RecentWorkspaces},
 };
 
-use crate::preferences;
+use crate::{platform, preferences};
 
 /// The list and the manifests are small; anything larger is not one of them.
 const MAX_FILE: u64 = 1 << 20;
@@ -79,7 +79,7 @@ impl RecentWorkspaces for UserRecent {
     fn remember(&self, root: &Path) -> io::Result<()> {
         // `a/../b` is stored as the folder it names; any other spelling stays as given.
         let root = if root.components().any(|c| c == Component::ParentDir) {
-            root.canonicalize()?
+            platform::real_path(root)?
         } else {
             root.to_path_buf()
         };

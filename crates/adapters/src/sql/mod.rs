@@ -26,7 +26,7 @@ use pr00fview_core::{
     ports::surface::{PanelProgram, PanelSession, Woken},
 };
 
-use crate::{lsp::lock, panels::Mailbox, preferences};
+use crate::{lsp::lock, panels::Mailbox, platform, preferences};
 use database::{Answer, Cancel, Column, Database, Object, Row, quoted};
 use postgres::{Postgres, Server};
 use saved::Connection;
@@ -875,7 +875,7 @@ impl Desk {
 
     /// `~` is the home folder; a relative path starts at the project.
     fn file(&self, written: &str) -> PathBuf {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = platform::home();
         match (written.strip_prefix("~/"), home, &self.workspace) {
             (Some(rest), Some(home), _) => home.join(rest),
             (_, _, Some(root)) => root.join(written),

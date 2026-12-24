@@ -315,7 +315,8 @@ impl ReviewView {
     }
 }
 
-#[cfg(test)]
+// Only Linux opens windows without a screen.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use gpui::{Bounds, Pixels, Window};
