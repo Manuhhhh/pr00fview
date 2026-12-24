@@ -4095,6 +4095,7 @@ dependencies = [
 name = "pr00fview"
 version = "0.5.0"
 dependencies = [
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",
