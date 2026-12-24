@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::{CString, OsStr},
     fs, io,
     os::unix::{
@@ -10,7 +11,7 @@ use std::{
     process::{Child, Command},
 };
 
-use super::{Folder, absolute};
+use super::{Folder, Stamp, absolute};
 
 pub(super) const HOME: &str = "HOME";
 
@@ -41,7 +42,7 @@ pub(crate) fn mode(meta: &fs::Metadata) -> u32 {
     meta.permissions().mode()
 }
 
-pub(crate) fn is_executable(meta: &fs::Metadata) -> bool {
+fn is_executable(meta: &fs::Metadata) -> bool {
     mode(meta) & 0o111 != 0
 }
 
@@ -73,9 +74,41 @@ pub(crate) fn times(meta: &fs::Metadata) -> io::Result<[i64; 4]> {
     ])
 }
 
-/// The device and the number of a file, which its path does not tell.
-pub(crate) fn identity(meta: &fs::Metadata) -> (u64, u64) {
-    (meta.dev(), meta.ino())
+/// The change time cannot be set by a program.
+pub(crate) fn stamp(file: &fs::File) -> io::Result<Stamp> {
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino(), meta.len(), times(&meta)?))
+}
+
+/// The program called `name` in `dir`.
+pub(crate) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    Some(dir.join(name)).filter(|file| file.is_file())
+}
+
+/// The program called `name`, as it is given to [`super::program`], which looks for it.
+pub(crate) fn on_path(name: &str) -> PathBuf {
+    name.into()
+}
+
+/// The file of a folder that runs when its manifest names `command`.
+pub(crate) fn launcher(files: &BTreeMap<String, fs::Metadata>, command: &str) -> Option<String> {
+    let runs = is_executable(files.get(command)?);
+    runs.then(|| command.to_owned())
+}
+
+/// Whether `program` is another name of rustup, which runs what its toolchain has.
+pub(crate) fn is_rustup(program: &Path) -> bool {
+    fs::canonicalize(program).is_ok_and(|real| real.file_name().is_some_and(|n| n == "rustup"))
+}
+
+/// A path as a `file:` URI has it, after the host.
+pub(crate) fn uri_path(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_bytes().to_vec()
+}
+
+/// The path that [`uri_path`] gives.
+pub(crate) fn path_of_uri(bytes: &[u8]) -> PathBuf {
+    path_of(bytes)
 }
 
 /// Makes at `to` the same link that is at `from`.

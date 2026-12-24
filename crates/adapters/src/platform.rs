@@ -45,14 +45,19 @@ fn absolute(variable: &str) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-/// A program run on the user's behalf. On Windows each one would open a console of its own.
+/// A program run on the user's behalf. On Windows each one would open a console of its own, and a
+/// batch file would look for its tools first in the folder it runs in: the one of a project.
 pub(crate) fn program(name: impl AsRef<OsStr>) -> Command {
     #[cfg_attr(unix, allow(unused_mut))]
     let mut command = Command::new(name);
     #[cfg(windows)]
-    hide_console(&mut command);
+    quiet_and_safe(&mut command);
     command
 }
+
+/// Which file last had these contents: its device and number, its size, and when its content and
+/// the file itself last changed.
+pub(crate) type Stamp = (u64, u64, u64, [i64; 4]);
 
 /// The user's own folder, as `~` means it.
 pub(crate) fn home() -> Option<PathBuf> {

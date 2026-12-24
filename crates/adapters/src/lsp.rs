@@ -401,8 +401,10 @@ fn read_message(output: &mut impl BufRead) -> Result<Option<Value>, &'static str
 
 fn uri(path: &Path) -> String {
     let mut out = String::from("file://");
-    for &byte in path.as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+    for byte in platform::uri_path(path) {
+        // A server may not know its files with the colon of a drive written otherwise.
+        let drive = cfg!(windows) && byte == b':';
+        if drive || byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
             out.push(byte as char);
         } else {
             out.push_str(&format!("%{byte:02X}"));
@@ -426,7 +428,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
         let (high, low) = (digit(input.next())?, digit(input.next())?);
         bytes.push((high * 16 + low) as u8);
     }
-    let path = platform::path_of(&bytes);
+    let path = platform::path_of_uri(&bytes);
     path.is_absolute().then_some(path)
 }
 

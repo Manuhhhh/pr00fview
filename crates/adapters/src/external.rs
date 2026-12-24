@@ -253,13 +253,17 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
         Some("lsp") => Some(text(&value["language"]).ok_or_else(|| refuse("language is missing"))?),
         _ => None,
     };
-    let command = list(&value["command"]).ok_or_else(|| refuse("command is missing"))?;
-    let program = entries
-        .get(&command[0])
-        .ok_or_else(|| refuse("command must name a file of the folder"))?;
-    if !platform::is_executable(program) {
-        return Err(refuse(format!("{} is not executable", command[0])));
+    let mut command = list(&value["command"]).ok_or_else(|| refuse("command is missing"))?;
+    if !entries.contains_key(&command[0]) {
+        return Err(refuse("command must name a file of the folder"));
     }
+    command[0] = platform::launcher(&entries, &command[0]).ok_or_else(|| {
+        let hint = match cfg!(windows) {
+            true => " here: on Windows its folder needs a .exe or .cmd with its name",
+            false => "",
+        };
+        refuse(format!("{} is not executable{hint}", command[0]))
+    })?;
     let panel = drawing(&value)?;
     // A panel is opened by the user, not by a file.
     let suffixes = match (list(&value["detect"]["file_suffixes"]), &panel) {
@@ -643,7 +647,7 @@ impl Linter for ExternalLinter {
             .ok()
             .filter(|bytes| bytes.len() <= MAX_SENT_BYTES)
             .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
-        let (Some(path), Some(text)) = (file.to_str(), text) else {
+        let (Some(path), Some(text)) = (platform::portable(file), text) else {
             return Err(format!("{name}: {} cannot be sent", file.display()));
         };
         let request = json!({
@@ -721,7 +725,7 @@ impl External {
                 .read(&relative)
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
-            let (Some(text_path), Some(text)) = (path.to_str(), text) else {
+            let (Some(text_path), Some(text)) = (platform::portable(path), text) else {
                 warnings.push(format!("{}: not read", relative.display()));
                 continue;
             };
@@ -735,8 +739,8 @@ impl External {
         let request = json!({
             "protocol": VERSION,
             "method": "discover",
-            "root": detection.root,
-            "file": file,
+            "root": platform::portable(&detection.root),
+            "file": platform::portable(file),
             "files": sent,
         });
         let stdout = self.program.ask(&request, &self.cancel, DEADLINE)?;

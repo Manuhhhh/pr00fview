@@ -4,7 +4,7 @@ description: "Trigger: create extension, nueva extensión, provider, linter, LSP
 license: Apache-2.0
 metadata:
   author: "Manuhhhh"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Activation Contract
@@ -59,7 +59,8 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
 1. Read the matching README section: "Installed providers", "Linters", "Language servers", "Panels" or "Extensions". It defines protocol, formats and limits.
 2. Installable provider: copy `extensions/node-test/`, or `extensions/panel-example/` for a panel.
    - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
-   - `command[0]` is an executable file of the folder.
+   - `command[0]` is an executable file of the folder. For Windows add a `.cmd` with the same name next to it: `@node "%~dp0provider.mjs" %*`.
+   - Paths in the messages use `/` on every system.
    - Panel: the program stays running and draws by sending blocks, one JSON message per line.
      - stdout is only protocol: write logs to stderr and flush each line. One invalid message stops it.
      - Raise `revision` when what an event refers to changes, and ignore events with another one.

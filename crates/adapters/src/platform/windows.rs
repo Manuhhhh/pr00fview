@@ -1,9 +1,10 @@
 //! Pending parts of the port: odd/tasks/windows-support.md.
 use std::{
-    fs, io,
+    collections::BTreeMap,
+    env, fs, io,
     ops::{Deref, DerefMut},
     os::windows::{
-        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir, symlink_file},
+        fs::{FileTypeExt, OpenOptionsExt, symlink_dir, symlink_file},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::{ChildExt, CommandExt},
     },
@@ -23,7 +24,9 @@ use windows::{
             TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, FILE_FLAG_OPEN_REPARSE_POINT, MOVE_FILE_FLAGS, MoveFileExW,
+            BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_BASIC_INFO,
+            FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, MOVE_FILE_FLAGS, MoveFileExW,
         },
         System::{
             JobObjects::{
@@ -40,7 +43,7 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
-use super::{Folder, absolute};
+use super::{Folder, Stamp, absolute};
 
 pub(super) const HOME: &str = "USERPROFILE";
 
@@ -86,9 +89,60 @@ pub(crate) fn mode(_: &fs::Metadata) -> u32 {
     0
 }
 
-/// No program of an extension is accepted yet.
-pub(crate) fn is_executable(_: &fs::Metadata) -> bool {
-    false
+/// The kinds of file that run by themselves, in the order they are looked for.
+const RUNS: [&str; 2] = ["exe", "cmd"];
+
+/// The program called `name` in `dir`, whose file also says its kind.
+pub(crate) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let files = RUNS.map(|kind| dir.join(format!("{name}.{kind}")));
+    files.into_iter().find(|file| file.is_file())
+}
+
+/// The program called `name` in one of the folders of `PATH`: the system alone only looks for
+/// `.exe` files, and `npm` is not one.
+pub(crate) fn on_path(name: &str) -> PathBuf {
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| program_in(&dir, name))
+        .unwrap_or_else(|| name.into())
+}
+
+/// The file of a folder that runs when its manifest names `command`: that one, or, when it is
+/// a script of another system, the one with its name that runs here.
+pub(crate) fn launcher(files: &BTreeMap<String, fs::Metadata>, command: &str) -> Option<String> {
+    files.get(command)?;
+    let kind = |name: &str| Path::new(name).extension()?.to_str().map(str::to_lowercase);
+    if kind(command).is_some_and(|kind| RUNS.contains(&kind.as_str())) {
+        return Some(command.to_owned());
+    }
+    let stem = Path::new(command).file_stem()?.to_str()?;
+    let named = RUNS.map(|kind| format!("{stem}.{kind}"));
+    named.into_iter().find(|name| files.contains_key(name))
+}
+
+/// Whether `program` is another name of rustup, which runs what its toolchain has. Its copies
+/// are not links that tell where they lead.
+pub(crate) fn is_rustup(program: &Path) -> bool {
+    let size = |path: &Path| fs::metadata(path).ok().map(|meta| meta.len());
+    let rustup = size(&program.with_file_name("rustup.exe"));
+    rustup.is_some() && size(program) == rustup
+}
+
+/// A path as a `file:` URI has it, after the host: `/C:/folder`.
+pub(crate) fn uri_path(path: &Path) -> Vec<u8> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    format!("/{text}").into_bytes()
+}
+
+/// The path that [`uri_path`] gives, however the server wrote its drive.
+pub(crate) fn path_of_uri(bytes: &[u8]) -> PathBuf {
+    let text = String::from_utf8_lossy(bytes).replace('/', "\\");
+    let mut text = text.strip_prefix('\\').unwrap_or(&text).to_owned();
+    if let Some(drive) = text.get_mut(..1) {
+        drive.make_ascii_uppercase();
+    }
+    text.into()
 }
 
 /// The name of a file says whether it runs.
@@ -174,8 +228,10 @@ pub(crate) fn create_user_dirs(path: &Path) -> io::Result<()> {
     create_private_dirs(path)
 }
 
-pub(super) fn hide_console(command: &mut Command) {
-    command.creation_flags(CREATE_NO_WINDOW.0);
+pub(super) fn quiet_and_safe(command: &mut Command) {
+    command
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .env("NoDefaultCurrentDirectoryInExePath", "1");
 }
 
 /// There is no change time to notice a file replaced keeping its date.
@@ -183,9 +239,32 @@ pub(crate) fn times(_: &fs::Metadata) -> io::Result<[i64; 4]> {
     unsupported("the change time of a file")
 }
 
-/// Its dates, in place of a number: enough to notice another file, not to prove the same.
-pub(crate) fn identity(meta: &fs::Metadata) -> (u64, u64) {
-    (meta.creation_time(), meta.last_write_time())
+/// The change time moves with any change of the file or its dates. A program that sets it on
+/// purpose already runs as the user.
+pub(crate) fn stamp(file: &fs::File) -> io::Result<Stamp> {
+    let handle = HANDLE(file.as_raw_handle());
+    let (mut known, mut dates) = (
+        BY_HANDLE_FILE_INFORMATION::default(),
+        FILE_BASIC_INFO::default(),
+    );
+    // SAFETY: the file is open, and both structures are those each call fills.
+    unsafe {
+        GetFileInformationByHandle(handle, &mut known).map_err(system_error)?;
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&raw mut dates).cast(),
+            size_of_val(&dates) as u32,
+        )
+        .map_err(system_error)?;
+    }
+    let number = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+    Ok((
+        known.dwVolumeSerialNumber.into(),
+        number(known.nFileIndexHigh, known.nFileIndexLow),
+        number(known.nFileSizeHigh, known.nFileSizeLow),
+        [dates.LastWriteTime, dates.ChangeTime, dates.CreationTime, 0],
+    ))
 }
 
 /// Makes at `to` the same link that is at `from`; a junction becomes a link to its folder.
@@ -420,6 +499,58 @@ mod tests {
         drop(leader);
         thread::sleep(Duration::from_millis(500));
         assert!(!dir.path().join("begun").exists());
+    }
+
+    #[test]
+    fn a_program_is_found_by_its_kind_and_rustup_by_its_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+        // What npm leaves for other systems is not run.
+        file("server", "#!/bin/sh");
+        assert_eq!(program_in(dir.path(), "server"), None);
+        let cmd = file("server.cmd", "@echo x");
+        assert_eq!(program_in(dir.path(), "server"), Some(cmd));
+        let exe = file("server.exe", "MZ");
+        assert_eq!(program_in(dir.path(), "server"), Some(exe.clone()));
+
+        assert!(!is_rustup(&exe));
+        file("rustup.exe", "proxy");
+        assert!(!is_rustup(&exe));
+        assert!(is_rustup(&file("rust-analyzer.exe", "proxy")));
+    }
+
+    #[test]
+    fn a_path_goes_to_an_address_and_back() {
+        let path = Path::new(r"C:\a folder\ñ.rs");
+        assert_eq!(uri_path(path), "/C:/a folder/ñ.rs".as_bytes());
+        for text in ["/C:/a folder/ñ.rs", "/c:/a folder/ñ.rs"] {
+            assert_eq!(path_of_uri(text.as_bytes()).as_os_str(), path.as_os_str());
+        }
+    }
+
+    #[test]
+    fn a_file_written_again_with_its_size_and_date_has_another_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        fs::write(&path, "one").unwrap();
+        let open = || {
+            fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap()
+        };
+        let before = stamp(&open()).unwrap();
+        assert_eq!(stamp(&open()).unwrap(), before);
+        let written = fs::metadata(&path).unwrap().modified().unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "two").unwrap();
+        open().set_modified(written).unwrap();
+        assert_ne!(stamp(&open()).unwrap(), before);
     }
 
     #[test]

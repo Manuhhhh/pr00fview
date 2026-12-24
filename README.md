@@ -577,7 +577,11 @@ its folder.
 
 The manifest (version 1) has `manifest`, `protocol`, `id`, `name`, `category`
 (`tests` or `properties`), `detect.file_suffixes` and `command` (an executable
-file of the folder, then its arguments). Protocol 1 is one JSON request on stdin
+file of the folder, then its arguments). On Windows, where a script does not run by
+itself, the folder also needs a `.cmd` or `.exe` with the same name: for
+`"command": ["provider.mjs"]`, a `provider.cmd` that starts it, as in
+`extensions/node-test`. One only for Windows names its `.cmd` or `.exe` directly. Paths
+in the messages use `/` everywhere. Protocol 1 is one JSON request on stdin
 and one response on stdout:
 
     {"protocol":1,"method":"discover","root":"","file":"open.ts",
@@ -617,7 +621,8 @@ stdio). It also needs `"language"`, the LSP `languageId`:
      "language":"rust","detect":{"file_suffixes":[".rs"]},"command":["run.sh"]}
 
 `command` must be a file of the folder; a script such as `#!/bin/sh` +
-`exec rust-analyzer` can start a server installed on the system.
+`exec rust-analyzer` can start a server installed on the system (on Windows, `run.cmd`
+with `@rust-analyzer %*`).
 
 Installing and **Allow…** work as above. An allowed server starts, in the workspace, when
 you open a file it serves, and stays running: one per server and workspace, until you

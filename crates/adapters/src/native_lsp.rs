@@ -96,14 +96,6 @@ fn toolchain_folder(workspace: &Path) -> &Path {
     }
 }
 
-/// Device, inode, size, and when its content and the file itself last changed.
-type Stamp = (u64, u64, u64, [i64; 4]);
-
-fn stamp(meta: &fs::Metadata) -> io::Result<Stamp> {
-    let (device, inode) = platform::identity(meta);
-    Ok((device, inode, meta.len(), platform::times(meta)?))
-}
-
 pub const SERVERS: [NativeTool; 5] = [
     NativeTool {
         id: "rust-lsp",
@@ -215,18 +207,28 @@ const HADOLINT: Option<Source> = if cfg!(all(target_os = "linux", target_arch = 
         "hadolint-macos-arm64",
         "bb33421eb8104943f62039656aeb8396a2fbc129a3f83f658217c54ca10c04f2"
     )
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    hadolint!(
+        "hadolint-windows-x86_64.exe",
+        "c091485e4f0aff4756fb55162f47de3188e052f80dcc2faf01b456ab3bd0795a"
+    )
 } else {
     None
 };
 
 impl NativeTool {
+    /// The file it is downloaded to.
+    fn file(&self) -> String {
+        format!("{}{}", self.program, env::consts::EXE_SUFFIX)
+    }
+
     /// What to type to get it.
     pub fn install_command(&self) -> Option<String> {
         let tools = data_dir().map(|data| tools_dir(&data))?;
         Some(match self.install? {
             Source::Command(words) => words.join(" ").replace(TOOLS, &tools.to_string_lossy()),
             Source::Download { url, .. } => {
-                let target = tools.join("bin").join(self.program);
+                let target = tools.join("bin").join(self.file());
                 format!("curl -fL {url} -o {}", target.display())
             }
         })
@@ -241,18 +243,17 @@ impl NativeTool {
 
     /// `asking` is the folder whose toolchain rustup answers about.
     fn find_from(&self, workspace: &Path, asking: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
-        let local = workspace.join("node_modules/.bin").join(self.program);
-        if self.language == "typescript" && local.is_file() {
+        let local = workspace.join("node_modules/.bin");
+        if self.language == "typescript"
+            && let Some(local) = platform::program_in(&local, self.program)
+        {
             return Some(local);
         }
         let found = env::split_paths(path?)
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(self.program))
-            .find(|file| file.is_file())?;
+            .find_map(|dir| platform::program_in(&dir, self.program))?;
         // A rustup proxy exists even when its toolchain lacks the component.
-        let proxy = fs::canonicalize(&found)
-            .is_ok_and(|real| real.file_name().is_some_and(|name| name == "rustup"));
-        if !proxy {
+        if !platform::is_rustup(&found) {
             return Some(found);
         }
         let asked = platform::program(found.with_file_name("rustup"))
@@ -271,11 +272,12 @@ impl NativeTool {
     /// Identifies what a permission is given to: which file, and what it holds.
     pub fn digest(&self, program: &Path) -> io::Result<String> {
         // Asked each time a file opens, and a server is tens of megabytes: read again only
-        // when the file changed. Its change time cannot be set by a program.
-        static READ: Mutex<BTreeMap<PathBuf, (Stamp, String)>> = Mutex::new(BTreeMap::new());
+        // when the file changed.
+        static READ: Mutex<BTreeMap<PathBuf, (platform::Stamp, String)>> =
+            Mutex::new(BTreeMap::new());
         let read = || READ.lock().unwrap_or_else(PoisonError::into_inner);
         let mut file = fs::File::open(program)?;
-        let stamp = stamp(&file.metadata()?)?;
+        let stamp = platform::stamp(&file)?;
         if let Some((seen, digest)) = read().get(program)
             && *seen == stamp
         {
@@ -305,7 +307,7 @@ impl NativeTool {
             Some(Source::Download { url, sum }) => {
                 let folder = tools.join("bin");
                 fs::create_dir_all(&folder)?;
-                return update::download(url, sum, &folder.join(self.program))
+                return update::download(url, sum, &folder.join(self.file()))
                     .map_err(|e| io::Error::other(format!("{}: {e}", self.name)));
             }
             _ => {
@@ -326,7 +328,7 @@ impl NativeTool {
             TOOLS => tools.clone().into_os_string(),
             _ => a.into(),
         });
-        let out = platform::program(tool)
+        let out = platform::program(platform::on_path(tool))
             .args(args)
             .current_dir(folder)
             .stdin(Stdio::null())
