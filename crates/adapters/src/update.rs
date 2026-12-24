@@ -172,8 +172,9 @@ pub fn install(tag: &str) -> io::Result<PathBuf> {
     // The names carry the version, so an older signed release cannot pass as this one.
     let sums = String::from_utf8(sums).map_err(io::Error::other)?;
     let folder = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let version = format!("{major}.{minor}.{patch}");
     let mut files = Vec::new();
-    for (name, file) in wanted(&format!("{major}.{minor}.{patch}"), &target) {
+    for (name, file) in wanted(&version, &target) {
         let Some(expected) = listed(&sums, &name) else {
             return refuse("the signed sums do not list this version");
         };
@@ -187,6 +188,7 @@ pub fn install(tag: &str) -> io::Result<PathBuf> {
         files.push((new, file));
     }
     platform::replace(files)?;
+    platform::list_version(&target, &version);
     Ok(target)
 }
 
