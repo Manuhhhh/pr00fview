@@ -587,6 +587,25 @@ pub struct Editor {
     searches: [String; 2],
     /// What the last search in the text found, with the text and the keyword it was for.
     found: RefCell<Option<(u64, String, Found)>>,
+    lit: RefCell<Option<Lit>>,
+}
+
+/// The color of each kind of match, in the order they are drawn.
+fn mark_colors() -> [u32; 3] {
+    [ink::mark_project(), ink::mark_find(), ink::mark_selection()]
+}
+
+/// How strongly the matches are lit behind the text.
+const LIT: f32 = 0.3;
+
+/// What is lit behind the lines on screen, by the same kinds as the marks of [`Overview`],
+/// and what it was found for.
+struct Lit {
+    text_hash: u64,
+    window: Range<usize>,
+    selection: Range<usize>,
+    searches: [String; 2],
+    found: Rc<[Vec<Range<usize>>; 3]>,
 }
 
 /// The matches of a search, shared with whoever draws them.
@@ -666,6 +685,7 @@ impl Editor {
             overview: Overview::default(),
             searches: Default::default(),
             found: RefCell::default(),
+            lit: RefCell::default(),
         }
     }
 
@@ -1163,12 +1183,50 @@ impl Editor {
         }));
     }
 
+    /// The matches to light among the bytes of `window`, which holds whole lines. Only those
+    /// lines are searched, and only when they or what is looked for change. Nothing is lit in
+    /// a covered file, where it would tell what is under the cover.
+    fn matches_in(&self, window: Range<usize>) -> Rc<[Vec<Range<usize>>; 3]> {
+        if self.single_line || self.bare || self.diff.is_some() || self.cover.is_some() {
+            return Rc::default();
+        }
+        let selection = self.selection();
+        let mut last = self.lit.borrow_mut();
+        if let Some(lit) = &*last
+            && lit.text_hash == self.text_hash
+            && lit.window == window
+            && lit.selection == selection
+            && lit.searches == self.searches
+        {
+            return lit.found.clone();
+        }
+        let text = self.buffer.text();
+        let [project, find] = &self.searches;
+        let mut fragments = self.marked_fragment().map_or_else(Vec::new, |fragment| {
+            overview::fragments_in(text, window.clone(), fragment)
+        });
+        // The selection has its own background.
+        fragments.retain(|found| *found != selection);
+        let found = Rc::new([
+            overview::searches_in(text, window.clone(), project),
+            overview::searches_in(text, window.clone(), find),
+            fragments,
+        ]);
+        *last = Some(Lit {
+            text_hash: self.text_hash,
+            window,
+            selection,
+            searches: self.searches.clone(),
+            found: found.clone(),
+        });
+        found
+    }
+
     /// The marks along a `track` that stands for `height` pixels of text, at least `apart`.
     fn overview_ticks(&self, height: f32, track: f32, apart: f32) -> Vec<(u32, Vec<f32>)> {
         let row = f32::from(self.row_height());
         let place = |line| (self.first_screen(line) as f32 + 0.5) * row / height * track;
-        let colors = [ink::mark_project(), ink::mark_find(), ink::mark_selection()];
-        colors
+        mark_colors()
             .into_iter()
             .zip(&self.overview.lines)
             .map(|(color, lines)| (color, overview::ticks(lines, apart, place)))
@@ -2552,6 +2610,11 @@ impl Element for EditorElement {
         let mut caret = None;
         let link = editor.linked();
         let lit = editor.lit();
+        let window_bytes = starts.first().zip(starts.last()).map(|(&first, &last)| {
+            let line = |at| editor.buffer.line_range(editor.buffer.line_of(at));
+            line(first).start..line(last).end
+        });
+        let matches = window_bytes.map(|window| editor.matches_in(window));
         for ((line, &start), place) in lines.iter().zip(&starts).zip(&places) {
             let end = start + line.len();
             let top = bounds.top() + line_height * place.screen as f32;
@@ -2570,6 +2633,22 @@ impl Element for EditorElement {
                     ),
                     color,
                 ));
+            }
+            for (found, color) in matches.iter().flat_map(|m| m.iter()).zip(mark_colors()) {
+                let from = found.partition_point(|found| found.end <= start);
+                for found in found[from..].iter().take_while(|found| found.start < end) {
+                    let left = line.x_for_index(found.start.max(start) - start);
+                    let right = line.x_for_index(found.end.min(end) - start);
+                    let mut color = rgb(color);
+                    color.a = LIT;
+                    quads.push(fill(
+                        Bounds::new(
+                            point(bounds.left() + left, top),
+                            size(right - left, line_height),
+                        ),
+                        color,
+                    ));
+                }
             }
             if selection.start <= end && selection.end >= start {
                 let (lo, hi) = (selection.start.max(start), selection.end.min(end));
@@ -3343,6 +3422,29 @@ mod tests {
             assert_eq!(e.occurrences("two").first(), Some(&(8..11)));
             e.type_text("one ", cx);
             assert_eq!(e.occurrences("one").len(), 3);
+        });
+    }
+
+    #[test]
+    fn matches_on_screen_are_lit_but_the_selection_and_covered_files_are_not() {
+        with_editor("abc ABC abc\nabc x x\nabc", 0, |e, _| {
+            e.buffer.select(0..3);
+            // The third line is out of the window.
+            let lit = e.matches_in(0..19);
+            assert_eq!(*lit, [vec![], vec![], vec![8..11, 12..15]]);
+            assert!(std::rc::Rc::ptr_eq(&lit, &e.matches_in(0..19)));
+            e.set_searches(["x", "ABC"]);
+            let lit = e.matches_in(0..19);
+            assert_eq!(
+                *lit,
+                [
+                    vec![16..17, 18..19],
+                    vec![0..3, 4..7, 8..11, 12..15],
+                    vec![]
+                ]
+            );
+            e.set_covered(true);
+            assert!(e.matches_in(0..19).iter().all(Vec::is_empty));
         });
     }
 
