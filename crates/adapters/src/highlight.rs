@@ -430,7 +430,7 @@ impl State {
         let theme = theme.unwrap_or_else(|| {
             let mut themes = ThemeSet::load_defaults().themes;
             let mut theme = themes.remove(DEFAULT_THEME).unwrap_or_default();
-            theme.scopes.extend(macro_style());
+            theme.scopes.extend(added_styles());
             theme
         });
         Self {
@@ -441,19 +441,29 @@ impl State {
     }
 }
 
-/// The built-in theme has no color for macros; they take its red.
-fn macro_style() -> Option<ThemeItem> {
-    Some(ThemeItem {
-        scope: "support.macro, entity.name.macro".parse().ok()?,
-        style: StyleModifier {
-            foreground: Some(Color {
-                r: 0xf2,
-                g: 0x77,
-                b: 0x7a,
-                a: 0xff,
-            }),
-            ..StyleModifier::default()
-        },
+/// What the built-in theme leaves in the color of plain text, in colors it already has:
+/// macros in its red, and in JSON the quotes in the green of strings and the brackets and
+/// braces in its yellow.
+fn added_styles() -> impl Iterator<Item = ThemeItem> {
+    [
+        ("support.macro, entity.name.macro", 0xf2, 0x77, 0x7a),
+        (
+            "source.json punctuation.definition.string",
+            0x99,
+            0xcc,
+            0x99,
+        ),
+        ("source.json punctuation.section", 0xff, 0xcc, 0x66),
+    ]
+    .into_iter()
+    .filter_map(|(scope, r, g, b)| {
+        Some(ThemeItem {
+            scope: scope.parse().ok()?,
+            style: StyleModifier {
+                foreground: Some(Color { r, g, b, a: 0xff }),
+                ..StyleModifier::default()
+            },
+        })
     })
 }
 

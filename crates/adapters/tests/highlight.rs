@@ -682,3 +682,27 @@ fn dotenv_files_color_names_values_and_comments() {
         }
     }
 }
+
+#[test]
+fn json_colors_its_quotes_like_strings_and_its_brackets_apart() {
+    let colors = SyntectHighlighter::new(None);
+    let color = |name: &str, text: &str, byte: usize| {
+        let lines = colors.highlight(name, text);
+        let span = lines[0].iter().find(|s| s.start <= byte && byte < s.end);
+        span.and_then(|s| s.color)
+    };
+    let text = r#"{"k": ["v", {}]}"#;
+    let json = |byte| color("a.json", text, byte);
+    let (string, bracket, plain) = (json(2), json(0), json(4));
+    assert!(string != bracket && bracket != plain && plain != string);
+    for (byte, c) in text.bytes().enumerate() {
+        match c {
+            b'"' => assert_eq!(json(byte), string, "{byte}"),
+            b'{' | b'}' | b'[' | b']' => assert_eq!(json(byte), bracket, "{byte}"),
+            b':' | b',' => assert_eq!(json(byte), plain, "{byte}"),
+            _ => {}
+        }
+    }
+    // Other languages keep their brackets as they were.
+    assert_eq!(color("a.ts", "f([1]);", 2), plain);
+}
