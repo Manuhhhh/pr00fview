@@ -1,0 +1,161 @@
+# Pr00fview · Soporte nativo para Windows
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 en curso**.
+Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
+
+## Specs
+
+El usuario pidió "un exe para windows" y "todo el soporte para windows". S1 a S14 desglosan ese pedido a partir del código; no son frases del usuario. Lo marcado **Supuesto** se confirma antes de implementar.
+
+### Alcance
+
+- **Supuesto:** Windows 10 1809 o posterior (primera versión con ConPTY), solo `x86_64-pc-windows-msvc`.
+- **Supuesto:** repositorios en discos locales NTFS. Las rutas de red y `\\wsl$` quedan fuera de la primera versión.
+- Las extensiones incluidas en la app no tienen que funcionar en Windows. Las que dependen de una herramienta se muestran como no disponibles hasta que alguien las pruebe allí.
+- Fuera de alcance: portar toolchains, la verificación Lean/Aeneas en Windows, ARM64, Microsoft Store y macOS.
+- WSL2 con WSLg no reemplaza este trabajo. Puede servir mientras tanto, pero no se ha probado.
+
+### Requisitos
+
+- **S1 · Compila.** El workspace compila para `x86_64-pc-windows-msvc`. `pr00fview-core` sigue sin dependencias. El código de cada sistema vive en `crates/adapters` y las rutas públicas de `verify-core` no cambian.
+- **S2 · Linux no cambia.** Los tests existentes pasan sin debilitar aserciones. Todo refactor previo conserva mensajes, códigos de salida y formatos guardados.
+- **S3 · Ventana y CLI.** Abrir la aplicación no muestra una consola. Desde una terminal, el mismo programa conserva su salida y sus códigos de salida, también redirigido. Ningún proceso auxiliar (`git`, linters, LSP) hace aparecer una consola.
+- **S4 · Carpetas del usuario.** Configuración, estado, caché y datos usan las carpetas de Windows (`%APPDATA%`, `%LOCALAPPDATA%`). Una variable `XDG_*` absoluta sigue teniendo prioridad. Solo el usuario puede leer borradores, permisos concedidos y caché.
+- **S5 · Rutas.** Funcionan las letras de unidad, `\`, espacios, Unicode y rutas largas. Dos formas de escribir la misma carpeta (mayúsculas, prefijo `\\?\`) no crean dos identidades de confianza ni dos juegos de preferencias. Las rutas que ve Git y las guardadas en `.pr00fview/` usan `/`.
+- **S6 · Finales de línea.** Abrir y guardar conserva los CRLF. Con `core.autocrlf`, el diff no muestra cambios falsos. La vigencia de un veredicto se calcula sobre los bytes reales: si cambian, pide una ejecución nueva.
+- **S7 · Explorador.** Crear, renombrar, mover, copiar y eliminar nunca sobrescriben un destino existente. Eliminar usa la papelera y permite deshacer. Los enlaces y junctions no se siguen. Un archivo abierto por otro programa produce un error claro y no se pierde.
+- **S8 · Procesos.** Cancelar, agotar el tiempo o cerrar termina el árbol completo de procesos. Ningún hijo puede escapar entre su creación y su asignación al grupo. Se conservan los límites de salida y la distinción entre `Exited`, `Cancelled` y `TimedOut`.
+- **S9 · Extensiones.** En Windows se puede crear, instalar, autorizar y usar una extensión sin recompilar Pr00fview: proveedor de tests o propiedades, linter, servidor LSP, panel lateral, comandos, coloreado, iconos y paletas. `command[0]` puede ser un `.exe` o un `.cmd` de su carpeta. El manifiesto y el protocolo actuales no cambian. Los argumentos no permiten inyección a través de `cmd.exe`, y el permiso sigue atado a los bytes exactos instalados.
+- **S10 · Evidencia.** Las lecturas confinadas al workspace siguen rechazando enlaces, junctions y archivos especiales, sin ventana entre comprobar y abrir. Si una garantía no se puede dar, la operación se rechaza: nunca se degrada en silencio ni produce `Proved`.
+- **S11 · Terminales.** Shell interactivo con colores, tamaño, Ctrl+C, ratón y Unicode. Las terminales sobreviven al cierre de la ventana y reaparecen al abrirla. Hay un solo servicio por usuario, inaccesible para otros usuarios y desde la red. Por defecto usa PowerShell 7, luego Windows PowerShell y luego `cmd.exe`.
+- **S12 · Agentes y sonidos.** Se reconocen los agentes compatibles que corren en una terminal, `pr00fview --agents` funciona y los avisos suenan sin instalar un reproductor. Lo que no se pueda determinar se muestra como desconocido.
+- **S13 · Tests ejecutados por una extensión.** Una extensión puede ejecutar los tests que lista y cada fila muestra ✓ o ×. Hoy solo puede listarlos: el resultado por fila exige un ejecutor compilado en la app. Es una capacidad nueva y opcional, también para Linux; las extensiones existentes siguen igual. Un test sin resultado nunca aparece como aprobado, y un resultado nunca cuenta como prueba formal.
+- **S14 · Distribución.** Hay un instalador por usuario, sin permisos de administrador, y una actualización que solo instala lo listado en `SHA256SUMS` con firma válida. Un fallo deja intacta la versión anterior. CI prueba Windows en cada cambio.
+
+### Decisiones pendientes del usuario
+
+| ID | Decisión | Recomendación | Bloquea |
+| --- | --- | --- | --- |
+| D1 | Retirada: Lean en Windows quedó fuera de alcance (L5, L6) | — | — |
+| D2 | Firma Authenticode del `.exe` | Publicar una beta sin firma y pagarla antes de la versión estable. Sin firma, SmartScreen puede advertir al usuario. | Publicación estable, no T14 |
+| D3 | Dónde corre CI de Windows | GitHub Actions: el remoto está en GitHub. Hoy los controles están en GitLab CI; un runner propio también sirve. | T1 |
+| D4 | Formato del instalador | Inno Setup por usuario, más un `.zip` portable. MSI solo si lo piden empresas. | T14 |
+
+## Tasks
+
+Las líneas son una estimación previa de código y tests, no un límite. Una tarea se marca solo después de observar sus pruebas en **Windows real** y la suite en Linux. Wine no cuenta como prueba.
+
+### Fase 1 · Abrir, editar y revisar
+
+Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pendientes aparecen como no disponibles, no fallan al usarlas.
+
+- [ ] **T1 · CI y diagnóstico de compilación** (S1, S14) · ~150 · inline · depende de D3 · Risk: item 5 (CI)
+  - Job de Windows con el Rust de `rust-toolchain.toml`. En Linux, `cargo check` para Windows como comprobación rápida, si se autoriza instalar el target.
+  - Registrar la lista real de errores y corregir este plan con ella.
+  - Lo que se sabe: `gpui_renderer_d3d11` compila shaders con `fxc.exe`, así que el build de release se hace en Windows; `onig` necesita un compilador de C.
+- [ ] **T2 · Separar lo específico de Unix** (S1, S2) · ~400 · inline · depende de T1 · Risk: item 3 (código compartido)
+  - Módulo interno `crates/adapters/src/platform/` con `unix.rs` y `windows.rs`: carpetas, permisos, identidad de archivo, apertura sin seguir enlaces, renombrado exclusivo y grupo de procesos.
+  - `libc` pasa a dependencia solo de Unix. Para Windows, usar el crate `windows`, que GPUI ya trae.
+  - Mover sin cambiar comportamiento. Las piezas sin implementar devuelven un error "no disponible en Windows".
+- [ ] **T3 · Carpetas, permisos y rutas** (S4, S5) · ~400 · inline · depende de T2 · Risk: item 2 (permisos)
+  - `preferences.rs`, `drafts.rs`, `cache.rs`, `highlight.rs`, `native_lsp.rs`, `external.rs`, `baseline.rs`, `trust.rs`, y los usos de `HOME` en `crates/app/src/ui/`.
+  - ACL solo para el usuario en vez de `0700`/`0600`. Una única función normaliza la identidad de una carpeta.
+- [ ] **T17 · Contraseñas de SQL en Windows** (S1, S4) · ~150 · inline · depende de T2 · Risk: item 2 (credenciales)
+  - `sql/vault.rs` usa `oo7`, que habla con el Secret Service de Linux. En Windows, el Administrador de credenciales detrás del mismo puerto `Vault`; `oo7` pasa a dependencia solo de Linux.
+  - Hasta entonces, guardar responde que no hay llavero y la conexión sigue pidiendo la contraseña: nunca se guarda en claro.
+- [ ] **T4 · Git, CRLF y explorador** (S5, S6, S7) · ~450 · inline · depende de T3 · Risk: item 1 (archivos del usuario)
+  - `navigation.rs`, `git_write.rs`, `bounded.rs`, `explorer.rs`. Comprobar `core.hooksPath=/dev/null` con Git for Windows.
+  - `MoveFileExW` sin `MOVEFILE_REPLACE_EXISTING` en vez de `renameat2`. Cubrir los renombrados que solo cambian mayúsculas.
+  - Añadir `.gitattributes` para que los fixtures no cambien de bytes al clonar.
+- [ ] **T5 · Ventana y CLI** (S3) · ~250 · inline · depende de T2 · Risk: item 3 (contrato de la CLI)
+  - Subsistema gráfico con conexión a la consola que lo inició, o un segundo ejecutable de consola si eso no conserva la salida y los códigos.
+  - `CREATE_NO_WINDOW` en un único punto de creación de procesos. Icono y metadatos del `.exe`.
+  - Revisión manual: atajos, AltGr y teclas muertas, IME, escalado, dos monitores, tema claro y oscuro.
+
+### Fase 2 · Extensiones con programa
+
+Resultado: linters, servidores LSP y proveedores creados por el usuario funcionan en Windows. Las extensiones de solo datos (colores, iconos, paletas) ya funcionan al cerrar la fase 1.
+
+- [ ] **T6 · Supervisor de procesos** (S8) · ~500 · inline · depende de T2 · Risk: item 4 (concurrencia)
+  - `supervisor.rs`, `bounded.rs`, `runner.rs`, `lsp.rs` con Job Objects y `KILL_ON_JOB_CLOSE`.
+  - El proceso entra al job al crearse (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) o arranca suspendido. Asignarlo después de `spawn` deja la carrera que S8 prohíbe.
+  - Tests: nietos que sobreviven al padre, salida retenida, cancelación durante el arranque.
+- [ ] **T8 · Crear y usar extensiones en Windows** (S9) · ~350 · inline · depende de T3 y T6 · Risk: item 2 (ejecución de programas)
+  - `external.rs`: en Windows, "ejecutable" se decide por extensión de archivo (`.exe`, `.cmd`) y no por el bit de permisos. El hash del permiso no cambia en Linux.
+  - `lsp.rs`: URI `file:///C:/…` y cierre del servidor con todo su árbol de procesos.
+  - Ejemplo que funcione en ambos sistemas a partir de `extensions/node-test`, con un lanzador `.cmd`. Actualizar `skills/pr00fview-extension/SKILL.md` y el README.
+  - Las extensiones incluidas que dependen de una herramienta se declaran no disponibles, con su motivo; no se adaptan una por una.
+  - Prueba de aceptación en Windows: crear desde cero un proveedor, un linter y un LSP, instalarlos y usarlos con las demás extensiones apagadas.
+
+### Fase 3 · Terminales
+
+Resultado: además de la terminal, funcionan los botones de comandos de una extensión (`actions.json`), que escriben su línea en ella.
+
+- [ ] **T9 · Pseudoterminal con ConPTY** (S11) · ~400 · inline · depende de T6 · Risk: item 4 (concurrencia)
+  - `terminal/pty.rs`. Evaluar primero `alacritty_terminal::tty::windows`, que ya está en el árbol; usar la API directa solo si no encaja con el servicio.
+  - Cierre ordenado: vaciar la salida antes de cerrar el pseudoterminal para no bloquearse.
+- [ ] **T10 · Servicio persistente** (S11) · ~500 · inline · depende de T9 · Risk: items 2 y 4 (acceso local, concurrencia)
+  - `terminal/{endpoint,service,client,store,agents}.rs`. Named pipe con ACL del usuario, `PIPE_REJECT_REMOTE_CLIENTS` y `FILE_FLAG_FIRST_PIPE_INSTANCE`; el cliente comprueba quién es el dueño.
+  - El protocolo no cambia. El servicio no hereda handles ni el job de la ventana, para sobrevivirla.
+  - Tests: dos ventanas al mismo tiempo, cierre y reapertura, servicio caído, otro usuario rechazado.
+### Fase 4 · Resultados de tests por extensión
+
+- [ ] **T7 · Lecturas confinadas y huellas** (S10) · ~450 · inline · depende de T2 · Risk: item 2 (guardas)
+  - `execution/fingerprint.rs`, `execution.rs`, `cache.rs`. Abrir por partes con `FILE_FLAG_OPEN_REPARSE_POINT` y validar el handle ya abierto, no la ruta.
+  - Sustituir inode y dispositivo por el identificador de archivo de Windows. Usar junctions o copias donde crear symlinks requiera privilegios.
+  - Tests de ataque: symlink, junction, cambio entre comprobar y abrir, flujos alternativos (`archivo:flujo`) y nombres reservados (`NUL`, `CON`).
+- [ ] **T16 · Ejecutar tests desde una extensión** (S13, S2) · ~450 · inline · depende de T7 y T8 · Risk: item 3 (contrato de extensiones)
+  - Petición nueva y opcional en el protocolo: el manifiesto declara que sabe ejecutar, recibe los tests pedidos y devuelve un resultado por identificador.
+  - `external.rs`, `execution.rs` y `execution_allowed` en `crates/app/src/ui/execution.rs`. Reutiliza el permiso, la cancelación, los límites y la comprobación de vigencia existentes.
+  - Respuestas con tests desconocidos, repetidos, faltantes o mal formados no producen un aprobado.
+  - No depende de Windows: se puede desarrollar y probar antes en Linux, salvo la parte de T7.
+
+### Fase 5 · Completar y distribuir
+
+- [ ] **T11 · Agentes y carpeta actual** (S12) · ~350 · inline · depende de T10 · Risk: none previsto
+  - Windows no tiene `/proc` ni grupo en primer plano. Usar el árbol de procesos del job y su línea de comandos; ante varias opciones, "desconocido".
+  - Carpeta actual por OSC 7 o 9;9 cuando el shell la informa; si no, la carpeta inicial. Reconocer `C:\ruta\archivo.rs:12` como enlace.
+  - `domain/agent.rs`: aceptar `.exe`, `.cmd`, `pwsh`, `powershell` y `cmd` con reglas puras y tests en core.
+- [ ] **T12 · Sonidos** (S12) · ~120 · inline · depende de T2 · Risk: none previsto
+  - `sound.rs`: API de audio de Windows para reproducir. `ffmpeg` sigue siendo opcional para importar y recortar.
+- [ ] **T14 · Instalador y actualizador** (S14) · ~450 · inline · depende de T5, T10 y D4 · Risk: items 2 y 5 (firma, instalación)
+  - Script de empaquetado en `ci/` y artefactos de Windows incluidos en el mismo `SHA256SUMS` firmado.
+  - `update.rs`: elegir el artefacto por sistema. Un `.exe` en uso no se sobrescribe: renombrarlo, colocar el nuevo y restaurar si falla. Coordinar con el servicio de terminales activo.
+  - Comprobar que `curl` y `ssh-keygen` existen; sin ellos, explicar que no se puede actualizar.
+- [ ] **T15 · Documentación y cierre** (S1-S14) · ~150 · inline · depende de todas · Risk: none
+  - `README.md` (requisitos, carpetas, límites), `ci/README.md`, `docs/release.md`, y un ADR sobre la capa de plataforma.
+  - Recorrido completo en una instalación limpia de Windows 10 y otra de Windows 11, con un veredicto por cada `S#`.
+
+### Orden y coste
+
+T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las extensiones con programa; T9 y T10, sus comandos. Con las fases 1 a 3 ya se cumple lo que el usuario marcó como importante, salvo los resultados de tests por extensión (fase 4). T13 fue retirada.
+
+- Total estimado: unas 5.400 líneas con tests; las fases 1 a 3 suman unas 3.400.
+- Tiempo: sin estimar. Depende de los ciclos de compilación y prueba en Windows; T1 dará la primera medida.
+- Dinero: una máquina o runner con Windows y, si se elige, el certificado de firma.
+- Coste permanente: cada cambio en procesos, terminales o archivos se prueba en dos sistemas.
+
+### Riesgos principales
+
+| Riesgo | Señal temprana | Respuesta |
+| --- | --- | --- |
+| Un `.cmd` interpreta los argumentos de otra forma | Tests de argumentos hostiles en T8 | Rechazar los argumentos que no se puedan pasar con seguridad |
+| Las garantías de lectura confinada no tienen equivalente | Tests de ataque de T7 | Rechazar esos casos y documentarlos |
+| La detección de agentes es menos precisa | T11 con agentes reales | Mostrar "desconocido"; no adivinar |
+| El antivirus bloquea o ralentiza la aplicación | Beta de la fase 1 | Firma (D2) y evitar ejecutables temporales |
+
+## Log
+
+- L1 (2026-12-23), pedido original: "Revisa bien este proyecto y contame, que chances hay de compilar un exe para windows? Lo ves funcionando, habria que hacer cambios? que costes tiene?"
+- L2 (2026-12-23): "redacta en odd todo el soporte para windows". Autoriza este documento, no la implementación.
+- L3 (2026-12-23), evidencia por lectura; **no se compiló nada para Windows**:
+  - `cargo tree --target x86_64-pc-windows-msvc` resuelve `gpui_platform_windows` y `gpui_renderer_d3d11` 0.3.0. `alacritty_terminal` 0.26 incluye `tty/windows/conpty.rs`.
+  - 27 archivos de `crates/adapters/src` usan APIs de Unix, varios sin `cfg`. En `crates/app/src/main.rs` esos usos están solo en tests. `crates/core/src` no los tiene.
+  - Esta máquina solo tiene el target `x86_64-unknown-linux-gnu`.
+- L4 (2026-12-23), límites: el comportamiento de las API de Windows citadas se confirma en su tarea contra documentación primaria.
+- L5 (2026-12-23), corrección del usuario: "las toolchains noo importan, lo importante es que el editor ande y le pueda crear extensiones"
+- L6 (2026-12-23), aclaración del usuario: "o sea, que todo el soporte se pueda dar creando una extension, no necesito que las extensiones built in sean de toolchain que funcionan en windows si o si". Efecto: S9 y S13 reescritas, T8 reescrita, T13 y D1 retiradas, T16 nueva, T7 pasa a la fase 4.
+- L7 (2026-12-23), evidencia: según `skills/pr00fview-extension/SKILL.md`, un proveedor instalado "only lists" y un comando `test` no marca resultados. De ahí sale T16.
+- L8 (2026-12-24), pedido del usuario: "vamos con @odd/tasks/windows-support.md". Autoriza la implementación en la rama; no publicar ni resolver D2 y D4.
+- L9 (2026-12-24), el plan es anterior a la 0.5.0. Se suman el cliente SQL y su llavero (T17) y los paneles de extensiones (S9), cuyos procesos entran en T6 y T8. SQLite y `aws-lc-rs` compilan C: se comprueba en T1.
+- L10 (2026-12-24), D3: el repositorio es público y tiene Actions habilitado. T1 escrita como `.github/workflows/windows.yml`, con `actions/checkout` v7.0.1 fijado por commit; sin ejecutar, porque hace falta subir la rama.
+- Siguiente paso: subir la rama, leer los errores reales de T1 y corregir T2 con ellos. D2 y D4 pueden esperar.

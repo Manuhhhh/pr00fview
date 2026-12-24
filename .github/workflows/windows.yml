@@ -1,0 +1,43 @@
+# Windows build of the workspace. The Linux gates stay in ci/quality.sh (see ci/README.md).
+# Red until the port compiles: the log of each step is the list of what is missing.
+name: windows
+
+on:
+  push:
+    branches: [feat/windows-support]
+  pull_request:
+    branches: [develop]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml chooses the version; rustup installs it on first use.
+      - run: rustc -vV
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: core tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p pr00fview-core
+      # Apart from the adapters, so their errors do not hide those of the libraries.
+      - name: third-party crates
+        if: ${{ !cancelled() }}
+        run: cargo check --locked -p gpui -p gpui_platform -p rusqlite -p tokio-postgres-rustls -p syntect
+      - name: workspace
+        if: ${{ !cancelled() }}
+        run: cargo check --locked --workspace --all-targets --keep-going
