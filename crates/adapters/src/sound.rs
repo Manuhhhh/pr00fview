@@ -12,13 +12,18 @@ use std::{
 };
 
 /// The first one installed plays.
+#[cfg(unix)]
 const PLAYERS: [&str; 2] = ["pw-play", "paplay"];
 
 pub struct LocalSounds;
 
 impl Sounds for LocalSounds {
     fn play(&self, path: &Path) -> io::Result<()> {
-        play_with(&PLAYERS, path)
+        existing(path)?;
+        #[cfg(unix)]
+        return play_with(&PLAYERS, path);
+        #[cfg(windows)]
+        platform::play(path)
     }
 
     fn library(&self) -> io::Result<Library> {
@@ -128,15 +133,20 @@ fn library_in(dir: &Path) -> io::Result<Library> {
     Ok(found)
 }
 
+fn existing(path: &Path) -> io::Result<()> {
+    if path.is_absolute() && path.is_file() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no such audio file",
+    ))
+}
+
 /// ffmpeg reading only local files. The `file:` prefix keeps a name from being taken for
 /// an option or an address.
 fn ffmpeg(source: &Path, before: &[&str]) -> io::Result<Command> {
-    if !source.is_absolute() || !source.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no such audio file",
-        ));
-    }
+    existing(source)?;
     let mut input = std::ffi::OsString::from("file:");
     input.push(source);
     let mut command = platform::program("ffmpeg");
@@ -243,13 +253,8 @@ fn remove_in(dir: &Path, path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+#[cfg(unix)]
 fn play_with(players: &[&str], path: &Path) -> io::Result<()> {
-    if !path.is_absolute() || !path.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no such audio file",
-        ));
-    }
     for player in players {
         let run = platform::program(player)
             .arg(path)
@@ -322,10 +327,21 @@ mod tests {
     #[test]
     fn a_missing_file_or_player_is_an_error_and_the_next_player_is_tried() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        assert!(play_with(&["true"], Path::new("/no/such.oga")).is_err());
-        assert!(play_with(&["true"], Path::new("Cargo.toml")).is_err());
+        assert!(LocalSounds.play(Path::new("/no/such.oga")).is_err());
+        assert!(LocalSounds.play(Path::new("Cargo.toml")).is_err());
         assert!(play_with(&["pr00fview-no-player", "true"], &here).is_ok());
         assert!(play_with(&["false", "true"], &here).is_err());
         assert!(play_with(&["pr00fview-no-player"], &here).is_err());
+    }
+
+    /// Whether it is heard depends on the computer; that it ends or says why does not.
+    #[cfg(windows)]
+    #[test]
+    fn what_cannot_be_played_is_an_error() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(LocalSounds.play(Path::new(r"C:\no\such.wav")).is_err());
+        assert!(LocalSounds.play(Path::new("Cargo.toml")).is_err());
+        let refused = LocalSounds.play(&here).unwrap_err().to_string();
+        assert!(refused.contains("WAV"), "{refused}");
     }
 }

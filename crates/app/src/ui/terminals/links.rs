@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     time::{Duration, Instant},
 };
 
@@ -62,7 +62,9 @@ impl Links {
 
 /// The file or folder a printed path names, from the folder it was printed in.
 pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
-    let path = match (path.strip_prefix("~/"), home()) {
+    let own = path.strip_prefix("~/");
+    let own = own.or_else(|| path.strip_prefix(r"~\").filter(|_| cfg!(windows)));
+    let path = match (own, home()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     };
@@ -74,11 +76,23 @@ pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
         .map(plain)
 }
 
+/// Whether looking for a path of Windows would ask another computer, which then learns who the
+/// user is: printing it is not enough reason.
+fn is_remote(path: &str) -> bool {
+    let of_disk = |kind| matches!(kind, Prefix::Disk(_));
+    cfg!(windows)
+        && ((path.starts_with(r"\??") || path.starts_with("/??"))
+            || matches!(Path::new(path).components().next(),
+                Some(Component::Prefix(prefix)) if !of_disk(prefix.kind())))
+}
+
 /// Whether a printed word can be underlined. The name of a folder is also a common word, so it
-/// needs a `/`; it opens all the same.
+/// needs a `/`, or the `\` of Windows; it opens all the same.
 fn worth_marking(path: &str, folder: Option<&Path>) -> bool {
+    let written_as_path = || path.contains('/') || (cfg!(windows) && path.contains('\\'));
     path.contains(char::is_alphanumeric)
-        && existing(path, folder).is_some_and(|found| path.contains('/') || found.is_file())
+        && !is_remote(path)
+        && existing(path, folder).is_some_and(|found| written_as_path() || found.is_file())
 }
 
 impl ReviewView {
@@ -181,5 +195,25 @@ mod tests {
         for word in ["src", ".", "..", "./", "/", "missing.rs", "and/or"] {
             assert!(!marked(word), "{word}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_of_windows_is_marked_and_one_of_another_computer_is_not_looked_for() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let marked = |path: &str| worth_marking(path, Some(folder));
+        let whole = folder.join("Cargo.toml");
+        assert!(marked(whole.to_str().unwrap()) && marked(r"src\ui") && marked(r".\src\ui\"));
+        assert!(!marked("src") && !marked(r"src\missing.rs"));
+        let shared = whole.to_str().unwrap().replacen(':', "$", 1);
+        for path in [
+            format!(r"\\localhost\{shared}"),
+            format!("//localhost/{shared}"),
+            format!(r"\\?\{}", whole.display()),
+            format!(r"\??\{}", whole.display()),
+        ] {
+            assert!(is_remote(&path) && !marked(&path), "{path}");
+        }
+        assert!(!is_remote(r"C:\a") && !is_remote(r"a\b") && !is_remote(r"\a"));
     }
 }

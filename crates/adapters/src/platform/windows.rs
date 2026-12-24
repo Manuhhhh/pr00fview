@@ -15,6 +15,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HANDLE, HLOCAL, LocalFree},
+        Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT, SND_SYNC},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -409,6 +410,18 @@ impl Job {
             .map(|pid| *pid as u32)
             .collect()
     }
+}
+
+/// Plays a WAV file to its end. The one that was playing in this program stops.
+pub(crate) fn play(path: &Path) -> io::Result<()> {
+    let how = SND_FILENAME | SND_NODEFAULT | SND_SYNC;
+    // SAFETY: the text outlives the call, which waits for the end.
+    if unsafe { PlaySoundW(&HSTRING::from(path.as_os_str()), None, how) }.as_bool() {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "Windows could not play it: it must be a WAV file, and there must be a sound device",
+    ))
 }
 
 /// A program and the job that holds it with everything it starts.

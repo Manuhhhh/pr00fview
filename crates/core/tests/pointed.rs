@@ -30,6 +30,10 @@ fn a_path_is_found_with_the_line_it_names() {
         at("  --> src/ui/mod.rs:12:5", "ui"),
         path("src/ui/mod.rs", Some(12))
     );
+    assert_eq!(
+        at(r"error: C:\a\b.rs:12:5.", "b.rs"),
+        path(r"C:\a\b.rs", Some(12))
+    );
     assert_eq!(at("open '~/a/b.txt':", "a/b"), path("~/a/b.txt", None));
     assert_eq!(at("at Cargo.toml.", "Cargo"), path("Cargo.toml", None));
 }
