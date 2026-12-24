@@ -401,6 +401,7 @@ impl ReviewView {
         self.refocus = true;
         self.discard = None;
         self.nav.settings = false;
+        self.markdown.opened(&path, &self.review.source);
         // In a comparison the files are already on screen: pressing one opens nothing new.
         self.env_shown &= self.git_view_shown();
         let waiting = self.windows.parked.iter().position(|d| d.path == path);

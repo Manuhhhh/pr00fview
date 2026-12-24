@@ -24,8 +24,10 @@ use std::{
 const PAGE_WIDTH: f32 = 860.;
 
 pub(super) struct Reader {
-    /// The page is asked for. It stays for the next Markdown files.
-    pub(super) on: bool,
+    /// Markdown files open as a page. The footer button changes it for the next ones too.
+    on: bool,
+    /// The file shown as text all the same, until another is opened.
+    as_text: Option<PathBuf>,
     page: Option<Page>,
     /// The file and text being read, and the epoch that guards their arrival.
     reading: Option<(PathBuf, String)>,
@@ -46,7 +48,8 @@ struct Page {
 impl Default for Reader {
     fn default() -> Self {
         Self {
-            on: false,
+            on: true,
+            as_text: None,
             page: None,
             reading: None,
             epoch: 0,
@@ -58,6 +61,16 @@ impl Default for Reader {
 impl Reader {
     pub(super) fn list(&self) -> &ListState {
         &self.list
+    }
+
+    /// Shows `path` as text, leaving the choice for the other files as it is.
+    pub(super) fn show_text(&mut self, path: &Path) {
+        self.as_text = Some(path.to_owned());
+    }
+
+    /// Called when `path` is opened. One with nothing to show is there to be written.
+    pub(super) fn opened(&mut self, path: &Path, text: &str) {
+        self.as_text = text.trim().is_empty().then(|| path.to_owned());
     }
 }
 
@@ -90,11 +103,15 @@ impl ReviewView {
     }
 
     pub(super) fn markdown_shown(&self) -> bool {
-        self.markdown.on && self.markdown_file().is_some()
+        let as_text = self.markdown.as_text.as_deref();
+        self.markdown.on
+            && self.markdown_file().is_some()
+            && self.editor.as_ref().map(|d| d.path.as_path()) != as_text
     }
 
     pub(super) fn toggle_markdown(&mut self, cx: &mut Context<Self>) {
-        self.markdown.on = !self.markdown.on;
+        self.markdown.on = !self.markdown_shown();
+        self.markdown.as_text = None;
         self.find.open = false;
         if self.view == View::Lean {
             self.view = View::Both;
@@ -107,7 +124,7 @@ impl ReviewView {
     /// The footer button that goes between the text and the page.
     pub(super) fn markdown_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         self.markdown_file()?;
-        let (mark, label, color) = match self.markdown.on {
+        let (mark, label, color) = match self.markdown_shown() {
             true => (Icon::File, tr("Editar texto", "Edit text"), ink::amber()),
             false => (Icon::Eye, tr("Vista previa", "Preview"), ink::muted()),
         };
@@ -546,9 +563,9 @@ mod tests {
                 }),
                 open("README.md"),
                 on("README.md", |v, cx| {
-                    assert!(v.markdown_button(cx).is_some() && !v.markdown_shown());
-                    v.toggle_markdown(cx);
                     assert!(v.markdown_button(cx).is_some() && v.markdown_shown());
+                    v.toggle_markdown(cx);
+                    assert!(v.markdown_button(cx).is_some() && !v.markdown_shown());
                 }),
                 open("a.rs"),
                 on("a.rs", |v, cx| {
@@ -556,9 +573,26 @@ mod tests {
                 }),
                 open("docs/b.md"),
                 on("b.md", |v, cx| {
-                    assert!(v.markdown_shown());
-                    v.toggle_markdown(cx);
                     assert!(!v.markdown_shown());
+                    v.toggle_markdown(cx);
+                    assert!(v.markdown_shown());
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_file_with_nothing_to_show_opens_as_text() {
+        with_open_file(
+            PathBuf::from("demo"),
+            "",
+            false,
+            vec![
+                open("README.md"),
+                on("README.md", |v, cx| {
+                    assert!(!v.markdown_shown());
+                    v.toggle_markdown(cx);
+                    assert!(v.markdown_shown());
                 }),
             ],
         );
@@ -572,7 +606,6 @@ mod tests {
             false,
             vec![
                 open("README.md"),
-                on("README.md", |v, cx| v.toggle_markdown(cx)),
                 read(|v, cx| {
                     let editor = v.editor.as_ref().unwrap().editor.clone();
                     editor.update(cx, |e, cx| e.type_text("more ", cx));
@@ -585,6 +618,9 @@ mod tests {
                     v.reveal_line(Some(1), cx);
                     assert!(!v.markdown_shown());
                 }),
+                // Only for that file: the next one opens as a page.
+                open("docs/b.md"),
+                on("b.md", |v, _| assert!(v.markdown_shown())),
             ],
         );
     }
@@ -602,7 +638,6 @@ mod tests {
                 }),
                 open("docs/a.md"),
                 on("a.md", |v, cx| {
-                    v.toggle_markdown(cx);
                     v.follow_markdown("../../x.md", cx);
                     assert!(v.notice.as_ref().is_some_and(|n| n.contains("../../x.md")));
                     v.follow_markdown("../b.md#part", cx);

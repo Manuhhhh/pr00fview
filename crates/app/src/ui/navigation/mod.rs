@@ -892,12 +892,10 @@ impl ReviewView {
         if self.view == View::Lean {
             self.view = View::Both;
         }
-        if line.is_some() {
-            self.markdown.on = false;
-        }
         if let Some(line) = line
             && let Some(draft) = &self.editor
         {
+            self.markdown.show_text(&draft.path);
             let word = self.nav.word.take().filter(|(at, _)| *at == line);
             let flash = self.nav.flash.take() == Some(line);
             draft.editor.update(cx, |e, cx| {

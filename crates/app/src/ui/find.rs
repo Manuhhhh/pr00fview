@@ -82,7 +82,7 @@ impl ReviewView {
         let editor = draft.editor.read(cx);
         let selected = editor.text()[editor.selection()].to_string();
         // What it finds is selected in the text.
-        self.markdown.on = false;
+        self.markdown.show_text(&draft.path);
         self.find.open = true;
         if !selected.is_empty() && !selected.contains('\n') {
             self.find.query.update(cx, |input, cx| {

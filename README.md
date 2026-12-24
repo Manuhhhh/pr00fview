@@ -791,11 +791,11 @@ The **Extensions** button of the activity bar opens the same list in the side pa
 documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be
 uninstalled. Rust outlines `target`, TypeScript `node_modules`, Lean `.lake` and Blood `.blood`.
 
-**Markdown** is built in and always on. With a `.md` or `.markdown` file open, **Preview** in the
-footer shows it formatted (headings, lists, tasks, tables, quotes, colored code, links and front
-matter) and **Edit text** goes back to the editor; the choice lasts for the next Markdown files
-until Pr00fview closes. The page follows the edits before they are saved. Searching, or going to a
-line, shows the text. A link opens the browser, a heading of the page or a file of the project; one
+**Markdown** is built in and always on. A `.md` or `.markdown` file opens as a
+formatted page (headings, lists, tasks, tables, quotes, colored code, links and front
+matter); an empty one opens as text. **Edit text** in the footer goes to the editor and **Preview**
+comes back; the choice lasts for the next Markdown files until Pr00fview closes. The page follows the edits before they are saved. Searching, or going to a
+line, shows the text of that file only. A link opens the browser, a heading of the page or a file of the project; one
 that leaves the project is refused. Images of the project are shown (not SVG); those of the web are
 never downloaded, and their description stands for them, as it does for an image that cannot be
 read. Of HTML only the text and the images are shown. Text on the page cannot be selected.
