@@ -85,12 +85,17 @@ pub fn logos(dir: Option<&Path>) -> (HashMap<String, Arc<Art>>, Vec<String>) {
         if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        // One that cannot be read is told by `load`, or has no logo.
         let declared = read_capped(&manifest)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
+        let declared = match declared {
+            Ok(declared) => declared,
+            Err(e) => {
+                problems.push(format!("{}: {e}", manifest.display()));
+                continue;
+            }
+        };
         let (Some(logo), Some(name)) = (
-            declared.as_ref().and_then(|value| value.get("logo")),
+            declared.get("logo"),
             folder.file_name().and_then(OsStr::to_str),
         ) else {
             continue;

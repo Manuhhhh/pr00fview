@@ -2367,4 +2367,49 @@ mod tests {
             ],
         );
     }
+
+    #[test]
+    fn an_extension_read_half_written_is_read_again_once_it_is_gone() {
+        // It is being copied while another one is taken up, and then it is deleted.
+        let there = Arc::new(Mutex::new(true));
+        let (seen, gone, listed) = (there.clone(), there.clone(), there);
+        with_panel(
+            &Arc::default(),
+            true,
+            vec![
+                once(move |v, _, cx| {
+                    let pack = |folder: &str| crate::ui::AppearanceInfo {
+                        folder: folder.into(),
+                        palettes: false,
+                        icons: true,
+                        actions: Vec::new(),
+                    };
+                    let listed = listed.clone();
+                    reloading(v, &[("icons", 1), ("half", 5)], move |external| {
+                        external.appearances = vec![pack("icons")];
+                        if *listed.lock().unwrap() {
+                            external.appearances.push(pack("half"));
+                        }
+                    });
+                    let services = Arc::get_mut(&mut v.services).unwrap();
+                    let source = services.extensions.as_mut().unwrap();
+                    let (seen, number) = (seen.clone(), Mutex::new(10));
+                    source.stamp = Arc::new(move || {
+                        let mut now: crate::ui::reloading::Stamp =
+                            [("installed/icons".into(), 1)].into();
+                        if *seen.lock().unwrap() {
+                            let mut number = number.lock().unwrap();
+                            *number += 1;
+                            now.insert("installed/half".into(), *number);
+                        }
+                        now
+                    });
+                    v.watch_extensions(cx);
+                }),
+                Box::new(|v, _, _| v.services.external.appearances.len() == 2),
+                once(move |_, _, _| *gone.lock().unwrap() = false),
+                Box::new(|v, _, _| v.services.external.appearances.len() == 1),
+            ],
+        );
+    }
 }

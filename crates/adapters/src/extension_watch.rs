@@ -27,7 +27,8 @@ pub fn stamp(places: &[PathBuf]) -> Stamp {
         .map(|folder| {
             let (mut hash, mut left) = (DefaultHasher::new(), MOST_ENTRIES);
             look(&folder, DEEPEST, &mut left, &mut hash);
-            (folder, hash.finish())
+            // Never 0, which stands for no look.
+            (folder, hash.finish().max(1))
         })
         .collect()
 }

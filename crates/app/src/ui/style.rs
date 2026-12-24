@@ -826,6 +826,23 @@ struct Registry {
     built_in: Vec<(&'static str, Shown)>,
 }
 
+impl Registry {
+    fn logo(&self, id: &str) -> Option<&Mark> {
+        let set = |id: &str| self.built_in.iter().find(|(owner, _)| *owner == id);
+        // A language's stack and server go by the name of the language.
+        let name = id.strip_prefix("stack-").unwrap_or(id);
+        let name = name.strip_suffix("-lsp").unwrap_or(name);
+        // An installed one never takes the place of a built-in one.
+        match set(name) {
+            Some((_, found)) => match &found.logo {
+                Some(logo) => Some(logo),
+                None => set(found.logo_of.as_deref()?)?.1.logo.as_ref(),
+            },
+            None => self.installed.logos.get(id),
+        }
+    }
+}
+
 fn mark(art: &Art) -> Mark {
     match art {
         Art::Image(image) => {
@@ -943,22 +960,7 @@ pub fn file_icon(path: &std::path::Path) -> Div {
 /// extension is on or off. See `extensions/native/NOTICE.md`.
 pub fn brand_mark(id: &str) -> Option<Div> {
     let icons = icons();
-    let Registry {
-        built_in,
-        installed,
-    } = icons.as_ref()?;
-    let set = |id: &str| built_in.iter().find(|(owner, _)| *owner == id);
-    // A language's stack and server go by the name of the language.
-    let name = id.strip_prefix("stack-").unwrap_or(id);
-    let name = name.strip_suffix("-lsp").unwrap_or(name);
-    // An installed one never takes the place of a built-in one.
-    let logo = match set(name) {
-        Some((_, found)) => match &found.logo {
-            Some(logo) => logo,
-            None => set(found.logo_of.as_deref()?)?.1.logo.as_ref()?,
-        },
-        None => installed.logos.get(id)?,
-    };
+    let logo = icons.as_ref()?.logo(id)?;
     let size = match logo {
         Mark::Image(_) => 32.,
         Mark::Label(..) => 28.,
@@ -1221,5 +1223,52 @@ mod tests {
         );
         let glyphs: Vec<_> = STATES.map(statement_glyph).to_vec();
         assert_eq!(glyphs, ["∅", "=", "≠", "+", "≈"]);
+    }
+
+    #[test]
+    fn an_installed_extension_has_its_logo_and_never_that_of_a_built_in_one() {
+        let label = |text: &str| {
+            Some(Arc::new(Art::Label {
+                text: text.into(),
+                background: 0,
+                color: 0,
+            }))
+        };
+        let built_in = |logo, logo_of: Option<&str>| {
+            shown(IconSet {
+                logo,
+                logo_of: logo_of.map(String::from),
+                ..IconSet::default()
+            })
+        };
+        let logos = ["rust", "csharp", "csharp-lsp"];
+        let registry = Registry {
+            installed: shown(IconSet {
+                logos: logos
+                    .map(|id| (id.to_owned(), label(id).unwrap()))
+                    .into_iter()
+                    .collect(),
+                ..IconSet::default()
+            }),
+            built_in: vec![
+                ("rust", built_in(label("Rs"), None)),
+                ("cargo", built_in(None, Some("rust"))),
+            ],
+        };
+        for (id, expected) in [
+            ("rust", Some("Rs")),
+            ("stack-rust", Some("Rs")),
+            ("rust-lsp", Some("Rs")),
+            ("cargo", Some("Rs")),
+            ("csharp", Some("csharp")),
+            ("csharp-lsp", Some("csharp-lsp")),
+            ("none", None),
+        ] {
+            let found = registry.logo(id).map(|mark| match mark {
+                Mark::Label(text, ..) => text.to_string(),
+                Mark::Image(_) => panic!("{id}: an image"),
+            });
+            assert_eq!(found.as_deref(), expected, "{id}");
+        }
     }
 }

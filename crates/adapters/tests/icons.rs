@@ -168,6 +168,15 @@ fn an_extension_shows_the_logo_beside_it_even_without_icons_of_files() {
     assert_eq!(logos.keys().collect::<Vec<_>>(), ["panel"]);
     assert!(matches!(&*logos["panel"], Art::Image(_)));
     assert_eq!(problems.len(), 1, "{problems:?}");
+    // What cannot be read is told: a program's folder is read nowhere else.
+    put(
+        &tmp.path().join("bad"),
+        "icons.json",
+        r#"{"logo":"logo.svg""#,
+    );
+    let (logos, problems) = verify_core::icons::logos(Some(tmp.path()));
+    assert_eq!((logos.len(), problems.len()), (1, 1), "{problems:?}");
+    assert!(problems[0].contains("bad"), "{problems:?}");
 }
 
 #[test]

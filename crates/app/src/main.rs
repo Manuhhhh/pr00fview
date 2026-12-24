@@ -439,6 +439,9 @@ fn load_extensions(
     for folder in [external::directory().ok(), dir] {
         let (logos, more) = verify_core::icons::logos(folder.as_deref());
         icons.logos.extend(logos);
+        // A file of icons that cannot be read was told above.
+        let told = |problem: &String| problems.contains(problem);
+        let more: Vec<_> = more.into_iter().filter(|p| !told(p)).collect();
         problems.extend(more);
     }
     for problem in problems {

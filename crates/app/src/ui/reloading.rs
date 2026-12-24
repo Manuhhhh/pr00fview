@@ -49,6 +49,9 @@ pub struct ExtensionSource {
 /// How often their folders are looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2_000 });
 
+/// Stands for a folder that was read while something wrote in it: no look finds this number, see `extension_watch`.
+const HALF_WRITTEN: u64 = 0;
+
 /// The folders that are not as they were.
 fn changed(before: &Stamp, after: &Stamp) -> BTreeSet<PathBuf> {
     let folders = before.keys().chain(after.keys());
@@ -130,18 +133,17 @@ impl ReviewView {
     }
 
     fn take_extensions(&mut self, mut loaded: LoadedExtensions, cx: &mut Context<Self>) {
-        // One still being written counts as changed once it settles.
-        for folder in &self.ext.restless {
-            match self.ext.seen.get(folder) {
-                Some(number) => loaded.stamp.insert(folder.clone(), *number),
-                None => loaded.stamp.remove(folder),
-            };
-        }
+        // One still being written keeps running, and is read again once it settles or is gone.
+        let restless = &self.ext.restless;
         // A program goes by the name of its folder.
         let changed: BTreeSet<String> = changed(&self.ext.seen, &loaded.stamp)
             .iter()
+            .filter(|folder| !restless.contains(*folder))
             .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
             .collect();
+        for folder in restless {
+            loaded.stamp.insert(folder.clone(), HALF_WRITTEN);
+        }
         (self.ext.seen, self.ext.off) = (loaded.stamp, loaded.off);
         self.ext.removed.clear();
         if self
