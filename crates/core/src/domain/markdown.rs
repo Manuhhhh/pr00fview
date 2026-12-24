@@ -83,6 +83,8 @@ pub fn fence_suffix(language: &str) -> String {
         "javascript" => "js",
         "typescript" => "ts",
         "bash" | "shell" | "zsh" | "console" => "sh",
+        "powershell" | "pwsh" => "ps1",
+        "batch" => "bat",
         "yml" => "yaml",
         "markdown" => "md",
         "ruby" => "rb",

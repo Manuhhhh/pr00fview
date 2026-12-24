@@ -1,0 +1,108 @@
+%YAML 1.2
+---
+# A small PowerShell grammar: syntect ships none.
+name: PowerShell
+file_extensions: [ps1, psm1, psd1]
+scope: source.powershell
+
+contexts:
+  main:
+    - match: '<#'
+      push: block_comment
+    - match: '(?<![\w`-])#.*$\n?'
+      scope: comment.line.number-sign.powershell
+    # A here-string starts at the end of a line and ends at the start of another.
+    - match: '@"\s*$\n?'
+      scope: string.quoted.double.powershell
+      push: double_here
+    - match: "@'\\s*$\\n?"
+      scope: string.quoted.single.powershell
+      push: single_here
+    - match: '"'
+      push: double
+    - match: "'"
+      push: single
+    - include: variables
+    - match: '`.'
+      scope: constant.character.escape.powershell
+    - match: '\b((?i:function|filter|class|enum))\s+([\w:-]+)'
+      captures:
+        1: keyword.control.powershell
+        2: entity.name.function.powershell
+    - match: '(?<![\w.$-])(?i:begin|break|catch|class|continue|data|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|function|hidden|if|in|param|process|return|static|switch|throw|trap|try|until|using|while)(?![\w-])'
+      scope: keyword.control.powershell
+    - match: '(?<!\w)-(?i:[ci]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)|join|and|or|xor|not|is|isnot|as|f|band|bor|bxor|bnot|shl|shr)(?![\w-])'
+      scope: keyword.operator.word.powershell
+    - match: '(?<![\w-])--?[A-Za-z][\w-]*'
+      scope: variable.parameter.powershell
+    - match: '(\[)([A-Za-z][\w.]*)((?:\[\])?\])'
+      captures:
+        2: storage.type.powershell
+    - match: '(?<![\w.$-])[A-Za-z]\w*(?:-\w+)+'
+      scope: support.function.powershell
+    - match: '(?<![\w.])(?:0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)*)(?i:[kmgtp]b)?(?!\w)'
+      scope: constant.numeric.powershell
+    - match: '&&|\|\||[|&]|[-+*/%]?='
+      scope: keyword.operator.powershell
+
+  block_comment:
+    - meta_scope: comment.block.powershell
+    - match: '#>'
+      pop: true
+
+  variables:
+    - match: '\$(?i:true|false|null)\b'
+      scope: constant.language.powershell
+    - match: '\$\{[^}\n]*\}|[$@](?:(?:\w+:)?\w+)|\$[?^$]'
+      scope: variable.other.powershell
+
+  # What a string with variables holds.
+  expanded:
+    - match: '`.'
+      scope: constant.character.escape.powershell
+    - match: '\$\('
+      scope: punctuation.section.interpolation.powershell
+      push: expression
+    - include: variables
+
+  expression:
+    - clear_scopes: 1
+    - match: '\)'
+      scope: punctuation.section.interpolation.powershell
+      pop: true
+    - include: nested
+
+  nested:
+    - match: '\('
+      push: group
+    - include: main
+
+  group:
+    - match: '\)'
+      pop: true
+    - include: nested
+
+  # A string may go on in the next line.
+  double:
+    - meta_scope: string.quoted.double.powershell
+    - match: '""'
+    - match: '"'
+      pop: true
+    - include: expanded
+
+  single:
+    - meta_scope: string.quoted.single.powershell
+    - match: "''"
+    - match: "'"
+      pop: true
+
+  double_here:
+    - meta_scope: string.quoted.double.powershell
+    - match: '^"@'
+      pop: true
+    - include: expanded
+
+  single_here:
+    - meta_scope: string.quoted.single.powershell
+    - match: "^'@"
+      pop: true

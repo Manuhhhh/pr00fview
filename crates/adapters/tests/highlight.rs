@@ -806,3 +806,96 @@ fn only_a_heredoc_colors_the_lines_after_it_in_a_dockerfile() {
         assert_eq!(instruction(1) != instruction(0), heredoc, "{command}");
     }
 }
+
+/// The color of `what` in line `line`, by the whole name of the file.
+fn color_in(name: &str, text: &str, line: usize, what: &str) -> Option<u32> {
+    let spans = SyntectHighlighter::new(None).highlight(name, text);
+    let start = text.lines().nth(line).unwrap().find(what).unwrap();
+    spans[line]
+        .iter()
+        .find(|s| s.start <= start && start < s.end)
+        .unwrap()
+        .color
+}
+
+const COMMENT: Option<u32> = Some(0x747369);
+const STRING: Option<u32> = Some(0x99cc99);
+const KEYWORD: Option<u32> = Some(0xcc99cc);
+
+#[test]
+fn powershell_colors_its_comments_strings_variables_and_commands() {
+    let text = "<# a block\n if #>\nfunction Get-It($path) {\n  if ($n -eq 2) { throw \"no $path\" } # why\n  Join-Path $_ 'a $b'\n}\n$s = @\"\nif $n\n\"@\nreturn 1\n$u = 'it''s'; exit\n";
+    for name in ["a.ps1", "a.psm1", "a.psd1", "A.PS1"] {
+        let at = |line, what| color_in(name, text, line, what);
+        assert_eq!(at(0, "block"), COMMENT, "{name}");
+        assert_eq!(at(1, "if"), COMMENT, "{name}");
+        assert_eq!(at(3, "why"), COMMENT, "{name}");
+        for (line, what) in [
+            (2, "function"),
+            (3, "if"),
+            (3, "throw"),
+            (9, "return"),
+            (10, "exit"),
+        ] {
+            assert_eq!(at(line, what), KEYWORD, "{name} {line} {what}");
+        }
+        for (line, what) in [(3, "no"), (4, "a $b"), (4, "$b"), (7, "if"), (10, "s'")] {
+            assert_eq!(at(line, what), STRING, "{name} {line} {what}");
+        }
+        let variable = at(3, "n -eq");
+        assert_eq!(at(3, "path\""), variable, "{name}");
+        assert_eq!(at(7, "n"), variable, "{name}");
+        assert_ne!(variable, STRING, "{name}");
+        for (line, what) in [(2, "Get-It"), (4, "Join-Path")] {
+            assert_ne!(at(line, what), at(3, "{"), "{name} {what}");
+        }
+    }
+}
+
+#[test]
+fn inno_setup_colors_its_sections_directives_and_code() {
+    let text = "; if a comment\n#define Id \"x\"\n[Setup]\nAppId={#Id}\n[Files]\nSource: \"a\\b\"; DestDir: \"{app}\"\n[Code]\nfunction F(I: Integer): String;\nbegin { begin }\n  Result := 'it''s'; // begin\n  (* begin\n  end *)\nend;\n[Run]\nFilename: \"{app}\"; Flags: nowait\n; end\n";
+    let at = |line, what| color_in("a.iss", text, line, what);
+    for (line, what) in [
+        (0, "if"),
+        (8, "begin }"),
+        (9, "begin"),
+        (10, "begin"),
+        (11, "end"),
+        (15, "end"),
+    ] {
+        assert_eq!(at(line, what), COMMENT, "{line} {what}");
+    }
+    for (line, what) in [(1, "define"), (7, "function"), (8, "begin {"), (12, "end")] {
+        assert_eq!(at(line, what), KEYWORD, "{line} {what}");
+    }
+    for (line, what) in [(1, "\"x"), (5, "a\\b"), (9, "it"), (9, "s'")] {
+        assert_eq!(at(line, what), STRING, "{line} {what}");
+    }
+    assert_eq!(at(2, "Setup"), at(13, "Run"));
+    assert_eq!(at(3, "AppId"), at(5, "DestDir"));
+    assert_eq!(at(3, "AppId"), at(14, "Flags"));
+    assert_eq!(at(3, "Id}"), at(5, "app"));
+    assert_ne!(at(5, "app"), STRING);
+}
+
+#[test]
+fn a_script_without_a_suffix_is_colored_by_what_runs_it() {
+    let body = "# c\nif true; then echo 'a'; fi\n";
+    let long = format!("#!/bin/sh\n{}", body.repeat(40));
+    let colors = SyntectHighlighter::new(None);
+    for first in ["#!/bin/sh", "#!/usr/bin/env bash"] {
+        let text = format!("{first}\n{body}");
+        assert_eq!(color_in("flint", &text, 1, "c"), COMMENT, "{first}");
+        assert_eq!(color_in("flint", &text, 2, "if"), KEYWORD, "{first}");
+    }
+    assert_eq!(
+        colors.highlight("flint", &long),
+        colors.highlight("flint.sh", &long)
+    );
+    // Without that line, or with a suffix that says otherwise, nothing changes.
+    let plain = colors.highlight("flint", body);
+    assert!(plain.iter().all(Vec::is_empty));
+    let rust = "#!/bin/sh\nfn main() {}\n";
+    assert_eq!(color_in("a.rs", rust, 1, "main"), Some(0x6699cc));
+}

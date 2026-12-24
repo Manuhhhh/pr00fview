@@ -524,6 +524,10 @@ arrow keys move through functions in source order.
 **View → Syntax colors** toggles syntax colors. The margin and footer describe the review
 states independently of syntax highlighting.
 
+Colors for shell scripts (`.sh`, `.bash`), Batch (`.bat`, `.cmd`), PowerShell (`.ps1`, `.psm1`, `.psd1`)
+and Inno Setup (`.iss`, `.isl`) are built in. A script without a suffix is colored by its first
+line, such as `#!/bin/sh`.
+
 **Ctrl+F** in the open file finds a keyword, ignoring case: Enter and Shift+Enter step through the matches, and `›` unfolds a second row with the replacement and a **Replace** button, which changes the selected match and moves to the next. Escape closes the bar.
 
 The open Rust file is always an editor, with line numbers, syntax colors (recolored a moment

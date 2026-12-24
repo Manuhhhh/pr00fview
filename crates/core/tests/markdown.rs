@@ -81,5 +81,7 @@ fn headings_are_found_by_the_name_github_gives_them() {
 fn fences_name_their_language_in_more_ways_than_its_suffix() {
     assert_eq!(fence_suffix("Rust"), "rs");
     assert_eq!(fence_suffix("bash"), "sh");
+    assert_eq!(fence_suffix("powershell"), "ps1");
+    assert_eq!(fence_suffix("batch"), "bat");
     assert_eq!(fence_suffix("toml"), "toml");
 }

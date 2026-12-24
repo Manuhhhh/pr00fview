@@ -202,7 +202,7 @@ impl SyntectHighlighter {
     fn color(&self, name: &str, text: &str) -> Vec<LineSpans> {
         let none = || text.lines().map(|_| Vec::new()).collect::<Vec<_>>();
         let state = self.state();
-        let Some(syntax) = syntax_for(&state.syntaxes, name) else {
+        let Some(syntax) = syntax_for(&state.syntaxes, name, text) else {
             return none();
         };
         let lines: Vec<&str> = LinesWithEndings::from(text).collect();
@@ -249,8 +249,9 @@ impl SyntectHighlighter {
 
 /// The grammar claiming the whole name (`Makefile`, or a bare `lean`), else its suffix.
 /// `.env.local` and the like are `env` files, and `Dockerfile.dev` a `Dockerfile`.
-fn syntax_for<'a>(syntaxes: &'a SyntaxSet, name: &str) -> Option<&'a SyntaxReference> {
-    syntaxes.find_syntax_by_extension(name).or_else(|| {
+/// A script none of them knows says in its first line (`#!/bin/sh`) what runs it.
+fn syntax_for<'a>(syntaxes: &'a SyntaxSet, name: &str, text: &str) -> Option<&'a SyntaxReference> {
+    let named = syntaxes.find_syntax_by_extension(name).or_else(|| {
         if is_dotenv(Path::new(name)) {
             return syntaxes.find_syntax_by_extension("env");
         }
@@ -259,6 +260,10 @@ fn syntax_for<'a>(syntaxes: &'a SyntaxSet, name: &str) -> Option<&'a SyntaxRefer
         }
         let (_, suffix) = name.rsplit_once('.')?;
         syntaxes.find_syntax_by_extension(suffix)
+    });
+    named.or_else(|| {
+        let first = text.lines().next().filter(|line| line.starts_with("#!"))?;
+        syntaxes.find_syntax_by_first_line(first)
     })
 }
 
@@ -269,7 +274,7 @@ fn run_worker(jobs: &mpsc::Receiver<Job>, state: &OnceLock<State>, parsed: &Atom
     for job in jobs {
         let answer = (|| {
             let state = state.get()?;
-            let syntax = syntax_for(&state.syntaxes, &job.name)?;
+            let syntax = syntax_for(&state.syntaxes, &job.name, &job.text)?;
             let lines: Vec<&str> = LinesWithEndings::from(&job.text).collect();
             let previous = sessions.remove(&std::ptr::from_ref(syntax));
             let session = catch_unwind(AssertUnwindSafe(|| {
@@ -404,7 +409,9 @@ impl State {
             ("Blood", include_str!("blood.sublime-syntax")),
             ("Dockerfile", include_str!("dockerfile.sublime-syntax")),
             ("Dotenv", include_str!("dotenv.sublime-syntax")),
+            ("Inno Setup", include_str!("inno.sublime-syntax")),
             ("Lean", include_str!("lean.sublime-syntax")),
+            ("PowerShell", include_str!("powershell.sublime-syntax")),
             ("TOML", include_str!("toml.sublime-syntax")),
             ("TypeScript", include_str!("typescript.sublime-syntax")),
             ("React", include_str!("react.sublime-syntax")),

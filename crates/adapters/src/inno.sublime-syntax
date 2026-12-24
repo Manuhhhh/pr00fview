@@ -1,0 +1,132 @@
+%YAML 1.2
+---
+# A small Inno Setup grammar: syntect ships none. `[Code]` is Pascal; the other sections hold
+# directives (`Name=value`) or entries (`Name: value; Name: value`).
+name: Inno Setup
+file_extensions: [iss, isl]
+scope: source.inno
+
+contexts:
+  main:
+    - match: '^\s*;.*$\n?'
+      scope: comment.line.semicolon.inno
+    - include: preprocessor
+    - match: '^\s*(\[)((?i:Code))(\])'
+      captures:
+        1: punctuation.definition.section.inno
+        2: entity.name.section.inno
+        3: punctuation.definition.section.inno
+      push: code
+    - include: section
+    - match: '^\s*([\w.]+)\s*(=)'
+      captures:
+        1: entity.name.tag.inno
+        2: keyword.operator.assignment.inno
+      push: value
+    - match: '(?:^\s*|(?<=;)\s*)(\w+)(?=:)'
+      captures:
+        1: entity.name.tag.inno
+    - match: '"'
+      push: double
+    - include: constants
+    - match: '\b\d+\b'
+      scope: constant.numeric.inno
+
+  section:
+    - match: '^\s*(\[)(\w+)(\])'
+      captures:
+        1: punctuation.definition.section.inno
+        2: entity.name.section.inno
+        3: punctuation.definition.section.inno
+
+  preprocessor:
+    - match: '^\s*(#\s*[A-Za-z]+)\b'
+      captures:
+        1: keyword.control.directive.inno
+      push: directive
+
+  directive:
+    - match: '\\\s*$\n?'
+      scope: constant.character.escape.inno
+    - match: '$\n?'
+      pop: true
+    - match: '"[^"\n]*"?|''[^''\n]*''?'
+      scope: string.quoted.inno
+    - match: '\b\d+\b'
+      scope: constant.numeric.inno
+
+  value:
+    - match: '$\n?'
+      pop: true
+    - include: constants
+    - match: '\b(?i:yes|no|true|false)\b'
+      scope: constant.language.inno
+    - match: '(?<![\w.])\d+(?:\.\d+)*(?![\w.])'
+      scope: constant.numeric.inno
+
+  # `{app}`, `{cm:Name,argument}`, `{#Name}`; `{{` is a brace. They nest.
+  constants:
+    - match: '\{\{'
+      scope: constant.character.escape.inno
+    - match: '\{'
+      push: constant
+
+  constant:
+    - meta_scope: variable.other.constant.inno
+    - match: '\{'
+      push: constant
+    - match: '\}|(?=$)'
+      pop: true
+
+  double:
+    - meta_scope: string.quoted.double.inno
+    - match: '""'
+      scope: constant.character.escape.inno
+    - match: '"|(?=$)'
+      pop: true
+    - include: constants
+
+  code:
+    - match: '(?=^\s*\[\w+\]\s*$)'
+      pop: true
+    - include: preprocessor
+    - match: '//.*$\n?'
+      scope: comment.line.double-slash.inno
+    - match: '\{'
+      push: brace_comment
+    - match: '\(\*'
+      push: star_comment
+    - match: "'"
+      push: pascal_string
+    - match: '\b((?i:function|procedure))\s+(\w+)'
+      captures:
+        1: keyword.control.inno
+        2: entity.name.function.inno
+    - match: '\b(?i:and|array|begin|break|case|const|continue|div|do|downto|else|end|except|exit|external|finally|for|forward|function|if|in|mod|not|of|or|procedure|program|record|repeat|set|shl|shr|then|to|try|type|until|var|while|with|xor)\b'
+      scope: keyword.control.inno
+    - match: '\b(?i:AnsiString|Boolean|Byte|Cardinal|Char|Double|Extended|Int64|Integer|Longint|Longword|Single|Smallint|String|TObject|Variant|Word)\b'
+      scope: storage.type.inno
+    - match: '\b(?i:True|False|nil)\b'
+      scope: constant.language.inno
+    - match: '\$[0-9A-Fa-f]+\b|\b\d+(?:\.\d+)?\b'
+      scope: constant.numeric.inno
+    - match: '\b[A-Za-z_]\w*(?=\()'
+      scope: support.function.inno
+    - match: ':=|<>|[<>]=?|[-+*/=]'
+      scope: keyword.operator.inno
+
+  brace_comment:
+    - meta_scope: comment.block.inno
+    - match: '\}'
+      pop: true
+
+  star_comment:
+    - meta_scope: comment.block.inno
+    - match: '\*\)'
+      pop: true
+
+  pascal_string:
+    - meta_scope: string.quoted.single.inno
+    - match: "''"
+    - match: "'|(?=$)"
+      pop: true
