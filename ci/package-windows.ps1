@@ -27,9 +27,7 @@ $files = 'pr00fview.exe', 'pr00fview.com' | ForEach-Object { Join-Path $dist $_ 
 $files += 'LICENSE-APACHE', 'LICENSE-MIT' | ForEach-Object { Join-Path $root $_ }
 Compress-Archive -Path $files -DestinationPath "$name-windows.zip"
 
-# The installer, with the Inno Setup of this user or of the computer.
-$iscc = "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} |
-    ForEach-Object { Join-Path $_ 'Inno Setup 7\ISCC.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) { throw 'Inno Setup 7 was not found, so there is no installer: https://jrsoftware.org/isdl.php' }
+# The installer.
+$iscc = & (Join-Path $PSScriptRoot 'inno-setup.ps1')
 & $iscc /Qp "/DVersion=$version" "/F$(Split-Path $name -Leaf)-setup" (Join-Path $PSScriptRoot 'installer.iss')
 if ($LASTEXITCODE -ne 0) { throw 'the installer did not compile' }

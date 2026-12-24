@@ -73,9 +73,13 @@ var
   Aside: array[0..1] of String;
   Installed: Boolean;
 
+{ The program that opens the window and the one for a terminal. }
 function Target(I: Integer): String;
 begin
-  Result := ExpandConstant('{app}\pr00fview.') + Copy('execom', I * 3 + 1, 3);
+  if I = 0 then
+    Result := ExpandConstant('{app}\pr00fview.exe')
+  else
+    Result := ExpandConstant('{app}\pr00fview.com');
 end;
 
 { A program that runs cannot be written, but it can be renamed, as the updater does. }

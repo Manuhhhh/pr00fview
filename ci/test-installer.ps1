@@ -32,8 +32,7 @@ function StandIn {
 
 New-Item -ItemType Directory $top | Out-Null
 try {
-    $iscc = "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} |
-        ForEach-Object { Join-Path $_ 'Inno Setup 7\ISCC.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $iscc = & (Join-Path $PSScriptRoot 'inno-setup.ps1')
     # The last one cannot list the programs that run, as when WMI is disabled.
     foreach ($version in '1.0.0', '1.1.0', '1.2.0') {
         $more = @(if ($version -eq '1.2.0') { '/DLocator=Pr00fview.Missing' })
