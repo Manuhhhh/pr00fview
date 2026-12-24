@@ -18,6 +18,7 @@ pub mod freshness;
 pub mod highlight;
 pub mod icons;
 pub mod keys;
+pub mod license;
 pub mod link;
 pub mod markdown;
 pub mod overview;

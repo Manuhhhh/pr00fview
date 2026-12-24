@@ -817,6 +817,8 @@ line, shows the text of that file only. A link opens the browser, a heading of t
 that leaves the project is refused. Images of the project are shown (not SVG); those of the web are
 never downloaded, and their description stands for them, as it does for an image that cannot be
 read. Of HTML only the text and the images are shown. Text on the page cannot be selected.
+License files in plain text (`LICENSE`, `LICENSE-MIT`, `COPYING`, `LICENSE.txt` and the like) open as a page too,
+with their lines joined into paragraphs.
 
 ### SQL
 

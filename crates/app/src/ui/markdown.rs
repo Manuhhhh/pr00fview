@@ -1,4 +1,4 @@
-//! Markdown files as their reader sees them. The footer button goes from the text to the page
+//! Markdown files and licenses as their reader sees them. The footer button goes from the text to the page
 //! and back; the page follows the edits, saved or not.
 use super::settings::zpx;
 use super::style::*;
@@ -10,8 +10,9 @@ use gpui::{
     ListOffset, ListState, ObjectFit, RenderImage, SharedString, Stateful, StrikethroughStyle,
     StyledImage, StyledText, UnderlineStyle, Window, div, img, list, prelude::*, px, rgb,
 };
-use pr00fview_core::domain::markdown::{
-    Block, Destination, Prose, destination, fence_suffix, heading_at, is_markdown,
+use pr00fview_core::domain::{
+    license,
+    markdown::{Block, Destination, Prose, destination, fence_suffix, heading_at, is_markdown},
 };
 use std::{
     cell::Cell,
@@ -92,14 +93,14 @@ fn gather(blocks: &[Block], codes: &mut Vec<(String, String)>, images: &mut Vec<
 }
 
 impl ReviewView {
-    /// The Markdown file in the code pane, relative to the workspace.
+    /// The Markdown file or license in the code pane, relative to the workspace.
     fn markdown_file(&self) -> Option<&Path> {
         if self.terminals.shown || self.settings_shown() || self.code_covered() {
             return None;
         }
         let path = &self.editor.as_ref()?.path;
         let relative = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok());
-        Some(relative.unwrap_or(path)).filter(|path| is_markdown(path))
+        Some(relative.unwrap_or(path)).filter(|path| is_markdown(path) || license::is_license(path))
     }
 
     pub(super) fn markdown_shown(&self) -> bool {
@@ -163,7 +164,10 @@ impl ReviewView {
         let services = self.services.clone();
         let root = self.root.clone();
         let job = cx.background_executor().spawn(async move {
-            let blocks = (services.markdown)(&text);
+            let blocks = match license::is_license(&file) {
+                true => license::blocks(&text),
+                false => (services.markdown)(&text),
+            };
             let (mut codes, mut sources) = (Vec::new(), Vec::new());
             gather(&blocks, &mut codes, &mut sources);
             let colors = codes
@@ -576,6 +580,30 @@ mod tests {
                     assert!(!v.markdown_shown());
                     v.toggle_markdown(cx);
                     assert!(v.markdown_shown());
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_license_opens_as_a_page_of_its_paragraphs() {
+        with_open_file(
+            PathBuf::from("demo"),
+            "MIT License\n\nCopyright 2026 A\n",
+            false,
+            vec![
+                open("LICENSE-MIT"),
+                on("LICENSE-MIT", |v, cx| {
+                    assert!(v.markdown_button(cx).is_some() && v.markdown_shown());
+                }),
+                read(|v, cx| {
+                    let blocks = &v.markdown.page.as_ref().unwrap().blocks;
+                    assert!(matches!(
+                        blocks[..],
+                        [Block::Heading { .. }, Block::Paragraph(_)]
+                    ));
+                    v.toggle_markdown(cx);
+                    assert!(!v.markdown_shown());
                 }),
             ],
         );
