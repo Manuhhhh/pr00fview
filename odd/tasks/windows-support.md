@@ -184,3 +184,4 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - Windows usa una sola papelera por usuario: los tests sacan de ella exactamente lo que ponen.
   - Pruebas: Linux 1216 pasan (310 + 485 + 421), clippy limpio. Windows: 787 pasan, 0 fallan, 5 ignorados; es la primera vez que pasa entera.
   - Falta: instalar esta versión en la VM y ver en la ventana los colores, la edición y el guardado de un archivo CRLF. La VM se apagó antes de hacerlo. Sin verificador independiente (Risk: item 1).
+- **L18 (2026-12-24) · Instalada la versión de T4 en la VM** ("dale, prendé la VM e instalala"). En la ventana, con un proyecto CRLF descartable: Fin, Intro y escribir dejan un borrador; Ctrl+S guarda con todos los `\r\n` y retira el borrador. Corrección a L14: sin configuración previa Rust sale sin colores en todos los sistemas, porque solo SQL viene activa; con la extensión de Rust activada, los colores se ven.
