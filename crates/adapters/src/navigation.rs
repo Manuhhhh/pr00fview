@@ -1,6 +1,7 @@
 //! Workspace browsing never changes a file or the Git index.
 use pr00fview_core::ports::navigation::{Change, Hit, Match, Navigation};
 
+use crate::platform;
 pub(crate) use crate::platform::path_of;
 
 use std::{
@@ -112,7 +113,7 @@ fn own(path: &Path) -> bool {
 }
 
 pub(crate) fn git(root: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = platform::program("git");
     cmd.current_dir(root)
         .stdin(Stdio::null())
         .env("GIT_OPTIONAL_LOCKS", "0")

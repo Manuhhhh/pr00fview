@@ -9,7 +9,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -597,7 +596,7 @@ impl Program {
         let name = &self.installed.name;
         let mut request = serde_json::to_vec(request).map_err(|e| format!("{name}: {e}"))?;
         request.push(b'\n');
-        let mut command = Command::new(self.installed.folder.join(&self.installed.command[0]));
+        let mut command = platform::program(self.installed.folder.join(&self.installed.command[0]));
         command
             .args(&self.installed.command[1..])
             .current_dir(&self.workspace);

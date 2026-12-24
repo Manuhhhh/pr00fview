@@ -34,7 +34,7 @@ fn later(tag: &str, current: &str) -> Option<String> {
 }
 
 fn curl(url: &str, limit: &str) -> Command {
-    let mut command = Command::new("curl");
+    let mut command = platform::program("curl");
     command
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--max-time", "600"])
@@ -71,7 +71,7 @@ fn signed(signers: &str, text: &[u8], signature: &[u8]) -> io::Result<bool> {
     // The `ssh-keygen` of Windows never sees the end of a pipe, but it does of a file.
     let content = folder.path().join("text");
     fs::write(&content, text)?;
-    let status = Command::new("ssh-keygen")
+    let status = platform::program("ssh-keygen")
         .args(["-Y", "verify", "-I", SIGNER, "-n", NAMESPACE, "-f"])
         .arg(&allowed)
         .arg("-s")

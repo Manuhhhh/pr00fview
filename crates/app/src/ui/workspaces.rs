@@ -69,9 +69,9 @@ impl ReviewView {
                 if this.epoch != epoch {
                     return;
                 }
-                match last {
-                    Some(last) => this.open_workspace(last, cx),
-                    None => this.pick_workspace(cx),
+                // Without one the window says how to open a folder: nothing is asked unprompted.
+                if let Some(last) = last {
+                    this.open_workspace(last, cx);
                 }
             })
             .ok();

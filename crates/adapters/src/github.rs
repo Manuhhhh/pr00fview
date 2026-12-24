@@ -1,11 +1,11 @@
 //! Pull requests through the GitHub CLI and the session it already has. No token is read or
 //! stored here. Every call names its repository, never prompts and is bounded.
-use crate::{bounded::bounded, git::publishing_repository};
+use crate::{bounded::bounded, git::publishing_repository, platform};
 use pr00fview_core::ports::pull_request::{
     Listing, NewPull, PrError, PrFilter, PrState, PullRequest, PullRequests, Repository,
 };
 use serde_json::Value;
-use std::{ffi::OsString, io, path::Path, process::Command, time::Duration};
+use std::{ffi::OsString, io, path::Path, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(60);
 const FIELDS: &str = "--json=number,title,headRefName,baseRefName,headRefOid,baseRefOid,\
@@ -100,7 +100,7 @@ impl GitHub {
 
     fn run(&self, args: &[String], input: Option<&str>) -> Result<String, PrError> {
         let mut command = self.command.iter();
-        let mut cmd = Command::new(command.next().ok_or(PrError::NotInstalled)?);
+        let mut cmd = platform::program(command.next().ok_or(PrError::NotInstalled)?);
         cmd.args(command)
             .args(args)
             // Away from the checkout: its configuration has no say and every call is explicit.

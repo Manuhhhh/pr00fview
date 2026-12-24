@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Mutex, PoisonError, atomic::AtomicBool},
 };
 
@@ -255,7 +255,7 @@ impl NativeTool {
         if !proxy {
             return Some(found);
         }
-        let asked = Command::new(found.with_file_name("rustup"))
+        let asked = platform::program(found.with_file_name("rustup"))
             .args(["which", self.program])
             .current_dir(asking)
             // Looking for a program never downloads a toolchain.
@@ -326,7 +326,7 @@ impl NativeTool {
             TOOLS => tools.clone().into_os_string(),
             _ => a.into(),
         });
-        let out = Command::new(tool)
+        let out = platform::program(tool)
             .args(args)
             .current_dir(folder)
             .stdin(Stdio::null())
@@ -449,7 +449,7 @@ impl Linter for BoundLinter {
             .ok()
             .filter(|bytes| bytes.len() <= MAX_SENT_BYTES)
             .ok_or_else(|| format!("{name}: {} cannot be sent", file.display()))?;
-        let mut command = Command::new(program);
+        let mut command = platform::program(program);
         // Its settings are those of the project (`.hadolint.yaml`).
         command
             .args(self.0.tool.args)

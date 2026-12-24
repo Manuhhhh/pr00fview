@@ -1,5 +1,5 @@
 //! Sounds played by the desktop's own command line players, and read and cut with ffmpeg.
-use crate::preferences::config_dir;
+use crate::{platform, preferences::config_dir};
 use pr00fview_core::{
     domain::clip::MAX_MILLIS,
     ports::sound::{Library, Sounds, Waveform},
@@ -139,7 +139,7 @@ fn ffmpeg(source: &Path, before: &[&str]) -> io::Result<Command> {
     }
     let mut input = std::ffi::OsString::from("file:");
     input.push(source);
-    let mut command = Command::new("ffmpeg");
+    let mut command = platform::program("ffmpeg");
     command
         .args([
             "-nostdin",
@@ -251,7 +251,7 @@ fn play_with(players: &[&str], path: &Path) -> io::Result<()> {
         ));
     }
     for player in players {
-        let run = Command::new(player)
+        let run = platform::program(player)
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

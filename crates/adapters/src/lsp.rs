@@ -554,7 +554,7 @@ impl Session {
         }
         let failed = |e: io::Error| format!("{name} could not start: {e}");
         let root = platform::real_path(&launch.workspace).map_err(failed)?;
-        let mut command = Command::new(&launch.program);
+        let mut command = platform::program(&launch.program);
         command
             .args(&launch.args)
             .current_dir(&root)

@@ -4,7 +4,7 @@ use std::{
     fs, io,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use pr00fview_core::{
@@ -13,7 +13,7 @@ use pr00fview_core::{
 };
 
 use crate::{
-    platform::{is_writable, open_nofollow, path_of, rename_noreplace, symlink},
+    platform::{self, is_writable, open_nofollow, path_of, rename_noreplace, symlink},
     sha256::{Sha256, sha256_hex},
 };
 
@@ -296,7 +296,7 @@ fn ignored(root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
         let mut list = tempfile::tempfile()?;
         io::Write::write_all(&mut list, &input)?;
         io::Seek::rewind(&mut list)?;
-        Ok(Command::new("git")
+        Ok(platform::program("git")
             .current_dir(root)
             .args([
                 "-c",

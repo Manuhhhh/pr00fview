@@ -1,5 +1,7 @@
 //! Composition root: parses the command line, wires the adapters into the use cases,
 //! and opens the window. Holds no logic of its own.
+// The terminal gets a copy marked as a console program: see `ci/package-windows.ps1`.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod agents;
 mod cli;
 mod language;

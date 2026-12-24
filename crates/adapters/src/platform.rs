@@ -1,8 +1,11 @@
 //! What each system does its own way. Whatever a system cannot do yet is refused with
 //! `Unsupported`, never done by halves.
 use std::{
-    env, fs, io,
+    env,
+    ffi::OsStr,
+    fs, io,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use pr00fview_core::domain::files::plain;
@@ -40,6 +43,15 @@ fn absolute(variable: &str) -> Option<PathBuf> {
     env::var_os(variable)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+}
+
+/// A program run on the user's behalf. On Windows each one would open a console of its own.
+pub(crate) fn program(name: impl AsRef<OsStr>) -> Command {
+    #[cfg_attr(unix, allow(unused_mut))]
+    let mut command = Command::new(name);
+    #[cfg(windows)]
+    hide_console(&mut command);
+    command
 }
 
 /// The user's own folder, as `~` means it.

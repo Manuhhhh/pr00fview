@@ -4,6 +4,7 @@ use std::{
     os::windows::{
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -21,7 +22,7 @@ use windows::{
             TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::CreateDirectoryW,
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken},
     },
     core::{HSTRING, PWSTR},
 };
@@ -146,6 +147,10 @@ pub(crate) fn create_private_dirs(path: &Path) -> io::Result<()> {
 /// Creates a folder of the user's configuration, whose files take its permissions.
 pub(crate) fn create_user_dirs(path: &Path) -> io::Result<()> {
     create_private_dirs(path)
+}
+
+pub(super) fn hide_console(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW.0);
 }
 
 /// There is no change time to notice a file replaced keeping its date.

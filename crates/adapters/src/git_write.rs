@@ -1,6 +1,6 @@
 //! Staging and committing. Only these run on the user's explicit action.
 use super::*;
-use crate::platform::mode;
+use crate::platform::{self, mode};
 use pr00fview_core::domain::compare::{align, runs, splice};
 use pr00fview_core::ports::git::{Block, GitWrite, Revision, WriteError};
 use std::{
@@ -18,7 +18,7 @@ const BATCH: usize = 200;
 
 /// A command that may write. Unlike reads it keeps the user's hooks, for `commit`.
 pub(super) fn writer(root: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = platform::program("git");
     cmd.current_dir(root)
         .stdin(Stdio::null())
         // Nothing can answer a prompt here.

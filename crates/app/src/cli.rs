@@ -8,7 +8,7 @@ pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Discover the files of a workspace; without a path the window asks for one.
+    /// Discover the files of a workspace; without a path, of the last one.
     Workspace(Option<PathBuf>),
     /// Review exactly one Rust file against one Lean file.
     Files(Target),

@@ -86,7 +86,7 @@ Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. The 
 
 Open a workspace and let Pr00fview find the files:
 
-    make                         # reopens the last workspace, or asks for a folder
+    make                         # reopens the last workspace
     make run ARGS="../bevy"      # opens that folder directly
 
 A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
@@ -112,7 +112,7 @@ path: a new one goes first, and dragging an entry onto another moves it there fo
 open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
 
 Without an argument Pr00fview reopens the last workspace whose folder still exists; an argument
-always wins. The list is `pr00fview/workspaces.json` under `$XDG_CONFIG_HOME` (or
+always wins. The first time there is none: choose a folder with **File → Open…**. The list is `pr00fview/workspaces.json` under `$XDG_CONFIG_HOME` (or
 `~/.config`); a missing or unreadable file is an empty list.
 
 Aeneas is optional. A folder with no Rust files in `src/` (for example a Cargo workspace of

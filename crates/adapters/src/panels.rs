@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -24,7 +24,10 @@ use pr00fview_core::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::lsp::{Process, ServerProcesses, end, lock};
+use crate::{
+    lsp::{Process, ServerProcesses, end, lock},
+    platform,
+};
 
 const PROTOCOL: u64 = 1;
 const MAX_LINE: u64 = 8 * 1024 * 1024;
@@ -149,7 +152,7 @@ impl Session {
     ) -> Result<Self, String> {
         let name = launch.name;
         let failed = |e: io::Error| format!("{name} could not start: {e}");
-        let mut command = Command::new(&launch.program);
+        let mut command = platform::program(&launch.program);
         command
             .args(&launch.args)
             .current_dir(&launch.workspace)

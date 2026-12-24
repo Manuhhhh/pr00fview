@@ -66,7 +66,7 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
   - `navigation.rs`, `git_write.rs`, `bounded.rs`, `explorer.rs`. Comprobar `core.hooksPath=/dev/null` con Git for Windows.
   - `MoveFileExW` sin `MOVEFILE_REPLACE_EXISTING` en vez de `renameat2`. Cubrir los renombrados que solo cambian mayúsculas.
   - Añadir `.gitattributes` para que los fixtures no cambien de bytes al clonar.
-- [ ] **T5 · Ventana y CLI** (S3) · ~250 · inline · depende de T2 · Risk: item 3 (contrato de la CLI)
+- [ ] **T5 · Ventana y CLI** (S3) · ~250 · inline · depende de T2 · Risk: item 3 (contrato de la CLI) · **consolas hechas (L16); faltan icono del `.exe` y revisión manual**
   - Subsistema gráfico con conexión a la consola que lo inició, o un segundo ejecutable de consola si eso no conserva la salida y los códigos.
   - `CREATE_NO_WINDOW` en un único punto de creación de procesos. Icono y metadatos del `.exe`.
   - Revisión manual: atajos, AltGr y teclas muertas, IME, escalado, dos monitores, tema claro y oscuro.
@@ -173,3 +173,7 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - `ssh-keygen` de Windows se cuelga al verificar una firma leída de una tubería; ahora la lee de un archivo.
   - Windows: 765 pasan y 6 tests fallan (5 del explorador y de CRLF, que son T4; 1 de SQL usaba `:memory:` como nombre de archivo y ya está corregido). Linux: clippy limpio; 1 fallo de `panels` por "Text file busy", que no se repitió en 6 ejecuciones.
 - **L15 (2026-12-24) · Pedido del usuario:** "Instalamelo en la VM y dejame un acceso directo cuando termines". Instalada a mano la versión optimizada en `%LOCALAPPDATA%\Programs\Pr00fview`, con acceso directo en el escritorio y en el menú Inicio. No es el instalador de T14. El acceso abre la consola minimizada hasta que T5 la quite.
+- **L16 (2026-12-24) · Pedido del usuario:** "hace que el editor no te abra el explerador para seleccionar un workspace apenas lo abris, tambien saca la consola que se inicia cuando la app corre".
+  - Sin un workspace guardado la ventana queda vacía y dice cómo abrir una carpeta; vale en todos los sistemas. Sin test automático: el selector no se puede observar sin ventana. Comprobado en la VM.
+  - Parte de T5 adelantada: `pr00fview.exe` es de subsistema gráfico y `ci/package-windows.ps1` genera `pr00fview.com`, la misma aplicación marcada como de consola, que conserva la salida y el código de salida en la terminal. `platform::program` crea todos los procesos con `CREATE_NO_WINDOW`. La VM abrió un proyecto con Git trabajando 15 s sin ninguna consola nueva.
+  - Linux: verify-core 482, app 420, clippy limpio. Windows: 766 pasan, 5 fallan (los de T4).
