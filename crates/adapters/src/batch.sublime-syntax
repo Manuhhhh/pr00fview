@@ -1,0 +1,35 @@
+%YAML 1.2
+---
+# Labels and the jumps to them, which the Batch grammar of syntect leaves plain; the rest is its.
+name: Batch File with labels
+file_extensions: [bat, cmd]
+scope: source.dosbatch.labels
+
+variables:
+  label: '[^\s:%!&|<>()"^,;=]+'
+
+contexts:
+  main:
+    # `::` is a comment.
+    - match: '^\s*(:{{label}})'
+      captures:
+        1: entity.name.function.label.dosbatch
+    - match: '(?<![\w.$%!-])((?i:goto))(?:\s+|(?=:))(:?{{label}})'
+      captures:
+        1: keyword.control.dosbatch
+        2: entity.name.function.label.dosbatch
+    - match: '(?<![\w.$%!-])((?i:call))\s+(:{{label}})'
+      captures:
+        1: keyword.control.dosbatch
+        2: entity.name.function.label.dosbatch
+    # The grammar of syntect would read what is in a group without these rules.
+    - match: '\('
+      scope: punctuation.section.group.begin.dosbatch
+      push: group
+    - include: scope:source.dosbatch
+
+  group:
+    - match: '\)'
+      scope: punctuation.section.group.end.dosbatch
+      pop: true
+    - include: main

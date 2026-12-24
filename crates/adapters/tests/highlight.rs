@@ -899,3 +899,37 @@ fn a_script_without_a_suffix_is_colored_by_what_runs_it() {
     let rust = "#!/bin/sh\nfn main() {}\n";
     assert_eq!(color_in("a.rs", rust, 1, "main"), Some(0x6699cc));
 }
+
+#[test]
+fn batch_colors_its_labels_and_the_jumps_to_them() {
+    let text = "@echo off\n:: a note\nREM goto :no\n:start\n  :sub-two arg\nif exist x (goto :start) else GOTO end\ncall :sub-two \"a\"\ncall other.bat\ngoto :eof\necho a:b\nset \"A=goto :no\"\ngoto %A%\n:end\n";
+    for name in ["a.bat", "a.cmd"] {
+        let at = |line, what| color_in(name, text, line, what);
+        let label = Some(0x6699cc);
+        for (line, what) in [
+            (3, "start"),
+            (4, "sub-two"),
+            (5, "start"),
+            (5, "end"),
+            (6, "sub-two"),
+            (8, "eof"),
+            (12, "end"),
+        ] {
+            assert_eq!(at(line, what), label, "{name} {line} {what}");
+        }
+        for (line, what) in [
+            (5, "if"),
+            (5, "goto"),
+            (5, "GOTO"),
+            (6, "call"),
+            (7, "call"),
+        ] {
+            assert_eq!(at(line, what), KEYWORD, "{name} {line} {what}");
+        }
+        assert_eq!(at(1, "a note"), COMMENT, "{name}");
+        assert_eq!(at(2, "goto"), COMMENT, "{name}");
+        for (line, what) in [(4, "arg"), (7, "other"), (9, "b"), (10, "goto"), (11, "A")] {
+            assert_ne!(at(line, what), label, "{name} {line} {what}");
+        }
+    }
+}

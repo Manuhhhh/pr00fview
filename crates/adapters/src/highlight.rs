@@ -406,6 +406,7 @@ impl State {
         let mut problems = Vec::new();
         let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
         for (language, grammar) in [
+            ("Batch", include_str!("batch.sublime-syntax")),
             ("Blood", include_str!("blood.sublime-syntax")),
             ("Dockerfile", include_str!("dockerfile.sublime-syntax")),
             ("Dotenv", include_str!("dotenv.sublime-syntax")),
