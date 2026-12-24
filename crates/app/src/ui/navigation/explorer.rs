@@ -2,9 +2,11 @@
 //! tree, drag and drop, and undo. The files themselves are handled by the `Explorer` port,
 //! always off the UI thread.
 use super::*;
+use crate::ui::keys;
 use crate::ui::theme::ink;
 use crate::ui::windows::WindowRef;
 use gpui::{ClipboardItem, MouseMoveEvent, Pixels, Point};
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{
     domain::explorer::{
         Done, History, MoveError, NameError, Operation, check_move, check_name, edge_speed, rebase,
@@ -245,10 +247,15 @@ fn announcement(request: &Request, done: Option<&Done>) -> String {
         }
         (Request::Trash(path), _) => {
             let name = leaf(path);
-            localize!(
-                "{name} está en la papelera (Ctrl+Z lo recupera)",
-                "{name} moved to the trash (Ctrl+Z brings it back)"
-            )
+            match keys::label(Command::UndoFile) {
+                undo if undo.is_empty() => {
+                    localize!("{name} está en la papelera", "{name} moved to the trash")
+                }
+                undo => localize!(
+                    "{name} está en la papelera ({undo} lo recupera)",
+                    "{name} moved to the trash ({undo} brings it back)"
+                ),
+            }
         }
         (_, Some(Done::Moved { from, to })) if from.parent() == to.parent() => {
             let (old, new) = (leaf(from), leaf(to));
@@ -385,7 +392,8 @@ impl ReviewView {
             || tr("Deshacer", "Undo").to_string(),
             |operation| {
                 let name = operation_name(operation);
-                localize!("Deshacer {name} (Ctrl+Z)", "Undo {name} (Ctrl+Z)")
+                let keys = keys::hint(Command::UndoFile);
+                localize!("Deshacer {name}{keys}", "Undo {name}{keys}")
             },
         );
         use Action::*;
@@ -1140,7 +1148,6 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let key = event.keystroke.key.as_str();
-        let m = &event.keystroke.modifiers;
         if self.dragging() {
             if key == "escape" {
                 self.cancel_drag(cx);
@@ -1161,7 +1168,7 @@ impl ReviewView {
             }
             return Some(true);
         }
-        let undo = key == "z" && (m.control || m.platform) && !m.shift && !m.alt;
+        let undo = keys::pressed(Command::UndoFile, &event.keystroke);
         if undo && self.nav.explorer.focus.is_focused(window) {
             self.undo_file_operation(cx);
             return Some(true);

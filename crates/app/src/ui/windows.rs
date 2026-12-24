@@ -14,9 +14,11 @@ use gpui::{
     MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rgb,
 };
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::ports::git::Group;
 use std::path::{Path, PathBuf};
 
+use super::keys;
 use super::settings::zpx;
 
 /// Narrower than this a window is hard to press: the bar scrolls sideways instead.
@@ -97,30 +99,46 @@ fn shifted_digit(key: &str, us: bool) -> Option<usize> {
     symbols.chars().position(|c| c == symbol)
 }
 
+/// The digit from 1 to 9 of a press, and whether Shift goes with it.
+pub(super) fn digit(stroke: &Keystroke, us: bool) -> Option<(usize, bool)> {
+    match stroke.key.parse::<usize>() {
+        Ok(n) => (1..=9).contains(&n).then_some((n, stroke.modifiers.shift)),
+        Err(_) => Some((shifted_digit(&stroke.key, us)? + 1, true)),
+    }
+}
+
 /// `us` is whether the keyboard layout is the US one, which decides the shifted digits.
 pub(super) fn window_chord(stroke: &Keystroke, us: bool) -> Option<(Bar, Chord)> {
-    let held = stroke.modifiers;
-    if held.control == held.alt || held.platform || held.function {
-        return None;
+    use Command::*;
+    let (files, tabs) = (Bar::Files, Bar::Terminals);
+    let steps = [
+        (PreviousFile, files, Chord::Step(-1)),
+        (NextFile, files, Chord::Step(1)),
+        (MoveFileLeft, files, Chord::Move(-1)),
+        (MoveFileRight, files, Chord::Move(1)),
+        (PreviousTab, tabs, Chord::Step(-1)),
+        (NextTab, tabs, Chord::Step(1)),
+        (MoveTabLeft, tabs, Chord::Move(-1)),
+        (MoveTabRight, tabs, Chord::Move(1)),
+    ];
+    let step = steps.iter().find(|(c, ..)| keys::pressed(*c, stroke));
+    if let Some(&(_, bar, chord)) = step {
+        return Some((bar, chord));
     }
-    let bar = if held.control {
-        Bar::Files
-    } else {
-        Bar::Terminals
+    let (n, shift) = digit(stroke, us)?;
+    let held = gpui::Modifiers {
+        shift,
+        ..stroke.modifiers
     };
-    let chord = match stroke.key.as_str() {
-        "left" if held.shift => Chord::Move(-1),
-        "right" if held.shift => Chord::Move(1),
-        "left" => Chord::Step(-1),
-        "right" => Chord::Step(1),
-        key => match key.parse::<usize>() {
-            Ok(n @ 1..=9) if held.shift => Chord::Swap(n - 1),
-            Ok(n @ 1..=9) => Chord::Pick(n - 1),
-            Ok(_) => return None,
-            Err(_) => Chord::Swap(shifted_digit(key, us)?),
-        },
-    };
-    Some((bar, chord))
+    [
+        (PickFile, files, Chord::Pick(n - 1)),
+        (SwapFile, files, Chord::Swap(n - 1)),
+        (PickTab, tabs, Chord::Pick(n - 1)),
+        (SwapTab, tabs, Chord::Swap(n - 1)),
+    ]
+    .into_iter()
+    .find(|(command, ..)| keys::runs(*command, &n.to_string(), &held))
+    .map(|(_, bar, chord)| (bar, chord))
 }
 
 /// The place a chord points at among `count` windows, from the one at `current`.
@@ -630,8 +648,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> bool {
         // Over the terminal, Ctrl+W is the terminal tab's.
-        if stroke.key == "w"
-            && stroke.modifiers == gpui::Modifiers::control()
+        if keys::pressed(Command::CloseWindow, stroke)
             && !self.terminals.shown
             && let Some(window) = self.active_window()
         {
@@ -651,7 +668,8 @@ impl ReviewView {
         match bar {
             Bar::Terminals => self.tab_chord(chord, window, cx),
             Bar::Files => {
-                let arrow = matches!(chord, Chord::Step(_) | Chord::Move(_));
+                let arrow = matches!(chord, Chord::Step(_) | Chord::Move(_))
+                    && matches!(&*stroke.key, "left" | "right" | "up" | "down");
                 !(arrow && self.writing(window, cx)) && self.file_chord(chord, cx)
             }
         }

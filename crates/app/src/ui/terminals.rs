@@ -10,11 +10,13 @@ mod list;
 mod screen;
 mod view;
 
+use super::keys;
 use super::windows;
 use super::windows::WindowRef;
 use super::*;
 use gpui::ScrollHandle;
 use pr00fview_core::domain::actions::ActionKind;
+use pr00fview_core::domain::keymap::Command as Keys;
 use pr00fview_core::{
     domain::{
         agent::{Activity, Presence, most_urgent, working},
@@ -89,33 +91,18 @@ pub(super) enum Shortcut {
 }
 
 fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> {
-    let shifted = gpui::Modifiers {
-        shift: true,
-        ..gpui::Modifiers::control()
-    };
-    if stroke.key == "r" {
-        if stroke.modifiers == gpui::Modifiers::alt() {
-            return Some(Shortcut::RenameTab);
-        }
-        let alt_shift = gpui::Modifiers {
-            shift: true,
-            ..gpui::Modifiers::alt()
-        };
-        if stroke.modifiers == alt_shift {
-            return Some(Shortcut::RenameTerminal);
-        }
-    }
-    if stroke.modifiers == shifted {
-        return (stroke.key == "t").then_some(Shortcut::New);
-    }
-    if stroke.modifiers != gpui::Modifiers::control() {
-        return None;
-    }
-    match stroke.key.as_str() {
-        "t" => Some(Shortcut::Window),
-        "w" if shown => Some(Shortcut::Close),
-        _ => None,
-    }
+    [
+        (Keys::RenameTab, Shortcut::RenameTab),
+        (Keys::RenameTerminal, Shortcut::RenameTerminal),
+        (Keys::NewTerminal, Shortcut::New),
+        (Keys::NewTab, Shortcut::Window),
+        (Keys::CloseWindow, Shortcut::Close),
+    ]
+    .into_iter()
+    .find(|(command, shortcut)| {
+        (shown || *shortcut != Shortcut::Close) && keys::pressed(*command, stroke)
+    })
+    .map(|(_, shortcut)| shortcut)
 }
 
 /// What a press on the terminal does besides typing: the clipboard chords.
@@ -130,13 +117,11 @@ enum TerminalInput {
 
 fn terminal_input(stroke: &gpui::Keystroke) -> TerminalInput {
     let m = &stroke.modifiers;
-    if m.control && m.shift && !m.alt && !m.platform {
-        if stroke.key.eq_ignore_ascii_case("c") {
-            return TerminalInput::Copy;
-        }
-        if stroke.key.eq_ignore_ascii_case("v") {
-            return TerminalInput::Paste;
-        }
+    if keys::pressed(Keys::TerminalCopy, stroke) {
+        return TerminalInput::Copy;
+    }
+    if keys::pressed(Keys::TerminalPaste, stroke) {
+        return TerminalInput::Paste;
     }
     // A printable key with no text is composing. GPUI names it after the US key in that
     // position, which must not be typed; the text arrives with the next press.
@@ -909,10 +894,9 @@ impl ReviewView {
             TerminalKey::Send => {
                 let writable = self.terminals.writable();
                 let input = terminal_input(key);
-                // Text selected in the diff takes Ctrl+C once: it is copied, not sent, so it
+                // Text selected in the diff takes Ctrl+C, or what copies, once: it is copied, not sent, so it
                 // cannot interrupt the program. Any other key drops that selection.
-                let copies = matches!(input, TerminalInput::Copy)
-                    || key.modifiers == gpui::Modifiers::control() && key.key == "c";
+                let copies = matches!(input, TerminalInput::Copy) || keys::pressed(Keys::Copy, key);
                 let selected = self.terminals.diff.selected_text();
                 if self.terminals.diff.has_selection() {
                     self.terminals.diff.clear_selection();

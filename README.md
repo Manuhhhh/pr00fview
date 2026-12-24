@@ -498,6 +498,21 @@ Along the scrollbar of the open file, lines mark where a text appears: the selec
 
 If a chosen font is no longer installed, the default one is used and a notice says so; the choice is kept.
 
+## Keyboard shortcuts
+
+**Settings → Keybinds** lists the keys of every command under the place where they work.
+**Change** waits for the new keys (**Esc** cancels), **Remove** leaves the command without any and
+**Reset** gives back the usual ones, one command at a time or all at once. Changes apply at once
+and the menus show them.
+
+- Keys that already run something in the same place are refused, naming what uses them. So are
+  keys needed to write or to use a terminal, such as a letter without **Ctrl** or **Alt**.
+- The nine digits of the files and tabs are changed together: press the new combination with any of them.
+- In menus, dialogs, lists and fields the usual keys always work: the one you choose is added.
+- Clicks and the wheel with **Ctrl**, **Alt** or **Shift** cannot be changed.
+
+The keys named in this document are the usual ones.
+
 ## Colors and backgrounds
 
 **Settings → Accessibility** has the zoom, **High contrast** (stronger text and borders on top of the chosen palette) and **Reduce motion** (panels appear at once, without sliding or spinning).

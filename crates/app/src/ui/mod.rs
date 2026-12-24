@@ -1,6 +1,7 @@
 //! GPUI presentation of a review. Consumes review data without reading files or running Lean.
 use crate::ui::theme::ink;
 use pr00fview_core::domain::activation::{Activation, Scope};
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::domain::terminal::CloseAnswer;
 mod actions;
 mod aligned;
@@ -20,6 +21,7 @@ mod extensions;
 mod find;
 mod flash;
 mod framing;
+mod keys;
 mod lint;
 mod lsp;
 mod markdown;
@@ -648,20 +650,12 @@ fn may_undo(has_root: bool, statements: &StatementsView, activity: Activity) -> 
         && activity == Activity::Idle
 }
 
-fn is_undo_key(key: &str) -> bool {
-    key == "z"
-}
-
 fn undone_notice() -> String {
     tr("Aceptación deshecha", "Acceptance undone").into()
 }
 
 fn undo_failed_notice(reason: &str) -> String {
     localize!("No se pudo deshacer: {reason}", "Could not undo: {reason}")
-}
-
-fn is_accept_key(key: &str) -> bool {
-    key == "a"
 }
 
 fn accepted_notice(count: usize) -> String {
@@ -994,16 +988,19 @@ fn route_key(
             KeyRoute::Ignore
         };
     }
-    if editor_focused || modifiers.modified() {
+    let review = |c: &Command| {
+        c.scope() == pr00fview_core::domain::keymap::Scope::Review && keys::runs(*c, key, modifiers)
+    };
+    if editor_focused || modifiers.modified() && !Command::ALL.iter().any(review) {
         KeyRoute::Ignore
     } else {
         KeyRoute::Shortcut
     }
 }
 
-/// `Ctrl+S` or `Cmd+S`, with no other modifier.
+/// `Ctrl+S` or `Cmd+S`, with no other modifier, unless changed.
 fn is_save_key(key: &str, modifiers: &Modifiers) -> bool {
-    key == "s" && (modifiers.control || modifiers.platform) && !modifiers.shift && !modifiers.alt
+    keys::runs(Command::Save, key, modifiers)
 }
 
 fn english_run_line(summary: Option<&RunSummary>, tally: &Tally) -> String {
@@ -1254,10 +1251,6 @@ fn coverage_parts(c: &Coverage) -> [(String, u32); 5] {
 fn coverage_text(c: &Coverage) -> String {
     let parts = coverage_parts(c).map(|(text, _)| text);
     parts.join(" ")
-}
-
-fn is_verify_key(key: &str) -> bool {
-    key == "v"
 }
 
 fn empty_review() -> Review {
@@ -2470,7 +2463,8 @@ impl ReviewView {
             && (self.nav.captures(window, cx)
                 || self.terminals.captures(window, cx)
                 || self.surface_captures(window, cx)
-                || (self.find.captures(window, cx) && !event.keystroke.modifiers.control))
+                || (self.find.captures(window, cx)
+                    && !keys::pressed(Command::Save, &event.keystroke)))
         {
             return;
         }
@@ -2482,7 +2476,7 @@ impl ReviewView {
             .editor
             .as_ref()
             .is_some_and(|d| d.editor.focus_handle(cx).contains_focused(window, cx));
-        if key == "f12" {
+        if keys::pressed(Command::GoToDefinition, &event.keystroke) {
             if editor_focused
                 && self.discard.is_none()
                 && let Some(draft) = &self.editor
@@ -2519,31 +2513,31 @@ impl ReviewView {
         if self.terminals.shown || self.code_covered() {
             return;
         }
-        let step = match event.keystroke.key.as_str() {
-            "up" => -1,
-            "down" => 1,
-            key if is_verify_key(key) && self.contracts_shown() && self.lean_actions_on() => {
+        let runs = |command| keys::pressed(command, &event.keystroke);
+        let view = [
+            (Command::ViewCode, View::Rust),
+            (Command::ViewBoth, View::Both),
+            (Command::ViewChecks, View::Lean),
+        ]
+        .into_iter()
+        .find(|(command, _)| runs(*command));
+        let step = if runs(Command::PreviousTheorem) {
+            -1
+        } else if runs(Command::NextTheorem) {
+            1
+        } else {
+            let statements = !self.using_catalog() && self.lean_actions_on();
+            if runs(Command::Verify) && self.contracts_shown() && self.lean_actions_on() {
                 self.start_verify(cx);
-                return;
-            }
-            key if is_accept_key(key) && !self.using_catalog() && self.lean_actions_on() => {
+            } else if runs(Command::Accept) && statements {
                 self.start_accept(cx);
-                return;
-            }
-            key if is_undo_key(key) && !self.using_catalog() && self.lean_actions_on() => {
+            } else if runs(Command::UndoAccept) && statements {
                 self.start_undo(cx);
-                return;
-            }
-            "1" | "2" | "3" if self.panel_offered() => {
-                self.view = match event.keystroke.key.as_str() {
-                    "1" => View::Rust,
-                    "3" => View::Lean,
-                    _ => View::Both,
-                };
+            } else if let Some((_, view)) = view.filter(|_| self.panel_offered()) {
+                self.view = view;
                 cx.notify();
-                return;
             }
-            _ => return,
+            return;
         };
         if self.provider_tab().is_some() {
             self.step_provider_row(step, cx);
@@ -3197,6 +3191,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     if let Ok(chosen) = stored(sounds::SOUNDS) {
         sounds::set_stored(&chosen);
     }
+    if let Ok(chosen) = stored(keys::KEYS) {
+        keys::set_stored(&chosen);
+    }
     if let Ok(roots) = stored(settings::HISTORY) {
         settings::load_git_views(&roots);
     }
@@ -3618,8 +3615,8 @@ mod tests {
 
     #[test]
     fn the_v_key_is_the_only_trigger_besides_the_button() {
-        assert!(is_verify_key("v"));
-        assert!(!is_verify_key("V1"));
+        assert!(keys::runs(Command::Verify, "v", &Modifiers::default()));
+        assert!(!keys::runs(Command::Verify, "V1", &Modifiers::default()));
     }
 
     #[test]
@@ -3735,7 +3732,7 @@ mod tests {
 
     #[test]
     fn with_the_window_focused_the_global_keys_keep_their_meaning() {
-        assert!(is_verify_key("v"));
+        assert!(keys::runs(Command::Verify, "v", &Modifiers::default()));
         assert_eq!(
             route_key("v", &Modifiers::default(), false, false, false),
             KeyRoute::Shortcut,
@@ -3861,8 +3858,8 @@ mod tests {
 
     #[test]
     fn the_accept_key_is_a_and_the_notices_count() {
-        assert!(is_accept_key("a"));
-        assert!(!is_accept_key("v"));
+        assert!(keys::runs(Command::Accept, "a", &Modifiers::default()));
+        assert!(!keys::runs(Command::Accept, "v", &Modifiers::default()));
         assert_eq!(accepted_notice(1), "Aceptado 1 enunciado");
         assert_eq!(accepted_notice(0), "Aceptados 0 enunciados");
         assert_eq!(accepted_notice(3), "Aceptados 3 enunciados");
@@ -3900,8 +3897,8 @@ mod tests {
 
     #[test]
     fn the_undo_key_is_z_and_the_notices_say_what_happened() {
-        assert!(is_undo_key("z"));
-        assert!(!is_undo_key("a"));
+        assert!(keys::runs(Command::UndoAccept, "z", &Modifiers::default()));
+        assert!(!keys::runs(Command::UndoAccept, "a", &Modifiers::default()));
         assert_eq!(
             route_key("z", &Modifiers::default(), false, true, false),
             KeyRoute::Ignore,

@@ -24,15 +24,18 @@ use super::{
     scrollbar,
     settings::{self, zf, zpx},
 };
+use crate::ui::keys;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
+    Action, App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, HighlightStyle,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollEvent, ScrollHandle,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, anchored, deferred, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    InspectorElementId, IntoElement, KeyBinding, KeyBindingContextPredicate, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, anchored, deferred, div, fill, point, prelude::*, px,
+    relative, rgb, rgba, size,
 };
 use pr00fview_core::domain::completion::{self, Completion};
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::domain::{
     buffer::{self, Buffer},
     compare::Shown,
@@ -88,47 +91,36 @@ const TAB: &str = "    ";
 const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("left", Left, Some(CONTEXT)),
-        KeyBinding::new("right", Right, Some(CONTEXT)),
-        KeyBinding::new("up", Up, Some(CONTEXT)),
-        KeyBinding::new("down", Down, Some(CONTEXT)),
-        KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
-        KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
-        KeyBinding::new("shift-up", SelectUp, Some(CONTEXT)),
-        KeyBinding::new("shift-down", SelectDown, Some(CONTEXT)),
-        KeyBinding::new("home", Home, Some(CONTEXT)),
-        KeyBinding::new("end", End, Some(CONTEXT)),
-        KeyBinding::new("shift-home", SelectHome, Some(CONTEXT)),
-        KeyBinding::new("shift-end", SelectEnd, Some(CONTEXT)),
-        KeyBinding::new("ctrl-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
-        KeyBinding::new("delete", Delete, Some(CONTEXT)),
-        KeyBinding::new("enter", Enter, Some(CONTEXT)),
-        KeyBinding::new("tab", Tab, Some(CONTEXT)),
-        KeyBinding::new("ctrl-space", Complete, Some(CONTEXT)),
-        KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
-        KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
-        KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
-        KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
-        KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("ctrl-x", Cut, Some(CONTEXT)),
-        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
-        KeyBinding::new("ctrl-left", WordLeft, Some(CONTEXT)),
-        KeyBinding::new("ctrl-right", WordRight, Some(CONTEXT)),
-        KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some(CONTEXT)),
-        KeyBinding::new("ctrl-shift-right", SelectWordRight, Some(CONTEXT)),
-        KeyBinding::new("ctrl-backspace", DeleteWordBackward, Some(CONTEXT)),
-        KeyBinding::new("ctrl-delete", DeleteWordForward, Some(CONTEXT)),
-        KeyBinding::new("alt-up", MoveLinesUp, Some(CONTEXT)),
-        KeyBinding::new("alt-down", MoveLinesDown, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-    ]);
+    // What was bound before is dropped: a changed key must not keep its old command.
+    cx.clear_key_bindings();
+    let context = KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new);
+    let mut bind = |command, action: fn() -> Box<dyn Action>| {
+        for chord in keys::chords(command) {
+            let keys = chord.to_string();
+            // A stored key that GPUI cannot read is left out.
+            if let Ok(bound) = KeyBinding::load(&keys, action(), context.clone(), false, None, cx) {
+                cx.bind_keys([bound]);
+            }
+        }
+    };
+    macro_rules! bind {
+        ($($command:ident => $action:ident),+ $(,)?) => {
+            $(bind(Command::$command, || Box::new($action));)+
+        };
+    }
+    bind! {
+        Left => Left, Right => Right, Up => Up, Down => Down,
+        SelectLeft => SelectLeft, SelectRight => SelectRight,
+        SelectUp => SelectUp, SelectDown => SelectDown,
+        Home => Home, End => End, SelectHome => SelectHome, SelectEnd => SelectEnd,
+        SelectAll => SelectAll, Backspace => Backspace, Delete => Delete,
+        Enter => Enter, Tab => Tab, Complete => Complete, Cancel => Dismiss,
+        Undo => Undo, Redo => Redo, Copy => Copy, Cut => Cut, Paste => Paste,
+        WordLeft => WordLeft, WordRight => WordRight,
+        SelectWordLeft => SelectWordLeft, SelectWordRight => SelectWordRight,
+        DeleteWordBackward => DeleteWordBackward, DeleteWordForward => DeleteWordForward,
+        MoveLinesUp => MoveLinesUp, MoveLinesDown => MoveLinesDown,
+    }
 }
 
 /// Height of a row when nothing has been painted yet; the pane sets 23px at the default font.

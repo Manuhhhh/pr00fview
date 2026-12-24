@@ -9,12 +9,14 @@ use std::{
     sync::Arc,
 };
 
+use crate::ui::keys;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight,
     KeystrokeEvent, ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, Render,
     ScrollHandle, SharedString, UniformListScrollHandle, Window, div, point, prelude::*, px, rgb,
     uniform_list,
 };
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{
     domain::surface::{
         Action, Block, Button, Event, Glyph, Input, Item, Place, Strokes, Table, Tone, Update,
@@ -723,7 +725,9 @@ impl ReviewView {
         let several = inputs[at].1;
         match key {
             "escape" => window.focus(&self.focus, cx),
-            "enter" if modifiers == Modifiers::control() || !several && !modifiers.modified() => {
+            _ if keys::pressed(Command::Submit, &event.keystroke)
+                || key == "enter" && !several && !modifiers.modified() =>
+            {
                 self.surface_act(place, &id, Action::Submit, cx);
             }
             "tab" if !several && (!modifiers.modified() || modifiers == Modifiers::shift()) => {

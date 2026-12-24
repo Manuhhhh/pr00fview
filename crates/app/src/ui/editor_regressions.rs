@@ -5,6 +5,8 @@ mod execution;
 #[path = "lsp/tests.rs"]
 pub(crate) mod language_servers;
 
+#[path = "key_tests.rs"]
+mod key_tests;
 #[path = "lint/tests.rs"]
 mod lint_runs;
 #[path = "terminals/session_tests.rs"]

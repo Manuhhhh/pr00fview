@@ -1,7 +1,9 @@
 //! The right-click menu of a file being edited, and renaming a symbol from it.
 use std::{ops::Range, path::PathBuf};
 
+use crate::ui::keys;
 use gpui::{App, Entity, Focusable, MouseButton, Pixels, Point, Window, div, prelude::*, rgb};
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{domain::completion, ports::lsp::Renamed};
 
 use super::editor::Editor;
@@ -220,11 +222,16 @@ impl ReviewView {
         let code = [
             menu.definition.then(|| {
                 let label = tr("Ir a la definición", "Go to Definition");
-                (Entry::Definition, "editor-definition", label, "F12")
+                (
+                    Entry::Definition,
+                    "editor-definition",
+                    label,
+                    keys::label(Command::GoToDefinition),
+                )
             }),
             renames.then(|| {
                 let label = tr("Renombrar símbolo", "Rename Symbol");
-                (Entry::Rename, "editor-rename", label, "")
+                (Entry::Rename, "editor-rename", label, String::new())
             }),
         ];
         let clipboard = [
@@ -232,32 +239,32 @@ impl ReviewView {
                 Entry::Cut,
                 "editor-cut",
                 tr("Cortar", "Cut"),
-                "Ctrl+X",
+                keys::label(Command::Cut),
                 menu.selection,
             ),
             (
                 Entry::Copy,
                 "editor-copy",
                 tr("Copiar", "Copy"),
-                "Ctrl+C",
+                keys::label(Command::Copy),
                 menu.selection,
             ),
             (
                 Entry::Paste,
                 "editor-paste",
                 tr("Pegar", "Paste"),
-                "Ctrl+V",
+                keys::label(Command::Paste),
                 true,
             ),
             (
                 Entry::SelectAll,
                 "editor-select-all",
                 tr("Seleccionar todo", "Select all"),
-                "Ctrl+A",
+                keys::label(Command::SelectAll),
                 !text.is_empty(),
             ),
         ];
-        let entry = |entry, id, label: &'static str, keys: &'static str, on: bool| {
+        let entry = |entry, id, label: &'static str, keys: String, on: bool| {
             menu_entry(id, label, on)
                 .flex()
                 .justify_between()

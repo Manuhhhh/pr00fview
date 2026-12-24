@@ -13,6 +13,7 @@ mod search_tests;
 mod widgets;
 
 use super::dotenv::touches_env;
+use super::keys;
 use super::*;
 use crate::ui::windows::WindowRef;
 pub(super) use explorer::ExplorerState;
@@ -22,6 +23,7 @@ use gpui::{Keystroke, KeystrokeEvent, MouseButton, list};
 pub(super) use layout::{Divider, HANDLE, Layout, layout_left};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::domain::dotenv::{is_dotenv, mask, mask_fragment, mask_patch};
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::ports::navigation::{Change, Hit, Match};
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
 
@@ -185,6 +187,7 @@ pub(super) struct Navigator {
     /// The page of settings on screen.
     pub(in crate::ui) category: super::preferences_view::Category,
     pub(in crate::ui) audio: super::sounds::Audio,
+    pub(in crate::ui) keys: super::keys::KeySettings,
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
@@ -212,7 +215,7 @@ pub(super) struct Navigator {
     searching: bool,
     git: git::GitState,
     files_note: String,
-    quick: Option<Vec<PathBuf>>,
+    pub(in crate::ui) quick: Option<Vec<PathBuf>>,
     /// What was last listed, to tell when the disk answers otherwise.
     listed: Option<(Vec<PathBuf>, Vec<PathBuf>, LeftOut)>,
     /// What the file list leaves out and the tree still shows.
@@ -302,6 +305,7 @@ impl Navigator {
             before_settings: None,
             category: Default::default(),
             audio: Default::default(),
+            keys: Default::default(),
             banner: None,
             banners: 0,
             inputs,
@@ -954,6 +958,38 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A command that waits for its new keys takes them all, whatever they run now.
+        if self.record_key(&event.keystroke, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        // The keys chosen for dialogs act as the usual ones, except on a program or a text.
+        let writing = self
+            .editor
+            .as_ref()
+            .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window));
+        let covered = self.discard.is_some()
+            || self.terminals.closing.is_some()
+            || self.menus_open()
+            || self.nav.quick.is_some()
+            || self.nav.preview.is_some()
+            || self.has_file_menu()
+            || self.explorer_menu_open()
+            || self.editor_menu_open();
+        let usual = if covered {
+            keys::usual(&event.keystroke, None)
+        } else if self.terminals.visible() && self.terminals.focus.is_focused(window) {
+            event.keystroke.clone()
+        } else {
+            keys::usual(&event.keystroke, writing.then_some(Command::Cancel))
+        };
+        let event = &KeystrokeEvent {
+            keystroke: usual,
+            input_preference: event.input_preference,
+            action: None,
+            context_stack: Vec::new(),
+        };
         // The zoom is the window's: its keys reach no editor, program or dialog.
         let typed = &event.keystroke;
         if let Some(zoom) = settings::zoom_key(&typed.key, &typed.modifiers) {
@@ -1010,6 +1046,12 @@ impl ReviewView {
         }
         // The picker lies over everything, the terminals included.
         if self.nav.quick.is_none() {
+            if self.root.is_some() && keys::pressed(Command::GoToFile, &event.keystroke) {
+                self.show_picker(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             if self.window_keystroke(&event.keystroke, window, cx) {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1204,13 +1246,18 @@ impl ReviewView {
                     d.editor.update(cx, |ed, cx| ed.deselect(cx));
                 }
                 window.focus(&self.focus, cx);
-            } else if self.root.is_some() && plain && !selected && is_space(&event.keystroke) {
+            } else if self.root.is_some()
+                && plain
+                && !selected
+                && keys::space_waits()
+                && is_space(&event.keystroke)
+            {
                 self.nav.space = Some(
                     self.editor
                         .as_ref()
                         .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window)),
                 );
-            } else if self.nav.space.is_some() && plain && !selected && key == "e" {
+            } else if self.nav.space.is_some() && !selected && keys::after_space(&event.keystroke) {
                 self.nav.space = None;
                 self.show_picker(window, cx);
             } else {

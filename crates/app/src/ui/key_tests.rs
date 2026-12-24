@@ -1,0 +1,141 @@
+//! Keys that were changed, pressed on the window: what they run and what they no longer do.
+use super::*;
+use crate::ui::{keys, windows::WindowRef};
+use gpui::{InputPreference, Keystroke, KeystrokeEvent, Window};
+use pr00fview_core::domain::keymap::Command;
+
+/// Presses `text` where every key goes first.
+fn press(text: &'static str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
+    let event = KeystrokeEvent {
+        keystroke: Keystroke::parse(text).expect("keystroke"),
+        input_preference: InputPreference::KeyBindings,
+        action: None,
+        context_stack: Vec::new(),
+    };
+    v.intercept(&event, w, cx);
+}
+
+fn with_window(
+    script: impl FnOnce(&mut ReviewView, &mut Window, &mut Context<ReviewView>) + 'static,
+) {
+    let ran = Rc::new(RefCell::new(false));
+    let report = ran.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("unused"))),
+            Arc::new(|_, _| Err("unused".into())),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
+        );
+        crate::ui::editor::bind_keys(cx);
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    script(v, w, cx);
+                    *report.borrow_mut() = true;
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    keys::set_stored("");
+    assert!(*ran.borrow(), "the script did not end");
+}
+
+#[test]
+fn a_key_is_changed_by_pressing_it_in_settings_and_the_old_one_does_nothing() {
+    with_window(|v, w, cx| {
+        v.show_settings(cx);
+        assert_eq!(keys::label(Command::GoToFile), "Espacio E");
+        v.await_keys(Command::GoToFile, w, cx);
+        // What the pressed keys run now does not happen while they are recorded.
+        press("ctrl-w", v, w, cx);
+        assert!(v.settings_shown());
+        assert_eq!(keys::label(Command::GoToFile), "Espacio E");
+        // It was refused: another can be pressed at once.
+        press("ctrl-alt-p", v, w, cx);
+        assert_eq!(keys::label(Command::GoToFile), "Ctrl+Alt+P");
+        assert!(v.nav.quick.is_none());
+
+        press("space", v, w, cx);
+        press("e", v, w, cx);
+        assert!(v.nav.quick.is_none());
+        press("ctrl-alt-p", v, w, cx);
+        assert!(v.nav.quick.is_some());
+        press("escape", v, w, cx);
+        assert!(v.nav.quick.is_none());
+
+        v.await_keys(Command::GoToFile, w, cx);
+        press("space", v, w, cx);
+        press("p", v, w, cx);
+        assert_eq!(keys::label(Command::GoToFile), "Espacio P");
+        press("space", v, w, cx);
+        press("p", v, w, cx);
+        assert!(v.nav.quick.is_some());
+    });
+}
+
+#[test]
+fn escape_leaves_the_keys_of_a_command_as_they_were() {
+    with_window(|v, w, cx| {
+        v.show_settings(cx);
+        v.await_keys(Command::Save, w, cx);
+        press("escape", v, w, cx);
+        assert_eq!(keys::label(Command::Save), "Ctrl+S");
+        // Nothing waits any more: the keys run what they run.
+        press("ctrl-w", v, w, cx);
+        assert!(!v.settings_shown());
+    });
+}
+
+#[test]
+fn digits_are_changed_for_the_nine_at_once_and_shift_goes_with_their_symbol() {
+    with_window(|v, w, cx| {
+        v.show_settings(cx);
+        v.windows.files.push(WindowRef::File("/w/a.rs".into()));
+        v.await_keys(Command::SwapFile, w, cx);
+        press("ctrl-alt-3", v, w, cx);
+        assert_eq!(keys::label(Command::SwapFile), "Ctrl+Alt+1…9");
+        assert_eq!(v.windows.files[0], WindowRef::Settings);
+        press("ctrl-alt-2", v, w, cx);
+        assert_eq!(v.windows.files[1], WindowRef::Settings);
+    });
+}
+
+#[test]
+fn a_key_chosen_for_dialogs_works_beside_the_usual_one() {
+    keys::set_stored("cancel=ctrl-g\nnext=ctrl-n");
+    with_window(|v, w, cx| {
+        for close in ["ctrl-g", "escape"] {
+            press("f10", v, w, cx);
+            assert!(v.menus_open());
+            press("ctrl-n", v, w, cx);
+            press(close, v, w, cx);
+            assert!(!v.menus_open(), "{close}");
+        }
+    });
+}
+
+#[test]
+fn the_editor_drops_the_keys_it_no_longer_has() {
+    keys::set_stored("undo=ctrl-alt-u\nredo=");
+    with_window(|_, _, cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        let bound = |action: &dyn gpui::Action| -> Vec<String> {
+            keymap
+                .bindings_for_action(action)
+                .flat_map(|b| b.keystrokes())
+                .map(|k| k.inner().key.clone())
+                .collect()
+        };
+        assert_eq!(bound(&crate::ui::editor::Undo), ["u"]);
+        assert!(bound(&crate::ui::editor::Redo).is_empty());
+        assert!(!bound(&crate::ui::editor::Copy).is_empty());
+    });
+}

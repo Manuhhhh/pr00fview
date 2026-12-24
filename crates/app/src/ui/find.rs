@@ -1,7 +1,9 @@
 //! Find and replace in the open file: a bar over the editor, opened with Ctrl+F.
 use super::*;
+use crate::ui::keys;
 use crate::ui::theme::ink;
-use gpui::{KeystrokeEvent, Modifiers};
+use gpui::KeystrokeEvent;
+use pr00fview_core::domain::keymap::Command;
 use std::ops::Range;
 
 pub(super) struct Find {
@@ -48,27 +50,30 @@ impl ReviewView {
         if self.terminals.shown || self.draft_hidden() || self.editor.is_none() {
             return None;
         }
-        if key == "f" && event.keystroke.modifiers == Modifiers::control() {
+        if keys::pressed(Command::Find, &event.keystroke) {
             self.open_find(window, cx);
             return Some(true);
         }
         if !self.find.captures(window, cx) {
             return None;
         }
+        // Another key chosen for the previous or the next match is as good as Enter.
+        let back = keys::pressed(Command::FindPrevious, &event.keystroke);
+        let next = keys::pressed(Command::FindNext, &event.keystroke);
         match key {
+            _ if keys::pressed(Command::Save, &event.keystroke) => None,
             "escape" => {
                 self.close_find(window, cx);
                 Some(true)
             }
-            "enter" => {
+            _ if back || next || key == "enter" => {
                 if self.find.with.focus_handle(cx).is_focused(window) {
                     self.find_replace(cx);
                 } else {
-                    self.find_step(event.keystroke.modifiers.shift, cx);
+                    self.find_step(back, cx);
                 }
                 Some(true)
             }
-            "s" if event.keystroke.modifiers == Modifiers::control() => None,
             _ => Some(false),
         }
     }

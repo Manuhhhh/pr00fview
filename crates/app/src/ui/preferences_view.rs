@@ -20,16 +20,18 @@ pub(super) enum Category {
     Editor,
     Accessibility,
     Sounds,
+    Keys,
     Extensions,
 }
 
 impl Category {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Appearance,
         Self::Editor,
         Self::Accessibility,
         Self::Sounds,
+        Self::Keys,
         Self::Extensions,
     ];
 
@@ -40,6 +42,7 @@ impl Category {
             Self::Editor => tr("Editor", "Editor"),
             Self::Accessibility => tr("Accesibilidad", "Accessibility"),
             Self::Sounds => tr("Sonidos", "Sounds"),
+            Self::Keys => tr("Atajos", "Keybinds"),
             Self::Extensions => tr("Extensiones", "Extensions"),
         }
     }
@@ -51,6 +54,7 @@ impl Category {
             Self::Editor => Icon::File,
             Self::Accessibility => Icon::Search,
             Self::Sounds => Icon::Play,
+            Self::Keys => Icon::Key,
             Self::Extensions => Icon::Extensions,
         }
     }
@@ -71,11 +75,12 @@ pub(super) enum Setting {
     ReducedMotion,
     Hearing,
     Sounds,
+    Keys,
     Extensions,
 }
 
 impl Setting {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Language,
         Self::HiddenFiles,
         Self::CopyOnSelect,
@@ -88,6 +93,7 @@ impl Setting {
         Self::ReducedMotion,
         Self::Hearing,
         Self::Sounds,
+        Self::Keys,
         Self::Extensions,
     ];
 
@@ -98,6 +104,7 @@ impl Setting {
             Self::LongLines => Category::Editor,
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
             Self::Hearing | Self::Sounds => Category::Sounds,
+            Self::Keys => Category::Keys,
             Self::Extensions => Category::Extensions,
         }
     }
@@ -116,6 +123,7 @@ impl Setting {
             Self::ReducedMotion => tr("Reducir movimiento", "Reduce motion"),
             Self::Hearing => tr("Cuándo suenan", "When they play"),
             Self::Sounds => tr("Sonidos de los agentes", "Agent sounds"),
+            Self::Keys => tr("Atajos de teclado", "Keyboard shortcuts"),
             Self::Extensions => tr("Extensiones", "Extensions"),
         }
     }
@@ -151,8 +159,8 @@ impl Setting {
                 "What happens to a line wider than the screen.",
             ),
             Self::Zoom => tr(
-                "Agranda o achica texto, botones y paneles. También con Ctrl + y Ctrl −.",
-                "Make text, buttons and panels larger or smaller. Also Ctrl + and Ctrl −.",
+                "Agranda o achica texto, botones y paneles.",
+                "Make text, buttons and panels larger or smaller.",
             ),
             Self::HighContrast => tr(
                 "Texto y bordes más marcados sobre la paleta elegida.",
@@ -165,6 +173,10 @@ impl Setting {
             Self::Hearing => tr(
                 "Sin foco es toda terminal que no estás mirando, o cualquiera con la ventana atrás.",
                 "Unfocused is any terminal you are not looking at, or all with the window behind.",
+            ),
+            Self::Keys => tr(
+                "Las teclas de cada comando. Los clics con Ctrl, Alt o Shift no cambian.",
+                "The keys of each command. Clicks with Ctrl, Alt or Shift do not change.",
             ),
             Self::Sounds => tr(
                 "Qué suena cuando un agente termina o te pregunta algo.",
@@ -193,6 +205,7 @@ impl Setting {
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
             Self::Hearing => "sonido sound silencio mute agente agent foco focus desactivar",
+            Self::Keys => "atajo teclado tecla keybind keybinding shortcut hotkey keyboard",
             Self::Sounds => "sonido sound audio alerta notification",
             Self::Extensions => "plugin lenguaje language lint lsp test",
         }
@@ -264,6 +277,7 @@ impl ReviewView {
         self.show_settings_window(cx);
         self.nav.font_list = None;
         self.nav.look.close();
+        self.nav.keys.close();
         self.confirm_clear = false;
         self.load_sounds(cx);
     }
@@ -503,6 +517,7 @@ impl ReviewView {
             Setting::Palette => card.child(self.palette_settings(cx)),
             Setting::Background => card.child(self.background_settings(cx)),
             Setting::Sounds => card.child(self.sound_settings(cx)),
+            Setting::Keys => card.child(self.key_settings(cx)),
             _ => card,
         }
     }

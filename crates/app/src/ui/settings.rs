@@ -6,7 +6,9 @@
 //! window's rem size for the ones GPUI counts in rems. Sizes measured from the window are
 //! already real pixels and use `px`.
 use super::{Context, ReviewView, localize};
+use crate::ui::keys;
 use gpui::{ListState, Modifiers, Pixels, px};
+use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{
     domain::{
         dotenv::is_dotenv,
@@ -156,18 +158,16 @@ pub fn zoomed(percent: u16, by: Zoom) -> u16 {
     .clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
-/// The zoom a key asks for: Ctrl with +, =, - or 0, also from the keypad, whose keys GPUI
-/// names `add` and `subtract`.
+/// The zoom a key asks for: Ctrl with +, =, - or 0, also from the keypad, unless changed.
 pub fn zoom_key(key: &str, modifiers: &Modifiers) -> Option<Zoom> {
-    if !modifiers.control || modifiers.alt || modifiers.platform {
-        return None;
-    }
-    match key {
-        "+" | "=" | "add" => Some(Zoom::In),
-        "-" | "subtract" => Some(Zoom::Out),
-        "0" => Some(Zoom::Reset),
-        _ => None,
-    }
+    [
+        (Command::ZoomIn, Zoom::In),
+        (Command::ZoomOut, Zoom::Out),
+        (Command::ZoomReset, Zoom::Reset),
+    ]
+    .into_iter()
+    .find(|(command, _)| keys::runs(*command, key, modifiers))
+    .map(|(_, zoom)| zoom)
 }
 
 /// A stored zoom; anything unreadable is the default.

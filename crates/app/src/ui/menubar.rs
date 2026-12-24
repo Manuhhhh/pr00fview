@@ -1,11 +1,13 @@
 //! The menu bar: which entries each menu offers, when they act, and its keys.
 use super::settings::zpx;
+use crate::ui::keys;
 use crate::ui::theme::ink;
 use gpui::{
     Action, App, Context, FocusHandle, Focusable, KeystrokeEvent, MouseButton, MouseDownEvent,
     ScrollHandle, Window, div, prelude::*, rgb,
 };
 use pr00fview_core::application::standing::SUFFICIENCY_NOTE;
+use pr00fview_core::domain::keymap::Command;
 
 use super::{
     Activity, Pending, ReviewView, View, clear_label, editor, may_accept, may_clear, may_start,
@@ -193,7 +195,7 @@ pub(super) enum MenuKey {
 pub(super) fn menu_key(key: &str, modified: bool) -> MenuKey {
     match key {
         _ if modified => MenuKey::Swallow,
-        "escape" | "f10" => MenuKey::Close,
+        "escape" => MenuKey::Close,
         "left" => MenuKey::Switch(-1),
         "right" => MenuKey::Switch(1),
         "up" => MenuKey::Step(-1),
@@ -301,34 +303,39 @@ impl Item {
         }
     }
 
-    fn shortcut(self) -> &'static str {
-        match self {
-            Self::GoToFile => tr("Espacio E", "Space E"),
-            Self::Save => "Ctrl+S",
-            Self::NewTerminal => "Ctrl+Shift+T",
-            Self::Undo => "Ctrl+Z",
-            Self::Redo => "Ctrl+Shift+Z",
-            Self::Cut => "Ctrl+X",
-            Self::Copy => "Ctrl+C",
-            Self::Paste => "Ctrl+V",
-            Self::SelectAll => "Ctrl+A",
-            Self::Rust => "1",
-            Self::Both => "2",
-            Self::Lean => "3",
-            Self::ZoomIn => "Ctrl++",
-            Self::ZoomOut => "Ctrl+-",
-            Self::ZoomReset => "Ctrl+0",
-            Self::Previous => "↑",
-            Self::Next => "↓",
-            Self::Verify => "v",
-            Self::Accept => "a",
-            Self::UndoAccept => "z",
-            _ => "",
-        }
+    /// The key that does the same, as it is set now.
+    fn shortcut(self) -> String {
+        keys::label(match self {
+            Self::GoToFile => Command::GoToFile,
+            Self::Save => Command::Save,
+            Self::NewTerminal => Command::NewTerminal,
+            Self::Undo => Command::Undo,
+            Self::Redo => Command::Redo,
+            Self::Cut => Command::Cut,
+            Self::Copy => Command::Copy,
+            Self::Paste => Command::Paste,
+            Self::SelectAll => Command::SelectAll,
+            Self::Rust => Command::ViewCode,
+            Self::Both => Command::ViewBoth,
+            Self::Lean => Command::ViewChecks,
+            Self::ZoomIn => Command::ZoomIn,
+            Self::ZoomOut => Command::ZoomOut,
+            Self::ZoomReset => Command::ZoomReset,
+            Self::Previous => Command::PreviousTheorem,
+            Self::Next => Command::NextTheorem,
+            Self::Verify => Command::Verify,
+            Self::Accept => Command::Accept,
+            Self::UndoAccept => Command::UndoAccept,
+            _ => return String::new(),
+        })
     }
 }
 
 impl ReviewView {
+    pub(super) fn menus_open(&self) -> bool {
+        self.menus.open.is_some() || self.selector.open
+    }
+
     fn menu_facts(&self, cx: &App) -> Facts {
         let root = self.root.is_some();
         let idle = self.activity == Activity::Idle;
@@ -427,12 +434,13 @@ impl ReviewView {
         }
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
+        let opens = keys::pressed(Command::Menu, &event.keystroke);
         let Some(menu) = self.menus.open else {
             // F10 opens the bar, unless a program or something over the window has the keys.
             let free = !(self.terminals.visible() && self.terminals.focus.is_focused(window))
                 && self.terminals.closing.is_none()
                 && !self.nav.captures_overlay();
-            if key == "f10" && !modified && free {
+            if opens && free {
                 self.open_menu(Menu::File, window, cx);
                 return true;
             }
@@ -441,6 +449,7 @@ impl ReviewView {
         let items: Vec<(Item, bool)> = entries(menu, &self.menu_facts(cx)).concat();
         let enabled: Vec<bool> = items.iter().map(|&(_, on)| on).collect();
         match menu_key(key, modified) {
+            _ if opens => self.close_menu(window, cx),
             MenuKey::Close => self.close_menu(window, cx),
             MenuKey::Switch(step) => self.open_menu(sibling(menu, step), window, cx),
             MenuKey::Step(step) => {

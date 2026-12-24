@@ -17,6 +17,7 @@ pub mod files;
 pub mod freshness;
 pub mod highlight;
 pub mod icons;
+pub mod keymap;
 pub mod keys;
 pub mod license;
 pub mod link;

@@ -292,8 +292,12 @@ impl ReviewView {
                             .child(label),
                     )
                     .when(panel == Panel::Files, |el| {
+                        let quick = match keys::label(Command::GoToFile) {
+                            keys if keys.is_empty() => tr("Ir a…", "Go to…").into(),
+                            keys => keys,
+                        };
                         el.child(
-                            small_button("quick-open", tr("Espacio + E", "Space + E").into(), true)
+                            small_button("quick-open", quick, true)
                                 .on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
                         )
                     })
