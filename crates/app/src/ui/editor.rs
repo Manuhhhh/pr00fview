@@ -256,7 +256,9 @@ impl Colors {
         let mut ranges = Vec::new();
         let mut start = 0;
         for piece in text.split('\n') {
-            ranges.push(start..start + piece.len());
+            // As the buffer reads them, without their line break.
+            let line = piece.strip_suffix('\r').unwrap_or(piece);
+            ranges.push(start..start + line.len());
             start += piece.len() + 1;
         }
         let mut first_row_of = HashMap::new();
@@ -1148,7 +1150,7 @@ impl Editor {
             if self.single_line {
                 self.type_text(text.lines().next().unwrap_or(""), cx);
             } else {
-                self.type_text(&text.replace("\r\n", "\n"), cx);
+                self.type_text(&text, cx);
             }
         }
     }
@@ -1190,7 +1192,7 @@ impl Editor {
 
     /// Types `text` at the cursor, as the keyboard would.
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.mutate(cx, |b| b.insert(text));
+        self.mutate(cx, |b| b.insert_typed(text));
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
@@ -1286,7 +1288,7 @@ impl Editor {
         let typed = from..self.buffer.cursor();
         self.mutate(cx, |b| {
             b.select(typed);
-            b.insert(&insert);
+            b.insert_typed(&insert);
         });
         true
     }
@@ -1961,7 +1963,7 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &Delete, _, cx| e.mutate(cx, Buffer::delete_forward)))
             .on_action(cx.listener(|e, _: &Enter, _, cx| {
                 if !e.single_line {
-                    e.mutate(cx, |b| b.insert("\n"))
+                    e.mutate(cx, |b| b.insert_typed("\n"))
                 }
             }))
             .on_action(cx.listener(|e, _: &Tab, _, cx| {
@@ -3401,6 +3403,14 @@ mod tests {
                     .map(Cow::into_owned)
             })
             .collect()
+    }
+
+    #[test]
+    fn windows_line_breaks_keep_the_colors() {
+        let colors = colored("fn a\r\nx\r\n");
+        let rows = shown(&colors, "fn a\r\nnew\r\nx\r\n");
+        assert!(rows[0].as_ref().is_some_and(|h| h.len() == 1));
+        assert!(rows[2].as_ref().is_some_and(|h| h.len() == 1));
     }
 
     #[test]

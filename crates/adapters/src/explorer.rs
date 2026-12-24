@@ -1,4 +1,4 @@
-//! The explorer's file operations on the local filesystem, with the freedesktop trash.
+//! The explorer's file operations on the local filesystem, with the trash of the system.
 use std::{
     ffi::OsString,
     fs, io,
@@ -8,12 +8,15 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::explorer::{Done, Inverse, check_name, copy_name, is_inside},
+    domain::{
+        explorer::{Done, Inverse, check_name, copy_name, is_inside},
+        files::plain,
+    },
     ports::explorer::{Explorer, Failure},
 };
 
 use crate::{
-    platform::{self, is_writable, open_nofollow, path_of, rename_noreplace, symlink},
+    platform::{self, copy_link, is_writable, open_nofollow, path_of, rename_noreplace, trashed},
     sha256::{Sha256, sha256_hex},
 };
 
@@ -69,6 +72,12 @@ fn entry(root: &Path, path: &Path) -> Result<PathBuf, Failure> {
     let parent = path.parent().unwrap_or(Path::new(""));
     let name = path.file_name().ok_or(Failure::Outside)?;
     Ok(real_folder(root, parent)?.join(name))
+}
+
+fn has_plain_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| check_name(name).is_ok())
 }
 
 fn existing(root: &Path, path: &Path) -> Result<(PathBuf, fs::Metadata), Failure> {
@@ -127,7 +136,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<Vec<(PathBuf, fs::Permissions
     ) -> io::Result<()> {
         let meta = fs::symlink_metadata(from)?;
         if meta.is_symlink() {
-            symlink(fs::read_link(from)?, to)
+            copy_link(from, to)
         } else if meta.is_dir() {
             fs::create_dir(to)?;
             for name in names(from)? {
@@ -202,6 +211,7 @@ fn send_to_trash(full: &Path) -> Result<String, Failure> {
     let (Some(before), Some(after)) = (before, ids()) else {
         return Ok(String::new());
     };
+    let full = plain(full.into());
     let mut new = after
         .into_iter()
         .filter(|item| item.1 == full && !before.iter().any(|old| old.0 == item.0));
@@ -215,19 +225,13 @@ fn restore(full: &Path, content: &str, ticket: &str) -> Result<(), Failure> {
     if fs::symlink_metadata(full).is_ok() {
         return Err(Failure::Taken);
     }
+    let from = plain(full.into());
     trash::os_limited::list()
         .map_err(|e| Failure::NoTrash(e.to_string()))?
         .into_iter()
-        .find(|item| item.id == *ticket && item.original_path() == full)
+        .find(|item| item.id == *ticket && item.original_path() == from)
         .ok_or(Failure::NoEntry)?;
-    // The freedesktop layout: `info/<name>.trashinfo` describes `files/<name>`.
-    let info = Path::new(ticket);
-    let stored = info
-        .parent()
-        .and_then(Path::parent)
-        .zip(info.file_stem())
-        .map(|(trash, name)| trash.join("files").join(name))
-        .ok_or(Failure::NoEntry)?;
+    let (stored, info) = trashed(Path::new(ticket)).ok_or(Failure::NoEntry)?;
     if stamp(&stored).map_err(io_failure)? != content {
         return Err(Failure::Changed);
     }
@@ -334,11 +338,7 @@ impl Explorer for LocalExplorer {
 
     fn create(&self, root: &Path, path: &Path, folder: bool) -> Result<Done, Failure> {
         let full = entry(root, path)?;
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_none_or(|n| check_name(n).is_err())
-        {
+        if !has_plain_name(path) {
             return Err(Failure::Outside);
         }
         if folder {
@@ -360,6 +360,10 @@ impl Explorer for LocalExplorer {
     fn relocate(&self, root: &Path, from: &Path, to: &Path) -> Result<Done, Failure> {
         let (source, _) = existing(root, from)?;
         let target = entry(root, to)?;
+        // Elsewhere any name the interface or an undo gives is a plain entry.
+        if cfg!(windows) && !has_plain_name(to) {
+            return Err(Failure::Outside);
+        }
         if to != from && to.starts_with(from) {
             return Err(Failure::IntoItself);
         }

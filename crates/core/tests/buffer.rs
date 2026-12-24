@@ -461,3 +461,54 @@ fn away_from_text_two_clicks_take_the_line_and_three_the_file() {
         assert_eq!(b.selection(), selection, "{clicks} clicks at {at}");
     }
 }
+
+#[test]
+fn a_windows_line_break_is_never_split() {
+    let mut b = at("ab\r\ncd\r\n", 0);
+    b.move_end(false);
+    assert_eq!(b.cursor(), 2);
+    b.insert("x");
+    assert_eq!(b.text(), "abx\r\ncd\r\n");
+    b.move_right(false);
+    assert_eq!((b.cursor(), b.line_col()), (5, (1, 0)));
+    b.move_left(false);
+    assert_eq!(b.cursor(), 3);
+    b.delete_forward();
+    assert_eq!(b.text(), "abxcd\r\n");
+    b.undo();
+    b.set_cursor(5);
+    b.delete_backward();
+    assert_eq!(b.text(), "abxcd\r\n");
+    b.undo();
+    // Neither a click nor a column beyond a short line lands inside a break.
+    b.set_cursor(4);
+    assert_eq!(b.cursor(), 3);
+    assert_eq!(b.line_range(1), 5..7);
+    let mut b = at("a\r\nlong\r\n", 6);
+    b.move_up(false);
+    assert_eq!(b.cursor(), 1);
+}
+
+#[test]
+fn what_is_written_takes_the_line_breaks_of_the_file() {
+    for (text, after) in [
+        ("a\r\nb", "1\r\n2\r\n3a\r\nb"),
+        ("a\nb", "1\n2\n3a\nb"),
+        ("a", "1\n2\n3a"),
+    ] {
+        let mut b = at(text, 0);
+        b.insert_typed("1\n2\r\n3");
+        assert_eq!(b.text(), after);
+        b.undo();
+        assert_eq!(b.text(), text);
+    }
+}
+
+#[test]
+fn moved_lines_keep_windows_line_breaks() {
+    let mut b = at("a\r\nbb\r\nc", 4);
+    b.move_lines(true);
+    assert_eq!((b.text(), b.cursor()), ("bb\r\na\r\nc", 1));
+    b.move_lines(false);
+    assert_eq!((b.text(), b.cursor()), ("a\r\nbb\r\nc", 4));
+}

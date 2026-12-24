@@ -1,7 +1,7 @@
 //! A multi-line text buffer with a selection and undo history. Pure: no I/O, no UI.
 //!
 //! Offsets are byte offsets that always sit on a `char` boundary. Lines and columns are
-//! zero-based and counted in `char`s.
+//! zero-based and counted in `char`s. `\r\n` is one line break: nothing stops inside it.
 use super::wrap;
 use std::ops::Range;
 
@@ -173,6 +173,17 @@ impl Buffer {
         self.edit(range, text);
     }
 
+    /// Like `insert`, for what the user writes or pastes: its line breaks take the form of the
+    /// first one of the text, so that a file does not end up with both.
+    pub fn insert_typed(&mut self, text: &str) {
+        let first = self.line_starts.get(1);
+        if first.is_some_and(|&next| self.text[..next].ends_with("\r\n")) {
+            self.insert(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        } else {
+            self.insert(&text.replace("\r\n", "\n"));
+        }
+    }
+
     pub fn delete_backward(&mut self) {
         let range = if self.anchor == self.head {
             self.prev_boundary(self.head)..self.head
@@ -262,18 +273,20 @@ impl Buffer {
         };
         let block = self.line_starts[first]..self.line_range(last).end;
         let other = self.line_range(neighbor);
+        // The break between them stays where it is.
+        let gap = &self.text[block.end.min(other.end)..block.start.max(other.start)];
         let (block_text, other_text) = (&self.text[block.clone()], &self.text[other.clone()]);
         let (region, swapped, shift) = if up {
             (
                 other.start..block.end,
-                format!("{block_text}\n{other_text}"),
-                -((other.len() + 1) as isize),
+                format!("{block_text}{gap}{other_text}"),
+                -((other.len() + gap.len()) as isize),
             )
         } else {
             (
                 block.start..other.end,
-                format!("{other_text}\n{block_text}"),
-                (other.len() + 1) as isize,
+                format!("{other_text}{gap}{block_text}"),
+                (other.len() + gap.len()) as isize,
             )
         };
         let (anchor, head) = (
@@ -352,9 +365,7 @@ impl Buffer {
     }
 
     pub fn move_end(&mut self, extend: bool) {
-        let end = self.text[self.head..]
-            .find('\n')
-            .map_or(self.text.len(), |i| self.head + i);
+        let end = self.line_range(self.line_of(self.head)).end;
         self.move_to(end, extend, true);
     }
 
@@ -469,13 +480,16 @@ impl Buffer {
         self.modified = self.text != self.persisted;
     }
 
-    /// Byte range of `line` without its newline. `line` must be below `line_count()`.
+    /// Byte range of `line` without its line break. `line` must be below `line_count()`.
     pub fn line_range(&self, line: usize) -> Range<usize> {
         let start = self.line_starts[line];
         let end = self
             .line_starts
             .get(line + 1)
-            .map_or(self.text.len(), |next| next - 1);
+            .map_or(self.text.len(), |next| {
+                let line = &self.text[start..next - 1];
+                start + line.strip_suffix('\r').unwrap_or(line).len()
+            });
         start..end
     }
 
@@ -502,19 +516,19 @@ impl Buffer {
 
     /// Offset of `column` on `line`, clamped to the end of that line.
     fn offset_at(&self, line: usize, column: usize) -> usize {
-        let start = self.line_starts[line.min(self.line_starts.len() - 1)];
-        let rest = &self.text[start..];
-        let line_len = rest.find('\n').unwrap_or(rest.len());
-        let within = rest[..line_len]
+        let range = self.line_range(line.min(self.line_starts.len() - 1));
+        self.text[range.clone()]
             .char_indices()
             .nth(column)
-            .map_or(line_len, |(i, _)| i);
-        start + within
+            .map_or(range.end, |(i, _)| range.start + i)
     }
 
     fn clamp(&self, offset: usize) -> usize {
         let mut at = offset.min(self.text.len());
         while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        if self.text[..at].ends_with('\r') && self.text[at..].starts_with('\n') {
             at -= 1;
         }
         at
@@ -550,6 +564,9 @@ impl Buffer {
     }
 
     fn prev_boundary(&self, offset: usize) -> usize {
+        if self.text[..offset].ends_with("\r\n") {
+            return offset - 2;
+        }
         self.text[..offset]
             .char_indices()
             .next_back()
@@ -557,6 +574,9 @@ impl Buffer {
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
+        if self.text[offset..].starts_with("\r\n") {
+            return offset + 2;
+        }
         self.text[offset..]
             .chars()
             .next()

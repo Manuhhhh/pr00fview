@@ -1,5 +1,6 @@
 //! Rules of the explorer's file operations: names, destinations, undo history and the speed
 //! of the scroll while dragging. Paths are relative to the project; the empty path is its root.
+use super::files::is_device;
 use std::{
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
@@ -9,8 +10,12 @@ use std::{
 pub enum NameError {
     Empty,
     Separator,
-    /// `.` or `..`.
+    /// `.`, `..` or, on Windows, the name of a device.
     Reserved,
+    /// A character no file of Windows can have.
+    Character,
+    /// Windows drops a final point or space, and would name another file.
+    Ending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +142,21 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
         Err(NameError::Separator)
     } else if name == "." || name == ".." {
         Err(NameError::Reserved)
+    } else if cfg!(windows) {
+        check_windows_name(name)
+    } else {
+        Ok(())
+    }
+}
+
+/// What Windows adds. A colon matters most: `a.txt:b` writes inside the existing `a.txt`.
+fn check_windows_name(name: &str) -> Result<(), NameError> {
+    if name.contains(|c: char| c < ' ' || r#"<>:"\|?*"#.contains(c)) {
+        Err(NameError::Character)
+    } else if name.ends_with(['.', ' ']) {
+        Err(NameError::Ending)
+    } else if is_device(name) {
+        Err(NameError::Reserved)
     } else {
         Ok(())
     }
@@ -241,8 +261,32 @@ mod tests {
         assert_eq!(check_name("/a"), Err(NameError::Separator));
         assert_eq!(check_name("."), Err(NameError::Reserved));
         assert_eq!(check_name(".."), Err(NameError::Reserved));
-        for good in ["a.rs", ".env", "...", "nombre copy 2"] {
+        for good in ["a.rs", ".env", "nombre copy 2"] {
             assert_eq!(check_name(good), Ok(()));
+        }
+        // What only Windows refuses.
+        for name in ["...", "a:b", "nul"] {
+            assert_eq!(check_name(name).is_err(), cfg!(windows), "{name}");
+        }
+    }
+
+    #[test]
+    fn windows_names_never_reach_another_file() {
+        for name in ["a.txt:b", r"a\b", "a*", "a?", "\"a\"", "a\tb", "<a>", "a|b"] {
+            assert_eq!(
+                check_windows_name(name),
+                Err(NameError::Character),
+                "{name}"
+            );
+        }
+        for name in ["a.", "a ", "..."] {
+            assert_eq!(check_windows_name(name), Err(NameError::Ending), "{name}");
+        }
+        for name in ["nul", "Con.txt", "COM1", "lpt9.log", "com¹"] {
+            assert_eq!(check_windows_name(name), Err(NameError::Reserved), "{name}");
+        }
+        for name in ["a.rs", ".env", "console", "comm", "common.rs", "año 1.txt"] {
+            assert_eq!(check_windows_name(name), Ok(()), "{name}");
         }
     }
 

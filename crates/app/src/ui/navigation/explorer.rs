@@ -180,6 +180,14 @@ fn name_error(error: NameError) -> &'static str {
         NameError::Empty => tr("Escribí un nombre", "Type a name"),
         NameError::Separator => tr("El nombre no puede llevar «/»", "A name cannot contain “/”"),
         NameError::Reserved => tr("Ese nombre está reservado", "That name is reserved"),
+        NameError::Character => tr(
+            "El nombre no puede llevar \\ : * ? \" < > |",
+            "A name cannot contain \\ : * ? \" < > |",
+        ),
+        NameError::Ending => tr(
+            "El nombre no puede terminar en punto ni en espacio",
+            "A name cannot end in a point or a space",
+        ),
     }
 }
 

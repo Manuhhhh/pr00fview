@@ -23,6 +23,8 @@ fn repository() -> tempfile::TempDir {
         ("user.email", "test@example.org"),
         ("commit.gpgsign", "false"),
         ("core.hooksPath", ".git/hooks"),
+        // Git for Windows is installed converting them.
+        ("core.autocrlf", "false"),
     ] {
         git(dir.path(), &["config", key, value]);
     }
@@ -602,4 +604,49 @@ fn a_file_that_is_not_text_has_no_block_to_stage() {
 
     assert_eq!(refused, Err(WriteError::Changed));
     assert_eq!(staged_bytes(root, "a.txt"), b"caf\xe9\n");
+}
+
+/// As Git for Windows is installed: the disk has `\r\n` and the commits `\n`.
+#[test]
+fn converted_line_endings_are_not_changes() {
+    let dir = repository();
+    let root = dir.path();
+    git(root, &["config", "core.autocrlf", "true"]);
+    fs::create_dir_all(root.join("src/un nombre")).unwrap();
+    let path = "src/un nombre/ñ.rs";
+    write(root, path, "a\r\nb\r\nc\r\n");
+    commit_all(root);
+    assert_eq!(staged_bytes(root, path), b"a\nb\nc\n");
+    // Saved again with the same bytes.
+    write(root, path, "a\r\nb\r\nc\r\n");
+    assert_eq!(listed(root), []);
+
+    write(root, path, "a\r\nB\r\nc\r\n");
+    let seen = status(root);
+    let changes = entries(&seen, Group::Unstaged);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, Path::new(path));
+    stage_block(root, path, 0);
+    assert_eq!(staged_bytes(root, path), b"a\nB\nc\n");
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"a\r\nB\r\nc\r\n");
+}
+
+/// `core.hooksPath=/dev/null` must turn them off wherever Git runs.
+#[test]
+fn staging_never_runs_a_hook() {
+    let dir = changed("a\n", "b\n");
+    let root = dir.path();
+    let hook = root.join(".git/hooks/post-index-change");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\ntouch ran\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    stage_block(root, "a.txt", 0);
+    assert!(!root.join("ran").exists());
+    // It would have run.
+    git(root, &["reset", "-q"]);
+    assert!(root.join("ran").exists());
 }

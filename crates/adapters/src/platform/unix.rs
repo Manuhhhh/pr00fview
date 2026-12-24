@@ -3,14 +3,12 @@ use std::{
     fs, io,
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
         process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, Command},
 };
-
-pub(crate) use std::os::unix::fs::symlink;
 
 use super::{Folder, absolute};
 
@@ -30,6 +28,9 @@ pub(super) fn usual_folder(which: Folder) -> Option<PathBuf> {
 pub(crate) fn portable(path: &Path) -> Option<String> {
     path.to_str().map(str::to_owned)
 }
+
+/// What Git needs to be told on this system.
+pub(crate) const GIT_OPTIONS: [&str; 0] = [];
 
 /// A path as Git or a server wrote it.
 pub(crate) fn path_of(bytes: &[u8]) -> PathBuf {
@@ -77,6 +78,11 @@ pub(crate) fn identity(meta: &fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// Makes at `to` the same link that is at `from`.
+pub(crate) fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    symlink(fs::read_link(from)?, to)
+}
+
 /// Opens a file without following a link in its last part, nor waiting on a pipe.
 pub(crate) fn open_nofollow(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
@@ -117,6 +123,14 @@ pub(crate) fn is_writable(path: &Path) -> bool {
     };
     // SAFETY: `path` is a valid C string for the whole call.
     unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Where the trash keeps an entry, and the file that describes it, from the name it gives it:
+/// in the freedesktop layout `info/<name>.trashinfo` describes `files/<name>`.
+pub(crate) fn trashed(ticket: &Path) -> Option<(PathBuf, PathBuf)> {
+    let trash = ticket.parent()?.parent()?;
+    let kept = trash.join("files").join(ticket.file_stem()?);
+    Some((kept, ticket.into()))
 }
 
 /// Starts a program at the head of a group of its own, so `kill_group` reaches what it starts.

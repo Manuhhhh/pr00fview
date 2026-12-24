@@ -2,7 +2,7 @@
 use std::{
     fs, io,
     os::windows::{
-        fs::MetadataExt,
+        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir, symlink_file},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -21,7 +21,9 @@ use windows::{
             GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
             TOKEN_USER, TokenUser,
         },
-        Storage::FileSystem::CreateDirectoryW,
+        Storage::FileSystem::{
+            CreateDirectoryW, FILE_FLAG_OPEN_REPARSE_POINT, MOVE_FILE_FLAGS, MoveFileExW,
+        },
         System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken},
     },
     core::{HSTRING, PWSTR},
@@ -50,6 +52,18 @@ fn unsupported<T>(what: &str) -> io::Result<T> {
         format!("{what} is not available on Windows yet"),
     ))
 }
+
+/// The error with its kind, which the one of `windows` does not carry.
+fn system_error(error: windows::core::Error) -> io::Error {
+    // `HRESULT_FROM_WIN32` keeps the code of the system in the low half.
+    match error.code().0 as u32 {
+        code if code >> 16 == 0x8007 => io::Error::from_raw_os_error((code & 0xffff) as i32),
+        _ => error.into(),
+    }
+}
+
+/// What Git needs to be told on this system: by default it refuses paths over 260 letters.
+pub(crate) const GIT_OPTIONS: [&str; 2] = ["-c", "core.longpaths=true"];
 
 /// A path as Git or a server wrote it: in UTF-8.
 pub(crate) fn path_of(bytes: &[u8]) -> PathBuf {
@@ -163,20 +177,53 @@ pub(crate) fn identity(meta: &fs::Metadata) -> (u64, u64) {
     (meta.creation_time(), meta.last_write_time())
 }
 
-pub(crate) fn symlink(_: impl AsRef<Path>, _: impl AsRef<Path>) -> io::Result<()> {
-    unsupported("copying a link")
+/// Makes at `to` the same link that is at `from`; a junction becomes a link to its folder.
+/// Windows lets only some users make links: the others get its error.
+pub(crate) fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+    let target = fs::read_link(from)?;
+    if fs::symlink_metadata(from)?.file_type().is_symlink_dir() {
+        symlink_dir(target, to)
+    } else {
+        symlink_file(target, to)
+    }
 }
 
-pub(crate) fn open_nofollow(_: &Path) -> io::Result<fs::File> {
-    unsupported("copying a file")
+/// Opens a file without following a link in its last part.
+pub(crate) fn open_nofollow(path: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    // Asked to what was opened, so nothing can take its place in between.
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("not a file"))
+    }
 }
 
-pub(crate) fn rename_noreplace(_: &Path, _: &Path) -> io::Result<()> {
-    unsupported("moving a file")
+/// A rename that fails when the destination exists, in one step. Only the capitals of a name
+/// may change: that is the same entry.
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (
+        HSTRING::from(from.as_os_str()),
+        HSTRING::from(to.as_os_str()),
+    );
+    // SAFETY: both texts outlive the call. No flag: neither replacing nor copying is allowed.
+    unsafe { MoveFileExW(&from, &to, MOVE_FILE_FLAGS(0)) }.map_err(system_error)
 }
 
-pub(crate) fn is_writable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| !meta.permissions().readonly())
+/// Whether the user may add and remove entries of a folder. The read-only mark of a folder
+/// does not say it, and the Recycle Bin moves in one step: nothing is left half way.
+pub(crate) fn is_writable(_: &Path) -> bool {
+    true
+}
+
+/// Where the Recycle Bin keeps an entry, and the file that describes it, from the path it
+/// gives it: `$I<name>` describes `$R<name>`, beside it.
+pub(crate) fn trashed(ticket: &Path) -> Option<(PathBuf, PathBuf)> {
+    let name = ticket.file_name()?.to_str()?.strip_prefix("$R")?;
+    Some((ticket.into(), ticket.with_file_name(format!("$I{name}"))))
 }
 
 /// Without a group, what the program starts would outlive it.

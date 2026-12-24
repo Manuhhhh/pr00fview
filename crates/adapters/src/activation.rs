@@ -200,7 +200,7 @@ mod tests {
         {
             let other = tmp.path().join("linked");
             fs::create_dir_all(&other).unwrap();
-            crate::platform::symlink(&root, other.join(".pr00fview")).unwrap();
+            std::os::unix::fs::symlink(&root, other.join(".pr00fview")).unwrap();
             assert!(set_in(&config, Some(&other), &ids(&["bun"]), Scope::Project).is_err());
         }
     }

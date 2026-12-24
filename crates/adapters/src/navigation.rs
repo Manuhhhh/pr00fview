@@ -127,7 +127,8 @@ pub(crate) fn git(root: &Path) -> Command {
             "core.hooksPath=/dev/null",
             "-c",
             "core.quotePath=false",
-        ]);
+        ])
+        .args(platform::GIT_OPTIONS);
     cmd
 }
 

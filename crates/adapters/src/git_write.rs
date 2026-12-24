@@ -28,7 +28,8 @@ pub(super) fn writer(root: &Path) -> Command {
             "--literal-pathspecs",
             "-c",
             "core.fsmonitor=false",
-        ]);
+        ])
+        .args(platform::GIT_OPTIONS);
     cmd
 }
 

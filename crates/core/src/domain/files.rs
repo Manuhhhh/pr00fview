@@ -24,19 +24,23 @@ pub fn claims(suffix: &str, file: &Path) -> bool {
     name.ends_with(suffix.as_bytes()) || (suffix == DOCKERFILE && is_dockerfile(file))
 }
 
+/// Whether Windows takes `name` for a device, whatever its extension.
+pub(super) fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let numbered = ["COM", "LPT"].iter().any(|port| {
+        stem.get(..3).is_some_and(|s| s.eq_ignore_ascii_case(port))
+            && stem.chars().count() == 4
+            && stem.ends_with(|c: char| c.is_ascii_digit() || "¹²³".contains(c))
+    });
+    numbered
+        || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+            .iter()
+            .any(|d| stem.eq_ignore_ascii_case(d))
+}
+
 /// A resolved Windows path as people and programs write it: `\\?\C:\a` is `C:\a`. The long
 /// form stays where the short one could name something else, and any other path is untouched.
 pub fn plain(path: PathBuf) -> PathBuf {
-    let device = |name: &str| {
-        let stem = name.split('.').next().unwrap_or(name).trim_end();
-        let numbered = ["COM", "LPT"].iter().any(|port| {
-            stem.get(..3).is_some_and(|s| s.eq_ignore_ascii_case(port)) && stem.chars().count() == 4
-        });
-        numbered
-            || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
-                .iter()
-                .any(|d| stem.eq_ignore_ascii_case(d))
-    };
     let short = path
         .to_str()
         .and_then(|text| text.strip_prefix(r"\\?\"))
@@ -47,7 +51,7 @@ pub fn plain(path: PathBuf) -> PathBuf {
                 && !rest.contains('/')
                 && !rest[3..]
                     .split('\\')
-                    .any(|name| name.ends_with(['.', ' ']) || device(name))
+                    .any(|name| name.ends_with(['.', ' ']) || is_device(name))
         })
         .map(PathBuf::from);
     short.unwrap_or(path)

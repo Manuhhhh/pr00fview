@@ -1,5 +1,6 @@
 //! Every operation on disposable folders. The trash tests run in a child process whose HOME
-//! and XDG_DATA_HOME are inside the same temporary directory, never the user's.
+//! and XDG_DATA_HOME are inside the same temporary directory, never the user's. Windows has one
+//! Recycle Bin for each user: there they take out of it exactly what they put.
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::{
@@ -13,6 +14,9 @@ use pr00fview_core::{
     ports::explorer::{Explorer, Failure},
 };
 use verify_core::explorer::LocalExplorer;
+
+#[cfg(windows)]
+use pr00fview_core::domain::files::plain;
 
 const E: LocalExplorer = LocalExplorer;
 
@@ -161,7 +165,37 @@ fn isolated(name: &str, body: fn(&Path)) {
         .env("XDG_DATA_HOME", scratch.join("data"))
         .status()
         .unwrap();
+    #[cfg(windows)]
+    trash::os_limited::purge_all(recycled(&scratch)).unwrap();
     assert!(status.success());
+}
+
+/// What the Recycle Bin holds from inside `scratch`.
+#[cfg(windows)]
+fn recycled(scratch: &Path) -> Vec<trash::TrashItem> {
+    let scratch = plain(scratch.into());
+    let all = trash::os_limited::list().unwrap().into_iter();
+    all.filter(|item| item.original_parent.starts_with(&scratch))
+        .collect()
+}
+
+/// The content of the only trashed `path` of the project, or of a file inside it.
+fn read_trashed(scratch: &Path, path: &str, inside: &str) -> String {
+    #[cfg(windows)]
+    let kept = {
+        let mut found = recycled(scratch);
+        found.retain(|item| item.name == path);
+        assert_eq!(found.len(), 1);
+        PathBuf::from(&found[0].id)
+    };
+    #[cfg(not(windows))]
+    let kept = scratch.join("data/Trash/files").join(path);
+    fs::read_to_string(if inside.is_empty() {
+        kept
+    } else {
+        kept.join(inside)
+    })
+    .unwrap()
 }
 
 fn trash_project(scratch: &Path) -> PathBuf {
@@ -179,7 +213,7 @@ fn a_deletion_goes_to_the_trash_and_undo_restores_that_exact_entry() {
             let root = trash_project(scratch);
             let first = E.trash(&root, p("a.txt")).unwrap();
             assert!(!root.join("a.txt").exists());
-            assert_eq!(read(scratch, "data/Trash/files/a.txt"), "one");
+            assert_eq!(read_trashed(scratch, "a.txt", ""), "one");
             // A second file of the same name, deleted later.
             write(&root, "a.txt", "newer");
             E.trash(&root, p("a.txt")).unwrap();
@@ -216,7 +250,7 @@ fn undoing_a_creation_or_a_copy_trashes_it_only_when_unchanged() {
             let copy = E.copy(&root, p("dir"), p("")).unwrap();
             E.undo(&root, &copy).unwrap();
             assert!(!root.join("dir copy").exists());
-            assert_eq!(read(scratch, "data/Trash/files/dir copy/b.txt"), "two");
+            assert_eq!(read_trashed(scratch, "dir copy", "b.txt"), "two");
         },
     );
 }
@@ -245,4 +279,123 @@ fn a_read_only_folder_copies_without_leftovers() {
     assert!(done.is_ok(), "{done:?}");
     assert_eq!(names, ["ro"]);
     assert_eq!(copied.unwrap(), 0o555);
+}
+
+#[test]
+fn only_the_capitals_of_a_name_can_change() {
+    let (_dir, root) = project();
+    let names = |at: &Path| -> Vec<_> {
+        let all = fs::read_dir(at).unwrap();
+        let mut all: Vec<_> = all.map(|e| e.unwrap().file_name()).collect();
+        all.sort();
+        all
+    };
+    let file = E.relocate(&root, p("a.txt"), p("A.txt")).unwrap();
+    E.relocate(&root, p("dir"), p("Dir")).unwrap();
+    assert_eq!(names(&root), ["A.txt", "Dir"]);
+    assert_eq!(read(&root, "A.txt"), "one");
+    E.undo(&root, &file).unwrap();
+    assert_eq!(names(&root), ["Dir", "a.txt"]);
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_name_that_reaches_another_file_is_refused() {
+        let (_dir, root) = project();
+        for name in ["a.txt:hidden", "a.txt.", "nul"] {
+            assert_eq!(E.create(&root, p(name), false), Err(Failure::Outside));
+            let moved = E.relocate(&root, p("dir/b.txt"), p(name));
+            assert_eq!(moved, Err(Failure::Outside), "{name}");
+        }
+        assert_eq!(E.create(&root, p("A.TXT"), false), Err(Failure::Taken));
+        assert_eq!(
+            E.relocate(&root, p("dir/b.txt"), p("A.TXT")),
+            Err(Failure::Taken)
+        );
+        assert_eq!(read(&root, "a.txt"), "one");
+    }
+
+    /// A junction is what any user can make; a link needs a permission.
+    #[test]
+    fn a_junction_is_never_a_way_out() {
+        let (dir, root) = project();
+        let outside = dir.path().join("outside");
+        write(&outside, "a.txt", "theirs");
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([root.join("out"), outside.clone()])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        for refused in [
+            E.create(&root, p("out/new"), false),
+            E.relocate(&root, p("out/a.txt"), p("mine")),
+            E.relocate(&root, p("a.txt"), p("out/mine")),
+            E.copy(&root, p("a.txt"), p("out")),
+            E.copy(&root, p("out/a.txt"), p("")),
+            E.trash(&root, p("out/a.txt")),
+        ] {
+            assert_eq!(refused, Err(Failure::Outside));
+        }
+        E.relocate(&root, p("out"), p("renamed")).unwrap();
+        let meta = fs::symlink_metadata(root.join("renamed")).unwrap();
+        assert!(meta.is_symlink());
+        assert_eq!(read(&outside, "a.txt"), "theirs");
+    }
+
+    #[test]
+    fn a_file_in_use_stays_where_it_is() {
+        isolated("windows::a_file_in_use_stays_where_it_is", |scratch| {
+            let root = trash_project(scratch);
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(root.join("a.txt"))
+                .unwrap();
+            let moved = E.relocate(&root, p("a.txt"), p("z.txt"));
+            assert!(matches!(moved, Err(Failure::Io(_))), "{moved:?}");
+            let copied = E.copy(&root, p("a.txt"), p("dir"));
+            assert!(matches!(copied, Err(Failure::Io(_))), "{copied:?}");
+            let trashed = E.trash(&root, p("a.txt"));
+            assert!(matches!(trashed, Err(Failure::NoTrash(_))), "{trashed:?}");
+            drop(held);
+            assert_eq!(read(&root, "a.txt"), "one");
+            assert_eq!(fs::read_dir(root.join("dir")).unwrap().count(), 1);
+        });
+    }
+
+    #[test]
+    fn long_paths_and_read_only_files_are_copied_and_moved() {
+        let (_dir, root) = project();
+        let deep: PathBuf = ["una carpeta de nombre largo ñ"; 10].iter().collect();
+        write(&root, deep.join("a.txt").to_str().unwrap(), "deep");
+        let file = root.join(deep.join("a.txt"));
+        let mut marked = fs::metadata(&file).unwrap().permissions();
+        marked.set_readonly(true);
+        fs::set_permissions(&file, marked).unwrap();
+        let copied = E.copy(&root, &deep, p("dir")).unwrap();
+        assert!(matches!(copied, Done::Copied { .. }));
+        let copy = deep.file_name().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("dir").join(copy).join("a.txt")).unwrap(),
+            "deep"
+        );
+        E.relocate(&root, &deep.join("a.txt"), p("near.txt"))
+            .unwrap();
+        assert_eq!(read(&root, "near.txt"), "deep");
+        // Windows removes no read-only file, nor the folder that holds it.
+        for left in [
+            root.join("near.txt"),
+            root.join("dir").join(copy).join("a.txt"),
+        ] {
+            let mut open = fs::metadata(&left).unwrap().permissions();
+            #[expect(clippy::permissions_set_readonly_false)]
+            open.set_readonly(false);
+            fs::set_permissions(&left, open).unwrap();
+        }
+    }
 }

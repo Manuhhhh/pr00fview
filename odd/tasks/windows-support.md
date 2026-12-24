@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2 y T3 hechas**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2, T3 y T4 hechas**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -62,7 +62,7 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
 - [ ] **T17 · Contraseñas de SQL en Windows** (S1, S4) · ~150 · inline · depende de T2 · Risk: item 2 (credenciales)
   - `sql/vault.rs` usa `oo7`, que habla con el Secret Service de Linux. En Windows, el Administrador de credenciales detrás del mismo puerto `Vault`; `oo7` pasa a dependencia solo de Linux.
   - Hasta entonces, guardar responde que no hay llavero y la conexión sigue pidiendo la contraseña: nunca se guarda en claro.
-- [ ] **T4 · Git, CRLF y explorador** (S5, S6, S7) · ~450 · inline · depende de T3 · Risk: item 1 (archivos del usuario)
+- [x] **T4 · Git, CRLF y explorador** (S5, S6, S7) · ~450 · inline · depende de T3 · Risk: item 1 (archivos del usuario)
   - `navigation.rs`, `git_write.rs`, `bounded.rs`, `explorer.rs`. Comprobar `core.hooksPath=/dev/null` con Git for Windows.
   - `MoveFileExW` sin `MOVEFILE_REPLACE_EXISTING` en vez de `renameat2`. Cubrir los renombrados que solo cambian mayúsculas.
   - Añadir `.gitattributes` para que los fixtures no cambien de bytes al clonar.
@@ -177,3 +177,10 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - Sin un workspace guardado la ventana queda vacía y dice cómo abrir una carpeta; vale en todos los sistemas. Sin test automático: el selector no se puede observar sin ventana. Comprobado en la VM.
   - Parte de T5 adelantada: `pr00fview.exe` es de subsistema gráfico y `ci/package-windows.ps1` genera `pr00fview.com`, la misma aplicación marcada como de consola, que conserva la salida y el código de salida en la terminal. `platform::program` crea todos los procesos con `CREATE_NO_WINDOW`. La VM abrió un proyecto con Git trabajando 15 s sin ninguna consola nueva.
   - Linux: verify-core 482, app 420, clippy limpio. Windows: 766 pasan, 5 fallan (los de T4).
+- **L17 (2026-12-24) · T4.** Pedido: "dale, seguí con T4".
+  - Explorador: `MoveFileExW` sin opciones (cambiar solo mayúsculas funciona), copia con enlaces, y papelera con deshacer: `$I<nombre>` describe a `$R<nombre>`. Los nombres que en Windows llegan a otro archivo (`a.txt:b`, `a.`, `nul`) se rechazan con un mensaje propio. Copiar enlaces exige el permiso de Windows para crearlos.
+  - Editor, en todos los sistemas: `\r\n` es un solo salto. Antes, Fin dejaba el cursor después del `\r` y escribir ahí partía el final de línea; Intro y pegar metían `\n` en archivos CRLF.
+  - Git: `core.longpaths=true` solo en Windows; `core.hooksPath=/dev/null` comprobado con Git for Windows 2.56.1. Los repositorios de prueba fijan `core.autocrlf=false` y un test nuevo cubre `true`. `.gitattributes` mantiene los bytes de los fixtures.
+  - Windows usa una sola papelera por usuario: los tests sacan de ella exactamente lo que ponen.
+  - Pruebas: Linux 1216 pasan (310 + 485 + 421), clippy limpio. Windows: 787 pasan, 0 fallan, 5 ignorados; es la primera vez que pasa entera.
+  - Falta: instalar esta versión en la VM y ver en la ventana los colores, la edición y el guardado de un archivo CRLF. La VM se apagó antes de hacerlo. Sin verificador independiente (Risk: item 1).
