@@ -37,6 +37,7 @@ use windows::{
                 JobObjectExtendedLimitInformation, QueryInformationJobObject,
                 SetInformationJobObject, TerminateJobObject,
             },
+            Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW},
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken,
                 ResumeThread,
@@ -156,6 +157,56 @@ pub(crate) fn forget_replaced(program: &Path) {
             fs::remove_file(old).ok();
         }
     }
+}
+
+/// Where `ci/installer.iss` makes Windows list the program, with the end Inno Setup adds.
+const LISTED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Pr00fview_is1";
+
+/// Has Windows list `version` for a `program` that was installed. One that was only copied is
+/// not listed, and the update is already done if this fails.
+pub(crate) fn list_version(program: &Path, version: &str) {
+    list_version_in(LISTED, program, version);
+}
+
+fn list_version_in(key: &str, program: &Path, version: &str) {
+    let real = |path: &Path| super::real_path(path).ok();
+    let folder = registered(key, "InstallLocation").and_then(|text| real(Path::new(&text)));
+    if folder.is_none() || folder != program.parent().and_then(real) {
+        return;
+    }
+    let text: Vec<u16> = version.encode_utf16().chain([0]).collect();
+    // SAFETY: the system reads as many bytes as the text has.
+    let _ = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from("DisplayVersion"),
+            REG_SZ.0,
+            Some(text.as_ptr().cast()),
+            size_of_val(&text[..]) as u32,
+        )
+    };
+}
+
+/// A text the registry keeps for this user.
+fn registered(key: &str, name: &str) -> Option<String> {
+    let mut text = vec![0u16; 1 << 15];
+    let mut size = size_of_val(&text[..]) as u32;
+    // SAFETY: `size` says how many bytes `text` holds, and then how many were written.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    read.ok().ok()?;
+    let end = text.iter().position(|unit| *unit == 0)?;
+    String::from_utf16(&text[..end]).ok()
 }
 
 /// The name of a file that was found already says that it runs.
@@ -719,6 +770,33 @@ mod tests {
             assert!(entries.iter().any(|e| e.ends_with(&user)), "{rules}");
             assert!(entries.iter().any(|e| e.ends_with(";;;SY)")), "{rules}");
         }
+    }
+
+    #[test]
+    fn only_the_installed_program_changes_the_version_windows_lists() {
+        let folder = tempfile::tempdir().unwrap();
+        let key = format!(r"Software\pr00fview-test-{}", std::process::id());
+        let reg = |args: &[&str]| {
+            let full = format!(r"HKCU\{key}");
+            let mut command = Command::new("reg");
+            let done = command.arg(args[0]).arg(full).args(&args[1..]).output();
+            assert!(done.unwrap().status.success());
+        };
+        let program = folder.path().join("pr00fview.exe");
+        list_version_in(&key, &program, "2.0.0");
+        assert_eq!(registered(&key, "DisplayVersion"), None);
+        // Inno Setup writes the folder with a bar at its end.
+        let place = format!(r"{}\\", folder.path().display());
+        reg(&["add", "/v", "InstallLocation", "/d", &place]);
+        reg(&["add", "/v", "DisplayVersion", "/d", "1.0.0"]);
+        let elsewhere = env::temp_dir().join("pr00fview.exe");
+        list_version_in(&key, &elsewhere, "2.0.0");
+        let other = registered(&key, "DisplayVersion");
+        list_version_in(&key, &program, "2.0.0");
+        let own = registered(&key, "DisplayVersion");
+        reg(&["delete", "/f"]);
+        assert_eq!(other.as_deref(), Some("1.0.0"));
+        assert_eq!(own.as_deref(), Some("2.0.0"));
     }
 
     #[test]

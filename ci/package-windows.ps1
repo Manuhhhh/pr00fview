@@ -18,10 +18,18 @@ New-Item -ItemType Directory -Force $release | Out-Null
 Remove-Item (Join-Path $release 'Pr00fview-*') -ErrorAction SilentlyContinue
 $manifest = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
 if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version *= *"([^"]+)"') { throw 'no version in Cargo.toml' }
-$name = Join-Path $release "Pr00fview-$($Matches[1])-x86_64"
+$version = $Matches[1]
+$name = Join-Path $release "Pr00fview-$version-x86_64"
 # The updater downloads these two; the zip is for whoever installs it by hand.
 Copy-Item (Join-Path $dist 'pr00fview.exe') "$name.exe"
 Copy-Item (Join-Path $dist 'pr00fview.com') "$name.com"
 $files = 'pr00fview.exe', 'pr00fview.com' | ForEach-Object { Join-Path $dist $_ }
 $files += 'LICENSE-APACHE', 'LICENSE-MIT' | ForEach-Object { Join-Path $root $_ }
 Compress-Archive -Path $files -DestinationPath "$name-windows.zip"
+
+# The installer, with the Inno Setup of this user or of the computer.
+$iscc = "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} |
+    ForEach-Object { Join-Path $_ 'Inno Setup 7\ISCC.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw 'Inno Setup 7 was not found, so there is no installer: https://jrsoftware.org/isdl.php' }
+& $iscc /Qp "/DVersion=$version" "/F$(Split-Path $name -Leaf)-setup" (Join-Path $PSScriptRoot 'installer.iss')
+if ($LASTEXITCODE -ne 0) { throw 'the installer did not compile' }

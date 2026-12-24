@@ -95,6 +95,9 @@ pub(crate) fn replace(files: Vec<(NamedTempFile, PathBuf)>) -> io::Result<()> {
     Ok(())
 }
 
+/// No installer listed it here.
+pub(crate) fn list_version(_: &Path, _: &str) {}
+
 /// Nothing replaced stays behind here.
 pub(crate) fn forget_replaced(_: &Path) {}
 

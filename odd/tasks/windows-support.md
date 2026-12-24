@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); todo hecho salvo lo que espera al usuario: T1 y la publicación (subir la rama), el instalador de T14 (D4) y la firma (D2)**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); todo hecho y publicado en la 0.6.0, salvo el instalador (hecho, sin publicar) y la firma (D2)**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -117,7 +117,7 @@ Resultado: además de la terminal, funcionan los botones de comandos de una exte
   - `domain/agent.rs`: aceptar `.exe`, `.cmd`, `pwsh`, `powershell` y `cmd` con reglas puras y tests en core.
 - [x] **T12 · Sonidos** (S12) · ~120 · inline · depende de T2 · Risk: none previsto
   - `sound.rs`: API de audio de Windows para reproducir. `ffmpeg` sigue siendo opcional para importar y recortar.
-- [ ] **T14 · Instalador y actualizador** (S14) · ~450 · inline · depende de T5, T10 y D4 · Risk: items 2 y 5 (firma, instalación) · **falta el instalador (D4); el resto está hecho (L21)**
+- [x] **T14 · Instalador y actualizador** (S14) · ~450 · inline · depende de T5, T10 y D4 · Risk: items 2 y 5 (firma, instalación) · (L21, L22)
   - Script de empaquetado en `ci/` y artefactos de Windows incluidos en el mismo `SHA256SUMS` firmado.
   - `update.rs`: elegir el artefacto por sistema. Un `.exe` en uso no se sobrescribe: renombrarlo, colocar el nuevo y restaurar si falla. Coordinar con el servicio de terminales activo.
   - Comprobar que `curl` y `ssh-keygen` existen; sin ellos, explicar que no se puede actualizar.
@@ -219,6 +219,11 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
 | S11 | Cumplido | PowerShell 7 sin probar |
 | S12 | Cumplido | El sonido no se escuchó |
 | S13 | Cumplido | — |
-| S14 | Parcial | Falta el instalador (D4), la firma (D2) y la primera corrida de CI (T1) |
+| S14 | Cumplido, sin publicar el instalador | CI pasó en `1e76153`; instalador en L22. Falta la firma (D2) |
 
-- Siguiente paso, del usuario: elegir D4 y D2, y decidir si se sube la rama.
+- **L22 (2026-12-24) · Pedido del usuario:** "dale, seguí con el instalador de Windows". Resuelve D4 con lo recomendado: Inno Setup 7.1.1 por usuario (`ci/installer.iss`), más el `.zip`.
+  - Aparta el programa en uso, como el actualizador, así que actualizar no termina terminales. Si falla, devuelve los dos programas. Desinstalar pregunta antes de cerrar lo que corre; en silencio no cierra nada sin `/CLOSERUNNING`.
+  - El actualizador escribe la versión nueva en la lista de Windows si el programa es el instalado.
+  - `ci/test-installer.ps1`: 17 comprobaciones pasan en Windows 11. `verify-core --lib`: 72 pasan, 0 fallan. Clippy limpio.
+  - Un corte de luz mientras instala puede dejar solo `.old0`, como en el actualizador; instalar otra vez lo resuelve.
+- Siguiente paso, del usuario: D2 y decidir en qué versión se publica el instalador.

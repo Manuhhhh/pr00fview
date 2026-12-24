@@ -14,7 +14,8 @@ built in only because those are the ones I use. You can switch it off.
 | System | File | To start it |
 | --- | --- | --- |
 | Linux, glibc 2.35 or newer | `Pr00fview-<version>-x86_64.AppImage` | `chmod +x` it and run it |
-| Windows 11 | `Pr00fview-<version>-x86_64-windows.zip` | Extract it to a folder of yours and open `pr00fview.exe` |
+| Windows 11 | `Pr00fview-<version>-x86_64-setup.exe` | Run it: it installs for your user, without an administrator |
+| Windows 11, without installing | `Pr00fview-<version>-x86_64-windows.zip` | Extract it to a folder of yours and open `pr00fview.exe` |
 
 A few things work differently or are missing on Windows: see [Windows](#windows).
 
@@ -103,11 +104,17 @@ A native program for 64-bit Windows, tried on Windows 11. Windows 10 needs versi
 and has not been tried. Build it with the Visual Studio Build Tools (C++ and the Windows SDK):
 
     cargo build --release --locked -p pr00fview
-    powershell -ExecutionPolicy Bypass -File ci\package-windows.ps1    # writes dist\windows
+    powershell -ExecutionPolicy Bypass -File ci\package-windows.ps1    # writes dist\windows and dist\release
 
 Keep `pr00fview.exe` and `pr00fview.com` in one folder. The first opens the window without a
 console; the second is the same program for a terminal, which is what typing `pr00fview` finds.
 It is not signed for Windows, so SmartScreen may warn about it.
+
+The installer needs [Inno Setup 7](https://jrsoftware.org/isdl.php) to be built. It puts the program
+in `%LOCALAPPDATA%\Programs\Pr00fview`. Running a later one updates it without closing your windows
+or terminals: open the window again to use it. Uninstalling asks before it closes what is open, and
+keeps your settings. In silence (`/VERYSILENT /SUPPRESSMSGBOXES`) it does not uninstall while
+Pr00fview runs, unless you add `/CLOSERUNNING`.
 
 | | On Windows |
 | --- | --- |

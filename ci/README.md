@@ -83,8 +83,7 @@ Both branches introduce `.gitlab-ci.yml`. When integrating `feat/release-semver`
 ## Windows
 
 `.github/workflows/windows.yml` runs clippy and the workspace tests on GitHub's `windows-latest`,
-for pull requests into `develop`. **It has not run yet**: the same commands were run on a Windows 11
-machine. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
+for pull requests into `develop`. It does not build or test the installer. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
 `*_windows.rs` hold their counterparts.
 
 ## Release files
@@ -92,7 +91,8 @@ machine. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only t
 | Step | Where | Writes |
 | --- | --- | --- |
 | `make appimage` | Linux with Docker | `target/appimage/Pr00fview-<version>-x86_64.AppImage` and its sums |
-| `ci\package-windows.ps1`, after a release build | Windows | `dist\release\Pr00fview-<version>-x86_64.exe`, `.com` and `-windows.zip` |
+| `ci\package-windows.ps1`, after a release build | Windows | `dist\release\Pr00fview-<version>-x86_64.exe`, `.com`, `-windows.zip` and `-setup.exe`. Needs Inno Setup 7 |
+| `ci\test-installer.ps1`, after the previous one | Windows | Nothing: it installs, updates and uninstalls under another name |
 | `ci/sign-release.sh DIR` | Where the key is | `SHA256SUMS` over every `Pr00fview-*` file of `DIR`, and its signature |
 
 Collect the files of both systems in one folder before the last step. It refuses files of two
