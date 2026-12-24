@@ -29,6 +29,10 @@ fn global_file(config: &Path) -> PathBuf {
     if fs::symlink_metadata(&now).is_ok() || !is_former_list(&before) {
         return now;
     }
+    // Moving a link would leave its file where it is, and a relative one would lead nowhere.
+    if fs::symlink_metadata(&before).is_ok_and(|m| m.file_type().is_symlink()) {
+        return before;
+    }
     let moved = platform::create_user_dirs(&folder)
         .and_then(|()| platform::rename_noreplace(&before, &now));
     // Another window may have moved it meanwhile.
@@ -41,7 +45,7 @@ fn global_file(config: &Path) -> PathBuf {
 
 /// Whether `path` is a list this program wrote: its name says too little to take any other.
 fn is_former_list(path: &Path) -> bool {
-    let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
+    let plain = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
     let text = if plain { fs::read(path).ok() } else { None };
     let value = text.and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     value
@@ -202,6 +206,20 @@ mod tests {
         fs::write(&before, r#"{"active":["bun"],"version":3}"#).unwrap();
         let (kept, _) = load_in(config, None);
         assert!(kept.active("rust") && !kept.active("bun") && before.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_is_a_link_is_read_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path();
+        let text = r#"{"active":["rust"],"version":3}"#;
+        fs::write(config.join("mine.json"), text).unwrap();
+        std::os::unix::fs::symlink("mine.json", config.join(FILE)).unwrap();
+        for _ in 0..2 {
+            assert!(load_in(config, None).0.active("rust"));
+        }
+        assert_eq!(fs::read_to_string(config.join(FILE)).unwrap(), text);
     }
 
     #[test]

@@ -62,6 +62,9 @@ impl Links {
 
 /// The file or folder a printed path names, from the folder it was printed in.
 pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    if is_remote(path) {
+        return None;
+    }
     let own = path.strip_prefix("~/");
     let own = own.or_else(|| path.strip_prefix(r"~\").filter(|_| cfg!(windows)));
     let path = match (own, home()) {
@@ -77,7 +80,7 @@ pub(super) fn existing(path: &str, folder: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Whether looking for a path of Windows would ask another computer, which then learns who the
-/// user is: printing it is not enough reason.
+/// user is: a program that prints it could even draw something else for the user to press.
 fn is_remote(path: &str) -> bool {
     let of_disk = |kind| matches!(kind, Prefix::Disk(_));
     cfg!(windows)
@@ -91,7 +94,6 @@ fn is_remote(path: &str) -> bool {
 fn worth_marking(path: &str, folder: Option<&Path>) -> bool {
     let written_as_path = || path.contains('/') || (cfg!(windows) && path.contains('\\'));
     path.contains(char::is_alphanumeric)
-        && !is_remote(path)
         && existing(path, folder).is_some_and(|found| written_as_path() || found.is_file())
 }
 
@@ -212,7 +214,10 @@ mod tests {
             format!(r"\\?\{}", whole.display()),
             format!(r"\??\{}", whole.display()),
         ] {
-            assert!(is_remote(&path) && !marked(&path), "{path}");
+            assert!(
+                existing(&path, Some(folder)).is_none() && !marked(&path),
+                "{path}"
+            );
         }
         assert!(!is_remote(r"C:\a") && !is_remote(r"a\b") && !is_remote(r"\a"));
     }

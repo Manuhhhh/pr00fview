@@ -47,6 +47,18 @@ pub(super) struct Audio {
 pub(super) const SOUNDS: &str = "sounds";
 
 /// Each event with the desktop's sound for it.
+#[cfg(windows)]
+const EVENTS: [(Chime, &str); 2] = [
+    (
+        Chime::Finished,
+        r"C:\Windows\Media\Windows Notify System Generic.wav",
+    ),
+    (
+        Chime::Question,
+        r"C:\Windows\Media\Windows Notify Messaging.wav",
+    ),
+];
+#[cfg(not(windows))]
 const EVENTS: [(Chime, &str); 2] = [
     (
         Chime::Finished,
@@ -504,6 +516,14 @@ fn built_in_name(stem: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_sounds_of_windows_are_there_and_can_be_stored() {
+        let chosen = EVENTS.map(|(_, file)| Some(PathBuf::from(file)));
+        assert!(chosen.iter().flatten().all(|file| file.is_file()));
+        assert_eq!(from_stored(&to_stored(&chosen)), chosen);
+    }
 
     #[test]
     fn chosen_sounds_are_stored_and_read_back() {
