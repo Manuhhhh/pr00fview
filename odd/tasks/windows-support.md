@@ -158,4 +158,9 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
 - L8 (2026-12-24), pedido del usuario: "vamos con @odd/tasks/windows-support.md". Autoriza la implementación en la rama; no publicar ni resolver D2 y D4.
 - L9 (2026-12-24), el plan es anterior a la 0.5.0. Se suman el cliente SQL y su llavero (T17) y los paneles de extensiones (S9), cuyos procesos entran en T6 y T8. SQLite y `aws-lc-rs` compilan C: se comprueba en T1.
 - L10 (2026-12-24), D3: el repositorio es público y tiene Actions habilitado. T1 escrita como `.github/workflows/windows.yml`, con `actions/checkout` v7.0.1 fijado por commit; sin ejecutar, porque hace falta subir la rama.
-- Siguiente paso: subir la rama, leer los errores reales de T1 y corregir T2 con ellos. D2 y D4 pueden esperar.
+- L11 (2026-12-24), el usuario ofreció su VM de Windows 11 (26200) y se usa en lugar de Actions; el workflow queda escrito y sin ejecutar. Instalado allí: Git, Rust 1.100.1 y Build Tools 2026 con el SDK 26100, que trae `fxc.exe`.
+- L12 (2026-12-24), T1, primera corrida real:
+  - `pr00fview-core` compila. En `architecture` fallan 2 de 13 porque leen las dependencias sin red y no estaban descargadas; el resto de sus tests queda por repetir.
+  - `rusqlite`, `tokio-postgres-rustls`, `aws-lc-rs`, `onig` y `syntect` compilan. Solo falla `ashpd`, que llega por `oo7`: pasa a dependencia solo de Linux y en Windows no hay llavero hasta T17.
+  - Los adaptadores y GPUI no se han comprobado todavía. La VM tiene 4 GB y 2 núcleos: esa corrida tardó casi 20 minutos solo en las librerías.
+- Siguiente paso: repetir `core`, comprobar adaptadores y GPUI, y corregir T2 con esos errores. D2 y D4 pueden esperar.
