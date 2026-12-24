@@ -12,6 +12,7 @@ mod cache;
 pub mod drafts;
 pub mod execution;
 pub mod explorer;
+pub mod extension_repository;
 pub mod external;
 pub mod files;
 pub mod git;

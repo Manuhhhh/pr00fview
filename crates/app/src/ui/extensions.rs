@@ -8,7 +8,10 @@ use pr00fview_core::domain::actions::Action;
 use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::{
     application::panel::Settings,
-    domain::panel::{Category, Mode},
+    domain::{
+        panel::{Category, Mode},
+        remote::ExtensionLink,
+    },
     ports::{
         extension::{Detection, Provider},
         lint::Linter,
@@ -84,6 +87,9 @@ pub type Install = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>
 
 /// Installs the extension in a folder and returns where it went. Blocking.
 pub type Add = Arc<dyn Fn(&Path) -> std::io::Result<PathBuf> + Send + Sync>;
+/// Installs the extensions of a GitHub repository and returns where each went. Blocking, and
+/// it goes to the network.
+pub type AddLink = Arc<dyn Fn(&ExtensionLink) -> std::io::Result<Vec<PathBuf>> + Send + Sync>;
 
 /// Installed providers and their per-project permission to run.
 type Trusted = Arc<dyn Fn(&Path) -> Option<bool> + Send + Sync>;
@@ -99,6 +105,7 @@ pub struct External {
     pub actions: Vec<(String, Vec<Action>)>,
     pub uninstall: Uninstall,
     pub add: Add,
+    pub add_link: AddLink,
     /// Ids of the linters and servers that ship with Pr00fview.
     pub bundled: HashSet<String>,
     pub missing: Missing,
@@ -138,6 +145,7 @@ impl Default for External {
             actions: Vec::new(),
             uninstall: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             add: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
+            add_link: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             bundled: HashSet::new(),
             missing: Arc::new(|_| HashMap::new()),
             install: Arc::new(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
@@ -216,6 +224,12 @@ pub(super) struct Extensions {
     select: ScrollHandle,
     /// The menu of the «+», which installs or creates an extension, is open.
     pub adding: bool,
+    /// The link of a repository is being written in that menu.
+    pub linking: bool,
+    /// What was written is not a link to GitHub.
+    pub bad_link: bool,
+    /// A repository is being downloaded.
+    pub downloading: bool,
     /// Where the «+» is, like `select`.
     pub plus: ScrollHandle,
     /// Appearance extensions removed since the start.

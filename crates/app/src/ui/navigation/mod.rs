@@ -70,6 +70,8 @@ pub(super) enum Field {
     SliderValue,
     /// The search over the extension cards.
     ExtensionSettings,
+    /// The link of a repository to install extensions from.
+    ExtensionLink,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -94,7 +96,7 @@ fn is_space(typed: &Keystroke) -> bool {
 }
 
 impl Field {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -115,6 +117,7 @@ impl Field {
         Self::ImageName,
         Self::SliderValue,
         Self::ExtensionSettings,
+        Self::ExtensionLink,
     ];
 }
 
@@ -185,7 +188,7 @@ pub(super) struct Navigator {
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
-    inputs: [Entity<Editor>; 20],
+    inputs: [Entity<Editor>; 21],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -269,6 +272,7 @@ impl Navigator {
                     | Field::ImageName
                     | Field::SliderValue
                     | Field::ExtensionSettings => cx.notify(),
+                    Field::ExtensionLink => view.ext.bad_link = false,
                     Field::PrBase => view.pull_base_changed(cx),
                     Field::History | Field::HistoryFile => view.search_history(cx),
                     Field::Code => view.search_code(query, cx),
@@ -1121,6 +1125,7 @@ impl ReviewView {
                 return;
             }
             match key {
+                "escape" if field == Field::ExtensionLink => self.close_add_menu(window, cx),
                 "escape" => {
                     // What was written for a pull request is not thrown away with a key.
                     if !matches!(field, Field::PrTitle | Field::PrBody) {
@@ -1158,6 +1163,7 @@ impl ReviewView {
                     Field::Commit => self.commit_staged(cx),
                     Field::Branch => self.create_pull_branch(cx),
                     Field::PrBase => self.prepare_pull(cx),
+                    Field::ExtensionLink => self.add_extension_link(window, cx),
                     Field::Picker
                     | Field::Changes
                     | Field::History

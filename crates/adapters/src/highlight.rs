@@ -549,14 +549,7 @@ pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
     if fs::symlink_metadata(&declared).is_ok_and(|m| m.is_file()) {
         crate::actions::parse(&fs::read(&declared)?)?;
     }
-    let has_extension = files.iter().any(|f| {
-        f.parent() == Some(Path::new(""))
-            && (f.extension().is_some_and(|e| e == SYNTAX || e == THEME)
-                || f == Path::new(crate::icons::MANIFEST)
-                || f == Path::new(crate::palettes::MANIFEST)
-                || f == Path::new(crate::actions::MANIFEST))
-    });
-    if !has_extension {
+    if !files.iter().any(|f| declares(f)) {
         return refuse(format!(
             "{} has no .{SYNTAX}, .{THEME}, {}, {} or {} file",
             source.display(),
@@ -601,6 +594,25 @@ pub fn install(source: &Path, extensions: &Path) -> io::Result<PathBuf> {
         return Err(e);
     }
     Ok(destination)
+}
+
+/// Whether `file`, relative to a folder, makes that folder an extension.
+fn declares(file: &Path) -> bool {
+    file.parent() == Some(Path::new(""))
+        && (file.extension().is_some_and(|e| e == SYNTAX || e == THEME)
+            || file == Path::new(crate::icons::MANIFEST)
+            || file == Path::new(crate::palettes::MANIFEST)
+            || file == Path::new(crate::actions::MANIFEST))
+}
+
+/// Whether `folder` has something [`install`] accepts at its top level.
+pub(crate) fn is_extension(folder: &Path) -> bool {
+    files_in(folder).is_ok_and(|files| {
+        files
+            .iter()
+            .filter_map(|f| f.file_name())
+            .any(|name| declares(Path::new(name)))
+    })
 }
 
 /// Relative paths of the regular files below `root/relative`; symlinks are never followed.

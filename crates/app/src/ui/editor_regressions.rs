@@ -3692,6 +3692,7 @@ mod installed_providers {
             actions: Vec::new(),
             uninstall: Arc::new(|_| Ok(Vec::new())),
             add: Arc::new(|_| Ok(PathBuf::new())),
+            add_link: Arc::new(|_| Ok(vec![])),
             bundled: Default::default(),
             missing: Arc::new(|_| Default::default()),
             install: Arc::new(|_, _| Ok(())),
@@ -4994,6 +4995,78 @@ mod native_switches {
             .detach();
         });
         assert_eq!(*chosen.lock().unwrap(), [PathBuf::from("/mine")]);
+    }
+
+    #[test]
+    fn a_written_link_installs_its_extensions_and_anything_else_stays_to_be_corrected() {
+        use super::gathered_panel::later;
+        use crate::ui::navigation::Field;
+        fn write(text: &str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
+            v.ask_extension_link(w, cx);
+            let field = v.nav.field(Field::ExtensionLink).clone();
+            field.update(cx, |f, cx| f.type_text(text, cx));
+            v.add_extension_link(w, cx);
+        }
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let installed = asked.clone();
+        let seen = Rc::new(RefCell::new(String::new()));
+        let report = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.external.add = Arc::new(|_| Ok("/installed/folder".into()));
+            services.external.add_link = Arc::new(move |link| {
+                installed.lock().unwrap().push(link.repository.clone());
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(vec!["/installed/one".into(), "/installed/two".into()])
+            });
+            let open = cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx))
+            });
+            cx.spawn(async move |cx| {
+                let window = open.await.expect("window");
+                window
+                    .update(cx, |v, w, cx| {
+                        write("https://example.org/o/r", v, w, cx);
+                        assert!(v.ext.linking && v.ext.bad_link);
+                        write("https://github.com/o/r", v, w, cx);
+                        assert!(!v.ext.adding && v.ext.downloading);
+                        // Another one waits for its turn where it was written.
+                        write("https://github.com/o/other", v, w, cx);
+                        assert!(v.ext.linking && !v.ext.bad_link);
+                        v.add_extension("/mine".into(), cx);
+                    })
+                    .unwrap();
+                cx.update(|cx| {
+                    later(cx, 150, move |cx| {
+                        window
+                            .update(cx, |v, _, _| {
+                                let said = v.notice.clone().unwrap_or_default();
+                                assert!(said.contains("/installed/folder"), "{said}");
+                                assert!(v.ext.downloading, "a folder does not end a download");
+                            })
+                            .unwrap();
+                    });
+                    later(cx, 700, move |cx| {
+                        window
+                            .update(cx, |v, _, _| {
+                                assert!(!v.ext.downloading);
+                                *report.borrow_mut() = v.notice.clone().unwrap_or_default();
+                            })
+                            .unwrap();
+                    });
+                    stop_after(cx, 900, |_| {});
+                });
+            })
+            .detach();
+        });
+        assert_eq!(*asked.lock().unwrap(), ["o/r"]);
+        let said = seen.borrow();
+        assert!(said.contains("/installed/one, /installed/two"), "{said}");
     }
 
     #[test]

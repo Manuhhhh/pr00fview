@@ -4,7 +4,7 @@ description: "Trigger: create extension, nueva extensión, provider, linter, LSP
 license: Apache-2.0
 metadata:
   author: "Manuhhhh"
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Activation Contract
@@ -86,6 +86,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - expected list in `crates/adapters/tests/native.rs`
    - attribution in `extensions/native/NOTICE.md` for third-party art
 5. Try an installable one with disposable config: `env -u PR00FVIEW_EXTENSIONS XDG_CONFIG_HOME="$(mktemp -d)" ./flint run -p pr00fview -- --install <folder>`. Installing runs nothing. For a panel, switch it on, press its button, allow it and use every action once.
+   To share it, publish a GitHub repository with one folder per extension; `--install <link>` installs them all.
 6. Built-in: run `./flint test --locked -p verify-core --test native`. It changes a public contract or compiled code, so follow the risk table in `AGENTS.md`.
 7. Check that it stands alone: with every other extension off, open one of its files and confirm that all it offers appears. For a built-in with commands, pin it with a test like `flint_alone_offers_its_commands_even_when_cargo_is_the_compiler`.
 8. Update the README when behavior, ids or formats change.

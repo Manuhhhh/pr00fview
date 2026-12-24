@@ -901,7 +901,7 @@ backend: it is about 4x faster than the pure-Rust one and needs a C compiler to 
     pr00fview --install extensions/lean4
 
 In the **Extensions** side panel, the **+** beside the categories does the same: **Install from a folder…**
-asks for the folder, and **Create with an agent** copies a prompt that sends your agent to the
+asks for the folder, **Install from GitHub…** for [a link](#installing-from-github), and **Create with an agent** copies a prompt that sends your agent to the
 [extension skill](skills/pr00fview-extension/SKILL.md); it asks what you want before writing.
 
 copies the folder into the extensions directory, prints where it went and exits with 0.
@@ -909,6 +909,24 @@ It exits with 1 and an error on stderr when the folder has no `.sublime-syntax`,
 `.tmTheme`, `icons.json` or `palettes.json` file, when the destination already exists, when the folder is a symlink or
 when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
 copied. To remove or update an extension, delete its folder.
+
+#### Installing from GitHub
+
+**Install from GitHub…**, or `--install` with a link, takes a repository or the page of one of its folders:
+
+    pr00fview --install https://github.com/Manuhhhh/pr00fview-csharp
+    pr00fview --install https://github.com/Manuhhhh/pr00fview/tree/main/extensions/lean4
+
+It works for every kind of extension. When the repository, or the folder of the link, is an extension, that one is
+installed; otherwise, every extension directly inside it is, up to 32. If one is refused, for example because it is
+already installed, none is. Git downloads the last commit of the default branch, or of the branch or tag in the link
+(one whose name has no `/`), to a temporary folder. Private repositories need Git to have access to them already.
+**Nothing downloaded runs when it is installed**, and a program still needs **Allow…** in each project. Nothing
+checks who wrote it: read an extension before allowing it. It is not updated by itself.
+
+To publish yours, put each extension in its own folder of the repository, or a single one at its top level. A program
+there can only have regular files beside it, so with folders such as `.github` it needs a folder of its own.
+[pr00fview-csharp](https://github.com/Manuhhhh/pr00fview-csharp), for C# and .NET, is an example with five.
 
 The extensions directory is `$PR00FVIEW_EXTENSIONS` if set, else
 `$XDG_CONFIG_HOME/pr00fview/extensions`, else `~/.config/pr00fview/extensions`. Every

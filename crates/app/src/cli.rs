@@ -1,10 +1,11 @@
 //! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
-//! `pr00fview --install <extension-folder>` or `pr00fview --agents [send <terminal> <text>]`.
+//! `pr00fview --install <extension-folder or GitHub link>` or
+//! `pr00fview --agents [send <terminal> <text>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder>\n       pr00fview --agents [send <terminal> <text>]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -12,7 +13,8 @@ pub enum Mode {
     Workspace(Option<PathBuf>),
     /// Review exactly one Rust file against one Lean file.
     Files(Target),
-    /// Copy an extension folder into the extensions directory and exit.
+    /// Copy an extension folder, or those of a GitHub link, into the extensions directory
+    /// and exit.
     Install(PathBuf),
     /// List the agents in the other terminals and exit.
     Agents,
@@ -20,7 +22,7 @@ pub enum Mode {
     Tell(u64, String),
 }
 
-/// `None` unless there are zero, one or three arguments, `--install <folder>` or
+/// `None` unless there are zero, one or three arguments, `--install <folder or link>` or
 /// `--agents [send <terminal> <text>]`.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
     let argv: Vec<String> = args.into_iter().collect();

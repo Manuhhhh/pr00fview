@@ -25,12 +25,15 @@ use pr00fview_core::application::{
     workspace::{Target, discover},
 };
 use pr00fview_core::{
-    domain::highlight::{LineSpans, fit},
+    domain::{
+        highlight::{LineSpans, fit},
+        remote::extension_link,
+    },
     ports::{files::FileReader, highlight::Highlighter},
 };
 use verify_core::{
     baseline::FsBaseline,
-    external,
+    extension_repository, external,
     files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
@@ -144,6 +147,7 @@ fn main() {
             appearances: appearance_extensions(),
             actions: verify_core::actions::built_in(),
             add: Arc::new(add_extension),
+            add_link: Arc::new(|link| extension_repository::install(link, &add_extension)),
             uninstall: Arc::new(|folder| {
                 let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
                 verify_core::appearance::uninstall(&dir, folder)?;
@@ -594,11 +598,22 @@ fn add_extension(folder: &std::path::Path) -> std::io::Result<PathBuf> {
     install(folder, &dir)
 }
 
-/// `pr00fview --install <folder>`: the exit code, with errors on stderr.
+/// `pr00fview --install <folder or link>`: the exit code, with errors on stderr. A folder that
+/// exists is never read as a link.
 fn install_extension(folder: &std::path::Path) -> i32 {
-    match add_extension(folder) {
+    let link = folder.to_str().filter(|_| !folder.exists());
+    let done = match link.and_then(extension_link) {
+        Some(link) => extension_repository::install(&link, &add_extension),
+        None if link.is_some_and(|text| text.contains("://")) => Err(std::io::Error::other(
+            "not a link to a GitHub repository or to one of its folders",
+        )),
+        None => add_extension(folder).map(|installed| vec![installed]),
+    };
+    match done {
         Ok(installed) => {
-            println!("Installed {}", installed.display());
+            for one in installed {
+                println!("Installed {}", one.display());
+            }
             0
         }
         Err(e) => {

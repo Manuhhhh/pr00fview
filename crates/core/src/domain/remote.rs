@@ -35,9 +35,96 @@ pub fn github_slug(url: &str) -> Option<String> {
     (part(owner) && part(name) && !name.contains('/')).then(|| slug.to_owned())
 }
 
+/// A place on GitHub to install extensions from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionLink {
+    /// `owner/name`.
+    pub repository: String,
+    /// The branch or tag; the default branch when the link names none.
+    pub reference: Option<String>,
+    /// The folder inside the repository, with `/`; empty for all of it.
+    pub folder: String,
+}
+
+/// Reads what is copied from GitHub: a repository, with or without `https://`, or the page of
+/// one of its folders (`/tree/<branch>/<folder>`, for a branch without `/` in its name).
+pub fn extension_link(text: &str) -> Option<ExtensionLink> {
+    let text = text.trim();
+    let text = text.split(['?', '#']).next()?.trim_end_matches('/');
+    let whole = |repository| ExtensionLink {
+        repository,
+        reference: None,
+        folder: String::new(),
+    };
+    let full = match text.starts_with("github.com/") {
+        true => format!("https://{text}"),
+        false => text.replacen("https://www.github.com/", "https://github.com/", 1),
+    };
+    if let Some(repository) = github_slug(&full) {
+        return Some(whole(repository));
+    }
+    let (repository, rest) = full.split_once("/tree/")?;
+    let mut parts = rest.split('/');
+    let reference = parts.next()?;
+    let folder: Vec<&str> = parts.collect();
+    // No part may read as an option, a relative path or the data of Git.
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.+".contains(c);
+    let safe = |p: &str| !p.is_empty() && !p.starts_with(['-', '.']) && p.chars().all(plain);
+    (safe(reference) && folder.iter().all(|p| safe(p))).then_some(())?;
+    Some(ExtensionLink {
+        reference: Some(reference.to_owned()),
+        folder: folder.join("/"),
+        ..whole(github_slug(repository)?)
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{github_slug, web_address};
+    use super::{extension_link, github_slug, web_address};
+
+    #[test]
+    fn a_link_names_a_repository_or_one_of_its_folders() {
+        for text in [
+            "https://github.com/o/r",
+            " https://github.com/o/r.git\n",
+            "https://github.com/o/r/",
+            "https://www.github.com/o/r?tab=readme-ov-file#install",
+            "github.com/o/r",
+            "git@github.com:o/r.git",
+        ] {
+            let link = extension_link(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(link.repository, "o/r", "{text}");
+            assert_eq!((link.reference, link.folder), (None, String::new()));
+        }
+        let link = extension_link("https://github.com/o/r/tree/v1.0/extensions/lean4/").unwrap();
+        assert_eq!(link.repository, "o/r");
+        assert_eq!(link.reference.as_deref(), Some("v1.0"));
+        assert_eq!(link.folder, "extensions/lean4");
+        let branch = extension_link("https://github.com/o/r/tree/dev").unwrap();
+        assert_eq!(
+            (branch.reference.as_deref(), &*branch.folder),
+            (Some("dev"), "")
+        );
+    }
+
+    #[test]
+    fn a_link_that_leaves_the_repository_or_reads_as_an_option_is_refused() {
+        for text in [
+            "",
+            "o/r",
+            "https://gitlab.com/o/r",
+            "http://github.com/o/r",
+            "https://github.com/o",
+            "https://github.com/o/r/blob/main/a.json",
+            "https://github.com/o/r/tree/--upload-pack=x",
+            "https://github.com/o/r/tree/main/../../etc",
+            "https://github.com/o/r/tree/main/.git",
+            "https://github.com/o/r/tree/main/a//b",
+            "https://github.com/o/r/tree/main/a b",
+        ] {
+            assert_eq!(extension_link(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn only_a_github_repository_has_a_slug() {
