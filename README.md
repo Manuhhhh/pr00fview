@@ -61,9 +61,12 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 ### Updates
 
 At start Pr00fview asks GitHub for the latest release. When it is newer, the header offers
-**Update**, then **Restart**. It downloads the release's AppImage over the program in use, only
-if `SHA256SUMS.sig` was made with a key listed in [`ci/release-signers`](ci/release-signers)
-and the AppImage matches the sums. It needs `curl` and `ssh-keygen`.
+**Update**, then **Restart**. It puts the release's AppImage, or on Windows its two programs, in
+the place of the ones in use, only if `SHA256SUMS.sig` was made with a key listed in
+[`ci/release-signers`](ci/release-signers) and each file matches the sums. It needs `curl` and
+`ssh-keygen`; Windows has both unless its OpenSSH Client was removed. On Windows, a program that
+is still running, such as the service of your terminals, stays next to the new one as
+`pr00fview.exe.old0` until a later start.
 
 To publish releases that can be installed, make a key once, add its public line to
 `ci/release-signers` as `pr00fview ssh-ed25519 …`, and keep the private key out of the
@@ -72,7 +75,13 @@ repository:
     ssh-keygen -t ed25519 -f ~/.config/pr00fview-release-key
     PR00FVIEW_SIGNING_KEY=~/.config/pr00fview-release-key make appimage
 
-Attach the AppImage, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
+To add Windows, build and package it there, copy `dist\release\*` next to the AppImage and sign
+all of them together, on the computer that has the key:
+
+    cargo build --release --locked -p pr00fview     # on Windows, then ci\package-windows.ps1
+    PR00FVIEW_SIGNING_KEY=~/.config/pr00fview-release-key bash ci/sign-release.sh target/appimage
+
+Attach every `Pr00fview-*` file, `SHA256SUMS` and `SHA256SUMS.sig` to the release.
 
 ### Linux AppImage
 

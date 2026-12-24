@@ -13,7 +13,7 @@ if [ "${1:-}" != --inside ]; then
         echo 'appimage: uncommitted changes are NOT packaged; building HEAD' >&2
     fi
     out=$PWD/target/appimage
-    rm -rf "$out/src" "$out/AppDir" "$out"/Pr00fview-*.AppImage "$out/SHA256SUMS"
+    rm -rf "$out/src" "$out/AppDir" "$out"/Pr00fview-* "$out"/SHA256SUMS*
     mkdir -p "$out/src"
     # -m: fresh timestamps, so the cached target never hides a source change.
     git archive HEAD | tar -xm -C "$out/src"
@@ -24,13 +24,7 @@ if [ "${1:-}" != --inside ]; then
     docker run --rm -e OWNER="$(id -u):$(id -g)" -e VERSION="$version" -v "$out:/work" \
         "rust:$rust-bookworm" bash /work/src/ci/appimage.sh --inside
     echo "appimage: $out/Pr00fview-$version-x86_64.AppImage"
-    # The updater installs only releases whose sums are signed.
-    if [ -n "${PR00FVIEW_SIGNING_KEY:-}" ]; then
-        rm -f "$out/SHA256SUMS.sig"
-        ssh-keygen -Y sign -f "$PR00FVIEW_SIGNING_KEY" -n pr00fview-release "$out/SHA256SUMS"
-    else
-        echo 'appimage: PR00FVIEW_SIGNING_KEY is not set, SHA256SUMS is not signed' >&2
-    fi
+    bash "$PWD/ci/sign-release.sh" "$out"
     exit
 fi
 
@@ -72,4 +66,3 @@ DESKTOP
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION="$VERSION" "$tool" \
     --appdir AppDir --executable target/release/pr00fview --desktop-file pr00fview.desktop \
     --icon-file src/assets/pr00fview.svg --exclude-library 'libxkbcommon*' --output appimage
-sha256sum "Pr00fview-$VERSION-x86_64.AppImage" >SHA256SUMS

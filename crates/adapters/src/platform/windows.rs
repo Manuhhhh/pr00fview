@@ -46,6 +46,8 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
+use tempfile::NamedTempFile;
+
 use super::{Folder, Stamp, absolute};
 
 pub(super) const HOME: &str = "USERPROFILE";
@@ -99,6 +101,62 @@ const RUNS: [&str; 2] = ["exe", "cmd"];
 pub(crate) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let files = RUNS.map(|kind| dir.join(format!("{name}.{kind}")));
     files.into_iter().find(|file| file.is_file())
+}
+
+/// Puts each new file in the place of another, or leaves all of them as they were. A program
+/// that is running cannot be deleted nor written, but it can be renamed.
+pub(crate) fn replace(files: Vec<(NamedTempFile, PathBuf)>) -> io::Result<()> {
+    let mut done = Vec::new();
+    for (new, target) in files {
+        let placed = set_aside(&target).and_then(|aside| {
+            done.push((aside, target.clone()));
+            new.persist(&target).map_err(|e| e.error)
+        });
+        if let Err(error) = placed {
+            for (aside, target) in done.iter().rev() {
+                fs::rename(aside, target).map_err(|stuck| {
+                    let (aside, target) = (aside.display(), target.display());
+                    io::Error::other(format!("{error}; rename {aside} to {target}: {stuck}"))
+                })?;
+            }
+            return Err(error);
+        }
+    }
+    for (aside, _) in done {
+        // One that is still running stays until the next start.
+        fs::remove_file(aside).ok();
+    }
+    Ok(())
+}
+
+/// What a program that was replaced is called: `name.old` and a number.
+fn aside(target: &Path, number: usize) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(format!(".old{number}"));
+    name.into()
+}
+
+const ASIDE: std::ops::Range<usize> = 0..100;
+
+fn set_aside(target: &Path) -> io::Result<PathBuf> {
+    let free = ASIDE.map(|n| aside(target, n)).find(|file| !file.exists());
+    let free = free.ok_or_else(|| io::Error::other("too many replaced programs still run"))?;
+    fs::rename(target, &free)?;
+    Ok(free)
+}
+
+/// Deletes what earlier updates of `program` left because it was running.
+pub(crate) fn forget_replaced(program: &Path) {
+    for target in ["exe", "com"].map(|kind| program.with_extension(kind)) {
+        for old in ASIDE.map(|n| aside(&target, n)).filter(|f| f.is_file()) {
+            fs::remove_file(old).ok();
+        }
+    }
+}
+
+/// The name of a file that was found already says that it runs.
+pub(crate) fn runs(_: &Path) -> bool {
+    true
 }
 
 /// The program called `name` in one of the folders of `PATH`: the system alone only looks for

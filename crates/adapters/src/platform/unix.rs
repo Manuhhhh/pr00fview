@@ -11,6 +11,8 @@ use std::{
     process::{Child, Command},
 };
 
+use tempfile::NamedTempFile;
+
 use super::{Folder, Stamp, absolute};
 
 pub(super) const HOME: &str = "HOME";
@@ -83,6 +85,22 @@ pub(crate) fn stamp(file: &fs::File) -> io::Result<Stamp> {
 /// The program called `name` in `dir`.
 pub(crate) fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     Some(dir.join(name)).filter(|file| file.is_file())
+}
+
+/// Puts each new file in the place of another, which may be running.
+pub(crate) fn replace(files: Vec<(NamedTempFile, PathBuf)>) -> io::Result<()> {
+    for (new, target) in files {
+        new.persist(target).map_err(|e| e.error)?;
+    }
+    Ok(())
+}
+
+/// Nothing replaced stays behind here.
+pub(crate) fn forget_replaced(_: &Path) {}
+
+/// Whether a file that was found may run.
+pub(crate) fn runs(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|meta| is_executable(&meta))
 }
 
 /// The program called `name`, as it is given to [`super::program`], which looks for it.
