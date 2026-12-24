@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2, T3 y T4 hechas**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2, T3, T4 y T17 hechas**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -59,7 +59,7 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
 - [x] **T3 · Carpetas, permisos y rutas** (S4, S5) · ~400 · inline · depende de T2 · Risk: item 2 (permisos)
   - `preferences.rs`, `drafts.rs`, `cache.rs`, `highlight.rs`, `native_lsp.rs`, `external.rs`, `baseline.rs`, `trust.rs`, y los usos de `HOME` en `crates/app/src/ui/`.
   - ACL solo para el usuario en vez de `0700`/`0600`. Una única función normaliza la identidad de una carpeta.
-- [ ] **T17 · Contraseñas de SQL en Windows** (S1, S4) · ~150 · inline · depende de T2 · Risk: item 2 (credenciales)
+- [x] **T17 · Contraseñas de SQL en Windows** (S1, S4) · ~150 · inline · depende de T2 · Risk: item 2 (credenciales)
   - `sql/vault.rs` usa `oo7`, que habla con el Secret Service de Linux. En Windows, el Administrador de credenciales detrás del mismo puerto `Vault`; `oo7` pasa a dependencia solo de Linux.
   - Hasta entonces, guardar responde que no hay llavero y la conexión sigue pidiendo la contraseña: nunca se guarda en claro.
 - [x] **T4 · Git, CRLF y explorador** (S5, S6, S7) · ~450 · inline · depende de T3 · Risk: item 1 (archivos del usuario)
@@ -186,3 +186,8 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - Falta: instalar esta versión en la VM y ver en la ventana los colores, la edición y el guardado de un archivo CRLF. La VM se apagó antes de hacerlo. Sin verificador independiente (Risk: item 1).
 - **L18 (2026-12-24) · Instalada la versión de T4 en la VM** ("dale, prendé la VM e instalala"). En la ventana, con un proyecto CRLF descartable: Fin, Intro y escribir dejan un borrador; Ctrl+S guarda con todos los `\r\n` y retira el borrador. Corrección a L14: sin configuración previa Rust sale sin colores en todos los sistemas, porque solo SQL viene activa; con la extensión de Rust activada, los colores se ven.
   - Visto de paso, en todos los sistemas y sin cambiar: la lista global de extensiones activas se guarda en `<configuración>/extensions.json`, fuera de la carpeta `pr00fview`. Moverla exige conservar la lista de quien ya la tiene; conviene decidirlo antes de publicar para Windows.
+- **L19 (2026-12-24) · Pedido del usuario:** "dale, movelo y seguí con T17".
+  - La lista global de extensiones vive en `<configuración>/pr00fview/extensions.json`. La anterior se mueve la primera vez, solo si tiene la forma exacta que escribe Pr00fview; una de otro programa no se toca. Una versión 0.5.0 usada después no ve la lista movida.
+  - T17: `sql/vault/credential_manager.rs` usa el Administrador de credenciales con el crate `windows` que ya estaba; ninguna dependencia nueva. Ese almacén no distingue mayúsculas en los nombres, así que cada entrada se identifica por un resumen SHA-256 del servidor, el puerto, el usuario y la base exactos. No viaja con un perfil móvil y admite contraseñas de hasta 2560 bytes.
+  - El test contra el almacén real pasó en la sesión de escritorio de la VM y no dejó entradas. Por SSH ese almacén no responde.
+  - Linux: 310 + 487 + 421 pasan, clippy limpio. Windows: 791 pasan, 0 fallan. Sin probar: guardar una contraseña desde la ventana contra un servidor PostgreSQL en Windows. Sin verificador independiente (Risk: items 1 y 2).

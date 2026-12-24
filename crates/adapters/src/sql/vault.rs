@@ -3,6 +3,9 @@
 #[cfg(target_os = "linux")]
 #[path = "vault/secret_service.rs"]
 mod system;
+#[cfg(windows)]
+#[path = "vault/credential_manager.rs"]
+mod system;
 
 /// What a password is for. It is only given back for the very same server and user.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -21,13 +24,14 @@ pub trait Vault: Send + Sync {
 }
 
 /// The keyring of the system. On Linux, the Secret Service of the desktop: GNOME Keyring,
-/// KWallet or KeePassXC. Elsewhere there is none yet, and every password is asked for.
+/// KWallet or KeePassXC. On Windows, the Credential Manager. Elsewhere there is none yet, and
+/// every password is asked for.
 pub struct Keyring;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 const MISSING: &str = "there is no keyring for this system yet";
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Vault for Keyring {
     fn read(&self, _: &Login) -> Result<Option<String>, String> {
         Err(MISSING.into())

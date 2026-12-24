@@ -678,6 +678,7 @@ fn a_password_is_kept_only_when_asked() {
 }
 
 /// Writes to the keyring of the session it runs in: use one of its own (`dbus-run-session`).
+/// The one of Windows does not answer over SSH: run it in a session with a desktop.
 #[test]
 #[ignore = "needs a keyring that can be written to"]
 fn the_keyring_of_the_system_keeps_a_password() {
@@ -687,11 +688,23 @@ fn the_keyring_of_the_system_keeps_a_password() {
     keyring.save(&login, "first").unwrap();
     keyring.save(&login, "ñ second").unwrap();
     assert_eq!(keyring.read(&login), Ok(Some("ñ second".into())));
-    let other = Login {
-        host: "elsewhere".into(),
-        ..login.clone()
-    };
-    assert_eq!(keyring.read(&other), Ok(None));
+    let others = [
+        Login {
+            host: "elsewhere".into(),
+            ..login.clone()
+        },
+        // Another user for the database.
+        Login {
+            user: login.user.to_uppercase(),
+            ..login.clone()
+        },
+    ];
+    for other in &others {
+        assert_eq!(keyring.read(other), Ok(None));
+        // Nothing to forget is not a failure, and takes nothing else away.
+        keyring.forget(other).unwrap();
+    }
+    assert_eq!(keyring.read(&login), Ok(Some("ñ second".into())));
     keyring.forget(&login).unwrap();
     assert_eq!(keyring.read(&login), Ok(None));
 }

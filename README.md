@@ -754,7 +754,8 @@ panel that connects to PostgreSQL or to a SQLite file.
   **Remember the connection** its data is kept in the user configuration (`sql.json`), never the
   password.
 - **Password.** With **Save the password in the keyring** it is kept, encrypted, by the keyring of
-  the desktop (GNOME Keyring, KWallet or KeePassXC), and the connection opens without asking.
+  the desktop (GNOME Keyring, KWallet or KeePassXC; on Windows, the Credential Manager), and the
+  connection opens without asking.
   It leaves the keyring when you switch that off and connect, or remove the connection. While the
   keyring is unlocked, other programs of your session can read it. Without a keyring, the
   password is asked for each time.
