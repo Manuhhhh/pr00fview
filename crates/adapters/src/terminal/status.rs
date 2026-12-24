@@ -166,6 +166,18 @@ mod tests {
         assert_eq!(all(&[b"\x1b]7501;state=clear\x1b\\"]), [report("", None)]);
     }
 
+    /// As sent by OpenCode 2.6.7 and Antigravity CLI 1.6.3 on their start screens.
+    #[test]
+    fn what_opencode_and_antigravity_send_is_read() {
+        assert_eq!(
+            all(&[b"\x1b]7501;state=idle:app=opencode\x1b\\"]),
+            [report("", Some(ReportState::Idle))]
+        );
+        let sign_in = b"\x1b]7501;state=blocked:kind=auth:app=antigravity\
+            :msg=U2lnbiBpbiByZXF1aXJlZA==\x1b\\";
+        assert_eq!(all(&[sign_in]), [report("", Some(ReportState::Blocked))]);
+    }
+
     #[test]
     fn a_sequence_cut_anywhere_is_still_read_and_offsets_point_past_it() {
         let text = b"x\x1b]7501;state=working\x1b\\tail";
