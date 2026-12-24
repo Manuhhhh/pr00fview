@@ -486,6 +486,8 @@ mod tests {
                 .stderr(Stdio::null());
             let child = spawn_apart(&mut command, &Env::from_iter(std::env::vars_os())).unwrap();
             println!("apart={}=", child.id());
+            // It goes on after this program ends, which is what is being tried.
+            std::mem::forget(child);
         }
     }
 
