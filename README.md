@@ -8,8 +8,7 @@ servers, linters, panels of their own and lists of the tests or properties of th
 Support for Rust, Lean (with Aeneas), TypeScript, Blood, Vitest, TLA-ts and Bun comes
 built in only because those are the ones I use. You can switch it off.
 
-For now Pr00fview only supports Linux. I would only consider supporting other operating
-systems if other people started using it.
+Pr00fview runs on Linux and, since recently, on [Windows](#windows).
 
 ![A Rust function open beside the Lean theorem that states its contract](docs/images/contracts.png)
 
@@ -88,6 +87,29 @@ Attach every `Pr00fview-*` file, `SHA256SUMS` and `SHA256SUMS.sig` to the releas
     make appimage            # writes target/appimage/Pr00fview-<version>-x86_64.AppImage and SHA256SUMS
 
 It packages the committed `HEAD` (uncommitted changes are left out) and needs Docker and network access. The build runs in a Debian bookworm container, so the result needs glibc 2.35 or newer; `libxkbcommon`, `libxkbcommon-x11` and the graphics drivers come from the host. Downloads and build output are cached in `target/appimage/`.
+
+### Windows
+
+A native program for 64-bit Windows, tried on Windows 11. Windows 10 needs version 1809 or later
+and has not been tried. Build it with the Visual Studio Build Tools (C++ and the Windows SDK):
+
+    cargo build --release --locked -p pr00fview
+    powershell -ExecutionPolicy Bypass -File ci\package-windows.ps1    # writes dist\windows
+
+Keep `pr00fview.exe` and `pr00fview.com` in one folder. The first opens the window without a
+console; the second is the same program for a terminal, which is what typing `pr00fview` finds.
+It is not signed for Windows, so SmartScreen may warn about it.
+
+| | On Windows |
+| --- | --- |
+| Folders | `%APPDATA%\pr00fview` where this page says `~/.config/pr00fview`, and `%LOCALAPPDATA%\pr00fview` for `~/.local/state`, `~/.local/share` and `~/.cache`. An absolute `XDG_*` variable still wins. |
+| Terminals | PowerShell 7, else Windows PowerShell, else `cmd.exe`. Closing a terminal ends everything started from it, programs with a window included. |
+| Agents | Recognized by the programs under the shell; with two at once, none is guessed. |
+| Extensions | One with a script also needs a `.cmd` or `.exe` with its name; see [Installed providers](#installed-providers). |
+| Links in a project | Never followed, junctions included. Copying one needs the Windows permission to create links. |
+| Not available | Checking Lean contracts, and running Vitest and TLA-ts tests from the panel. Their tests are still listed, and an extension can run them. |
+
+Projects on network drives and `\\wsl$` have not been tried.
 
 `./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
 
@@ -297,14 +319,14 @@ Right click a file, a folder or the empty area (the project root) for **New file
 - New names are typed in the tree: **Enter** accepts, **Escape** cancels. An empty name, `/`, `.`, `..` or a taken name is refused with its reason.
 - Nothing is overwritten. Paste takes a free name (`name copy`, `name copy 2`; a file keeps its extension). Rename and drag and drop refuse a taken name.
 - Drag an entry onto a folder (or a file in it) to move it there, or onto the empty area to move it to the root. The receiving folder is highlighted, the dragged row is dimmed, a label by the pointer says where it would go or why it cannot, resting near the top or bottom edge scrolls the tree, and Escape or releasing outside the tree cancels.
-- **Delete** asks first, warns about unsaved changes and moves the entry to the system trash (freedesktop trash). It never deletes permanently: without a usable trash, nothing happens.
+- **Delete** asks first, warns about unsaved changes and moves the entry to the system trash (freedesktop trash, or the Recycle Bin). It never deletes permanently: without a usable trash, nothing happens.
 - Every operation is announced in the lower right corner, failures in amber; a notice leaves after a few seconds or on a click.
 - The editor follows a renamed or moved file and keeps the draft. Any of these operations marks the last verification as out of date; none starts one.
 - Operations stay inside the open project. Symbolic links are never followed: an operation on a link acts on the link.
 
 **Ctrl+Z**, while the explorer has the keyboard (after a press or an action in the tree), undoes the last file operation; in the editor it stays the text undo and in a terminal it goes to the program. The history keeps 50 steps for the open project, in memory. Undo never overwrites; undoing a creation or a copy sends it to the trash only if its content is unchanged; undoing a deletion restores that exact trash entry. A step that cannot be undone safely says why and is dropped.
 
-Folders that hold no file are listed unless they are hidden, `target`, `node_modules` or ignored by Git. Linux is the only platform checked.
+Folders that hold no file are listed unless they are hidden, `target`, `node_modules` or ignored by Git.
 
 ## Errors and test results
 
@@ -387,7 +409,7 @@ The lower part of the sidebar lists **workspaces**, as many as you want per proj
 
 ### The terminal service
 
-Nothing to install. The first time a terminal is needed, Pr00fview starts itself again in a hidden mode (`pr00fview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/pr00fview-<uid>` without it); it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running, with its terminals; the new window cannot use them. To upgrade, finish and close your terminals in the previous version before updating, then close it: the service leaves a few seconds later. If you already updated, run the previous build to do the same, or end the `pr00fview --terminal-service` process yourself, which ends every program in those terminals. Agent recognition needs protocol 2. Linux only has been tested; macOS has not been built or checked.
+Nothing to install. The first time a terminal is needed, Pr00fview starts itself again in a hidden mode (`pr00fview --terminal-service`) that runs in its own session and keeps the shells and their screens in memory. There is one per user, listening on a Unix socket in a private folder under `$XDG_RUNTIME_DIR` (`/tmp/pr00fview-<uid>` without it); on Windows, a named pipe that only that user can open, and not from another computer; it opens no network port and writes no screen contents or input to disk. It exits a few seconds after there are no windows and no running programs. After an update, a service from the previous version with a different protocol is reported and left running, with its terminals; the new window cannot use them. To upgrade, finish and close your terminals in the previous version before updating, then close it: the service leaves a few seconds later. If you already updated, run the previous build to do the same, or end the `pr00fview --terminal-service` process yourself, which ends every program in those terminals. Agent recognition needs protocol 2. macOS has not been built or checked.
 
 ### Using terminals
 

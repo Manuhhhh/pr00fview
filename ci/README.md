@@ -78,6 +78,25 @@ Both branches introduce `.gitlab-ci.yml`. When integrating `feat/release-semver`
 
 - **Not run on a GitLab runner yet.** The YAML was checked by parsing it and by a local simulation of the rules. The `rust:1.100.1` tag and the apt package names are not verified on a runner. The first pipeline is the real check.
 - **Linux only.** The preflight skips native checks on other systems, and the CI image is Debian.
+  Windows has a workflow of its own, below.
+
+## Windows
+
+`.github/workflows/windows.yml` runs clippy and the workspace tests on GitHub's `windows-latest`,
+for pull requests into `develop`. **It has not run yet**: the same commands were run on a Windows 11
+machine. Tests that need Unix (modes, `sh` scripts, sockets) are compiled only there, and
+`*_windows.rs` hold their counterparts.
+
+## Release files
+
+| Step | Where | Writes |
+| --- | --- | --- |
+| `make appimage` | Linux with Docker | `target/appimage/Pr00fview-<version>-x86_64.AppImage` and its sums |
+| `ci\package-windows.ps1`, after a release build | Windows | `dist\release\Pr00fview-<version>-x86_64.exe`, `.com` and `-windows.zip` |
+| `ci/sign-release.sh DIR` | Where the key is | `SHA256SUMS` over every `Pr00fview-*` file of `DIR`, and its signature |
+
+Collect the files of both systems in one folder before the last step. It refuses files of two
+versions. The updater accepts only what those signed sums list.
 - **Cold builds.** `target/` is not cached (about 6 GB locally). Each pipeline compiles GPUI from scratch, so that is most of the time. Warm local runs take a few seconds.
 - **Offline needs a warm cache.** `CARGO_NET_OFFLINE=true` works only when the registry is already populated. The script installs nothing.
 - **Lints follow the image.** A newer clippy can add lints, which then fail the gate until fixed. Pin the image tag to control this.

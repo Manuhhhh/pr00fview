@@ -89,6 +89,11 @@ Not applied. This is the setup the gate needs to be effective.
 - An MR pipeline runs the CI config and script from the MR's own branch, so an MR can edit or remove the gate. Review of those paths (CODEOWNERS, above) is the control.
 - Verified locally only: the unit tests, and the job's shell commands run against disposable local repositories with shallow `file://` clones. The `rules:` expression, the merged results event type, and the `python:3.12` image were not run on GitLab.
 
+## Release files
+
+How the AppImage and the Windows files are built and signed together is in
+[`ci/README.md`](../ci/README.md#release-files).
+
 ## Next step
 
 Apply the required GitLab setup (repository owner decision), then confirm with a test merge request into `release`.

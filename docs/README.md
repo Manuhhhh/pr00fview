@@ -19,6 +19,8 @@ Pr00fview pairs Rust functions with Lean contracts for human review. See the [pr
 - [0001 — Keep the verification engine independent of the editor](adr/0001-local-first-core.md) · proposed
 - [0002 — Verify immutable revisions incrementally](adr/0002-incremental-verification.md) · proposed
 - [0003 — Separate proof, freshness and human review](adr/0003-evidence-and-review.md) · proposed
+- [0004 — Editing surface: minimal editor over Zed crates](adr/0004-editing-surface.md) · proposed
+- [0005 — One module per operating system](adr/0005-platform-layer.md) · proposed
 
 ## Suggested adoption order
 

@@ -1,5 +1,4 @@
 # Windows build of the workspace. The Linux gates stay in ci/quality.sh (see ci/README.md).
-# Red until the port compiles: the log of each step is the list of what is missing.
 name: windows
 
 on:
@@ -31,13 +30,7 @@ jobs:
       # rust-toolchain.toml chooses the version; rustup installs it on first use.
       - run: rustc -vV
       - run: cargo fetch --locked --target x86_64-pc-windows-msvc
-      - name: core tests
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p pr00fview-core
-      # Apart from the adapters, so their errors do not hide those of the libraries.
-      - name: third-party crates
-        if: ${{ !cancelled() }}
-        run: cargo check --locked -p gpui -p gpui_platform -p rusqlite -p tokio-postgres-rustls -p syntect
-      - name: workspace
-        if: ${{ !cancelled() }}
-        run: cargo check --locked --workspace --all-targets --keep-going
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The test of the stored passwords is ignored: it needs the session of a desktop.
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --workspace --no-fail-fast
