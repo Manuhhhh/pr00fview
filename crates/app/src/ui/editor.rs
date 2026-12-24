@@ -595,6 +595,36 @@ fn mark_colors() -> [u32; 3] {
     [ink::mark_project(), ink::mark_find(), ink::mark_selection()]
 }
 
+/// Where the matches of a line that starts at byte `start` are lit, from left to right in
+/// pixels, only for those within `view`: a long line may have any number out of sight.
+/// `glyphs` are the bytes of the line each one draws and where, in one pass for all of them.
+fn lit_spans(
+    found: &[Range<usize>],
+    start: usize,
+    glyphs: impl Iterator<Item = (usize, Pixels)>,
+    width: Pixels,
+    view: Range<Pixels>,
+) -> Vec<Range<Pixels>> {
+    let seen: Vec<_> = glyphs
+        .filter(|(_, x)| view.start <= *x && *x <= view.end)
+        .collect();
+    let indices = || seen.iter().map(|(index, _)| *index);
+    let Some((first, last)) = indices().min().zip(indices().max()) else {
+        return Vec::new();
+    };
+    let place = |at: usize| {
+        let at = at.saturating_sub(start);
+        let glyph = seen.iter().find(|(index, _)| *index >= at);
+        glyph.map_or(width.min(view.end), |(_, x)| *x)
+    };
+    let from = found.partition_point(|found| found.end <= start + first);
+    found[from..]
+        .iter()
+        .take_while(|found| found.start <= start + last)
+        .map(|found| place(found.start)..place(found.end))
+        .collect()
+}
+
 /// How strongly the matches are lit behind the text.
 const LIT: f32 = 0.3;
 
@@ -622,6 +652,7 @@ struct Overview {
     text_hash: u64,
     selection: Range<usize>,
     searches: [String; 2],
+    covered: bool,
     lines: [Vec<usize>; 3],
     /// The search on its way; another one takes its place.
     search: Option<gpui::Task<()>>,
@@ -1136,12 +1167,17 @@ impl Editor {
     /// thread, and once it stops changing.
     fn refresh_overview(&mut self, cx: &mut Context<Self>) {
         let (hash, selection) = (self.text_hash, self.selection());
+        let covered = self.cover.is_some();
         let seen = &mut self.overview;
-        if seen.text_hash == hash && seen.selection == selection && seen.searches == self.searches {
+        if seen.text_hash == hash
+            && seen.selection == selection
+            && seen.searches == self.searches
+            && seen.covered == covered
+        {
             return;
         }
         // Marks of something else are worse than none; those of an edited text barely move.
-        if seen.selection != selection {
+        if seen.selection != selection || seen.covered != covered {
             seen.lines[2].clear();
         }
         for at in 0..2 {
@@ -1151,6 +1187,7 @@ impl Editor {
         }
         seen.text_hash = hash;
         seen.selection = selection;
+        seen.covered = covered;
         seen.searches.clone_from(&self.searches);
         if self.searches.iter().all(String::is_empty) && self.marked_fragment().is_none() {
             self.overview.search = None;
@@ -2635,16 +2672,21 @@ impl Element for EditorElement {
                 ));
             }
             for (found, color) in matches.iter().flat_map(|m| m.iter()).zip(mark_colors()) {
-                let from = found.partition_point(|found| found.end <= start);
-                for found in found[from..].iter().take_while(|found| found.start < end) {
-                    let left = line.x_for_index(found.start.max(start) - start);
-                    let right = line.x_for_index(found.end.min(end) - start);
+                if found.is_empty() {
+                    continue;
+                }
+                // A little more than what shows, for the characters cut by its sides.
+                let view =
+                    shift - line_height * 2. ..shift + row_bounds.size.width + line_height * 2.;
+                let glyphs = line.runs.iter().flat_map(|run| &run.glyphs);
+                let glyphs = glyphs.map(|glyph| (glyph.index, glyph.position.x));
+                for span in lit_spans(found, start, glyphs, line.width, view) {
                     let mut color = rgb(color);
                     color.a = LIT;
                     quads.push(fill(
                         Bounds::new(
-                            point(bounds.left() + left, top),
-                            size(right - left, line_height),
+                            point(bounds.left() + span.start, top),
+                            size(span.end - span.start, line_height),
                         ),
                         color,
                     ));
@@ -3466,6 +3508,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_matches_in_sight_are_lit_however_many_a_line_has() {
+        use super::{lit_spans, px};
+        // A line of 1000 characters of 10 pixels that starts at byte 50, all of them found.
+        let glyphs = || (0..1000).map(|i| (i, px(i as f32 * 10.)));
+        let found: Vec<_> = (50..1050).map(|at| at..at + 1).collect();
+        let lit = |found: &[_], view| lit_spans(found, 50, glyphs(), px(10000.), view);
+        let spans = lit(&found, px(5000.)..px(5030.));
+        assert_eq!(spans.len(), 4);
+        assert_eq!(spans[0], px(5000.)..px(5010.));
+        // The whole line, and one that ends with it.
+        assert_eq!(lit(&found, px(0.)..px(20000.)).len(), 1000);
+        assert_eq!(
+            lit(std::slice::from_ref(&(1048..1050)), px(0.)..px(20000.)),
+            [px(9980.)..px(10000.)]
+        );
+        // One that starts before what shows and ends after it; others are out of sight.
+        assert_eq!(
+            lit(&[0..60, 100..900], px(1000.)..px(1050.)),
+            [px(1000.)..px(1050.)]
+        );
+        assert!(lit(&[0..50, 1050..1060], px(0.)..px(20000.)).is_empty());
+        assert!(lit_spans(&found, 50, std::iter::empty(), px(0.), px(0.)..px(9.)).is_empty());
+    }
+
+    #[test]
     fn marks_follow_the_selection_and_the_searches_and_sit_on_their_wrapped_row() {
         use gpui::AppContext;
         let done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -3494,6 +3561,18 @@ mod tests {
                         let ticks = e.overview_ticks(row * 5., 50., 2.);
                         let places: Vec<_> = ticks.into_iter().map(|t| t.1).collect();
                         assert_eq!(places, [vec![35.], vec![], vec![5., 25.]]);
+                        // They would tell where a covered value is repeated.
+                        e.set_covered(true);
+                        e.refresh_overview(cx);
+                        assert_eq!(e.overview.lines, [vec![2], vec![], vec![]]);
+                        e.set_covered(false);
+                        e.refresh_overview(cx);
+                    });
+                });
+                cx.background_executor().timer(wait).await;
+                cx.update(|cx| {
+                    editor.update(cx, |e, cx| {
+                        assert_eq!(e.overview.lines, [vec![2], vec![], vec![0, 1]]);
                         e.deselect(cx);
                         e.set_searches(["", ""]);
                         e.refresh_overview(cx);
