@@ -764,7 +764,11 @@ mod tests {
         ui::set_coloring("angular", false);
         assert!(colored(page, bound) && colors.highlight(page, bound) != template);
         ui::set_coloring("typescript", false);
-        assert!(!colored("a.mjs", "let a = 1") && colored("a.jsx", "let a = 1"));
+        assert!(!colored("a.ts", "let a = 1") && colored("a.jsx", "let a = 1"));
+        // JavaScript never depended on it, and keeps its colors.
+        for name in ["a.js", "a.mjs", "a.cjs", "a.mts", "a.cts"] {
+            assert!(colored(name, "let a = 1"), "{name}");
+        }
     }
 
     #[test]

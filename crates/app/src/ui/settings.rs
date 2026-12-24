@@ -216,11 +216,8 @@ const ANGULAR: &str = "angular";
 
 static COLORINGS: [Coloring; 7] = [
     Coloring::new("rust", "rust-coloring", &["rs"]),
-    Coloring::new(
-        "typescript",
-        "typescript-coloring",
-        &["ts", "mts", "cts", "js", "mjs", "cjs"],
-    ),
+    // The rest of what its grammar colors had colors without it, and keeps them.
+    Coloring::new("typescript", "typescript-coloring", &["ts"]),
     Coloring::new("react", "react-coloring", &["tsx", "jsx"]),
     // Off, its files are plain HTML and not plain text: see `read_as`.
     Coloring::new(ANGULAR, "angular-coloring", &[]),

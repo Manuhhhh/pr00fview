@@ -781,7 +781,7 @@ declarations: it does not check them, so none of them is shown as proved.
 
 In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood, Docker) share one entry: its gear shows coloring, language server and tests, and the category filters find it by any of them.
 
-**TypeScript** colors `.ts`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs`. **React** colors `.tsx` and `.jsx`, telling tags and their text from code; it is on wherever TypeScript already was. **Angular** colors templates: bindings, `{{ }}` and blocks such as `@if`. While it is on, every `.html` of the project is read as a template, and otherwise as plain HTML; templates written inside a `.ts` file stay strings. Their language server is still the one of TypeScript, for `.ts` and `.tsx`.
+**TypeScript** colors `.ts`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs`; switched off, only `.ts` loses its colors. **React** colors `.tsx` and `.jsx`, telling tags and their text from code; it is on wherever TypeScript already was. **Angular** colors templates: bindings, `{{ }}` and blocks such as `@if`. While it is on, every `.html` of the project is read as a template, and otherwise as plain HTML; templates written inside a `.ts` file stay strings. Their language server is still the one of TypeScript, for `.ts` and `.tsx`.
 
 **Bun** lists the cases of packages whose tests are Bun's (a `bunfig.toml`, a `bun test` script or an import of `bun:test`) and runs one file with `bun test`, after the same confirmation as other tests. Results are not marked current.
 
