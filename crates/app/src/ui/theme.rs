@@ -48,6 +48,11 @@ const DROP: u32 = 0x1e3a5f;
 const DRAGGED: u32 = 0x2b5288;
 /// The letters of a name that match what was typed.
 const MATCH: u32 = 0x75caff;
+/// The marks along the scrollbar of a file: what is selected, what Ctrl+F finds and what the
+/// search of the project finds.
+const MARK_SELECTION: u32 = 0x4cc9f0;
+const MARK_FIND: u32 = 0xffb020;
+const MARK_PROJECT: u32 = 0xc77dff;
 // Translucent, as RGBA.
 const SCRIM: u32 = 0x000000b3;
 const SHADE: u32 = 0x00000099;
@@ -113,6 +118,9 @@ roles! {
     drop_over "drop-over" DROP,
     dragged "dragged" DRAGGED,
     matched "matched" MATCH,
+    mark_selection "mark-selection" MARK_SELECTION,
+    mark_find "mark-find" MARK_FIND,
+    mark_project "mark-project" MARK_PROJECT,
     scrim "scrim" SCRIM,
     shade "shade" SHADE,
     shade_light "shade-light" SHADE_LIGHT,

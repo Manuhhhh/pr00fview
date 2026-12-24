@@ -343,6 +343,13 @@ impl Navigator {
     fn query<'a>(&self, field: Field, cx: &'a App) -> &'a str {
         self.field(field).read(cx).text()
     }
+    /// What the project is being searched for, while its panel shows.
+    pub(super) fn searched<'a>(&self, cx: &'a App) -> &'a str {
+        match self.panel {
+            Some(Panel::Search) => self.query(Field::Code, cx),
+            _ => "",
+        }
+    }
     pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<Field> {
         Field::ALL
             .into_iter()

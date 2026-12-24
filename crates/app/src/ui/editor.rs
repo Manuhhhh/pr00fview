@@ -11,7 +11,7 @@ use crate::ui::theme::ink;
 use crate::ui::theme::{self};
 use std::{
     borrow::Cow,
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Range,
@@ -34,10 +34,11 @@ use gpui::{
 };
 use pr00fview_core::domain::completion::{self, Completion};
 use pr00fview_core::domain::{
-    buffer::Buffer,
+    buffer::{self, Buffer},
     compare::Shown,
     dotenv::mask,
     highlight::LineSpans,
+    overview,
     wrap::{self, Rows},
 };
 
@@ -580,6 +581,31 @@ pub struct Editor {
     link: Option<(Range<usize>, bool)>,
     /// What was just jumped to, and when: its background fades out.
     flash: Option<(Range<usize>, Instant)>,
+    overview: Overview,
+    /// Set by the parent on every frame: the keywords of the project's search and of Ctrl+F,
+    /// empty while they are not in use.
+    searches: [String; 2],
+    /// What the last search in the text found, with the text and the keyword it was for.
+    found: RefCell<Option<(u64, String, Found)>>,
+}
+
+/// The matches of a search, shared with whoever draws them.
+pub type Found = Rc<Vec<Range<usize>>>;
+
+/// How long a search waits for the text, the selection and the keywords to settle.
+const SETTLE: Duration = Duration::from_millis(60);
+
+/// The lines marked along the scrollbar, in the order they are drawn: what the project's
+/// search finds, what Ctrl+F finds and what is selected.
+#[derive(Default)]
+struct Overview {
+    /// The text, the selection and the keywords that `lines` answer to, or will soon.
+    text_hash: u64,
+    selection: Range<usize>,
+    searches: [String; 2],
+    lines: [Vec<usize>; 3],
+    /// The search on its way; another one takes its place.
+    search: Option<gpui::Task<()>>,
 }
 
 /// How long what was jumped to stays lit.
@@ -637,6 +663,9 @@ impl Editor {
             suggestions: Suggestions::default(),
             link: None,
             flash: None,
+            overview: Overview::default(),
+            searches: Default::default(),
+            found: RefCell::default(),
         }
     }
 
@@ -1047,6 +1076,103 @@ impl Editor {
     pub fn set_view(&mut self, marks: Vec<Option<Mark>>, colored: bool) {
         self.marks = marks;
         self.colored = colored;
+    }
+
+    /// The keywords marked along the scrollbar; set like `set_view`.
+    pub fn set_searches(&mut self, searches: [&str; 2]) {
+        for (kept, given) in self.searches.iter_mut().zip(searches) {
+            if kept != given {
+                *kept = given.to_owned();
+            }
+        }
+    }
+
+    /// Where `query` appears, ignoring case. Asking again while nothing changed is free.
+    pub fn occurrences(&self, query: &str) -> Found {
+        let mut last = self.found.borrow_mut();
+        if let Some((hash, asked, found)) = &*last
+            && *hash == self.text_hash
+            && asked == query
+        {
+            return found.clone();
+        }
+        let found = Rc::new(buffer::occurrences(self.buffer.text(), query));
+        *last = Some((self.text_hash, query.to_owned(), found.clone()));
+        found
+    }
+
+    /// The selected text, when the rest of the file is searched for it. Not that of a covered
+    /// file, whose repeated values would show, nor what a search already marks.
+    fn marked_fragment(&self) -> Option<&str> {
+        let selected = &self.buffer.text()[self.selection()];
+        let searched = || {
+            let selected = selected.to_lowercase();
+            self.searches.iter().any(|s| s.to_lowercase() == selected)
+        };
+        (self.cover.is_none() && overview::searchable(selected) && !searched()).then_some(selected)
+    }
+
+    /// Looks again for what is marked along the scrollbar when any of it changed: off this
+    /// thread, and once it stops changing.
+    fn refresh_overview(&mut self, cx: &mut Context<Self>) {
+        let (hash, selection) = (self.text_hash, self.selection());
+        let seen = &mut self.overview;
+        if seen.text_hash == hash && seen.selection == selection && seen.searches == self.searches {
+            return;
+        }
+        // Marks of something else are worse than none; those of an edited text barely move.
+        if seen.selection != selection {
+            seen.lines[2].clear();
+        }
+        for at in 0..2 {
+            if seen.searches[at] != self.searches[at] {
+                seen.lines[at].clear();
+            }
+        }
+        seen.text_hash = hash;
+        seen.selection = selection;
+        seen.searches.clone_from(&self.searches);
+        if self.searches.iter().all(String::is_empty) && self.marked_fragment().is_none() {
+            self.overview.search = None;
+            self.overview.lines = Default::default();
+            return;
+        }
+        self.overview.search = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let job = this.read_with(cx, |e, cx| {
+                let text = e.buffer.text().to_owned();
+                let fragment = e.marked_fragment().map(str::to_owned);
+                let [project, find] = e.searches.clone();
+                cx.background_executor().spawn(async move {
+                    [
+                        overview::lines_of_search(&text, &project),
+                        overview::lines_of_search(&text, &find),
+                        fragment.map_or_else(Vec::new, |f| overview::lines_of_fragment(&text, &f)),
+                    ]
+                })
+            });
+            let Ok(job) = job else {
+                return;
+            };
+            let lines = job.await;
+            this.update(cx, |e, cx| {
+                e.overview.lines = lines;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The marks along a `track` that stands for `height` pixels of text, at least `apart`.
+    fn overview_ticks(&self, height: f32, track: f32, apart: f32) -> Vec<(u32, Vec<f32>)> {
+        let row = f32::from(self.row_height());
+        let place = |line| (self.first_screen(line) as f32 + 0.5) * row / height * track;
+        let colors = [ink::mark_project(), ink::mark_find(), ink::mark_selection()];
+        colors
+            .into_iter()
+            .zip(&self.overview.lines)
+            .map(|(color, lines)| (color, overview::ticks(lines, apart, place)))
+            .collect()
     }
 
     /// The stretches a language server has something to say about; set like `set_view`.
@@ -1889,7 +2015,15 @@ impl Render for Editor {
         // In a comparison the parent scrolls, so the editor is as tall as its rows.
         let embedded = self.diff.is_some();
         let bar = (!self.single_line && !embedded).then(|| {
-            scrollbar::scrollbar("editor-bar", scrollbar::Scrolled::Area(self.scroll.clone()))
+            self.refresh_overview(cx);
+            let editor = cx.entity();
+            scrollbar::marked(
+                "editor-bar",
+                scrollbar::Scrolled::Area(self.scroll.clone()),
+                Rc::new(move |height, track, apart, cx| {
+                    editor.read(cx).overview_ticks(height, track, apart)
+                }),
+            )
         });
         let split = self.aligned().is_some_and(|d| d.split);
         let suggestions = self.suggestion_list(cx);
@@ -3198,6 +3332,79 @@ mod tests {
             assert!(!e.reveal_x);
             assert_eq!(e.pan.get().offset, 0.);
         });
+    }
+
+    #[test]
+    fn the_same_search_is_not_done_twice_until_the_text_changes() {
+        with_editor("one One\ntwo", 0, |e, cx| {
+            let first = e.occurrences("one");
+            assert_eq!(*first, [0..3, 4..7]);
+            assert!(std::rc::Rc::ptr_eq(&first, &e.occurrences("one")));
+            assert_eq!(e.occurrences("two").first(), Some(&(8..11)));
+            e.type_text("one ", cx);
+            assert_eq!(e.occurrences("one").len(), 3);
+        });
+    }
+
+    #[test]
+    fn a_selection_is_marked_unless_it_is_blank_covered_or_already_searched() {
+        with_editor("KEY=abc\n  abc", 0, |e, cx| {
+            assert_eq!(e.marked_fragment(), None);
+            e.select_range(4..7, cx);
+            assert_eq!(e.marked_fragment(), Some("abc"));
+            e.set_searches(["", "ABC"]);
+            assert_eq!(e.marked_fragment(), None);
+            e.set_searches(["", ""]);
+            e.set_covered(true);
+            assert_eq!(e.marked_fragment(), None);
+            e.set_covered(false);
+            e.select_range(8..10, cx);
+            assert_eq!(e.marked_fragment(), None);
+        });
+    }
+
+    #[test]
+    fn marks_follow_the_selection_and_the_searches_and_sit_on_their_wrapped_row() {
+        use gpui::AppContext;
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = done.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::ui::settings::set_wrapped(true);
+            let editor = cx.new(|cx| super::Editor::new("abcdefgh\nab\nx\nAB".into(), cx));
+            editor.update(cx, |e, cx| {
+                e.columns = 4;
+                e.remap();
+                e.set_searches(["x", "ab"]);
+                e.refresh_overview(cx);
+                e.select_range(9..11, cx);
+                e.set_searches(["x", ""]);
+                e.refresh_overview(cx);
+                assert!(e.overview.lines.iter().all(Vec::is_empty));
+            });
+            cx.spawn(async move |cx| {
+                let wait = super::SETTLE * 5;
+                cx.background_executor().timer(wait).await;
+                cx.update(|cx| {
+                    editor.update(cx, |e, cx| {
+                        assert_eq!(e.overview.lines, [vec![2], vec![], vec![0, 1]]);
+                        // Five screen rows: the first line takes two of them.
+                        let row = f32::from(e.row_height());
+                        let ticks = e.overview_ticks(row * 5., 50., 2.);
+                        let places: Vec<_> = ticks.into_iter().map(|t| t.1).collect();
+                        assert_eq!(places, [vec![35.], vec![], vec![5., 25.]]);
+                        e.deselect(cx);
+                        e.set_searches(["", ""]);
+                        e.refresh_overview(cx);
+                        assert!(e.overview.lines.iter().all(Vec::is_empty));
+                    });
+                    crate::ui::settings::set_wrapped(false);
+                    seen.set(true);
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+        assert!(done.get());
     }
 
     #[test]

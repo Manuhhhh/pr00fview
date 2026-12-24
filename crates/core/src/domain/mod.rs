@@ -20,6 +20,7 @@ pub mod icons;
 pub mod keys;
 pub mod link;
 pub mod markdown;
+pub mod overview;
 pub mod palette;
 pub mod panel;
 pub mod pointed;

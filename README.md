@@ -485,6 +485,8 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 
 The code and the terminal take about 70% of the width; the contracts and the diff take the rest until you drag the divider (double click resets it). The editor, the contracts and tests panel, the diff, its file list and the terminal history have scrollbars you can drag or click to jump.
 
+Along the scrollbar of the open file, lines mark where a text appears: the selected fragment as it is written (light blue), what **Ctrl+F** finds (amber) and what the **Search** panel looks for while it is open (violet), both ignoring case. A white notch beside the bar is the middle of the screen: a mark level with it is in the middle of what you see. A selection in a file with covered values is not marked. The file is searched in the background.
+
 ## Zoom
 
 **Ctrl +** (also **Ctrl =** and the keypad) enlarges the whole interface, **Ctrl -** shrinks it and **Ctrl 0** returns to 100%, between 50% and 200% in steps of 10. These keys never reach the editor or a terminal program; a terminal is resized to the rows and columns that still fit. The zoom is saved in `$XDG_CONFIG_HOME/pr00fview/zoom` or `~/.config/pr00fview/zoom`.
@@ -883,7 +885,8 @@ of a statement, and the editor, syntax and terminal colors by their stored names
 `panel`, `line`, `selected`, `text`, `white`, `muted`, `green`, `amber`, `red`, `blue`,
 `slate`, `active`, `hover`, `hover-strong`, `hover-soft`, `hover-faint`, `hover-row`,
 `segments`, `card`, `raised`, `disabled`, `switch-off`, `border`, `surface-edge`,
-`drop-root`, `drop-over`, `dragged`, `matched`, and, with transparency (eight digits),
+`drop-root`, `drop-over`, `dragged`, `matched`, `mark-selection`, `mark-find`,
+`mark-project`, and, with transparency (eight digits),
 `scrim`, `shade`, `shade-light`, `thumb`, `thumb-held`, `blank-row`. What a palette does not
 name keeps its monochrome color, so a light palette has to name the surfaces and hovers too.
 State colors are adjusted when they would not be seen on the page. Colors chosen by hand in

@@ -2,7 +2,6 @@
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{KeystrokeEvent, Modifiers};
-use pr00fview_core::domain::buffer::occurrences;
 use std::ops::Range;
 
 pub(super) struct Find {
@@ -103,10 +102,10 @@ impl ReviewView {
     }
 
     /// The matches in the open file and its selection.
-    fn matches(&self, cx: &App) -> Option<(Vec<Range<usize>>, Range<usize>)> {
+    fn matches(&self, cx: &App) -> Option<(editor::Found, Range<usize>)> {
         let editor = self.editor.as_ref()?.editor.read(cx);
         let query = self.find.query.read(cx).text();
-        Some((occurrences(editor.text(), query), editor.selection()))
+        Some((editor.occurrences(query), editor.selection()))
     }
 
     fn show_match(&mut self, found: Option<Range<usize>>, cx: &mut Context<Self>) {

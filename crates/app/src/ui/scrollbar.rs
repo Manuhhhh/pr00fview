@@ -13,6 +13,21 @@ pub(super) const WIDTH: f32 = 12.;
 /// A thumb shorter than this is hard to grab.
 const MIN_THUMB: f32 = 40.;
 
+/// How thick a mark along the bar is, and the notch of the middle.
+const TICK: f32 = 2.;
+/// How far the notch of the middle stands out of the bar.
+const NOTCH: f32 = 6.;
+
+/// The marks of a bar: given the height of what scrolls and the length of the track, the
+/// middle of each one on it with its color. The last ones are drawn over the others.
+pub(super) type Ticks = Rc<dyn Fn(f32, f32, f32, &App) -> Vec<(u32, Vec<f32>)>>;
+
+/// Where on a `track` the middle of what is on screen falls, in the scale of the marks: one
+/// level with it is of a line in the middle of the screen.
+fn middle(track: f32, viewport: f32, max: f32, offset: f32) -> f32 {
+    track * (offset + viewport / 2.) / (viewport + max)
+}
+
 /// Top and length of the thumb in a `track` showing `viewport` of `viewport + max`, scrolled
 /// `offset` from the top. `None` when nothing overflows.
 fn thumb(track: f32, viewport: f32, max: f32, offset: f32) -> Option<(f32, f32)> {
@@ -114,7 +129,19 @@ impl Scrolled {
 /// The bar, to be placed in a `relative` parent of the scrolled area: it covers its right
 /// edge.
 pub(super) fn scrollbar(id: impl Into<ElementId>, scrolled: Scrolled) -> impl IntoElement {
-    let id = id.into();
+    upright(id.into(), scrolled, None)
+}
+
+/// The square bar of a file, with `ticks` along it and a notch at the middle of the screen.
+pub(super) fn marked(
+    id: impl Into<ElementId>,
+    scrolled: Scrolled,
+    ticks: Ticks,
+) -> impl IntoElement {
+    upright(id.into(), scrolled, Some(ticks))
+}
+
+fn upright(id: ElementId, scrolled: Scrolled, ticks: Option<Ticks>) -> Div {
     div()
         .absolute()
         .top_0()
@@ -124,7 +151,12 @@ pub(super) fn scrollbar(id: impl Into<ElementId>, scrolled: Scrolled) -> impl In
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, cx| paint(&id, &scrolled, bounds, false, window, cx),
+                move |bounds, _, window, cx| {
+                    paint(&id, &scrolled, bounds, false, ticks.is_some(), window, cx);
+                    if let Some(ticks) = &ticks {
+                        paint_ticks(&scrolled, ticks, bounds, window, cx);
+                    }
+                },
             )
             .size_full(),
         )
@@ -149,11 +181,43 @@ pub(super) fn sideways(id: impl Into<ElementId>, scrolled: Scrolled) -> impl Int
                         point(bounds.left(), bottom - zpx(WIDTH)),
                         point(bounds.right() - zpx(WIDTH), bottom),
                     );
-                    paint(&id, &scrolled, bar, true, window, cx)
+                    paint(&id, &scrolled, bar, true, true, window, cx)
                 },
             )
             .size_full(),
         )
+}
+
+fn paint_ticks(
+    scrolled: &Scrolled,
+    ticks: &Ticks,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+) {
+    let (viewport, max, offset) = scrolled.read();
+    let track = f32::from(bounds.size.height);
+    if thumb(track, viewport, max, offset).is_none() {
+        return;
+    }
+    let thick = zf(TICK);
+    let line = |left: Pixels, right: Pixels, at: f32| {
+        // Whole inside the track, also at its ends.
+        let top = (at - thick / 2.).clamp(0., (track - thick).max(0.));
+        Bounds::from_corners(
+            point(left, bounds.top() + px(top)),
+            point(right, bounds.top() + px(top + thick)),
+        )
+    };
+    for (color, places) in ticks(viewport + max, track, thick, cx) {
+        for at in places {
+            window.paint_quad(fill(line(bounds.left(), bounds.right(), at), rgb(color)));
+        }
+    }
+    // Beside the bar, so it never hides the mark it is level with.
+    let at = middle(track, viewport, max, offset);
+    let notch = line(bounds.left() - zpx(NOTCH), bounds.left(), at);
+    window.paint_quad(fill(notch, rgb(ink::white())));
 }
 
 fn paint(
@@ -161,6 +225,7 @@ fn paint(
     scrolled: &Scrolled,
     bounds: Bounds<Pixels>,
     across: bool,
+    square: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -185,18 +250,19 @@ fn paint(
     } else {
         rgba(ink::thumb())
     };
+    let (inset, round) = if square { (0., 0.) } else { (2., 4.) };
     let shape = if across {
         Bounds::from_corners(
-            point(px(top + at), bounds.origin.y + zpx(2.)),
-            point(px(top + at + length), bounds.bottom() - zpx(2.)),
+            point(px(top + at), bounds.origin.y + zpx(inset)),
+            point(px(top + at + length), bounds.bottom() - zpx(inset)),
         )
     } else {
         Bounds::from_corners(
-            point(bounds.origin.x + zpx(2.), px(top + at)),
-            point(bounds.right() - zpx(2.), px(top + at + length)),
+            point(bounds.origin.x + zpx(inset), px(top + at)),
+            point(bounds.right() - zpx(inset), px(top + at + length)),
         )
     };
-    window.paint_quad(fill(shape, color).corner_radii(zpx(4.)));
+    window.paint_quad(fill(shape, color).corner_radii(zpx(round)));
 
     let drag = {
         let scrolled = scrolled.clone();
@@ -284,6 +350,20 @@ mod tests {
         let (top, _) = thumb(track, viewport, max, 1234.).unwrap();
         assert!((offset_at(top, track, length, max) - 1234.).abs() < 1.);
         assert_eq!(offset_at(10., 20., 20., max), 0.);
+    }
+
+    #[test]
+    fn the_notch_is_level_with_the_mark_of_the_line_in_the_middle_of_the_screen() {
+        // Rows of 10 in a screen of 300: row 114 is in the middle when scrolled to 995.
+        let (track, viewport, max) = (400., 300., 9700.);
+        let mark = track * (114.5 * 10.) / (viewport + max);
+        assert!((middle(track, viewport, max, 995.) - mark).abs() < 0.01);
+        // It stays on the thumb at both ends, also when the thumb is longer than its share.
+        for offset in [0., max] {
+            let (top, length) = thumb(track, viewport, max, offset).unwrap();
+            let at = middle(track, viewport, max, offset);
+            assert!(at > top && at < top + length, "{at}");
+        }
     }
 
     struct Rows(ListState);

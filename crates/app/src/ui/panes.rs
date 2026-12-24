@@ -161,10 +161,14 @@ impl ReviewView {
         let colored = self.colors;
         // Set before the editor renders in this same frame; no repaint of its own is needed.
         let covered = self.env_covered(&draft.path);
+        let project = self.nav.searched(cx).to_owned();
+        let find = self.find.open.then(|| self.find.query.read(cx).text());
+        let find = find.unwrap_or_default().to_owned();
         draft.editor.update(cx, |editor, _| {
             editor.set_view(marks, colored);
             editor.set_covered(covered);
             editor.set_squiggles(squiggles);
+            editor.set_searches([&project, &find]);
             editor.set_diff(None);
         });
         let reading = self.markdown_shown();
