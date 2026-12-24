@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 en curso**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2 hecha**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -52,7 +52,7 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
   - Job de Windows con el Rust de `rust-toolchain.toml`. En Linux, `cargo check` para Windows como comprobación rápida, si se autoriza instalar el target.
   - Registrar la lista real de errores y corregir este plan con ella.
   - Lo que se sabe: `gpui_renderer_d3d11` compila shaders con `fxc.exe`, así que el build de release se hace en Windows; `onig` necesita un compilador de C.
-- [ ] **T2 · Separar lo específico de Unix** (S1, S2) · ~400 · inline · depende de T1 · Risk: item 3 (código compartido)
+- [x] **T2 · Separar lo específico de Unix** (S1, S2) · ~400 · inline · depende de T1 · Risk: item 3 (código compartido)
   - Módulo interno `crates/adapters/src/platform/` con `unix.rs` y `windows.rs`: carpetas, permisos, identidad de archivo, apertura sin seguir enlaces, renombrado exclusivo y grupo de procesos.
   - `libc` pasa a dependencia solo de Unix. Para Windows, usar el crate `windows`, que GPUI ya trae.
   - Mover sin cambiar comportamiento. Las piezas sin implementar devuelven un error "no disponible en Windows".
@@ -164,3 +164,8 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - `rusqlite`, `tokio-postgres-rustls`, `aws-lc-rs`, `onig` y `syntect` compilan. Solo falla `ashpd`, que llega por `oo7`: pasa a dependencia solo de Linux y en Windows no hay llavero hasta T17.
   - Los adaptadores y GPUI no se han comprobado todavía. La VM tiene 4 GB y 2 núcleos: esa corrida tardó casi 20 minutos solo en las librerías.
 - Siguiente paso: repetir `core`, comprobar adaptadores y GPUI, y corregir T2 con esos errores. D2 y D4 pueden esperar.
+- **L13 (2026-12-24) · Primer `.exe`.** VM ampliada a 12 GB y 8 núcleos con permiso del usuario. T2 en `c8355bd`: `platform/{unix,windows}.rs`, `supervisor/unix.rs` y un `unavailable.rs` para terminales, ejecución de tests y la verificación Lean. `libc` y `alacritty_terminal` son solo de Unix. Linux: 1207 pasan, 0 fallan; clippy limpio. Windows: `cargo check --workspace --all-targets` y el build de desarrollo terminan bien; el usuario pidió abrirlo y la ventana muestra el proyecto, el explorador y un archivo.
+  - Visto en la ventana: no se guardan borradores ("entity not found"), aparece una consola (T5) y `contracts.rs` se ve sin colores. Las causas no están comprobadas; se revisan en T3.
+  - Los tests que dependen de permisos, enlaces, scripts `sh`, nombres que no son UTF-8, procesos o terminales están limitados a Unix. Cada tarea que porte su función debe volver a activar los suyos en Windows o escribir su equivalente.
+  - Los tests de Windows aún corrían al escribir esto; ya se habían visto fallos.
+  - `the_wheel_reaches…` tenía una carrera propia: esperaba "200", que ya está en el eco del comando. Ahora espera el final de la salida.
