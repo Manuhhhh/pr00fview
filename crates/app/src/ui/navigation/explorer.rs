@@ -290,7 +290,7 @@ fn operation_name(operation: Operation) -> &'static str {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "explorer_tests.rs"]
 mod tests;
 

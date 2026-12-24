@@ -6,14 +6,13 @@
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use serde_json::Value;
 
-use crate::sha256::Sha256;
+use crate::{platform, sha256::Sha256};
 
 const LATEST: &str = "https://api.github.com/repos/Manuhhhh/pr00fview/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Manuhhhh/pr00fview/releases/download";
@@ -176,7 +175,7 @@ fn place(file: tempfile::NamedTempFile, sum: &str, target: &Path) -> io::Result<
             "the download does not match its sum",
         ));
     }
-    fs::set_permissions(file.path(), fs::Permissions::from_mode(0o755))?;
+    platform::make_executable(file.path())?;
     file.persist(target).map_err(|e| e.error)?;
     Ok(())
 }
@@ -213,8 +212,9 @@ mod tests {
         let sum = sum_of(downloaded().path()).unwrap();
         place(downloaded(), &sum, &target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
+        #[cfg(unix)]
         assert_eq!(
-            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            platform::mode(&fs::metadata(&target).unwrap()) & 0o777,
             0o755
         );
     }

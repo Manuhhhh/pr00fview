@@ -1,11 +1,12 @@
 //! Workspace browsing never changes a file or the Git index.
 use pr00fview_core::ports::navigation::{Change, Hit, Match, Navigation};
+
+pub(crate) use crate::platform::path_of;
+
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     fs, io,
     ops::Range,
-    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -148,10 +149,6 @@ pub(crate) fn raw(cmd: &mut Command) -> io::Result<Vec<u8>> {
 pub(crate) fn records(list: &[u8]) -> impl Iterator<Item = &[u8]> {
     list.split_inclusive(|b| *b == 0)
         .map(|field| field.strip_suffix(b"\0").unwrap_or(field))
-}
-
-pub(crate) fn path_of(name: &[u8]) -> PathBuf {
-    OsStr::from_bytes(name).into()
 }
 
 /// A clean/process filter configured by the repository could otherwise run its program on a

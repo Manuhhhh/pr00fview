@@ -447,8 +447,10 @@ fn gpui_rule_flags_gpui_paths_only() {
 // ---- Helpers with their own tests ----
 
 /// A scratch directory under the system temp dir, removed on drop without following links.
+#[cfg(unix)]
 struct TempDir(PathBuf);
 
+#[cfg(unix)]
 impl TempDir {
     fn new(tag: &str) -> io::Result<Self> {
         let nanos = SystemTime::now()
@@ -461,6 +463,7 @@ impl TempDir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

@@ -1,5 +1,7 @@
 //! Directory listing through the public `FileLister` port.
-use std::{fs, io, os::unix::fs::symlink, path::PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::{fs, io, path::PathBuf};
 
 use pr00fview_core::ports::files::FileLister;
 use verify_core::files::FsFiles;
@@ -46,6 +48,7 @@ fn lists_matching_files_sorted_and_recursive_on_request() {
     assert_eq!(names(true), ["a.rs", "b.rs", "sub/c.rs", "sub/deep/d.rs"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_files_and_directories_are_not_followed() {
     let dir = Scratch::new("symlink");

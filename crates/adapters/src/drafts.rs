@@ -3,7 +3,6 @@ use crate::{preferences::write_atomic, sha256::sha256_hex};
 use pr00fview_core::ports::drafts::{Drafts, Unsaved};
 use std::{
     env, fs, io,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -34,7 +33,7 @@ impl UserDrafts {
 
     fn file(&self, root: &Path) -> io::Result<PathBuf> {
         let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        let name = sha256_hex(root.as_os_str().as_bytes());
+        let name = sha256_hex(root.as_os_str().as_encoded_bytes());
         Ok(folder.join(format!("{name}.json")))
     }
 }

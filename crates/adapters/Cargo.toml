@@ -6,9 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-alacritty_terminal = "0.26"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
-libc = "0.2.192"
 pr00fview-core = { path = "../core" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
@@ -22,6 +20,10 @@ tokio = { version = "1.55", default-features = false, features = ["rt", "net", "
 tokio-postgres = "0.7.19"
 tokio-postgres-rustls = { version = "0.14.0", default-features = false }
 trash = "5"
+
+[target.'cfg(unix)'.dependencies]
+alacritty_terminal = "0.26"
+libc = "0.2.192"
 
 # It speaks to the Secret Service, and does not compile elsewhere.
 [target.'cfg(target_os = "linux")'.dependencies]

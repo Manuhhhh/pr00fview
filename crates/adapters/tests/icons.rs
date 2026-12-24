@@ -1,5 +1,7 @@
 //! Icon extensions loaded through the public adapter API, on disposable folders.
-use std::{fs, os::unix::fs::symlink, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::{fs, path::Path};
 
 use pr00fview_core::domain::icons::{Art, IconImage, IconKind};
 use tempfile::TempDir;
@@ -65,6 +67,8 @@ fn bad_icons_are_reported_and_the_rest_still_load() {
     put(&ext, "wide.png", png(MAX_ICON_SIDE + 1, 1));
     put(&ext, "fake.png", "not a png");
     put(&ext, "picture.gif", "GIF89a");
+    // Without it, the name leads to nothing, which is refused too.
+    #[cfg(unix)]
     symlink(ext.join("good.svg"), ext.join("link.svg")).unwrap();
     put(
         &ext,

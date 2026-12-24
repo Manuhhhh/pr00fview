@@ -8,7 +8,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     process::Command,
     sync::{Arc, atomic::AtomicBool},
@@ -33,7 +32,7 @@ use serde_json::{Value, json};
 
 pub use crate::lsp::ServerProcesses;
 use crate::{
-    lsp, panels, preferences,
+    lsp, panels, platform, preferences,
     sha256::{Sha256, sha256_hex},
     supervisor::{self, Termination},
 };
@@ -259,7 +258,7 @@ fn manifest(folder: &Path) -> io::Result<Installed> {
     let program = entries
         .get(&command[0])
         .ok_or_else(|| refuse("command must name a file of the folder"))?;
-    if program.permissions().mode() & 0o111 == 0 {
+    if !platform::is_executable(program) {
         return Err(refuse(format!("{} is not executable", command[0])));
     }
     let panel = drawing(&value)?;
@@ -338,7 +337,7 @@ pub fn digest(installed: &Installed) -> io::Result<String> {
         let bytes = fs::read(installed.folder.join(&name))?;
         for field in [
             name.as_bytes(),
-            &meta.permissions().mode().to_le_bytes(),
+            &platform::mode(&meta).to_le_bytes(),
             &bytes,
         ] {
             hash.update(&(field.len() as u64).to_le_bytes());

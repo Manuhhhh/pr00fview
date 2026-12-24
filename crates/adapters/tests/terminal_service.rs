@@ -1,5 +1,6 @@
 //! The real terminal service, in an isolated runtime folder. The test binary plays the
 //! service too: [`the_service_of_these_tests`] is what the hosts start.
+#![cfg(unix)]
 
 use pr00fview_core::{
     domain::{
@@ -710,8 +711,9 @@ fn the_wheel_reaches_a_program_that_captures_the_mouse_and_scrolls_history_other
         },
     };
 
-    run(&host, "seq 200");
-    seen.shows(&host, "200");
+    // The echo of the command does not hold the end of its output: more lines would move it.
+    run(&host, "seq 200; printf end-$((1+1))");
+    seen.shows(&host, "end-2");
     host.send(wheel(5));
     seen.until(&host, "history", |s| s.screen.scrolled == 5);
 

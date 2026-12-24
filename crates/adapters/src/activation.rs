@@ -196,9 +196,12 @@ mod tests {
         assert_eq!(none.scope("rust"), Scope::Off);
         assert_eq!(none.scope("bun"), Scope::Off);
 
-        let other = tmp.path().join("linked");
-        fs::create_dir_all(&other).unwrap();
-        std::os::unix::fs::symlink(&root, other.join(".pr00fview")).unwrap();
-        assert!(set_in(&config, Some(&other), &ids(&["bun"]), Scope::Project).is_err());
+        #[cfg(unix)]
+        {
+            let other = tmp.path().join("linked");
+            fs::create_dir_all(&other).unwrap();
+            crate::platform::symlink(&root, other.join(".pr00fview")).unwrap();
+            assert!(set_in(&config, Some(&other), &ids(&["bun"]), Scope::Project).is_err());
+        }
     }
 }

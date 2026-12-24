@@ -1,4 +1,6 @@
 //! Installable linters through the public adapter API, on disposable folders.
+#![cfg(unix)]
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,

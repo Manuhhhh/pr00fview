@@ -1,4 +1,6 @@
 //! Installable language servers through the public adapter API, against a fake server.
+#![cfg(unix)]
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,

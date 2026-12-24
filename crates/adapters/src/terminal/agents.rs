@@ -1,59 +1,21 @@
 //! What a program inside one terminal may ask about the agents in the others, and the short
 //! connection it asks through. A service from before does not answer.
 
+mod answers;
+pub use answers::*;
+
 use super::{
     endpoint::{self, Env},
     wire,
 };
-use pr00fview_core::domain::agent::Presence;
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
-    io,
     os::unix::net::UnixStream,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
-/// Tells the programs of a terminal which one they are in.
-pub const TERMINAL_VARIABLE: &str = "PR00FVIEW_TERMINAL";
-
-/// Longer messages are refused, in bytes.
-pub const MAX_MESSAGE: usize = 16 * 1024;
-
 const TIMEOUT: Duration = Duration::from_secs(3);
-
-/// The agent in another terminal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Peer {
-    pub tab: u64,
-    pub presence: Presence,
-    /// Where it runs, when the system tells.
-    pub folder: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Agents {
-    /// The terminal that asks.
-    pub you: u64,
-    /// In the order of their terminals.
-    pub others: Vec<Peer>,
-}
-
-/// Why a message was not delivered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Yourself,
-    TooLong,
-    /// The terminal that writes is not running.
-    UnknownSender,
-    /// No agent is in front in that terminal.
-    NoAgent,
-    /// It waits for the user, and the text could answer it.
-    AwaitingReply,
-    /// It would not take the text as one paste.
-    NotReady,
-}
 
 impl Refusal {
     const ALL: [Self; 6] = [
@@ -73,25 +35,6 @@ impl Refusal {
             Self::NoAgent => "nobody",
             Self::AwaitingReply => "awaiting",
             Self::NotReady => "unready",
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum Error {
-    /// Not in a terminal of Pr00fview, or in one from an earlier version.
-    Outside,
-    /// The service speaks another version, or does not know the question.
-    Unsupported,
-    Refused(Refusal),
-    Io(io::Error),
-}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        match e.kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self::Unsupported,
-            _ => Self::Io(e),
         }
     }
 }

@@ -24,10 +24,6 @@ use std::{
     collections::HashMap,
     fs,
     io::{self, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt},
-    },
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -42,6 +38,7 @@ use pr00fview_core::{
 
 use crate::{
     lean::is_axiom_name,
+    platform,
     sha256::{Sha256, sha256_hex},
 };
 
@@ -120,7 +117,7 @@ pub(crate) fn toolchain_fingerprint(project: &Path) -> Result<[u8; 32], String> 
     names.sort();
     h.update(&(names.len() as u64).to_be_bytes());
     for name in &names {
-        put(&mut h, name.as_bytes());
+        put(&mut h, name.as_encoded_bytes());
         if !WRITTEN_BY_RUNS.iter().any(|w| name == w) {
             stamp(&mut h, &root, &root.join(name)).map_err(|e| unavailable(".aeneas", &e))?;
         }
@@ -131,14 +128,14 @@ pub(crate) fn toolchain_fingerprint(project: &Path) -> Result<[u8; 32], String> 
 /// Adds what identifies `path` without reading it, and everything below it.
 fn stamp(h: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
-    put(h, path.as_os_str().as_bytes());
+    put(h, path.as_os_str().as_encoded_bytes());
     if meta.is_symlink() {
         // What a link leads to is only covered while it stays inside.
         if fs::canonicalize(path).is_ok_and(|real| !real.starts_with(root)) {
             let message = format!("{} leads outside", path.display());
             return Err(io::Error::other(message));
         }
-        put(h, fs::read_link(path)?.as_os_str().as_bytes());
+        put(h, fs::read_link(path)?.as_os_str().as_encoded_bytes());
     } else if meta.is_dir() {
         let mut held = fs::read_dir(path)?
             .map(|entry| entry.map(|e| e.path()))
@@ -151,12 +148,7 @@ fn stamp(h: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
     } else if !TOOLCHAIN_FILES.iter().any(|rel| path == root.join(rel)) {
         h.update(&meta.len().to_be_bytes());
         // The change time also moves when a file is replaced keeping its date.
-        for time in [
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-        ] {
+        for time in platform::times(&meta)? {
             h.update(&time.to_be_bytes());
         }
     }
@@ -410,7 +402,7 @@ pub(crate) fn home() -> Result<PathBuf, String> {
 pub(crate) fn dir(home: &Path, project: &Path) -> PathBuf {
     let project = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
     home.join("pr00fview/verify")
-        .join(sha256_hex(project.as_os_str().as_bytes()))
+        .join(sha256_hex(project.as_os_str().as_encoded_bytes()))
 }
 
 /// `Ok(None)`: no entry. `Err`: an entry exists but cannot be used (a miss to be healed).
@@ -447,11 +439,7 @@ fn refuse_symlinked_dirs(dir: &Path) -> Result<(), String> {
 pub(crate) fn store(dir: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("cache not written: {e}");
     refuse_symlinked_dirs(dir).map_err(|e| fail(&e))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| fail(&e))?;
+    platform::create_private_dirs(dir).map_err(|e| fail(&e))?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".tmp-")
         .tempfile_in(dir)
@@ -493,5 +481,5 @@ impl FileReader for MemoFiles<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

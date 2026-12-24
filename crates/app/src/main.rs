@@ -805,7 +805,6 @@ mod tests {
 mod t2_support {
     use super::*;
     use pr00fview_core::domain::panel::Mode;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::sync::atomic::{AtomicU32, Ordering};
     use verify_core::project_prefs::ProviderPrefs;
 
@@ -826,10 +825,11 @@ mod t2_support {
             ));
             let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../adapters/tests/fixtures/typescript-t0/project");
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&base)
-                .unwrap();
+            #[cfg_attr(not(unix), allow(unused_mut))]
+            let mut folder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+            folder.create(&base).unwrap();
             copy_tree(&sample, &base.join("project"));
             std::fs::create_dir_all(base.join("config")).unwrap();
             Self { base }
@@ -882,7 +882,11 @@ mod t2_support {
                 );
                 std::fs::write(tool.with_extension("calls"), "").unwrap();
                 std::fs::write(&tool, script).unwrap();
-                std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+                #[cfg(unix)]
+                {
+                    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+                    std::fs::set_permissions(tool, mode).unwrap();
+                }
             }
             services.execution = Some(Arc::new(verify_core::execution::LocalExecution));
         }

@@ -1,9 +1,7 @@
 //! Atomic file replacement through the public `FileWriter` port, on disposable directories.
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-    path::Path,
-};
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::{fs, path::Path};
 
 use pr00fview_core::{
     application::{save::SaveError, workspace::discover},
@@ -20,6 +18,7 @@ fn names(dir: &Path) -> Vec<String> {
     found
 }
 
+#[cfg(unix)]
 #[test]
 fn a_discovered_file_in_a_linked_src_outside_the_workspace_cannot_be_saved() {
     let dir = tempfile::tempdir().unwrap();
@@ -97,6 +96,7 @@ fn the_content_is_replaced_and_no_temp_file_stays() {
     assert_eq!(names(dir.path()), ["a.rs"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn permissions_are_preserved() {
     let dir = tempfile::tempdir().unwrap();
@@ -110,6 +110,7 @@ fn permissions_are_preserved() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_target_is_refused_and_its_destination_untouched() {
     let dir = tempfile::tempdir().unwrap();
@@ -149,6 +150,7 @@ fn a_directory_is_refused() {
     assert!(sub.is_dir());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_write_leaves_the_original_and_no_temp_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -178,6 +180,7 @@ fn a_workspace_without_src_skips_hidden_and_target_directories_on_disk() {
     assert_eq!(rust, vec![root.path().join("crates/a/src/lib.rs")]);
 }
 
+#[cfg(unix)]
 #[test]
 fn workspace_text_saves_compare_before_writing_and_stay_inside_root() {
     use verify_core::files::save_workspace_file;

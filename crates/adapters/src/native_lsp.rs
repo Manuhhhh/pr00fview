@@ -6,7 +6,6 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, PoisonError, atomic::AtomicBool},
@@ -30,7 +29,7 @@ use crate::external::{
     MAX_SENT_BYTES, ServerProcesses,
 };
 use crate::{
-    lsp,
+    lsp, platform,
     sha256::Sha256,
     supervisor::{self, Termination},
     trust, update,
@@ -105,14 +104,9 @@ fn toolchain_folder(workspace: &Path) -> &Path {
 /// Device, inode, size, and when its content and the file itself last changed.
 type Stamp = (u64, u64, u64, [i64; 4]);
 
-fn stamp(meta: &fs::Metadata) -> Stamp {
-    let times = [
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec(),
-    ];
-    (meta.dev(), meta.ino(), meta.len(), times)
+fn stamp(meta: &fs::Metadata) -> io::Result<Stamp> {
+    let (device, inode) = platform::identity(meta);
+    Ok((device, inode, meta.len(), platform::times(meta)?))
 }
 
 pub const SERVERS: [NativeTool; 5] = [
@@ -286,7 +280,7 @@ impl NativeTool {
         static READ: Mutex<BTreeMap<PathBuf, (Stamp, String)>> = Mutex::new(BTreeMap::new());
         let read = || READ.lock().unwrap_or_else(PoisonError::into_inner);
         let mut file = fs::File::open(program)?;
-        let stamp = stamp(&file.metadata()?);
+        let stamp = stamp(&file.metadata()?)?;
         if let Some((seen, digest)) = read().get(program)
             && *seen == stamp
         {
@@ -513,7 +507,7 @@ fn hadolint_findings(source: &str, bytes: &[u8]) -> Option<Vec<Diagnostic>> {
     Some(found)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

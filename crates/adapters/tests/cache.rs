@@ -1,6 +1,7 @@
 //! The opt-in whole-run cache, through `check_blocking_cached` / `check_cached`.
 //! Every check script appends to a counter file outside the checkout, so a test can
 //! tell whether `check.sh` really ran.
+#![cfg(unix)]
 
 use std::{
     fs,

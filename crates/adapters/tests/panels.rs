@@ -1,4 +1,6 @@
 //! Installed panels: their manifest, their permission and what they exchange with the window.
+#![cfg(unix)]
+
 use std::{
     collections::BTreeMap,
     fs,

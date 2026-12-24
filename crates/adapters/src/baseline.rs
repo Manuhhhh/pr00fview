@@ -23,13 +23,12 @@
 use std::{
     fs, io,
     io::Write,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use pr00fview_core::ports::statements::StatementBaseline;
 
-use crate::sha256::sha256_hex;
+use crate::{platform, sha256::sha256_hex};
 
 const HEADER: &str = "pr00fview-baseline v1";
 const PREFIX: &str = "pr00fview-baseline v";
@@ -211,11 +210,7 @@ impl StatementBaseline for FsBaseline {
         let bytes = encode(key, entries).map_err(|e| fail(&e))?;
         self.refuse_symlinked_dirs().map_err(|e| fail(&e))?;
         let dir = self.dir();
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| fail(&e))?;
+        platform::create_private_dirs(&dir).map_err(|e| fail(&e))?;
         // Keep what is being replaced, before replacing it.
         //  - no current file: the "nothing" marker;
         //  - a valid current file: its exact bytes;

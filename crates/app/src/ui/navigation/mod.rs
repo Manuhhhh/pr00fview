@@ -3,12 +3,12 @@ mod commit;
 mod explorer;
 mod files;
 mod git;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod git_tests;
 mod history;
 mod layout;
 mod pulls;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod search_tests;
 mod widgets;
 

@@ -1,5 +1,6 @@
 //! Staging and committing. Only these run on the user's explicit action.
 use super::*;
+use crate::platform::mode;
 use pr00fview_core::domain::compare::{align, runs, splice};
 use pr00fview_core::ports::git::{Block, GitWrite, Revision, WriteError};
 use std::{
@@ -74,16 +75,6 @@ fn index(root: &Path) -> io::Result<u64> {
     let mut hasher = DefaultHasher::new();
     listing.hash(&mut hasher);
     Ok(hasher.finish())
-}
-
-#[cfg(unix)]
-fn mode(metadata: &std::fs::Metadata) -> u32 {
-    std::os::unix::fs::PermissionsExt::mode(&metadata.permissions())
-}
-
-#[cfg(not(unix))]
-fn mode(_: &std::fs::Metadata) -> u32 {
-    0
 }
 
 /// What each working file holds now: a blob id and its mode, a link's target, or nothing.

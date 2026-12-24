@@ -4,13 +4,8 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsString,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        process::CommandExt,
-    },
     path::{Component, Path, PathBuf},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
@@ -28,6 +23,8 @@ use pr00fview_core::{
     ports::lsp::{LanguageSession, Location, Position, Renamed, SyncError},
 };
 use serde_json::{Value, json};
+
+use crate::platform::{self, kill_group};
 
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 4 * 1024;
@@ -91,7 +88,7 @@ impl ServerProcesses {
         if registry.closed {
             return Err(io::Error::other("the app is closing"));
         }
-        let mut child = command.spawn()?;
+        let mut child = platform::spawn_group(command)?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         registry.processes.retain(|p| lock(p).is_some());
         let process: Process = Arc::new(Mutex::new(Some(child)));
@@ -138,13 +135,6 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn kill_group(child: &Child) {
-    // SAFETY: The child leads its own group and is not reaped yet, so the id is its own.
-    unsafe {
-        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-    }
 }
 
 impl Shared {
@@ -411,7 +401,7 @@ fn read_message(output: &mut impl BufRead) -> Result<Option<Value>, &'static str
 
 fn uri(path: &Path) -> String {
     let mut out = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
+    for &byte in path.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
             out.push(byte as char);
         } else {
@@ -436,7 +426,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
         let (high, low) = (digit(input.next())?, digit(input.next())?);
         bytes.push((high * 16 + low) as u8);
     }
-    let path = PathBuf::from(OsString::from_vec(bytes));
+    let path = platform::path_of(&bytes);
     path.is_absolute().then_some(path)
 }
 
@@ -568,7 +558,6 @@ impl Session {
         command
             .args(&launch.args)
             .current_dir(&root)
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -1,5 +1,7 @@
 //! Highlighting and extension installation through the public adapter API, on disposable folders.
-use std::{fs, os::unix::fs::symlink, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::{fs, path::Path};
 
 use pr00fview_core::{domain::highlight::Span, ports::highlight::Highlighter};
 use tempfile::TempDir;
@@ -188,6 +190,7 @@ fn source_folder(tmp: &Path) -> std::path::PathBuf {
     src
 }
 
+#[cfg(unix)]
 #[test]
 fn install_copies_regular_files_and_reports_the_destination() {
     let tmp = TempDir::new().unwrap();
@@ -231,6 +234,7 @@ fn install_refuses_a_folder_without_grammar_or_theme() {
     assert!(!ext.join("plain").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn install_refuses_symlinked_sources_oversized_files_and_missing_folders() {
     let tmp = TempDir::new().unwrap();

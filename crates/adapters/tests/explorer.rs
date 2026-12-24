@@ -1,8 +1,9 @@
 //! Every operation on disposable folders. The trash tests run in a child process whose HOME
 //! and XDG_DATA_HOME are inside the same temporary directory, never the user's.
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::{
     fs,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -91,6 +92,7 @@ fn a_cut_entry_takes_a_free_name_where_it_lands() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_copy_gets_a_free_name_and_keeps_links_as_links() {
     let (dir, root) = project();
@@ -113,6 +115,7 @@ fn a_copy_gets_a_free_name_and_keeps_links_as_links() {
     }));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_is_the_target_of_an_operation_and_never_a_way_out() {
     let (dir, root) = project();
@@ -218,6 +221,7 @@ fn undoing_a_creation_or_a_copy_trashes_it_only_when_unchanged() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_read_only_folder_copies_without_leftovers() {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};

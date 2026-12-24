@@ -1,13 +1,14 @@
 use pr00fview_core::ports::navigation::Navigation;
+#[cfg(unix)]
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 use std::{
-    ffi::OsStr,
     fs,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
 use verify_core::navigation::Project;
 
+#[cfg(unix)]
 #[test]
 fn search_is_relative_bounded_and_skips_binary_and_build_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -179,6 +180,7 @@ fn run_git(root: &Path, args: &[&str]) {
     assert!(done.success(), "{args:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_diffs_read_together_are_the_ones_read_one_by_one() {
     let dir = tempfile::tempdir().unwrap();

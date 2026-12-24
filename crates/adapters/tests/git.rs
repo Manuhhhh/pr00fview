@@ -2,10 +2,10 @@ use pr00fview_core::{
     domain::compare::{align, runs},
     ports::git::{Block, Entry, GitRead, GitWrite, Group, Sides, Status, WriteError},
 };
+#[cfg(unix)]
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 use std::{
-    ffi::OsStr,
     fs,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -219,6 +219,7 @@ fn only_a_filter_of_the_repository_is_refused() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_name_that_is_not_text_is_listed_like_any_other() {
     let dir = repository();

@@ -252,7 +252,7 @@ fn declared_theorems(snapshot: &Snapshot) -> Vec<String> {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::{collections::HashMap, fs, io, sync::Mutex};
 

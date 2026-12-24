@@ -10,6 +10,10 @@ mod bounded;
 pub mod bun;
 mod cache;
 pub mod drafts;
+#[cfg(unix)]
+pub mod execution;
+#[cfg(windows)]
+#[path = "execution/unavailable.rs"]
 pub mod execution;
 pub mod explorer;
 pub mod external;
@@ -27,10 +31,15 @@ pub mod navigation;
 pub mod palettes;
 mod panels;
 pub mod picture;
+mod platform;
 pub mod preferences;
 pub mod project_prefs;
 pub mod reading;
 pub mod recent;
+#[cfg(unix)]
+mod runner;
+#[cfg(windows)]
+#[path = "runner/unavailable.rs"]
 mod runner;
 pub mod rust;
 mod rust_names;
@@ -39,6 +48,10 @@ pub mod sha256;
 pub mod sound;
 pub mod sql;
 pub mod supervisor;
+#[cfg(unix)]
+pub mod terminal;
+#[cfg(windows)]
+#[path = "terminal/unavailable.rs"]
 pub mod terminal;
 pub mod tla;
 pub mod trust;

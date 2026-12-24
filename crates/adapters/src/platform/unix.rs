@@ -1,0 +1,109 @@
+use std::{
+    ffi::{CString, OsStr},
+    fs, io,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command},
+};
+
+pub(crate) use std::os::unix::fs::symlink;
+
+/// A path as Git or a server wrote it.
+pub(crate) fn path_of(bytes: &[u8]) -> PathBuf {
+    OsStr::from_bytes(bytes).into()
+}
+
+pub(crate) fn mode(meta: &fs::Metadata) -> u32 {
+    meta.permissions().mode()
+}
+
+pub(crate) fn is_executable(meta: &fs::Metadata) -> bool {
+    mode(meta) & 0o111 != 0
+}
+
+pub(crate) fn make_executable(path: &Path) -> io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+/// Creates a folder, and those above it, that only the user can enter.
+pub(crate) fn create_private_dirs(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+/// Its last write and its last change, in seconds and nanoseconds. The change also moves
+/// when a file is replaced keeping its date.
+pub(crate) fn times(meta: &fs::Metadata) -> io::Result<[i64; 4]> {
+    Ok([
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    ])
+}
+
+/// The device and the number of a file, which its path does not tell.
+pub(crate) fn identity(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+/// Opens a file without following a link in its last part, nor waiting on a pipe.
+pub(crate) fn open_nofollow(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// A rename that fails when the destination exists, in one step.
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    let c = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: both arguments are NUL-terminated strings that outlive the call.
+    #[cfg(target_os = "linux")]
+    let status = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Whether the user may add and remove entries of a folder.
+pub(crate) fn is_writable(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid C string for the whole call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Starts a program at the head of a group of its own, so `kill_group` reaches what it starts.
+pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Child> {
+    command.process_group(0).spawn()
+}
+
+/// Kills a child of `spawn_group`, not reaped yet, with its group.
+pub(crate) fn kill_group(child: &Child) {
+    // SAFETY: The child leads its own group and is not reaped yet, so the id is its own.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+}

@@ -1,13 +1,8 @@
 //! The explorer's file operations on the local filesystem, with the freedesktop trash.
 use std::{
-    ffi::CString,
     ffi::OsString,
     fs, io,
     io::Read,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{OpenOptionsExt, symlink},
-    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -17,7 +12,10 @@ use pr00fview_core::{
     ports::explorer::{Explorer, Failure},
 };
 
-use crate::sha256::{Sha256, sha256_hex};
+use crate::{
+    platform::{is_writable, open_nofollow, path_of, rename_noreplace, symlink},
+    sha256::{Sha256, sha256_hex},
+};
 
 /// Names tried before giving up on a free copy name.
 const COPIES: usize = 1000;
@@ -79,31 +77,6 @@ fn existing(root: &Path, path: &Path) -> Result<(PathBuf, fs::Metadata), Failure
     Ok((full, meta))
 }
 
-/// A rename that fails when the destination exists, in one step.
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
-    let (from, to) = (c(from)?, c(to)?);
-    // SAFETY: both arguments are NUL-terminated strings that outlive the call.
-    #[cfg(target_os = "linux")]
-    let status = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    // SAFETY: as above.
-    #[cfg(target_os = "macos")]
-    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 /// Digest of an entry and everything below it. Links are read, never followed.
 fn stamp(path: &Path) -> io::Result<String> {
     let mut hash = Sha256::new();
@@ -115,11 +88,11 @@ fn digest(path: &Path, inside: &Path, hash: &mut Sha256) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     let mut field = |kind: u8, content: &[u8]| {
         hash.update(&[kind]);
-        hash.update(sha256_hex(inside.as_os_str().as_bytes()).as_bytes());
+        hash.update(sha256_hex(inside.as_os_str().as_encoded_bytes()).as_bytes());
         hash.update(sha256_hex(content).as_bytes());
     };
     if meta.is_symlink() {
-        field(b'l', fs::read_link(path)?.as_os_str().as_bytes());
+        field(b'l', fs::read_link(path)?.as_os_str().as_encoded_bytes());
     } else if meta.is_dir() {
         field(b'd', b"");
         for name in names(path)? {
@@ -141,13 +114,6 @@ fn names(dir: &Path) -> io::Result<Vec<OsString>> {
         .collect::<io::Result<Vec<_>>>()?;
     names.sort();
     Ok(names)
-}
-
-fn open_nofollow(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
 }
 
 /// Copies an entry to a path that must not exist. Links are copied as links. Folders stay
@@ -207,11 +173,7 @@ fn holds_locked_folder(full: &Path) -> bool {
     if !fs::symlink_metadata(full).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    let Ok(path) = CString::new(full.as_os_str().as_bytes()) else {
-        return true;
-    };
-    // SAFETY: `path` is a valid C string for the whole call.
-    if unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0 {
+    if !is_writable(full) {
         return true;
     }
     names(full).is_ok_and(|all| all.iter().any(|name| holds_locked_folder(&full.join(name))))
@@ -276,7 +238,7 @@ fn restore(full: &Path, content: &str, ticket: &str) -> Result<(), Failure> {
             Ok(())
         }
         // The trash is on another filesystem: copy back and leave the trashed one there.
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             let folder = full.parent().ok_or(Failure::Outside)?;
             let name = full.file_name().ok_or(Failure::Outside)?;
             let staging = tempfile::Builder::new()
@@ -309,7 +271,7 @@ fn hollow(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> bool {
     for entry in entries {
         let Ok(entry) = entry else { return false };
         let name = entry.file_name();
-        let skipped = name.as_bytes().starts_with(b".") || name == "target";
+        let skipped = name.as_encoded_bytes().starts_with(b".") || name == "target";
         if entry.file_type().is_ok_and(|t| t.is_dir()) && !skipped && name != "node_modules" {
             let path = dir.join(name);
             if hollow(root, &path, out) {
@@ -328,7 +290,7 @@ fn hollow(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> bool {
 fn ignored(root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
     let input: Vec<u8> = paths
         .iter()
-        .flat_map(|p| p.as_os_str().as_bytes().iter().copied().chain([0]))
+        .flat_map(|p| p.as_os_str().as_encoded_bytes().iter().copied().chain([0]))
         .collect();
     let run = || -> io::Result<Vec<u8>> {
         let mut list = tempfile::tempfile()?;
@@ -351,7 +313,7 @@ fn ignored(root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
         .unwrap_or_default()
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
-        .map(|path| std::ffi::OsStr::from_bytes(path).into())
+        .map(path_of)
         .collect()
 }
 
@@ -497,7 +459,7 @@ impl Explorer for LocalExplorer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

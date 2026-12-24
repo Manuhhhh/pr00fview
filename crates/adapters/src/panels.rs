@@ -4,7 +4,6 @@
 use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
@@ -154,7 +153,6 @@ impl Session {
         command
             .args(&launch.args)
             .current_dir(&launch.workspace)
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
