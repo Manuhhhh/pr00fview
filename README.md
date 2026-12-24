@@ -8,7 +8,15 @@ servers, linters, panels of their own and lists of the tests or properties of th
 Support for Rust, Lean (with Aeneas), TypeScript, Blood, Vitest, TLA-ts and Bun comes
 built in only because those are the ones I use. You can switch it off.
 
-Pr00fview runs on Linux and, since recently, on [Windows](#windows).
+**Pr00fview supports Linux and Windows**, both 64-bit x86. Download it from the
+[releases](https://github.com/Manuhhhh/pr00fview/releases/latest):
+
+| System | File | To start it |
+| --- | --- | --- |
+| Linux, glibc 2.35 or newer | `Pr00fview-<version>-x86_64.AppImage` | `chmod +x` it and run it |
+| Windows 11 | `Pr00fview-<version>-x86_64-windows.zip` | Extract it to a folder of yours and open `pr00fview.exe` |
+
+A few things work differently or are missing on Windows: see [Windows](#windows).
 
 ![A Rust function open beside the Lean theorem that states its contract](docs/images/contracts.png)
 
@@ -32,6 +40,7 @@ This project came about for the love of it, with the initiative of inventing a t
 | Run a shell or a coding agent | [Terminals](#terminals) |
 | Browse and query a database | [SQL](#sql) |
 | Check Rust against its Lean contracts | [Verification states](#verification-states), [Statement changes](#statement-changes) |
+| Know what changes on Windows | [Windows](#windows) |
 | Build from source | [Local development](#local-development) |
 
 Aeneas and Lean are optional: without them it is a code editor with Git, search and terminals.
