@@ -131,7 +131,7 @@ impl ReviewView {
         let modified = draft.editor.read(cx).modified();
         let lintable = !modified && self.lintable(&draft.path);
         // With nothing to say, its padding would still draw an empty box beside the bar.
-        if !modified && !lintable && !self.contracts_shown() {
+        if !lintable && !self.contracts_shown() {
             return None;
         }
         let coverage = self.contracts_shown().then(|| {
@@ -144,27 +144,12 @@ impl ReviewView {
                         .map(|(label, color)| div().text_color(rgb(color)).child(label)),
                 )
         });
-        Some(
-            row()
-                .gap(zpx(8.))
-                .children(coverage)
-                .children(modified.then(|| {
-                    div()
-                        .text_color(rgb(ink::muted()))
-                        .text_size(zpx(12.))
-                        .child(tr("modificado", "modified"))
-                }))
-                .when(modified, |el| {
-                    el.child(self.save_button(cx))
-                        .child(self.discard_button(cx))
-                })
-                .when(lintable, |el| {
-                    el.child(
-                        small_button("lint", "Lint".into(), true)
-                            .on_click(cx.listener(|v, _, _, cx| v.lint_open(cx))),
-                    )
-                }),
-        )
+        Some(row().gap(zpx(8.)).children(coverage).when(lintable, |el| {
+            el.child(
+                small_button("lint", "Lint".into(), true)
+                    .on_click(cx.listener(|v, _, _, cx| v.lint_open(cx))),
+            )
+        }))
     }
 
     fn draft_pane(&self, draft: &super::Draft, cx: &mut Context<Self>) -> Div {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::windows::WindowRef;
 #[path = "execution/tests.rs"]
 mod execution;
 #[path = "lsp/tests.rs"]
@@ -4182,7 +4183,7 @@ fn saving_over_an_outside_change_asks_and_only_then_overwrites() {
         vec![
             Box::new(edit),
             Box::new(|v, files, cx| {
-                let Some(Pending::Overwrite(seen)) = v.discard.clone() else {
+                let Some(Pending::Overwrite { theirs: seen, .. }) = v.discard.clone() else {
                     return false;
                 };
                 assert_eq!(seen, "theirs");
@@ -4193,7 +4194,7 @@ fn saving_over_an_outside_change_asks_and_only_then_overwrites() {
                 true
             }),
             Box::new(|v, files, cx| {
-                let Some(Pending::Overwrite(seen)) = v.discard.clone() else {
+                let Some(Pending::Overwrite { theirs: seen, .. }) = v.discard.clone() else {
                     return false;
                 };
                 assert_eq!(seen, "newer");
@@ -4211,6 +4212,99 @@ fn saving_over_an_outside_change_asks_and_only_then_overwrites() {
             }),
         ],
     );
+}
+
+/// Opens a second file beside `Proof.lean`, edits `edited` and closes it, then runs `rest`.
+fn closing_an_edit_of(edited: &'static str, rest: Vec<FileStep>) {
+    let window = move || WindowRef::File(PathBuf::from("demo").join(edited));
+    let mut steps: Vec<FileStep> = vec![
+        Box::new(move |v, _, cx| {
+            if edited == "Proof.lean" {
+                let editor = v.editor.as_ref().unwrap().editor.clone();
+                editor.update(cx, |e, cx| e.type_text("mine ", cx));
+            }
+            true
+        }),
+        // Its own step, as in the app: the edit is delivered before the next open.
+        Box::new(|v, _, cx| {
+            v.windows.beside = true;
+            v.open_document(None, PathBuf::from("demo/Other.lean"), None, cx);
+            true
+        }),
+        Box::new(move |v, _, cx| {
+            let draft = v.editor.as_ref().unwrap();
+            if !draft.path.ends_with("Other.lean") {
+                return false;
+            }
+            assert_eq!(v.windows.files.len(), 2);
+            if edited == "Other.lean" {
+                let editor = draft.editor.clone();
+                editor.update(cx, |e, cx| e.type_text("mine ", cx));
+            }
+            v.close_file(window(), cx);
+            assert_eq!(v.discard, Some(Pending::CloseFile(window())));
+            // Enter saves.
+            assert_eq!(v.modal_choice, SAVE_CHOICE);
+            true
+        }),
+    ];
+    steps.extend(rest);
+    with_open_file(PathBuf::from("demo"), "text", false, steps);
+}
+
+/// The edit was written, its window is gone and `left` is on screen.
+fn saved_and_closed(left: &'static str) -> FileStep {
+    Box::new(move |v, files, cx| {
+        if v.windows.files.len() != 1 || !v.editor.as_ref().unwrap().path.ends_with(left) {
+            return false;
+        }
+        assert_eq!(*files.0.lock().unwrap(), "mine text");
+        assert_eq!((&v.discard, v.unsaved_file(cx)), (&None, None));
+        true
+    })
+}
+
+#[test]
+fn saving_from_the_close_question_writes_the_file_and_closes_it() {
+    for (edited, left) in [("Other.lean", "Proof.lean"), ("Proof.lean", "Other.lean")] {
+        closing_an_edit_of(
+            edited,
+            vec![
+                Box::new(|v, _, cx| {
+                    v.save_and_close(cx);
+                    true
+                }),
+                saved_and_closed(left),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_close_that_would_overwrite_asks_again_and_keeps_the_window_until_then() {
+    for (edited, left) in [("Other.lean", "Proof.lean"), ("Proof.lean", "Other.lean")] {
+        closing_an_edit_of(
+            edited,
+            vec![
+                Box::new(|v, files, cx| {
+                    *files.0.lock().unwrap() = "theirs".into();
+                    v.save_and_close(cx);
+                    true
+                }),
+                Box::new(move |v, files, cx| {
+                    let Some(Pending::Overwrite { path, .. }) = &v.discard else {
+                        return false;
+                    };
+                    assert!(path.ends_with(edited));
+                    assert_eq!(*files.0.lock().unwrap(), "theirs");
+                    assert_eq!(v.windows.files.len(), 2);
+                    v.confirm_discard(cx);
+                    true
+                }),
+                saved_and_closed(left),
+            ],
+        );
+    }
 }
 
 #[test]

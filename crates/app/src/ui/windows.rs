@@ -501,6 +501,17 @@ impl ReviewView {
         }
     }
 
+    /// «Guardar» in that question: the window closes once its file is written.
+    pub(super) fn save_and_close(&mut self, cx: &mut Context<Self>) {
+        let Some(Pending::CloseFile(window)) = self.discard.take() else {
+            return;
+        };
+        if let Some(path) = self.window_path(&window) {
+            self.save_draft(path, None, Some(window), cx);
+        }
+        cx.notify();
+    }
+
     fn holds_edit(&self, window: &WindowRef, cx: &gpui::App) -> bool {
         self.window_path(window).is_some_and(|path| {
             !self.listed(&path, Some(window))
@@ -1030,9 +1041,7 @@ impl ReviewView {
                         .text_color(rgb(ink::amber()))
                         .child(badge)
                 }))
-                .when(modified, |el| {
-                    el.child(div().flex_none().text_color(rgb(ink::amber())).child("●"))
-                })
+                .when(modified, |el| el.child(unsaved_dot()))
                 .child(self.pin_button(window.clone(), cx))
                 .children((!pinned).then(|| {
                     row()
@@ -1063,6 +1072,11 @@ impl ReviewView {
     }
 }
 
+/// The mark of a file with unsaved changes.
+pub(super) fn unsaved_dot() -> Div {
+    div().flex_none().text_color(rgb(ink::white())).child("●")
+}
+
 /// The body of the question before closing an edited file.
 pub(super) fn close_body(window: &WindowRef) -> String {
     let file = match window {
@@ -1070,8 +1084,8 @@ pub(super) fn close_body(window: &WindowRef) -> String {
         WindowRef::Tab(_) | WindowRef::Settings | WindowRef::Workspace(_) => String::new(),
     };
     localize!(
-        "Se perderán los cambios sin guardar de {file}.",
-        "Unsaved changes to {file} will be lost."
+        "¿Guardar los cambios de {file} antes de cerrarlo?",
+        "Save the changes to {file} before closing it?"
     )
 }
 

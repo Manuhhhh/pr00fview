@@ -12,7 +12,7 @@ use super::*;
 use super::{history, pulls};
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
-use crate::ui::windows::WindowRef;
+use crate::ui::windows::{WindowRef, unsaved_dot};
 use gpui::{AnyElement, ScrollHandle, Stateful, rgba};
 use pr00fview_core::domain::compare::{
     Row, Shown, align, change_line, counts as row_counts, fold, follow, line_in, runs, section_at,
@@ -1991,13 +1991,7 @@ impl ReviewView {
             }
         }
         if modified {
-            notes.push(
-                tr(
-                    "Borrador sin guardar: guardalo antes de preparar esta versión",
-                    "Unsaved draft: save it before staging this version",
-                )
-                .into(),
-            );
+            // The dot beside its name says it.
         } else if !drafted && working(entry) && matches!(section.body, Body::Text(_)) {
             notes.push(
                 tr(
@@ -2030,6 +2024,7 @@ impl ReviewView {
             .gap(zpx(10.))
             .child(file_icon(&entry.path))
             .child(div().min_w_0().truncate().child(title(entry)))
+            .children(modified.then(unsaved_dot))
             .child(counts(&counted).ml(px(0.)))
             .child(
                 div()
@@ -2061,20 +2056,13 @@ impl ReviewView {
                     .on_click(cx.listener(move |v, _, _, cx| v.git_open_file(at, cx)))
                 })
             });
-        let second_line = row()
-            .gap(zpx(10.))
-            .text_size(zpx(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(rgb(if modified { ink::amber() } else { ink::muted() }))
-                    .child(notes.join(" · ")),
-            )
-            .when(modified, |el| {
-                el.child(self.save_button(cx))
-                    .child(self.discard_button(cx))
-            });
+        let second_line = row().gap(zpx(10.)).text_size(zpx(12.)).child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_color(rgb(ink::muted()))
+                .child(notes.join(" · ")),
+        );
         div()
             .flex()
             .flex_col()

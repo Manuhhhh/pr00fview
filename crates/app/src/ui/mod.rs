@@ -798,10 +798,13 @@ fn modal_key(key: &str, modifiers: &Modifiers) -> ModalKey {
     }
 }
 
+/// The place of «Guardar» in the question before closing an edited file.
+const SAVE_CHOICE: usize = 2;
+
 /// What the confirmation modal is asking about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Pending {
-    /// «Descartar», from the editor header or the File menu.
+    /// «Descartar cambios…», from the File menu.
     Discard,
     /// Closing this file's window would drop its draft.
     CloseFile(windows::WindowRef),
@@ -825,8 +828,14 @@ enum Pending {
     },
     /// Editing this change inside the comparison would drop the draft.
     Compare(navigation::Key),
-    /// Saving would replace what another process wrote; carries what is on disk now.
-    Overwrite(String),
+    /// Saving would replace what another process wrote.
+    Overwrite {
+        path: PathBuf,
+        /// What is on disk now.
+        theirs: String,
+        /// The window that was being closed when the save was asked for.
+        closing: Option<windows::WindowRef>,
+    },
 }
 
 impl Pending {
@@ -838,7 +847,7 @@ impl Pending {
             Self::Trust(_) => trust::title(),
             Self::Delete { .. } => tr("¿Enviar a la papelera?", "Move to the trash?"),
             Self::CloseWorkspace { .. } => tr("¿Quitar este proyecto?", "Remove this project?"),
-            Self::Overwrite(_) => tr(
+            Self::Overwrite { .. } => tr(
                 "El archivo cambió mientras lo editabas",
                 "The file changed while you were editing it",
             ),
@@ -892,7 +901,7 @@ impl Pending {
                 }
                 body
             }
-            Self::Overwrite(_) => localize!(
+            Self::Overwrite { .. } => localize!(
                 "Otro proceso modificó {file} mientras lo editabas. Si guardás igual, se pierden \
                  esos cambios.",
                 "Another process changed {file} while you were editing it. Saving anyway loses \
@@ -921,7 +930,7 @@ impl Pending {
             Self::Trust(_) => tr("Confiar y ejecutar", "Trust and run"),
             Self::Delete { .. } => tr("Enviar a la papelera", "Move to trash"),
             Self::CloseWorkspace { .. } => tr("Quitar", "Remove"),
-            Self::Overwrite(_) => tr("Guardar igual", "Save anyway"),
+            Self::Overwrite { .. } => tr("Guardar igual", "Save anyway"),
             Self::OpenWorkspace(_) | Self::Compare(_) => {
                 tr("Descartar y abrir", "Discard and open")
             }
@@ -1314,8 +1323,12 @@ impl ReviewView {
 
     /// Opens the confirmation modal and takes the keyboard back so `Escape` cancels it.
     fn ask(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        // Closing a file starts on «Guardar», which loses nothing; the rest on «Cancelar».
+        self.modal_choice = match pending {
+            Pending::CloseFile(_) => SAVE_CHOICE,
+            _ => 0,
+        };
         self.discard = Some(pending);
-        self.modal_choice = 0;
         self.refocus = true;
         cx.notify();
     }
@@ -1360,7 +1373,11 @@ impl ReviewView {
             Pending::Trust(_) => {}
             Pending::Delete { path, .. } => self.trash_entry(path, cx),
             Pending::Compare(change) => self.git_replace_draft(change, cx),
-            Pending::Overwrite(seen) => self.save_over(Some(seen), cx),
+            Pending::Overwrite {
+                path,
+                theirs,
+                closing,
+            } => self.save_draft(path, Some(theirs), closing, cx),
         }
         cx.notify();
     }
@@ -2052,25 +2069,46 @@ impl ReviewView {
     /// Capture the compare-before-write baseline and the text to write.
     /// A successful write invalidates the last run even if it cannot be read back.
     fn save(&mut self, cx: &mut Context<Self>) {
-        self.save_over(None, cx);
+        if let Some(path) = self.editor.as_ref().map(|d| d.path.clone()) {
+            self.save_draft(path, None, None, cx);
+        }
     }
 
-    /// Writes the draft if the disk still holds `expected`, by default what was opened.
-    fn save_over(&mut self, expected: Option<String>, cx: &mut Context<Self>) {
-        let index = self.current;
-        let Some(draft) = &self.editor else {
+    /// Writes the draft of `path`, on screen or waiting in its window, if the disk still holds
+    /// `expected`, by default what was opened. `closing` is closed once everything is written.
+    fn save_draft(
+        &mut self,
+        path: PathBuf,
+        expected: Option<String>,
+        closing: Option<windows::WindowRef>,
+        cx: &mut Context<Self>,
+    ) {
+        let on_screen = self.editor.as_ref().is_some_and(|d| d.path == path);
+        let index = if on_screen {
+            self.current
+        } else {
+            self.targets.iter().position(|t| t.rust == path)
+        };
+        let Some(editor) = self.draft_of(&path).map(|d| d.editor.clone()) else {
             return;
         };
-        if index.is_some_and(|i| self.targets.get(i).is_none_or(|t| t.rust != draft.path))
+        if index.is_some_and(|i| self.targets.get(i).is_none_or(|t| t.rust != path))
             || (index.is_none() && self.root.is_none())
             || !self.activity.start(Activity::Saving)
         {
+            // Asked for in a question that is gone by now: say why the window stays.
+            if closing.is_some() {
+                let file = path.display();
+                self.notice = Some(localize!(
+                    "No se puede guardar {file} ahora: sigue abierto",
+                    "Cannot save {file} right now: it stays open"
+                ));
+                cx.notify();
+            }
             return;
         }
-        let editor = draft.editor.clone();
         let edited = editor.read(cx).text().to_owned();
         let persisted = expected.unwrap_or_else(|| editor.read(cx).persisted().to_owned());
-        let path = draft.path.clone();
         let destination = path.clone();
         let load = self.document_loader(index, &path, false);
         let look = self.document_loader(index, &path, false);
@@ -2099,17 +2137,26 @@ impl ReviewView {
                 this.refresh_execution(cx);
                 match result {
                     Err(e) => {
-                        if matches!(e, SaveError::ChangedOnDisk | SaveError::Unreadable(_)) {
+                        if on_screen
+                            && matches!(e, SaveError::ChangedOnDisk | SaveError::Unreadable(_))
+                        {
                             this.review_outdated = true;
                         }
                         this.notice = Some(save_failed_notice(&path, &e));
                         if let Some(theirs) = theirs {
-                            this.ask(Pending::Overwrite(theirs), cx);
+                            let pending = Pending::Overwrite {
+                                path,
+                                theirs,
+                                closing,
+                            };
+                            this.ask(pending, cx);
                         }
                     }
                     Ok(reloaded) => {
                         editor.update(cx, |editor, cx| editor.mark_persisted(written, cx));
-                        this.lsp_saved(cx);
+                        if on_screen {
+                            this.lsp_saved(cx);
+                        }
                         this.outdate_execution();
                         this.evidence.invalidate_after_save();
                         this.verdict_epoch += 1;
@@ -2118,6 +2165,8 @@ impl ReviewView {
                         }
                         this.refresh_navigation(&path, cx);
                         this.notice = Some(match reloaded {
+                            // The review on screen is of another file.
+                            _ if !on_screen => tr(SAVED_NOTICE, "Saved").into(),
                             Ok((review, readings)) => {
                                 this.readings = readings;
                                 this.show_review(index, review);
@@ -2134,6 +2183,12 @@ impl ReviewView {
                                 reload_failed_notice(&path, &e)
                             }
                         });
+                        // What was typed while it was being written keeps the window open.
+                        if let Some(window) = closing
+                            && !editor.read(cx).modified()
+                        {
+                            this.drop_file(&window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -2575,62 +2630,6 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// «Guardar»: shown only while the draft is modified.
-    pub(super) fn save_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = self.activity == Activity::Idle;
-        let label = if self.activity == Activity::Saving {
-            tr("Guardando…", "Saving…")
-        } else {
-            tr("Guardar", "Save")
-        };
-        div()
-            .id("save")
-            .flex_none()
-            .px(zpx(13.))
-            .line_height(zpx(30.))
-            .rounded(zpx(4.))
-            .border_1()
-            .border_color(rgb(if enabled { ink::white() } else { ink::line() }))
-            .bg(rgb(ink::selected()))
-            .text_size(zpx(12.))
-            .text_color(rgb(if enabled {
-                ink::white()
-            } else {
-                ink::disabled()
-            }))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::active())))
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-            })
-            .child(label)
-    }
-
-    /// «Descartar»: asks before reverting the draft to the saved text.
-    pub(super) fn discard_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = self.activity == Activity::Idle;
-        div()
-            .id("discard")
-            .flex_none()
-            .px(zpx(13.))
-            .line_height(zpx(30.))
-            .rounded(zpx(4.))
-            .border_1()
-            .border_color(rgb(ink::line()))
-            .text_size(zpx(12.))
-            .text_color(rgb(if enabled {
-                ink::white()
-            } else {
-                ink::disabled()
-            }))
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::selected())))
-                    .on_click(cx.listener(|this, _, _, cx| this.ask(Pending::Discard, cx)))
-            })
-            .child(tr("Descartar", "Discard"))
-    }
-
     /// Every key while a confirmation modal is open: arrows and Tab move between its
     /// buttons, Enter presses the one selected and Escape cancels.
     fn modal_keystroke(
@@ -2641,7 +2640,11 @@ impl ReviewView {
     ) {
         let closing = self.discard.is_none();
         let answers = self.close_answers();
-        let buttons = if closing { answers.len() } else { 2 };
+        let buttons = match &self.discard {
+            None => answers.len(),
+            Some(Pending::CloseFile(_)) => SAVE_CHOICE + 1,
+            Some(_) => 2,
+        };
         match modal_key(&stroke.key, &stroke.modifiers) {
             ModalKey::Step(step) => {
                 let next = self.modal_choice as isize + step;
@@ -2649,6 +2652,7 @@ impl ReviewView {
                 cx.notify();
             }
             ModalKey::Press if closing => self.answer_close(answers[self.modal_choice], cx),
+            ModalKey::Press if self.modal_choice == SAVE_CHOICE => self.save_and_close(cx),
             ModalKey::Press if self.modal_choice == 1 => self.confirm_modal(window, cx),
             ModalKey::Press => self.cancel_discard(window, cx),
             ModalKey::Cancel if closing => self.answer_close(CloseAnswer::Cancel, cx),
@@ -2659,11 +2663,22 @@ impl ReviewView {
 
     /// The overlay that asks before dropping the draft.
     fn discard_modal(&self, pending: &Pending, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let file = self
-            .unsaved_file(cx)
+        let asked = match pending {
+            Pending::Overwrite { path, .. } => Some(path.clone()),
+            _ => self.unsaved_file(cx),
+        };
+        let file = asked
             .or_else(|| self.editor.as_ref().map(|d| d.path.clone()))
             .map(|path| path.display().to_string())
             .unwrap_or_default();
+        let save = matches!(pending, Pending::CloseFile(_)).then(|| {
+            modal_button(
+                "discard-save",
+                tr("Guardar", "Save"),
+                self.modal_choice == SAVE_CHOICE,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.save_and_close(cx)))
+        });
         modal_box(
             "discard-modal",
             pending.title(),
@@ -2686,7 +2701,9 @@ impl ReviewView {
                     self.modal_choice == 1,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_modal(window, cx))),
-            ],
+            ]
+            .into_iter()
+            .chain(save),
         )
     }
 
