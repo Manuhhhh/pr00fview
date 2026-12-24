@@ -7,6 +7,10 @@
 #ifndef Id
   #define Id "Pr00fview"
 #endif
+; What lists the programs that run; the test gives one that does not exist.
+#ifndef Locator
+  #define Locator "WbemScripting.SWbemLocator"
+#endif
 
 [Setup]
 AppId={#Id}
@@ -139,8 +143,32 @@ begin
     PutBack;
 end;
 
+{ How many programs of this folder cannot be written, as happens while they run. }
+function Held: Integer;
+var
+  Entry: TFindRec;
+  Folder: String;
+begin
+  Result := 0;
+  Folder := ExpandConstant('{app}\');
+  { Also those set aside by an update, such as pr00fview.exe.old0. }
+  if FindFirst(Folder + 'pr00fview.*', Entry) then
+    try
+      repeat
+        try
+          TFileStream.Create(Folder + Entry.Name, fmOpenReadWrite).Free;
+        except
+          Log('In use: ' + Entry.Name);
+          Result := Result + 1;
+        end;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+end;
+
 { How many programs of this folder run, after asking them to end if Stop. }
-function Running(Stop: Boolean): Integer;
+function Listed(Stop: Boolean): Integer;
 var
   Locator, Service, Found, Process: Variant;
   Folder, Path: String;
@@ -148,7 +176,7 @@ var
 begin
   Result := 0;
   Folder := Lowercase(ExpandConstant('{app}\pr00fview.'));
-  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Locator := CreateOleObject('{#Locator}');
   Service := Locator.ConnectServer('.', 'root\cimv2');
   Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name LIKE ''pr00fview.%''');
   for I := 0 to Found.Count - 1 do begin
@@ -165,6 +193,18 @@ begin
           end;
       end;
     end;
+  end;
+end;
+
+{ The same without that list, which Windows may have disabled or damaged: then none is ended,
+  and the user is told to close them. }
+function Running(Stop: Boolean): Integer;
+begin
+  try
+    Result := Listed(Stop);
+  except
+    Log('Programs not listed: ' + GetExceptionMessage);
+    Result := Held;
   end;
 end;
 

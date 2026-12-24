@@ -9,6 +9,8 @@ $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${id}_is1"
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) "$id.lnk"
 $started = @()
 
+# Waits for the uninstaller, which goes on from a copy of itself for a moment.
+function Gone { foreach ($wait in 1..40) { if (Test-Path $app) { Start-Sleep -Milliseconds 250 } }; -not (Test-Path $app) }
 function Check($what, $holds) { if (-not $holds) { throw "FAILED: $what" }; "ok: $what" }
 function Run($file, $more = @()) {
     $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
@@ -32,8 +34,10 @@ New-Item -ItemType Directory $top | Out-Null
 try {
     $iscc = "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x86)} |
         ForEach-Object { Join-Path $_ 'Inno Setup 7\ISCC.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-    foreach ($version in '1.0.0', '1.1.0') {
-        & $iscc /Qp "/DVersion=$version" "/DId=$id" "/O$top" "/F$version" "$PSScriptRoot\installer.iss"
+    # The last one cannot list the programs that run, as when WMI is disabled.
+    foreach ($version in '1.0.0', '1.1.0', '1.2.0') {
+        $more = @(if ($version -eq '1.2.0') { '/DLocator=Pr00fview.Missing' })
+        & $iscc @more /Qp "/DVersion=$version" "/DId=$id" "/O$top" "/F$version" "$PSScriptRoot\installer.iss"
         if ($LASTEXITCODE -ne 0) { throw 'the installer did not compile' }
     }
 
@@ -64,10 +68,18 @@ try {
     $second = StandIn
     $null = Run "$app\unins000.exe" '/CLOSERUNNING'
     Check 'uninstalling ends what runs when it is told to' ($process.HasExited -and $second.HasExited)
-    # It goes on from a copy of itself for a moment.
-    foreach ($wait in 1..40) { if (Test-Path $app) { Start-Sleep -Milliseconds 250 } }
-    Check 'uninstalling leaves no files' (-not (Test-Path $app))
+    Check 'uninstalling leaves no files' (Gone)
     Check 'uninstalling leaves no entry and no link' (-not ((Test-Path $entry) -or (Test-Path $link)))
+
+    Check 'one that cannot list programs installs' ((Install '1.2.0') -eq 0)
+    $process = StandIn
+    foreach ($more in @(), @('/CLOSERUNNING')) {
+        $null = Run "$app\unins000.exe" $more
+        Check "without the list it spares what runs $more" ((-not $process.HasExited) -and (Test-Path "$app\pr00fview.com"))
+    }
+    $process.Kill(); $process.WaitForExit()
+    $null = Run "$app\unins000.exe"
+    Check 'without the list it uninstalls when nothing runs' (Gone)
     'installer: all checks passed'
 } finally {
     $started | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill(); $_.WaitForExit() }

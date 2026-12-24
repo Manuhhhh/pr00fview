@@ -114,7 +114,8 @@ The installer needs [Inno Setup 7](https://jrsoftware.org/isdl.php) to be built.
 in `%LOCALAPPDATA%\Programs\Pr00fview`. Running a later one updates it without closing your windows
 or terminals: open the window again to use it. Uninstalling asks before it closes what is open, and
 keeps your settings. In silence (`/VERYSILENT /SUPPRESSMSGBOXES`) it does not uninstall while
-Pr00fview runs, unless you add `/CLOSERUNNING`.
+Pr00fview runs, unless you add `/CLOSERUNNING`. Where WMI is disabled or damaged it cannot close
+anything, and asks you to close Pr00fview first.
 
 | | On Windows |
 | --- | --- |
