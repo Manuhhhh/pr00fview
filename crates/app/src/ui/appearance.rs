@@ -608,8 +608,9 @@ impl ReviewView {
         self.change_appearance(
             |a| {
                 let backdrop = a.backdrop_mut(face);
-                // Another image starts whole.
+                // Another image starts whole and as it is.
                 if backdrop.image.as_ref() != Some(&path) {
+                    backdrop.turns = 0;
                     backdrop.crop = Crop::FULL;
                 }
                 backdrop.image = Some(path);

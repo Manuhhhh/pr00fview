@@ -1,6 +1,7 @@
 //! The white frame over a background image: drag it to move what is shown, or a corner to
 //! zoom. A press keeps working anywhere in the window until the button is let go.
 use super::settings::zpx;
+use super::style::small_button;
 use super::theme::{self, Face, ink};
 use super::{Context, ReviewView, tr};
 use gpui::{
@@ -160,6 +161,16 @@ impl ReviewView {
                 .items_center()
                 .gap(zpx(4.))
                 .child(whole)
+                .child(
+                    small_button(
+                        ("image-turn", at),
+                        tr("Rotar 90°", "Rotate 90°").into(),
+                        true,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.change_appearance(|a| a.backdrop_mut(face).turn(), cx);
+                    })),
+                )
                 .child(
                     div()
                         .text_size(zpx(11.))

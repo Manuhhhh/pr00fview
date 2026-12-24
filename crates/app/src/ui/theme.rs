@@ -500,6 +500,8 @@ pub struct Backdrop {
     pub hidden: bool,
     /// The part of the image that is shown.
     pub crop: Crop,
+    /// How many times the image is turned 90 degrees clockwise, below 4.
+    pub turns: u8,
     pub opacity: u16,
     /// Negative darkens the background color and positive lightens it.
     pub brightness: i16,
@@ -512,10 +514,17 @@ impl Backdrop {
         image: None,
         hidden: false,
         crop: Crop::FULL,
+        turns: 0,
         opacity: DEFAULT_OPACITY,
         brightness: 0,
         color_opacity: 100,
     };
+
+    /// Turns the image 90 degrees clockwise, and its frame along.
+    pub fn turn(&mut self) {
+        self.turns = (self.turns + 1) % 4;
+        self.crop = self.crop.turned();
+    }
 
     /// `color` as drawn over the `designed` background.
     fn shade(&self, color: u32, designed: u32) -> u32 {
@@ -787,6 +796,7 @@ impl Appearance {
             ("size", Ok(size)) => face.size = size.clamp(MIN_SIZE, MAX_SIZE),
             ("leading", Ok(leading)) => face.leading = leading.clamp(MIN_LEADING, MAX_LEADING),
             ("image", _) if !value.is_empty() => backdrop.image = Some(value.into()),
+            ("image-turns", Ok(turns)) => backdrop.turns = (turns % 4) as u8,
             ("image-opacity", Ok(opacity)) => {
                 backdrop.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY)
             }
@@ -824,6 +834,9 @@ impl Appearance {
             if backdrop.crop != Crop::FULL {
                 let Crop { left, top, size } = backdrop.crop;
                 lines.push(format!("{name}.image-frame={left},{top},{size}"));
+            }
+            if backdrop.turns != 0 {
+                lines.push(format!("{name}.image-turns={}", backdrop.turns));
             }
             if backdrop.opacity != DEFAULT_OPACITY {
                 lines.push(format!("{name}.image-opacity={}", backdrop.opacity));
@@ -1334,6 +1347,23 @@ mod tests {
         assert_eq!(read.backdrop(Face::Text).brightness, -MAX_BRIGHTNESS);
         assert_eq!(read.backdrop(Face::Text).color_opacity, 100);
         set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn the_turns_of_an_image_are_stored_and_wrap_around() {
+        let mut chosen = Appearance::DEFAULT;
+        let backdrop = chosen.backdrop_mut(Face::Text);
+        backdrop.turn();
+        assert_eq!(chosen.to_stored(), "text.image-turns=1");
+        assert_eq!(Appearance::from_stored("text.image-turns=1"), chosen);
+        for _ in 0..3 {
+            chosen.backdrop_mut(Face::Text).turn();
+        }
+        assert_eq!(chosen, Appearance::DEFAULT);
+        assert_eq!(
+            Appearance::from_stored("text.image-turns=7\ntext.image-turns=x"),
+            Appearance::from_stored("text.image-turns=3")
+        );
     }
 
     #[test]

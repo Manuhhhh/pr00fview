@@ -60,6 +60,15 @@ impl Crop {
         }
     }
 
+    /// The frame once the image is turned 90 degrees clockwise.
+    pub fn turned(self) -> Self {
+        Self {
+            left: 1000 - self.top.min(1000),
+            top: self.left,
+            size: self.size,
+        }
+    }
+
     /// With the frame's corner taken to `x`, `y`, as far as it stays on the image.
     pub fn moved(self, x: f32, y: f32, image: f32, view: f32) -> Self {
         let frame = self.frame(image, view);
@@ -123,6 +132,18 @@ mod tests {
         assert_eq!(near.size, 500);
         let frame = near.moved(0.3, 0.9, 1.5, 1.5).frame(1.5, 1.5);
         assert!(close(frame.x, 0.3) && close(frame.y, 0.5), "{frame:?}");
+    }
+
+    #[test]
+    fn a_turned_frame_stays_over_the_same_part_and_four_turns_are_none() {
+        let crop = Crop {
+            left: 200,
+            top: 100,
+            size: 400,
+        };
+        let once = crop.turned();
+        assert_eq!((once.left, once.top, once.size), (900, 200, 400));
+        assert_eq!(once.turned().turned().turned(), crop);
     }
 
     #[test]

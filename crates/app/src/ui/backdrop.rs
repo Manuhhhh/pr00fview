@@ -16,6 +16,8 @@ use std::{cell::Cell, path::PathBuf, sync::Arc};
 #[derive(Default)]
 pub(super) struct Loaded {
     path: Option<String>,
+    /// How many times it was asked to be turned 90 degrees clockwise.
+    turns: u8,
     pub(super) image: Option<Arc<RenderImage>>,
     pub(super) error: Option<String>,
     /// The warning about `error` was read.
@@ -107,15 +109,19 @@ impl ReviewView {
             let chosen = theme::current().backdrop(face).clone();
             let wanted = chosen.image.filter(|_| !chosen.hidden);
             let loaded = &mut self.nav.look.backdrops[face as usize];
-            if loaded.path == wanted {
+            let same = loaded.path == wanted;
+            if same && loaded.turns == chosen.turns {
                 continue;
             }
+            let turns = chosen.turns;
+            loaded.turns = turns;
             loaded.path = wanted.clone();
             loaded.error = None;
             loaded.dismissed = false;
             loaded.epoch += 1;
             let epoch = loaded.epoch;
-            if let Some(old) = loaded.image.take() {
+            // One that is only turned stays on screen until the turned one arrives.
+            if !same && let Some(old) = loaded.image.take() {
                 cx.drop_image(old, None);
             }
             let Some(path) = wanted else {
@@ -125,7 +131,8 @@ impl ReviewView {
             let file = PathBuf::from(&path);
             let job = cx.background_executor().spawn(async move {
                 pictures.load(&file).and_then(|picture| {
-                    render_image(picture).ok_or_else(|| std::io::Error::other("bad image size"))
+                    render_image(picture.turned(turns))
+                        .ok_or_else(|| std::io::Error::other("bad image size"))
                 })
             });
             cx.spawn(async move |this, cx| {
@@ -135,6 +142,9 @@ impl ReviewView {
                     // Another image was chosen while this one was read.
                     if loaded.epoch != epoch {
                         return;
+                    }
+                    if let Some(old) = loaded.image.take() {
+                        cx.drop_image(old, None);
                     }
                     match result {
                         Ok(image) => loaded.image = Some(image),
