@@ -561,7 +561,7 @@ overlap: requests made while the other operation is in progress are ignored, not
 ### Long lines
 
 **Right-click menu.** A file being edited offers Go to Definition (F12) when the name leads
-somewhere, Rename Symbol when its language server can, and Cut, Copy and Paste. A rename
+somewhere, Rename Symbol when its language server can, and Cut, Copy, Paste and Select all. A rename
 writes nothing: every changed file is left open and unsaved, to read and save. It is refused
 when one of them already has unsaved changes or the edit reaches outside the workspace.
 

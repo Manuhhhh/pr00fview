@@ -33,12 +33,13 @@ pub(super) struct EditorMenu {
 }
 
 #[derive(Clone, Copy)]
-enum Entry {
+pub(super) enum Entry {
     Definition,
     Rename,
     Cut,
     Copy,
     Paste,
+    SelectAll,
 }
 
 impl ReviewView {
@@ -104,7 +105,12 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn choose_editor_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_editor_entry(
+        &mut self,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(menu) = self.editing.menu.take() else {
             return;
         };
@@ -118,6 +124,7 @@ impl ReviewView {
             Entry::Cut => editor.update(cx, |e, cx| e.cut(cx)),
             Entry::Copy => editor.update(cx, |e, cx| e.copy(cx)),
             Entry::Paste => editor.update(cx, |e, cx| e.paste(cx)),
+            Entry::SelectAll => editor.update(cx, |e, cx| e.select_all(cx)),
         }
         cx.notify();
     }
@@ -241,6 +248,13 @@ impl ReviewView {
                 tr("Pegar", "Paste"),
                 "Ctrl+V",
                 true,
+            ),
+            (
+                Entry::SelectAll,
+                "editor-select-all",
+                tr("Seleccionar todo", "Select all"),
+                "Ctrl+A",
+                !text.is_empty(),
             ),
         ];
         let entry = |entry, id, label: &'static str, keys: &'static str, on: bool| {
