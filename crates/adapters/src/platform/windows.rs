@@ -711,7 +711,11 @@ mod tests {
             let rules = rules(&path);
             let entries: Vec<_> = rules.split('(').skip(1).collect();
             assert_eq!(entries.len(), 2, "{rules}");
-            let user = format!(";;;{})", user().unwrap());
+            // Windows writes the first administrator of a computer, whose number is 500, as LA.
+            let user = match user().unwrap() {
+                user if user.ends_with("-500") => ";;;LA)".to_owned(),
+                user => format!(";;;{user})"),
+            };
             assert!(entries.iter().any(|e| e.ends_with(&user)), "{rules}");
             assert!(entries.iter().any(|e| e.ends_with(";;;SY)")), "{rules}");
         }

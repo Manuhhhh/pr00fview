@@ -5,6 +5,7 @@
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
+        files::plain,
         keys::KeyPress,
         screen::Screen,
         terminal::TabState,
@@ -65,8 +66,9 @@ impl Sandbox {
         Self { root, env }
     }
 
+    /// By its whole name, as shells say it: the temporary folder may come as `RUNNER~1`.
     fn work(&self) -> PathBuf {
-        self.root.path().join("w")
+        plain(self.root.path().join("w").canonicalize().unwrap())
     }
 
     /// Tells the service of this sandbox from the others: a test that does not exist.
