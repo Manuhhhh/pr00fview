@@ -1,0 +1,5 @@
+{
+  "actions": [
+    {"kind": "run", "label": "Build", "command": "docker build -f {file} .", "suffixes": ["Dockerfile"]}
+  ]
+}

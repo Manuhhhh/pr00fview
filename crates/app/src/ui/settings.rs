@@ -7,7 +7,13 @@
 //! already real pixels and use `px`.
 use super::{Context, ReviewView, localize};
 use gpui::{ListState, Modifiers, Pixels, px};
-use pr00fview_core::{domain::dotenv::is_dotenv, ports::pull_request::PrFilter};
+use pr00fview_core::{
+    domain::{
+        dotenv::is_dotenv,
+        files::{DOCKERFILE, is_dockerfile},
+    },
+    ports::pull_request::PrFilter,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     cell::{Cell, RefCell},
@@ -196,13 +202,14 @@ impl Coloring {
 }
 
 /// The ids the switches of `COLORINGS` are for.
-pub const COLORED: [&str; 4] = ["rust", "typescript", "lean-coloring", "blood"];
+pub const COLORED: [&str; 5] = ["rust", "typescript", "lean-coloring", "blood", "docker"];
 
-static COLORINGS: [Coloring; 4] = [
+static COLORINGS: [Coloring; 5] = [
     Coloring::new("rust", "rust-coloring", &["rs"]),
     Coloring::new("typescript", "typescript-coloring", &["ts", "tsx"]),
     Coloring::new("lean-coloring", "lean-coloring", &["lean"]),
     Coloring::new("blood", "blood-coloring", &["blood"]),
+    Coloring::new("docker", "docker-coloring", &[DOCKERFILE]),
 ];
 
 fn coloring(id: &str) -> Option<&'static Coloring> {
@@ -227,7 +234,10 @@ pub fn colored(name: &str) -> bool {
     if is_dotenv(Path::new(name)) {
         return true;
     }
-    let suffix = name.rsplit('.').next().unwrap_or(name);
+    let suffix = match is_dockerfile(Path::new(name)) {
+        true => DOCKERFILE,
+        false => name.rsplit('.').next().unwrap_or(name),
+    };
     COLORINGS
         .iter()
         .find(|c| c.suffixes.contains(&suffix))

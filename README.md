@@ -297,7 +297,7 @@ Folders that hold no file are listed unless they are hidden, `target`, `node_mod
 
 ## Errors and test results
 
-Opening a file whose language server is missing and can be installed asks, at the bottom right,
+Opening a file whose language server or built-in linter is missing and can be installed asks, at the bottom right,
 whether to install it, showing the command first.
 
 A language server extension that is on underlines what it reports, red for errors and amber for
@@ -639,7 +639,7 @@ declarations: it does not check them, so none of them is shown as proved.
 
 ## Extensions
 
-In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood) share one entry: its gear shows coloring, language server and tests, and the category filters find it by any of them.
+In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood, Docker) share one entry: its gear shows coloring, language server and tests, and the category filters find it by any of them.
 
 **Bun** lists the cases of packages whose tests are Bun's (a `bunfig.toml`, a `bun test` script or an import of `bun:test`) and runs one file with `bun test`, after the same confirmation as other tests. Results are not marked current.
 
@@ -648,6 +648,8 @@ In the Extensions panel the parts of one language (Rust, TypeScript, Lean, Blood
 **Rust tests** lists the `#[test]` functions of each Cargo package and runs those of one file, after the same confirmation as other tests. They build with Cargo, or with Flint (`./flint` or the one in `PATH`) once **Flint** is switched on for the project; it never falls back from Flint to Cargo. Results are not marked current, as the toolchain and dependencies are not pinned. Tests written by macros are not listed.
 
 Test extensions are **On** or **Off**, and on unless switched off.
+
+**Docker** colors `Dockerfile`, `Containerfile`, both with a purpose after the name (`Dockerfile.dev`), and `*.dockerfile`, and its **Run** button offers **Build** (`docker build -f <file> .`, from the project's folder). It has a language server ([dockerfile-language-server-nodejs](https://github.com/rcjsuen/dockerfile-language-server)) and a linter ([hadolint](https://github.com/hadolint/hadolint), which reads the project's `.hadolint.yaml` and runs only on **Lint**). Neither is shipped: when one is missing, opening a Dockerfile offers to install it, showing the command first. The server comes from npm; hadolint is the 2.17.0 program of its GitHub releases, put in `~/.local/share/pr00fview/tools/bin` only if it matches the SHA-256 built into Pr00fview. Each needs **Allow…** per project before it runs. In any manifest, the ending `Dockerfile` stands for all of these names.
 
 rust-analyzer, TypeScript Language Server (`.ts`, `.tsx`) and the Lean server (`lake serve`) are built-in language servers. Pr00fview ships none of them: it uses the one in the project's `node_modules/.bin` (TypeScript), in `PATH`, in `~/.local/share/pr00fview/tools` or in Mason's `bin`, and each needs **Allow…** per project before it runs. The permission is for the exact content of that program: after an update, allow it again. Until the folder is trusted, its `rust-toolchain.toml` is ignored when looking for rust-analyzer, and looking never downloads a toolchain. A missing one can be installed from its gear, after a second press, with `rustup component add rust-analyzer` or `npm install --prefix ~/.local/share/pr00fview/tools typescript-language-server typescript`, which changes nothing global; Lean comes with elan.
 

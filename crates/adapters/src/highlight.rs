@@ -22,6 +22,7 @@ use std::{
 use pr00fview_core::{
     domain::{
         dotenv::is_dotenv,
+        files::{DOCKERFILE, is_dockerfile},
         highlight::{LineSpans, Span},
     },
     ports::highlight::Highlighter,
@@ -237,11 +238,14 @@ impl SyntectHighlighter {
 }
 
 /// The grammar claiming the whole name (`Makefile`, or a bare `lean`), else its suffix.
-/// `.env.local` and the like are `env` files.
+/// `.env.local` and the like are `env` files, and `Dockerfile.dev` a `Dockerfile`.
 fn syntax_for<'a>(syntaxes: &'a SyntaxSet, name: &str) -> Option<&'a SyntaxReference> {
     syntaxes.find_syntax_by_extension(name).or_else(|| {
         if is_dotenv(Path::new(name)) {
             return syntaxes.find_syntax_by_extension("env");
+        }
+        if is_dockerfile(Path::new(name)) {
+            return syntaxes.find_syntax_by_extension(DOCKERFILE);
         }
         let (_, suffix) = name.rsplit_once('.')?;
         syntaxes.find_syntax_by_extension(suffix)
@@ -388,6 +392,7 @@ impl State {
         let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
         for (language, grammar) in [
             ("Blood", include_str!("blood.sublime-syntax")),
+            ("Dockerfile", include_str!("dockerfile.sublime-syntax")),
             ("Dotenv", include_str!("dotenv.sublime-syntax")),
             ("Lean", include_str!("lean.sublime-syntax")),
             ("TOML", include_str!("toml.sublime-syntax")),

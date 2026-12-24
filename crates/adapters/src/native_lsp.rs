@@ -1,5 +1,5 @@
-//! The language servers Pr00fview knows how to run. It ships none of them: it uses the one
-//! of the project or of the machine, and installs a missing one with its official tool.
+//! The language servers and linters Pr00fview knows how to run. It ships none of them: it uses
+//! the one of the project or of the machine, and installs a missing one the official way.
 use std::{
     collections::BTreeMap,
     env,
@@ -12,21 +12,52 @@ use std::{
     sync::{Mutex, PoisonError, atomic::AtomicBool},
 };
 
-use pr00fview_core::ports::lsp::{LanguageServer, LanguageSession};
+use pr00fview_core::{
+    domain::{
+        diagnostic::{Diagnostic, Severity},
+        files::{DOCKERFILE, claims},
+    },
+    ports::{
+        files::FileReader,
+        lint::Linter,
+        lsp::{LanguageServer, LanguageSession},
+    },
+};
+use serde_json::Value;
 
-use crate::external::{DEADLINE, HANDSHAKE_DEADLINE, ServerProcesses};
-use crate::{lsp, sha256::Sha256, trust};
+use crate::external::{
+    DEADLINE, HANDSHAKE_DEADLINE, LINT_DEADLINE, MAX_DIAGNOSTICS, MAX_MESSAGE_CHARS,
+    MAX_SENT_BYTES, ServerProcesses,
+};
+use crate::{
+    lsp,
+    sha256::Sha256,
+    supervisor::{self, Termination},
+    trust, update,
+};
 
-pub struct NativeServer {
+pub struct NativeTool {
     /// The id its permission is stored under.
     pub id: &'static str,
     pub name: &'static str,
     pub suffixes: &'static [&'static str],
+    /// What a server calls the language of its files; a linter has no use for it.
     language: &'static str,
     program: &'static str,
     args: &'static [&'static str],
     /// The official way to get it; none when it comes with a toolchain installed by hand.
-    install: Option<&'static [&'static str]>,
+    install: Option<Source>,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    /// A command of its official tool.
+    Command(&'static [&'static str]),
+    /// The program itself, for this machine, with its SHA-256.
+    Download {
+        url: &'static str,
+        sum: &'static str,
+    },
 }
 
 /// Stands for Pr00fview's own folder of installed tools in an install command.
@@ -53,6 +84,7 @@ pub fn search_path() -> Option<OsString> {
         .unwrap_or_default();
     if let Some(data) = data_dir() {
         dirs.push(tools_dir(&data).join("node_modules/.bin"));
+        dirs.push(tools_dir(&data).join("bin"));
         dirs.push(data.join("nvim/mason/bin"));
     }
     if let Some(home) = env::var_os("HOME") {
@@ -83,33 +115,38 @@ fn stamp(meta: &fs::Metadata) -> Stamp {
     (meta.dev(), meta.ino(), meta.len(), times)
 }
 
-pub const SERVERS: [NativeServer; 4] = [
-    NativeServer {
+pub const SERVERS: [NativeTool; 5] = [
+    NativeTool {
         id: "rust-lsp",
         name: "rust-analyzer",
         suffixes: &[".rs"],
         language: "rust",
         program: "rust-analyzer",
         args: &[],
-        install: Some(&["rustup", "component", "add", "rust-analyzer"]),
+        install: Some(Source::Command(&[
+            "rustup",
+            "component",
+            "add",
+            "rust-analyzer",
+        ])),
     },
-    NativeServer {
+    NativeTool {
         id: "typescript-lsp",
         name: "TypeScript Language Server",
         suffixes: &[".ts", ".tsx"],
         language: "typescript",
         program: "typescript-language-server",
         args: &["--stdio"],
-        install: Some(&[
+        install: Some(Source::Command(&[
             "npm",
             "install",
             "--prefix",
             TOOLS,
             "typescript-language-server",
             "typescript",
-        ]),
+        ])),
     },
-    NativeServer {
+    NativeTool {
         id: "lean-lsp",
         name: "Lean server",
         suffixes: &[".lean"],
@@ -119,7 +156,7 @@ pub const SERVERS: [NativeServer; 4] = [
         install: None,
     },
     // Its installer is a script run from the repository's head: left to the user.
-    NativeServer {
+    NativeTool {
         id: "blood-lsp",
         name: "Blood server",
         suffixes: &[".blood"],
@@ -128,14 +165,82 @@ pub const SERVERS: [NativeServer; 4] = [
         args: &["lsp"],
         install: None,
     },
+    NativeTool {
+        id: "docker-lsp",
+        name: "Dockerfile Language Server",
+        suffixes: &[DOCKERFILE],
+        language: "dockerfile",
+        program: "docker-langserver",
+        args: &["--stdio"],
+        install: Some(Source::Command(&[
+            "npm",
+            "install",
+            "--prefix",
+            TOOLS,
+            "dockerfile-language-server-nodejs",
+        ])),
+    },
 ];
 
-impl NativeServer {
+pub const LINTERS: [NativeTool; 1] = [NativeTool {
+    id: "docker-lint",
+    name: "hadolint",
+    suffixes: &[DOCKERFILE],
+    language: "dockerfile",
+    program: "hadolint",
+    // The text goes through its input: what it found is no failure.
+    args: &["--no-fail", "--format", "json", "-"],
+    install: HADOLINT,
+}];
+
+macro_rules! hadolint {
+    ($file:literal, $sum:literal) => {
+        Some(Source::Download {
+            url: concat!(
+                "https://github.com/hadolint/hadolint/releases/download/v2.17.0/",
+                $file
+            ),
+            sum: $sum,
+        })
+    };
+}
+
+/// Its release for this machine. The sums are those of its `checksums.sha256`.
+const HADOLINT: Option<Source> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    hadolint!(
+        "hadolint-linux-x86_64",
+        "f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3"
+    )
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    hadolint!(
+        "hadolint-linux-arm64",
+        "10253e832d05a2a0abeae267260d2b046517b7e6249340f55672b6eb300f6ecf"
+    )
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    hadolint!(
+        "hadolint-macos-x86_64",
+        "e72f0589bdc81a19cc83e4f5ca2f8c74be812fc6c158aacc04a3b56cfe944dc4"
+    )
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    hadolint!(
+        "hadolint-macos-arm64",
+        "bb33421eb8104943f62039656aeb8396a2fbc129a3f83f658217c54ca10c04f2"
+    )
+} else {
+    None
+};
+
+impl NativeTool {
     /// What to type to get it.
     pub fn install_command(&self) -> Option<String> {
         let tools = data_dir().map(|data| tools_dir(&data))?;
-        self.install
-            .map(|words| words.join(" ").replace(TOOLS, &tools.to_string_lossy()))
+        Some(match self.install? {
+            Source::Command(words) => words.join(" ").replace(TOOLS, &tools.to_string_lossy()),
+            Source::Download { url, .. } => {
+                let target = tools.join("bin").join(self.program);
+                format!("curl -fL {url} -o {}", target.display())
+            }
+        })
     }
 
     /// The program to launch in `workspace`: the one the project installed, else the one
@@ -205,11 +310,21 @@ impl NativeServer {
 
     /// Installs it with its official tool. Blocking, and it goes to the network.
     pub fn install(&self, workspace: &Path) -> io::Result<()> {
-        let Some([tool, args @ ..]) = self.install else {
-            return Err(io::Error::other(format!(
-                "{} has no automatic install",
-                self.name
-            )));
+        let tools = tools_dir(&data_dir().ok_or(io::ErrorKind::NotFound)?);
+        let (tool, args) = match self.install {
+            Some(Source::Command([tool, args @ ..])) => (tool, args),
+            Some(Source::Download { url, sum }) => {
+                let folder = tools.join("bin");
+                fs::create_dir_all(&folder)?;
+                return update::download(url, sum, &folder.join(self.program))
+                    .map_err(|e| io::Error::other(format!("{}: {e}", self.name)));
+            }
+            _ => {
+                return Err(io::Error::other(format!(
+                    "{} has no automatic install",
+                    self.name
+                )));
+            }
         };
         // Only rustup needs to see the project's toolchain; a project's npm settings must
         // not choose where a global package comes from.
@@ -218,7 +333,6 @@ impl NativeServer {
         } else {
             env::temp_dir()
         };
-        let tools = tools_dir(&data_dir().ok_or(io::ErrorKind::NotFound)?);
         let args = args.iter().map(|&a| match a {
             TOOLS => tools.clone().into_os_string(),
             _ => a.into(),
@@ -236,6 +350,19 @@ impl NativeServer {
         Err(io::Error::other(format!("{tool}: {last}")))
     }
 
+    /// The linter for one workspace. `grant` is the stored permission, if any.
+    pub fn bind_linter(&'static self, workspace: &Path, grant: Option<&str>) -> Box<dyn Linter> {
+        Box::new(BoundLinter(self.bound(workspace, grant)))
+    }
+
+    fn bound(&'static self, workspace: &Path, grant: Option<&str>) -> Bound {
+        Bound {
+            tool: self,
+            workspace: workspace.to_owned(),
+            grant: grant.map(str::to_owned),
+        }
+    }
+
     /// The server for one workspace. `grant` is the stored permission, if any.
     pub fn bind(
         &'static self,
@@ -243,75 +370,147 @@ impl NativeServer {
         grant: Option<&str>,
         processes: &ServerProcesses,
     ) -> Box<dyn LanguageServer> {
-        Box::new(Bound {
-            server: self,
-            workspace: workspace.to_owned(),
-            grant: grant.map(str::to_owned),
-            processes: processes.clone(),
-        })
+        Box::new(BoundServer(self.bound(workspace, grant), processes.clone()))
     }
 }
 
+/// A tool in one workspace, with the permission it has there.
 struct Bound {
-    server: &'static NativeServer,
+    tool: &'static NativeTool,
     workspace: PathBuf,
     grant: Option<String>,
-    processes: ServerProcesses,
 }
 
-impl LanguageServer for Bound {
-    fn id(&self) -> &str {
-        self.server.id
-    }
-
-    fn name(&self) -> &str {
-        self.server.name
-    }
-
+impl Bound {
     fn handles(&self, file: &Path) -> bool {
-        let name = file.as_os_str().as_encoded_bytes();
-        self.server
-            .suffixes
-            .iter()
-            .any(|suffix| name.ends_with(suffix.as_bytes()))
+        self.tool.suffixes.iter().any(|s| claims(s, file))
     }
 
-    fn start(&self, cancel: &AtomicBool) -> Result<Box<dyn LanguageSession>, String> {
-        let name = self.server.name;
-        let grant = self
-            .grant
-            .as_deref()
-            .ok_or_else(|| format!("{name} is not allowed to run in this project."))?;
-        let path = search_path();
+    /// The program to run, unless it is not the one permission was given to.
+    fn permitted(&self) -> Result<PathBuf, String> {
+        let name = self.tool.name;
+        let grant = self.grant.as_deref().ok_or_else(|| {
+            format!("{name} is not allowed to run in this project. Allow it in Extensions.")
+        })?;
         let program = self
-            .server
-            .find(&self.workspace, path.as_deref())
+            .tool
+            .find(&self.workspace, search_path().as_deref())
             .ok_or_else(|| format!("{name} is not installed."))?;
-        if self
-            .server
-            .digest(&program)
-            .map_err(|e| format!("{name}: {e}"))?
-            != grant
-        {
+        let digest = self.tool.digest(&program);
+        if digest.map_err(|e| format!("{name}: {e}"))? != grant {
             return Err(format!(
                 "{name} changed since it was allowed. Allow it again in Extensions."
             ));
         }
+        Ok(program)
+    }
+}
+
+struct BoundServer(Bound, ServerProcesses);
+
+impl LanguageServer for BoundServer {
+    fn id(&self) -> &str {
+        self.0.tool.id
+    }
+
+    fn name(&self) -> &str {
+        self.0.tool.name
+    }
+
+    fn handles(&self, file: &Path) -> bool {
+        self.0.handles(file)
+    }
+
+    fn start(&self, cancel: &AtomicBool) -> Result<Box<dyn LanguageSession>, String> {
+        let Self(bound, processes) = self;
         let launch = lsp::Launch {
-            name: name.into(),
-            language: self.server.language.into(),
-            program,
-            args: self.server.args.iter().map(|&a| a.to_owned()).collect(),
-            workspace: self.workspace.clone(),
+            name: bound.tool.name.into(),
+            language: bound.tool.language.into(),
+            program: bound.permitted()?,
+            args: bound.tool.args.iter().map(|&a| a.to_owned()).collect(),
+            workspace: bound.workspace.clone(),
             handshake: HANDSHAKE_DEADLINE,
             request: DEADLINE,
         };
-        Ok(Box::new(lsp::Session::start(
-            launch,
-            &self.processes,
-            cancel,
-        )?))
+        Ok(Box::new(lsp::Session::start(launch, processes, cancel)?))
     }
+}
+
+struct BoundLinter(Bound);
+
+impl Linter for BoundLinter {
+    fn name(&self) -> &str {
+        self.0.tool.name
+    }
+
+    fn handles(&self, file: &Path) -> bool {
+        self.0.handles(file)
+    }
+
+    fn lint(
+        &self,
+        file: &Path,
+        reader: &dyn FileReader,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Diagnostic>, String> {
+        let name = self.name();
+        let program = self.0.permitted()?;
+        let text = reader
+            .read(file)
+            .ok()
+            .filter(|bytes| bytes.len() <= MAX_SENT_BYTES)
+            .ok_or_else(|| format!("{name}: {} cannot be sent", file.display()))?;
+        let mut command = Command::new(program);
+        // Its settings are those of the project (`.hadolint.yaml`).
+        command
+            .args(self.0.tool.args)
+            .current_dir(&self.0.workspace);
+        let output = supervisor::run(command, &text, cancel, LINT_DEADLINE)
+            .map_err(|e| format!("{name} could not start: {e}"))?;
+        match output.termination {
+            Termination::Cancelled => return Err(format!("{name} cancelled")),
+            Termination::TimedOut => return Err(format!("{name} timed out")),
+            Termination::Exited => {}
+        }
+        if !output.status.is_some_and(|status| status.success()) {
+            let said = String::from_utf8_lossy(&output.stderr.bytes);
+            let first: String = said.trim().chars().take(200).collect();
+            return Err(format!("{name} failed: {first}"));
+        }
+        if output.stdout.truncated {
+            return Err(format!("{name}: invalid answer, output too long"));
+        }
+        hadolint_findings(name, &output.stdout.bytes)
+            .ok_or_else(|| format!("{name}: invalid answer"))
+    }
+}
+
+/// What hadolint printed as JSON; one malformed entry rejects all of it.
+fn hadolint_findings(source: &str, bytes: &[u8]) -> Option<Vec<Diagnostic>> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let listed = value.as_array().filter(|l| l.len() <= MAX_DIAGNOSTICS)?;
+    let mut found = listed
+        .iter()
+        .map(|item| {
+            let severity = match item["level"].as_str()? {
+                "error" => Severity::Error,
+                "warning" => Severity::Warning,
+                "info" | "style" => Severity::Info,
+                _ => return None,
+            };
+            let text = format!("{}: {}", item["code"].as_str()?, item["message"].as_str()?);
+            Some(Diagnostic {
+                line: item["line"].as_u64().filter(|line| *line > 0)? as usize,
+                // It names the first column whatever it is about.
+                columns: None,
+                severity,
+                message: text.chars().take(MAX_MESSAGE_CHARS).collect(),
+                source: source.to_owned(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    found.sort_by_key(|d| (d.line, d.severity));
+    Some(found)
 }
 
 #[cfg(test)]
@@ -384,5 +583,81 @@ mod tests {
         assert_eq!(found, Some(answer));
         let asked = fs::read_to_string(&log).unwrap();
         assert_eq!(asked, "/ 0 which rust-analyzer\n");
+    }
+
+    struct Text(&'static str);
+
+    impl FileReader for Text {
+        fn read(&self, _: &Path) -> io::Result<Vec<u8>> {
+            Ok(self.0.into())
+        }
+    }
+
+    #[test]
+    fn hadolint_gets_the_text_and_its_findings_are_read_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool: &'static NativeTool = Box::leak(Box::new(NativeTool {
+            // An absolute path wins over the folders it is looked for in.
+            program: Box::leak(
+                program(dir.path(), "hadolint")
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+                    .into_boxed_str(),
+            ),
+            ..LINTERS[0]
+        }));
+        let file = Path::new("Dockerfile.dev");
+        let run = |grant: Option<&str>| {
+            let linter = tool.bind_linter(dir.path(), grant);
+            assert!(linter.handles(file) && !linter.handles(Path::new("a.rs")));
+            linter.lint(file, &Text("FROM a\n"), &AtomicBool::new(false))
+        };
+        let answers = |script: &str| {
+            fs::write(tool.program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            run(Some(&tool.digest(Path::new(tool.program)).unwrap()))
+        };
+        assert!(run(None).unwrap_err().contains("not allowed"));
+        assert!(run(Some("other")).unwrap_err().contains("changed"));
+
+        let found = answers(
+            r#"[ "$*" = "--no-fail --format json -" ] && [ "$(cat)" = "FROM a" ] || exit 3
+echo '[{"code":"DL2","column":1,"file":"-","level":"style","line":2,"message":"b"},
+{"code":"DL1","column":1,"file":"-","level":"error","line":1,"message":"a"}]'"#,
+        )
+        .unwrap();
+        let read: Vec<_> = found
+            .iter()
+            .map(|d| (d.line, d.severity, d.message.as_str(), d.source.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (1, Severity::Error, "DL1: a", "hadolint"),
+                (2, Severity::Info, "DL2: b", "hadolint"),
+            ]
+        );
+        assert_eq!(answers("cat >/dev/null; echo '[]'"), Ok(vec![]));
+        for (script, why) in [
+            ("cat >/dev/null; echo no", "invalid answer"),
+            (
+                r#"cat >/dev/null; echo '[{"code":"DL1","level":"error","line":0,"message":"a"}]'"#,
+                "invalid answer",
+            ),
+            ("cat >/dev/null; echo bad >&2; exit 1", "failed: bad"),
+        ] {
+            assert!(answers(script).unwrap_err().contains(why), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_missing_docker_tool_says_how_it_would_be_installed() {
+        let server = SERVERS.iter().find(|s| s.id == "docker-lsp").unwrap();
+        let command = server.install_command().unwrap();
+        assert!(command.starts_with("npm install --prefix /"), "{command}");
+        assert!(command.ends_with("/pr00fview/tools dockerfile-language-server-nodejs"));
+        let command = LINTERS[0].install_command().unwrap();
+        assert!(command.starts_with("curl -fL https://github.com/hadolint/hadolint/"));
+        assert!(command.ends_with("/pr00fview/tools/bin/hadolint"));
     }
 }

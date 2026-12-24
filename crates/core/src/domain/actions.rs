@@ -1,6 +1,10 @@
 //! The commands an extension offers for a file: run, check, test and lint, each possibly
 //! in several ways. Pure data; whoever shows them types the chosen line into a terminal.
 
+use std::path::Path;
+
+use super::files::claims;
+
 /// What a command is for. In the order they are offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
@@ -30,7 +34,7 @@ pub struct Action {
 
 impl Action {
     pub fn handles(&self, name: &str, text: &str) -> bool {
-        self.suffixes.iter().any(|s| name.ends_with(s.as_str()))
+        self.suffixes.iter().any(|s| claims(s, Path::new(name)))
             && self.contains.as_deref().is_none_or(|c| text.contains(c))
     }
 

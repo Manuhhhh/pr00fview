@@ -2,7 +2,11 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use super::{dotenv::is_dotenv, highlight::language_name};
+use super::{
+    dotenv::is_dotenv,
+    files::{DOCKERFILE, is_dockerfile},
+    highlight::language_name,
+};
 
 /// How an icon's bytes are encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +65,8 @@ impl<T> FromIterator<(String, T)> for Icons<T> {
 
 impl<T> Icons<T> {
     /// The icon of the whole name, else of its longest declared suffix. `.env.local` and the
-    /// like are `env` files unless something more precise is declared.
+    /// like are `env` files, and `Dockerfile.dev` a `Dockerfile`, unless something more precise
+    /// is declared.
     pub fn find(&self, path: &Path) -> Option<&T> {
         if self.0.is_empty() {
             return None;
@@ -74,6 +79,7 @@ impl<T> Icons<T> {
                     .find_map(|(dot, _)| self.0.get(&name[dot + 1..].to_lowercase()))
             })
             .or_else(|| self.0.get("env").filter(|_| is_dotenv(path)))
+            .or_else(|| self.0.get(DOCKERFILE).filter(|_| is_dockerfile(path)))
     }
 
     /// The icon declared for exactly this name, as folders are matched.

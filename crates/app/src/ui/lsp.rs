@@ -13,7 +13,7 @@ use std::{
 
 use gpui::{App, Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{
-    domain::{completion, diagnostic::Diagnostic, panel::Mode},
+    domain::{completion, diagnostic::Diagnostic, files::claims, panel::Mode},
     ports::lsp::{LanguageSession, Location, Position, SyncError},
 };
 
@@ -35,10 +35,7 @@ pub struct ServerInfo {
 
 impl ServerInfo {
     fn handles(&self, file: &Path) -> bool {
-        let name = file.as_os_str().as_encoded_bytes();
-        self.suffixes
-            .iter()
-            .any(|suffix| name.ends_with(suffix.as_bytes()))
+        self.suffixes.iter().any(|s| claims(s, file))
     }
 }
 
@@ -165,6 +162,12 @@ impl ReviewView {
             let text = draft.editor.read(cx).text().to_owned();
             Some((draft.path.clone(), file.to_owned(), text))
         });
+        // Whether a server or a linter of this file still has to be installed.
+        if let Some((_, file, _)) = &open
+            && self.tools_for(file).next().is_some()
+        {
+            self.check_tools(cx);
+        }
         let Some((path, file, text)) =
             open.filter(|(_, file, _)| !self.servers_for(file).is_empty())
         else {
@@ -183,8 +186,6 @@ impl ReviewView {
             });
         }
         self.lsp_sync(cx);
-        // Whether a server of this file still has to be installed.
-        self.check_tools(cx);
         for id in self.servers_for(&file) {
             if !self.lsp.slots.contains_key(&id) && !self.lsp.blocked.contains(&id) {
                 self.lsp_start(id, cx);
@@ -218,25 +219,35 @@ impl ReviewView {
         self.lsp_open(cx);
     }
 
-    /// The server of the open file that is not installed and can be, if it was not declined.
-    fn lsp_offered(&self) -> Option<(&str, &str, &str)> {
-        let document = self.lsp.document.as_ref()?;
-        let servers = &self.services.external.servers;
+    /// The servers and then the linters for `file` that are on: id, name and whether it is a
+    /// server.
+    fn tools_for<'a>(&'a self, file: &'a Path) -> impl Iterator<Item = (&'a str, &'a str, bool)> {
+        let external = &self.services.external;
+        let servers = external.servers.iter().filter(|s| s.handles(file));
+        let linters = external.linters.iter().filter(|l| l.handles(file));
         servers
-            .iter()
-            .filter(|s| s.handles(&document.file))
-            .filter(|s| !self.lsp.declined.contains(&s.id) && !self.lsp.blocked.contains(&s.id))
-            .filter(|s| self.extension_mode(&s.id) != Mode::Off)
-            .find_map(|s| {
-                let command = self.ext.missing.get(&s.id)?.as_deref()?;
-                Some((s.id.as_str(), s.name.as_str(), command))
+            .map(|s| (s.id.as_str(), s.name.as_str(), true))
+            .chain(linters.map(|l| (l.id.as_str(), l.name.as_str(), false)))
+            .filter(|(id, ..)| self.extension_mode(id) != Mode::Off)
+    }
+
+    /// The tool of the open file that is not installed and can be, if it was not declined:
+    /// id, name, command and whether it is a server.
+    pub(super) fn lsp_offered(&self) -> Option<(&str, &str, &str, bool)> {
+        let file = &self.editor.as_ref()?.path;
+        file.strip_prefix(self.root.as_ref()?).ok()?;
+        self.tools_for(file)
+            .filter(|(id, ..)| !self.lsp.declined.contains(*id) && !self.lsp.blocked.contains(*id))
+            .find_map(|(id, name, server)| {
+                let command = self.ext.missing.get(id)?.as_deref()?;
+                Some((id, name, command, server))
             })
     }
 
     /// Asks, at the bottom right, whether to install it. The command is shown first, as it
     /// downloads a program.
     pub(super) fn lsp_offer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (id, name, command) = self.lsp_offered()?;
+        let (id, name, command, server) = self.lsp_offered()?;
         let installing = self.ext.installing.contains(id);
         let button = |key: &'static str, label: &'static str| {
             div()
@@ -251,10 +262,13 @@ impl ReviewView {
                 .child(label)
         };
         let (yes, no) = (id.to_owned(), id.to_owned());
-        let title = localize!(
-            "¿Instalar el servidor de lenguaje de {name}?",
-            "Install the {name} language server?"
-        );
+        let title = match server {
+            true => localize!(
+                "¿Instalar el servidor de lenguaje de {name}?",
+                "Install the {name} language server?"
+            ),
+            false => localize!("¿Instalar el linter {name}?", "Install the {name} linter?"),
+        };
         Some(
             div()
                 .id("lsp-offer")

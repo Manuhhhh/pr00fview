@@ -531,6 +531,47 @@ fn a_rename_leaves_the_files_unsaved_and_is_refused_over_other_text() {
     });
 }
 
+/// A linter alone looks for its program when a file of its opens, with no server for it.
+#[test]
+fn a_missing_linter_is_offered_for_its_files() {
+    gpui_platform::headless().run(|cx| {
+        let mut services = services_with(
+            Arc::new(|_| Ok(empty_review())),
+            Arc::new(|_, _| Err("not under test".into())),
+            Arc::new(|_, _, _| unreachable!()),
+            Arc::new(|_, _| unreachable!()),
+        );
+        services.external.linters = vec![crate::ui::LinterInfo {
+            id: "docker-lint".into(),
+            name: "hadolint".into(),
+            suffixes: vec!["Dockerfile".into()],
+        }];
+        services.external.missing =
+            Arc::new(|_| [("docker-lint".to_string(), Some("get it".into()))].into());
+        let view = cx.new(|cx| test_view(services, Path::new(ROOT), vec![], cx));
+        open(&view, "a.rs", cx);
+        after(cx, 100, move |cx| {
+            view.update(cx, |v, _| {
+                assert!(v.ext.missing.is_empty(), "nothing was looked for");
+            });
+            open(&view, "api/Dockerfile.dev", cx);
+            after(cx, 100, move |cx| {
+                view.update(cx, |v, cx| {
+                    let offered = ("docker-lint", "hadolint", "get it", false);
+                    assert_eq!(v.lsp_offered(), Some(offered));
+                    v.set_extension_mode(
+                        "docker-lint",
+                        pr00fview_core::domain::panel::Mode::Off,
+                        cx,
+                    );
+                    assert_eq!(v.lsp_offered(), None);
+                });
+                cx.quit();
+            });
+        });
+    });
+}
+
 #[test]
 fn a_missing_server_is_offered_only_when_it_can_be_installed_and_not_declined() {
     gpui_platform::headless().run(|cx| {

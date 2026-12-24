@@ -92,6 +92,7 @@ pub fn built_in() -> Vec<(&'static str, IconSet)> {
         built_in!("blood-refinements"),
         built_in!("lean-coloring", "file.svg", "lake.svg"),
         built_in!("dotenv", "file.svg"),
+        built_in!("docker", "logo.svg"),
         built_in!("lean"),
         built_in!("aeneas-lean"),
         built_in!("tla-ts"),

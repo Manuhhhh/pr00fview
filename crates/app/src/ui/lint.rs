@@ -11,7 +11,10 @@ use std::{
 
 use gpui::{Div, FontWeight, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{
-    domain::diagnostic::{Diagnostic, Severity},
+    domain::{
+        diagnostic::{Diagnostic, Severity},
+        files::claims,
+    },
     ports::files::FileReader,
 };
 
@@ -30,11 +33,8 @@ pub struct LinterInfo {
 }
 
 impl LinterInfo {
-    fn handles(&self, file: &Path) -> bool {
-        let name = file.as_os_str().as_encoded_bytes();
-        self.suffixes
-            .iter()
-            .any(|suffix| name.ends_with(suffix.as_bytes()))
+    pub(super) fn handles(&self, file: &Path) -> bool {
+        self.suffixes.iter().any(|s| claims(s, file))
     }
 }
 

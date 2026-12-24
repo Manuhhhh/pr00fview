@@ -41,16 +41,17 @@ pub const MANIFEST: &str = "pr00fview-extension.json";
 const VERSION: u64 = 1;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 64;
-const MAX_SENT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_SENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DECLARATIONS: usize = 10_000;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 /// A linter runs on request and may build the project first.
-const LINT_DEADLINE: Duration = Duration::from_secs(60);
-const MAX_DIAGNOSTICS: usize = 1_000;
-const MAX_MESSAGE_CHARS: usize = 2_000;
+pub(crate) const LINT_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const MAX_DIAGNOSTICS: usize = 1_000;
+pub(crate) const MAX_MESSAGE_CHARS: usize = 2_000;
 /// A server may index the project before it answers the handshake.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
-const RESERVED: [&str; 16] = [
+const RESERVED: [&str; 17] = [
+    "docker",
     "dotenv",
     "themes",
     "vitest",
@@ -185,6 +186,7 @@ pub fn natives() -> Vec<Native> {
         "typescript",
         "lean-coloring",
         "dotenv",
+        "docker",
         "file-icons",
         "monochrome",
         "themes"
@@ -490,11 +492,10 @@ impl Program {
     }
 
     fn handles(&self, path: &Path) -> bool {
-        let name = path.as_os_str().as_encoded_bytes();
         self.installed
             .suffixes
             .iter()
-            .any(|suffix| name.ends_with(suffix.as_bytes()))
+            .any(|s| pr00fview_core::domain::files::claims(s, path))
     }
 
     /// Refuses unless the files on disk are the ones permission was given to.

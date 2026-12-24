@@ -29,6 +29,7 @@ fn every_built_in_integration_is_declared_under_the_id_it_already_uses() {
         ("typescript", "TypeScript", "coloring", ".ts .tsx"),
         ("lean-coloring", "Lean coloring", "coloring", ".lean"),
         ("dotenv", ".env", "coloring", ".env"),
+        ("docker", "Docker", "coloring", "Dockerfile"),
         ("file-icons", "File icons", "icons", ""),
         ("monochrome", "Monochrome", "palette", ""),
         ("themes", "Themes", "palette", ""),

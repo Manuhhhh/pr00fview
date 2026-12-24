@@ -706,3 +706,82 @@ fn json_colors_its_quotes_like_strings_and_its_brackets_apart() {
     // Other languages keep their brackets as they were.
     assert_eq!(color("a.ts", "f([1]);", 2), plain);
 }
+
+#[test]
+fn dockerfiles_color_instructions_stages_flags_variables_and_heredocs() {
+    let colors = SyntectHighlighter::new(None);
+    let text = r#"# syntax=docker/dockerfile:1
+FROM --platform=linux/amd64 debian:12 AS build
+ENV KEY=value OTHER="a $KEY"
+RUN echo "open \
+  # note
+  && make
+RUN echo it's
+from scratch
+HEALTHCHECK --interval=5s CMD true
+ONBUILD COPY a b
+RUN <<EOF
+FROM here
+EOF
+CMD ["x"]
+"#;
+    for name in [
+        "Dockerfile",
+        "Dockerfile.dev",
+        "Containerfile",
+        "a.dockerfile",
+    ] {
+        let lines = colors.highlight(name, text);
+        let at = |line: usize, what: &str| {
+            let byte = text.lines().nth(line).unwrap().find(what).unwrap();
+            let span = lines[line].iter().find(|s| s.start <= byte && byte < s.end);
+            span.and_then(|s| s.color)
+        };
+        let keyword = at(1, "FROM");
+        let string = at(2, "\"");
+        let comment = at(0, "#");
+        assert!(keyword != string && string != comment && comment != keyword);
+        for (line, what) in [
+            (1, "AS"),
+            (2, "ENV"),
+            (3, "RUN"),
+            (6, "RUN"),
+            (7, "from"),
+            (8, "HEALTHCHECK"),
+            (8, "CMD"),
+            (9, "ONBUILD"),
+            (9, "COPY"),
+            (10, "RUN"),
+            (13, "CMD"),
+        ] {
+            assert_eq!(at(line, what), keyword, "{name} {line} {what}");
+        }
+        for (line, what) in [(1, "debian"), (11, "FROM"), (13, "\"x")] {
+            assert_eq!(at(line, what), string, "{name} {line} {what}");
+        }
+        for (line, what) in [(1, "build"), (1, "--platform"), (2, "KEY"), (2, "$KEY")] {
+            let color = at(line, what);
+            assert!(color != string && color != keyword, "{name} {line} {what}");
+        }
+        // The rest of a command that goes on in the next line is no instruction.
+        assert_ne!(at(5, "make"), keyword, "{name}");
+    }
+}
+
+/// Here-strings and shifts look like the start of a heredoc that would never end.
+#[test]
+fn only_a_heredoc_colors_the_lines_after_it_in_a_dockerfile() {
+    let colors = SyntectHighlighter::new(None);
+    for (command, heredoc) in [
+        ("RUN cat <<EOF", true),
+        ("RUN cat<<-'EOF'", true),
+        ("RUN cat <<< word", false),
+        ("RUN cat <<<\"word\"", false),
+        ("RUN echo $((1<<n))", false),
+        ("RUN echo $(( 1 << n ))", false),
+    ] {
+        let lines = colors.highlight("Dockerfile", &format!("{command}\nUSER a\n"));
+        let instruction = |line: usize| lines[line].first().and_then(|s| s.color);
+        assert_eq!(instruction(1) != instruction(0), heredoc, "{command}");
+    }
+}

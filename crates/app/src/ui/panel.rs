@@ -6,7 +6,10 @@ use gpui::{FontWeight, SharedString, Stateful, div, prelude::*, px, relative, rg
 use pr00fview_core::ports::extension::Provider;
 use pr00fview_core::{
     application::panel::{Gathered, Layout as PanelLayout, gather},
-    domain::panel::{Category, Declaration, Relation, Scope},
+    domain::{
+        files::claims,
+        panel::{Category, Declaration, Relation, Scope},
+    },
     ports::{
         extension::{Detection, Inventory},
         files::FileReader,
@@ -814,7 +817,7 @@ impl ReviewView {
             let suffixes: HashSet<String> = suffixes
                 .into_iter()
                 .filter(|s| {
-                    let named = |f: &PathBuf| f.to_str().is_some_and(|f| f.ends_with(s.as_str()));
+                    let named = |f: &PathBuf| claims(s, f);
                     files.iter().any(named)
                 })
                 .collect();

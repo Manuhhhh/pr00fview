@@ -32,7 +32,7 @@ use verify_core::{
     files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
-    native_lsp::{self, NativeServer},
+    native_lsp::{self, NativeTool},
     project_prefs,
     rust::RustScanner,
     verify::{
@@ -406,7 +406,7 @@ fn external_services() -> ui::External {
         .filter(|i| i.category.is_some())
         .map(|i| (i.id.clone(), i.name.clone()))
         .collect();
-    let linters = installed
+    let mut linters: Vec<ui::LinterInfo> = installed
         .iter()
         .filter(|i| i.category.is_none() && i.language.is_none())
         .map(|i| ui::LinterInfo {
@@ -424,28 +424,30 @@ fn external_services() -> ui::External {
             suffixes: i.suffixes().to_vec(),
         })
         .collect();
-    // An installed program keeps its id: the built-in server of that id steps aside.
-    let natives: Vec<&'static NativeServer> = native_lsp::SERVERS
-        .iter()
-        .filter(|n| installed.iter().all(|i| i.id != n.id))
-        .collect();
-    servers.extend(natives.iter().map(|n| ui::ServerInfo {
+    // An installed program keeps its id: the built-in tool of that id steps aside.
+    let free = |tools: &'static [NativeTool]| -> Vec<&'static NativeTool> {
+        let free = |n: &&NativeTool| installed.iter().all(|i| i.id != n.id);
+        tools.iter().filter(free).collect()
+    };
+    let (launched, checking) = (free(&native_lsp::SERVERS), free(&native_lsp::LINTERS));
+    let suffixes = |n: &NativeTool| n.suffixes.iter().map(|&s| s.to_owned()).collect();
+    servers.extend(launched.iter().map(|n| ui::ServerInfo {
         id: n.id.into(),
         name: n.name.into(),
-        suffixes: n.suffixes.iter().map(|&s| s.to_owned()).collect(),
+        suffixes: suffixes(n),
     }));
-    let natives = Arc::new(natives);
+    linters.extend(checking.iter().map(|n| ui::LinterInfo {
+        id: n.id.into(),
+        name: n.name.into(),
+        suffixes: suffixes(n),
+    }));
+    let natives = Arc::new([launched.clone(), checking.clone()].concat());
     let (linting, serving) = (installed.clone(), installed.clone());
     let processes = external::ServerProcesses::default();
     let killing = processes.clone();
     let (bound, checked, granted) = (installed.clone(), installed.clone(), installed);
     let bundled = natives.iter().map(|n| n.id.to_owned()).collect();
-    let (launched, looked, known, allowing) = (
-        natives.clone(),
-        natives.clone(),
-        natives.clone(),
-        natives.clone(),
-    );
+    let (looked, known, allowing) = (natives.clone(), natives.clone(), natives.clone());
     ui::External {
         natives: Vec::new(),
         actions: Vec::new(),
@@ -484,12 +486,11 @@ fn external_services() -> ui::External {
         kill_servers: Arc::new(move || killing.kill_all()),
         lint: Arc::new(move |root| {
             let grants = external::grants(root);
+            let grant = |id: &str| grants.get(id).map(String::as_str);
             linting
                 .iter()
-                .filter_map(|i| {
-                    let grant = grants.get(&i.id).map(String::as_str);
-                    external::bind_linter(i, root, grant)
-                })
+                .filter_map(|i| external::bind_linter(i, root, grant(&i.id)))
+                .chain(checking.iter().map(|n| n.bind_linter(root, grant(n.id))))
                 .collect()
         }),
         bind: Arc::new(move |root, cancel| {

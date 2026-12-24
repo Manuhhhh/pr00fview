@@ -212,12 +212,17 @@ pub(super) struct Extensions {
 }
 
 /// The languages whose parts share one entry: id, name and parts, in the order shown.
-const STACKS: [(&str, &str, &[&str]); 4] = [
+const STACKS: [(&str, &str, &[&str]); 5] = [
     ("stack-rust", "Rust", &["rust", "rust-lsp", "rust-tests"]),
     (
         "stack-typescript",
         "TypeScript",
         &["typescript", "typescript-lsp"],
+    ),
+    (
+        "stack-docker",
+        "Docker",
+        &["docker", "docker-lsp", "docker-lint"],
     ),
     ("stack-lean", "Lean", &["lean-coloring", "lean-lsp", "lean"]),
     (
@@ -1495,6 +1500,10 @@ impl ReviewView {
                 "blood-lsp" => tr(
                     "No está instalado. Instale Blood desde blood-lang.org.",
                     "Not installed. Install Blood from blood-lang.org.",
+                ),
+                "docker-lint" => tr(
+                    "No está instalado. Instale hadolint desde github.com/hadolint/hadolint.",
+                    "Not installed. Install hadolint from github.com/hadolint/hadolint.",
                 ),
                 _ => tr(
                     "No está instalado. Instale Lean con elan.",

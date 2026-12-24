@@ -24,7 +24,8 @@ pub fn built_in() -> Vec<(String, Vec<Action>)> {
         "blood-tests",
         "bun",
         "vitest",
-        "lean"
+        "lean",
+        "docker"
     )
     .into_iter()
     .map(|(id, text)| (id.to_owned(), parse(text.as_bytes()).unwrap_or_default()))
@@ -106,6 +107,17 @@ mod tests {
         for (id, actions) in built_in() {
             assert!(!actions.is_empty(), "{id}");
         }
+    }
+
+    #[test]
+    fn docker_offers_its_build_for_every_dockerfile() {
+        let (_, actions) = built_in().into_iter().find(|b| b.0 == "docker").unwrap();
+        let [build] = actions.as_slice() else {
+            panic!("{actions:?}");
+        };
+        assert_eq!(build.line("'a'", "cargo"), "docker build -f 'a' .");
+        assert!(!build.in_package && build.handles("api/Dockerfile.dev", ""));
+        assert!(!build.handles("a.rs", ""));
     }
 
     #[test]

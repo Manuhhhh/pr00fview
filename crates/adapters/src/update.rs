@@ -145,21 +145,40 @@ pub fn install(tag: &str) -> io::Result<PathBuf> {
     let Some(expected) = listed(&sums, &name) else {
         return refuse("the signed sums do not list this version");
     };
+    download(&format!("{release}/{name}"), expected, &target).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => {
+            io::Error::other("the download does not match its signed sum")
+        }
+        _ => e,
+    })?;
+    Ok(target)
+}
+
+/// Downloads the program at `url` to `target`, which changes only if its SHA-256 is `sum`.
+pub(crate) fn download(url: &str, sum: &str, target: &Path) -> io::Result<()> {
     let folder = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let download = tempfile::NamedTempFile::new_in(folder)?;
-    let status = curl(&format!("{release}/{name}"), MAX_APP)
+    let file = tempfile::NamedTempFile::new_in(folder)?;
+    let status = curl(url, MAX_APP)
         .arg("--output")
-        .arg(download.path())
+        .arg(file.path())
         .status()?;
     if !status.success() {
-        return refuse("the download failed");
+        return Err(io::Error::other("the download failed"));
     }
-    if sum_of(download.path())? != expected {
-        return refuse("the download does not match its signed sum");
+    place(file, sum, target)
+}
+
+/// Puts a downloaded program in place if it is the expected one.
+fn place(file: tempfile::NamedTempFile, sum: &str, target: &Path) -> io::Result<()> {
+    if sum_of(file.path())? != sum {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the download does not match its sum",
+        ));
     }
-    fs::set_permissions(download.path(), fs::Permissions::from_mode(0o755))?;
-    download.persist(&target).map_err(|e| e.error)?;
-    Ok(target)
+    fs::set_permissions(file.path(), fs::Permissions::from_mode(0o755))?;
+    file.persist(target).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -173,6 +192,31 @@ mod tests {
         for tag in ["v0.2.0", "v0.1.9", "nightly", "v1.0", "v1.0.0-rc1"] {
             assert_eq!(later(tag, "0.2.0"), None, "{tag}");
         }
+    }
+
+    #[test]
+    fn a_download_takes_the_place_of_a_program_only_with_the_expected_sum() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("tool");
+        fs::write(&target, "old").unwrap();
+        let downloaded = || {
+            let mut file = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
+            file.write_all(b"new").unwrap();
+            file
+        };
+        let refused = place(downloaded(), &"0".repeat(64), &target).unwrap_err();
+        // How the updater knows that it was the sum.
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        // Nothing of it is left behind.
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        let sum = sum_of(downloaded().path()).unwrap();
+        place(downloaded(), &sum, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
 
     #[test]

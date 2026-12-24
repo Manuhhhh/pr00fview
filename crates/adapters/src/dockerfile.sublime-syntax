@@ -1,0 +1,140 @@
+%YAML 1.2
+---
+# A small Dockerfile grammar: syntect ships none.
+name: Dockerfile
+file_extensions: [Dockerfile, Containerfile]
+scope: source.dockerfile
+
+variables:
+  # Neither a here-string (`<<<`) nor a shift, `$((1<<n))`.
+  heredoc: '(?<!<)(?!<<[^\n]*\)\))<<-?\s*(["'']?)([A-Za-z_][A-Za-z0-9_]*)\1'
+
+contexts:
+  main:
+    - match: '^\s*#.*$\n?'
+      scope: comment.line.number-sign.dockerfile
+    - match: '^\s*((?i:ONBUILD))\b'
+      captures:
+        1: keyword.other.dockerfile
+      push: onbuild
+    - include: instructions
+
+  onbuild:
+    - match: '(?=\S)'
+      set: nested
+    - match: '$\n?'
+      pop: true
+
+  # After ONBUILD, or in a HEALTHCHECK: an instruction in the middle of the line.
+  nested:
+    - match: '((?i:FROM))\b'
+      scope: keyword.other.dockerfile
+      set: from
+    - match: '((?i:ARG|ENV|LABEL))\b'
+      scope: keyword.other.dockerfile
+      set: pairs
+    - match: '[A-Za-z]+\b'
+      scope: keyword.other.dockerfile
+      set: arguments
+    - match: '(?=\S)|$\n?'
+      pop: true
+
+  instructions:
+    - match: '^\s*((?i:FROM))\b'
+      captures:
+        1: keyword.other.dockerfile
+      push: from
+    - match: '^\s*((?i:ARG|ENV|LABEL))\b'
+      captures:
+        1: keyword.other.dockerfile
+      push: pairs
+    - match: '^\s*((?i:HEALTHCHECK))\b'
+      captures:
+        1: keyword.other.dockerfile
+      push: healthcheck
+    - match: '^\s*((?i:ADD|CMD|COPY|ENTRYPOINT|EXPOSE|MAINTAINER|RUN|SHELL|STOPSIGNAL|USER|VOLUME|WORKDIR))\b'
+      captures:
+        1: keyword.other.dockerfile
+      push: arguments
+
+  # What any instruction may hold. A line ending in a backslash goes on in the next one, and
+  # comments and blank lines in between do not end it.
+  common:
+    - match: '^\s*#.*$\n?'
+      scope: comment.line.number-sign.dockerfile
+    - match: '^\s*$\n?'
+    - match: '\\\s*$\n?'
+      scope: constant.character.escape.dockerfile
+    - match: '$\n?'
+      pop: true
+    - match: '(?<=\s)--[A-Za-z][A-Za-z0-9-]*'
+      scope: variable.parameter.flag.dockerfile
+    - include: values
+
+  values:
+    - include: variables
+    - match: '\\.'
+      scope: constant.character.escape.dockerfile
+    - match: '"'
+      push: double
+    - match: "'"
+      push: single
+
+  variables:
+    - match: '\$(?:\{[^}\n]*\}|[A-Za-z_][A-Za-z0-9_]*)'
+      scope: variable.other.dockerfile
+
+  from:
+    - include: common
+    - match: '\b((?i:AS))\s+([A-Za-z0-9_.-]+)'
+      captures:
+        1: keyword.other.dockerfile
+        2: entity.name.function.stage.dockerfile
+    - match: '[^\s$\\"'']+'
+      scope: string.unquoted.image.dockerfile
+
+  pairs:
+    - include: common
+    - match: '([A-Za-z_][A-Za-z0-9_./-]*)(=)'
+      captures:
+        1: entity.name.tag.dockerfile
+        2: keyword.operator.assignment.dockerfile
+
+  healthcheck:
+    - match: '\b(?i:CMD|NONE)\b'
+      scope: keyword.other.dockerfile
+      set: arguments
+    - include: common
+
+  arguments:
+    - match: '{{heredoc}}'
+      scope: keyword.operator.heredoc.dockerfile
+      set: heredoc
+    - include: common
+    - match: '&&|\|\||[|;]'
+      scope: keyword.operator.dockerfile
+    - match: '(?<=\s)\d+(?=[\s/]|$)'
+      scope: constant.numeric.dockerfile
+
+  heredoc:
+    - meta_content_scope: string.unquoted.heredoc.dockerfile
+    - match: '^\t*(\2)$\n?'
+      captures:
+        1: keyword.operator.heredoc.dockerfile
+      pop: true
+
+  # A quote left open ends with its line, so that it does not color the rest of the file.
+  double:
+    - meta_scope: string.quoted.double.dockerfile
+    - include: variables
+    - match: '\\\s*$\n?|\\.'
+      scope: constant.character.escape.dockerfile
+    - match: '"|(?=$)'
+      pop: true
+
+  single:
+    - meta_scope: string.quoted.single.dockerfile
+    - match: '\\\s*$\n?'
+      scope: constant.character.escape.dockerfile
+    - match: "'|(?=$)"
+      pop: true

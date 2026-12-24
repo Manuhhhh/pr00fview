@@ -133,7 +133,7 @@ fn every_built_in_declaration_reads_whole() {
     let shipped = verify_core::icons::built_in();
     for (id, set) in &shipped {
         assert!(set.logo.is_some() || set.logo_of.is_some(), "{id}");
-        if ["themes", "monochrome", "file-icons", "dotenv"].contains(id) {
+        if ["themes", "monochrome", "file-icons", "dotenv", "docker"].contains(id) {
             assert!(matches!(set.logo.as_deref(), Some(Art::Image(_))), "{id}");
         }
     }
@@ -152,6 +152,9 @@ fn every_built_in_declaration_reads_whole() {
         ("dotenv", ".env.staging"),
         ("dotenv", "env.template"),
         ("dotenv", ".envrc"),
+        ("file-icons", "Dockerfile"),
+        ("file-icons", "Dockerfile.dev"),
+        ("file-icons", "api.dockerfile"),
         ("file-icons", "a.toml"),
         ("file-icons", "a.sh"),
         ("file-icons", "README.md"),

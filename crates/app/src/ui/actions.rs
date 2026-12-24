@@ -458,6 +458,29 @@ mod tests {
     }
 
     #[test]
+    fn docker_builds_any_dockerfile_from_the_folder_of_the_project() {
+        let actions = [Action {
+            suffixes: vec!["Dockerfile".into()],
+            ..action(ActionKind::Run, "Build", "docker build -f {file} .", false)
+        }];
+        let sources = [Source {
+            id: "docker",
+            built_in: true,
+            actions: &actions,
+            cargo: "cargo",
+        }];
+        let shown = |file: &str| -> Vec<(String, PathBuf)> {
+            let found = offers(&sources, file, "FROM a\n", &Programs::default(), |_| None);
+            found.into_iter().map(|o| (o.line, o.folder)).collect()
+        };
+        for file in ["Dockerfile", "api/Dockerfile.dev", "web.dockerfile"] {
+            let line = format!("docker build -f {} .", quoted(file));
+            assert_eq!(shown(file), [(line, PathBuf::new())]);
+        }
+        assert_eq!(shown("Dockerfile.dockerignore"), []);
+    }
+
+    #[test]
     fn a_blood_package_runs_its_entry_and_a_loose_file_runs_itself() {
         let run = |label, command, in_package: bool| Action {
             suffixes: vec![".blood".into()],
