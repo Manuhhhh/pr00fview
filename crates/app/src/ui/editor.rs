@@ -587,7 +587,8 @@ pub struct Editor {
     searches: [String; 2],
     /// What the last search in the text found, with the text and the keyword it was for.
     found: RefCell<Option<(u64, String, Found)>>,
-    lit: RefCell<Option<Lit>>,
+    /// The matches lit behind the lines on screen; what was jumped to is `flash`.
+    lit_matches: RefCell<Option<Lit>>,
 }
 
 /// The color of each kind of match, in the order they are drawn.
@@ -716,7 +717,7 @@ impl Editor {
             overview: Overview::default(),
             searches: Default::default(),
             found: RefCell::default(),
-            lit: RefCell::default(),
+            lit_matches: RefCell::default(),
         }
     }
 
@@ -1228,7 +1229,7 @@ impl Editor {
             return Rc::default();
         }
         let selection = self.selection();
-        let mut last = self.lit.borrow_mut();
+        let mut last = self.lit_matches.borrow_mut();
         if let Some(lit) = &*last
             && lit.text_hash == self.text_hash
             && lit.window == window
@@ -1263,10 +1264,16 @@ impl Editor {
     fn overview_ticks(&self, height: f32, track: f32, apart: f32) -> Vec<(u32, Vec<f32>)> {
         let row = f32::from(self.row_height());
         let place = |line| (self.first_screen(line) as f32 + 0.5) * row / height * track;
+        // Until an edited text is searched again, some may be of lines it no longer has.
+        let count = self.buffer.line_count();
+        let kept = |lines: &[usize]| lines.partition_point(|line| *line < count);
         mark_colors()
             .into_iter()
             .zip(&self.overview.lines)
-            .map(|(color, lines)| (color, overview::ticks(lines, apart, place)))
+            .map(|(color, lines)| {
+                let lines = &lines[..kept(lines)];
+                (color, overview::ticks(lines, apart, place))
+            })
             .collect()
     }
 
@@ -3586,6 +3593,22 @@ mod tests {
             .detach();
         });
         assert!(done.get());
+    }
+
+    #[test]
+    fn the_marks_of_lines_an_edit_removed_are_not_drawn() {
+        for columns in [0, 4] {
+            with_editor("ab\nx\nab\nab", columns, |e, cx| {
+                e.set_searches(["ab", ""]);
+                e.overview.lines = [vec![0, 2, 3], vec![], vec![]];
+                e.select_range(2..7, cx);
+                e.mutate(cx, |b| b.insert(""));
+                assert_eq!(e.text(), "ab\nab");
+                let row = f32::from(e.row_height());
+                let ticks = e.overview_ticks(row * 2., 20., 2.);
+                assert_eq!(ticks[0].1, [5.]);
+            });
+        }
     }
 
     #[test]

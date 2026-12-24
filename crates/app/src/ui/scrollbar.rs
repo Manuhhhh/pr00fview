@@ -3,8 +3,8 @@
 use super::{editor::Pan, *};
 use crate::ui::theme::ink;
 use gpui::{
-    Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollHandle, canvas, fill, point,
+    Axis, Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, ScrollHandle, canvas, fill, point,
 };
 use std::{
     cell::Cell,
@@ -21,6 +21,15 @@ const MIN_THUMB: f32 = 40.;
 const TICK: f32 = 2.;
 /// How far the notch of the middle stands out of the bar.
 const NOTCH: f32 = 6.;
+
+/// The corners of a thumb.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// Apart from the edges of the bar.
+    Rounded,
+    /// As thick as the bar: that of a file, both upright and sideways.
+    Square,
+}
 
 /// How long the notch takes to appear and to leave.
 const FADE: Duration = Duration::from_millis(160);
@@ -65,8 +74,10 @@ impl Fade {
     }
 }
 
-/// The marks of a bar: given the height of what scrolls and the length of the track, the
-/// middle of each one on it with its color. The last ones are drawn over the others.
+/// The marks of a bar: the middle of each one on its track, in pixels, with its color. The
+/// last ones are drawn over the others. It is given the height of what scrolls, in the unit of
+/// [`Scrolled`], the length of the track and the least distance between two marks of a color,
+/// both in pixels.
 pub(super) type Ticks = Rc<dyn Fn(f32, f32, f32, &App) -> Vec<(u32, Vec<f32>)>>;
 
 /// Where on a `track` the middle of what is on screen falls, in the scale of the marks: one
@@ -199,7 +210,11 @@ fn upright(id: ElementId, scrolled: Scrolled, ticks: Option<Ticks>) -> Div {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
-                    let held = paint(&id, &scrolled, bounds, false, ticks.is_some(), window, cx);
+                    let shape = match ticks {
+                        Some(_) => Shape::Square,
+                        None => Shape::Rounded,
+                    };
+                    let held = paint(&id, &scrolled, bounds, Axis::Vertical, shape, window, cx);
                     if let Some(ticks) = &ticks {
                         let notch = notch_opacity(&id, held, window, cx);
                         paint_ticks(&scrolled, ticks, bounds, notch, window, cx);
@@ -210,7 +225,7 @@ fn upright(id: ElementId, scrolled: Scrolled, ticks: Option<Ticks>) -> Div {
         )
 }
 
-/// A horizontal bar over the bottom of its `relative` parent, or over the bottom of what of
+/// A square horizontal bar over the bottom of its `relative` parent, or over the bottom of what of
 /// it is on screen, so it stays at hand under a long file.
 pub(super) fn sideways(id: impl Into<ElementId>, scrolled: Scrolled) -> impl IntoElement {
     let id = id.into();
@@ -229,7 +244,8 @@ pub(super) fn sideways(id: impl Into<ElementId>, scrolled: Scrolled) -> impl Int
                         point(bounds.left(), bottom - zpx(WIDTH)),
                         point(bounds.right() - zpx(WIDTH), bottom),
                     );
-                    paint(&id, &scrolled, bar, true, true, window, cx);
+                    let (axis, shape) = (Axis::Horizontal, Shape::Square);
+                    paint(&id, &scrolled, bar, axis, shape, window, cx);
                 },
             )
             .size_full(),
@@ -296,11 +312,12 @@ fn paint(
     id: &ElementId,
     scrolled: &Scrolled,
     bounds: Bounds<Pixels>,
-    across: bool,
-    square: bool,
+    axis: Axis,
+    shape: Shape,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    let across = axis == Axis::Horizontal;
     // Where in the thumb it was taken; survives the frames drawn while dragging.
     let held = window.use_keyed_state(id.clone(), cx, |_, _| None::<f32>);
     let (viewport, max, offset) = scrolled.read();
@@ -323,8 +340,11 @@ fn paint(
     } else {
         rgba(ink::thumb())
     };
-    let (inset, round) = if square { (0., 0.) } else { (2., 4.) };
-    let shape = if across {
+    let (inset, round) = match shape {
+        Shape::Square => (0., 0.),
+        Shape::Rounded => (2., 4.),
+    };
+    let thumb = if across {
         Bounds::from_corners(
             point(px(top + at), bounds.origin.y + zpx(inset)),
             point(px(top + at + length), bounds.bottom() - zpx(inset)),
@@ -335,7 +355,7 @@ fn paint(
             point(bounds.right() - zpx(inset), px(top + at + length)),
         )
     };
-    window.paint_quad(fill(shape, color).corner_radii(zpx(round)));
+    window.paint_quad(fill(thumb, color).corner_radii(zpx(round)));
 
     let drag = {
         let scrolled = scrolled.clone();
