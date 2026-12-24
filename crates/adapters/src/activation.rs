@@ -8,7 +8,10 @@ use std::{collections::BTreeSet, fs, io, io::Read, path::Path, path::PathBuf};
 use pr00fview_core::domain::activation::{Activation, Scope};
 use serde_json::Value;
 
-use crate::blood_contracts::{EFFECTS_ID, REFINEMENTS_ID};
+use crate::{
+    blood_contracts::{EFFECTS_ID, REFINEMENTS_ID},
+    platform,
+};
 
 const FILE: &str = "extensions.json";
 const MAX_BYTES: u64 = 64 * 1024;
@@ -17,6 +20,38 @@ const MAX_BYTES: u64 = 64 * 1024;
 const VERSION: u64 = 3;
 /// On for every project until the user says otherwise.
 const FROM_THE_START: [&str; 1] = [crate::sql::ID];
+
+/// The global list. Up to 0.5.0 it was beside the folder of the program instead of inside: it
+/// is moved the first time, and used where it is when it cannot be.
+fn global_file(config: &Path) -> PathBuf {
+    let folder = config.join("pr00fview");
+    let (before, now) = (config.join(FILE), folder.join(FILE));
+    if fs::symlink_metadata(&now).is_ok() || !is_former_list(&before) {
+        return now;
+    }
+    let moved = platform::create_user_dirs(&folder)
+        .and_then(|()| platform::rename_noreplace(&before, &now));
+    // Another window may have moved it meanwhile.
+    if moved.is_ok() || fs::symlink_metadata(&now).is_ok() {
+        now
+    } else {
+        before
+    }
+}
+
+/// Whether `path` is a list this program wrote: its name says too little to take any other.
+fn is_former_list(path: &Path) -> bool {
+    let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
+    let text = if plain { fs::read(path).ok() } else { None };
+    let value = text.and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    value
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|all| {
+            all.get("active").is_some_and(Value::is_array)
+                && all.keys().all(|key| key == "active" || key == "version")
+        })
+}
 
 fn project_file(root: &Path) -> io::Result<PathBuf> {
     let folder = root.join(".pr00fview");
@@ -88,7 +123,7 @@ pub fn load_in(config: &Path, root: Option<&Path>) -> (Activation, Vec<String>) 
         })
     };
     let activation = Activation {
-        global: kept(read_global(&config.join(FILE))),
+        global: kept(read_global(&global_file(config))),
         project: root.map_or_else(BTreeSet::new, |root| {
             kept(project_file(root).and_then(|path| read(&path)))
         }),
@@ -98,10 +133,10 @@ pub fn load_in(config: &Path, root: Option<&Path>) -> (Activation, Vec<String>) 
 
 /// Puts `ids` in one scope and stores both lists that changed.
 pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) -> io::Result<()> {
-    let global_file = config.join(FILE);
+    let global = global_file(config);
     let project = root.map(project_file).transpose()?;
     let before = Activation {
-        global: read_global(&global_file)?,
+        global: read_global(&global)?,
         project: match &project {
             Some(path) => read(path)?,
             None => BTreeSet::new(),
@@ -112,7 +147,10 @@ pub fn set_in(config: &Path, root: Option<&Path>, ids: &[String], scope: Scope) 
         after.set(id, scope);
     }
     if after.global != before.global {
-        write(&global_file, &after.global)?;
+        if let Some(folder) = global.parent() {
+            platform::create_user_dirs(folder)?;
+        }
+        write(&global, &after.global)?;
     }
     match project {
         Some(path) if after.project != before.project => write(&path, &after.project),
@@ -150,6 +188,36 @@ mod tests {
     }
 
     #[test]
+    fn a_list_beside_the_folder_is_moved_inside_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path();
+        let (before, now) = (config.join(FILE), config.join("pr00fview").join(FILE));
+        let text = r#"{"active":["rust"],"version":3}"#;
+        fs::write(&before, text).unwrap();
+        let (kept, problems) = load_in(config, None);
+        assert!(kept.active("rust") && !kept.active("sql") && problems.is_empty());
+        assert!(!before.exists());
+        assert_eq!(fs::read_to_string(&now).unwrap(), text);
+        // The one inside wins over whatever is written outside later.
+        fs::write(&before, r#"{"active":["bun"],"version":3}"#).unwrap();
+        let (kept, _) = load_in(config, None);
+        assert!(kept.active("rust") && !kept.active("bun") && before.exists());
+    }
+
+    #[test]
+    fn a_file_of_another_program_is_left_alone() {
+        for text in [r#"{"active":["bun"],"theme":"x"}"#, r#"["bun"]"#, "{"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = tmp.path();
+            fs::write(config.join(FILE), text).unwrap();
+            assert!(!load_in(config, None).0.active("bun"));
+            set_in(config, None, &["rust".to_owned()], Scope::Global).unwrap();
+            assert!(load_in(config, None).0.active("rust"));
+            assert_eq!(fs::read_to_string(config.join(FILE)).unwrap(), text);
+        }
+    }
+
+    #[test]
     fn sql_is_on_from_the_start_until_it_is_switched_off() {
         let tmp = tempfile::tempdir().unwrap();
         let (config, root) = (tmp.path().join("config"), tmp.path().join("project"));
@@ -167,7 +235,7 @@ mod tests {
         assert!(!load_in(&config, None).0.active("sql"));
 
         // A list from before SQL never chose; one that cannot be read turns nothing on.
-        let list = config.join(FILE);
+        let list = config.join("pr00fview").join(FILE);
         fs::write(&list, r#"{"active":["bun"],"version":2}"#).unwrap();
         let (kept, _) = load_in(&config, None);
         assert!(kept.active("sql") && kept.active("bun"));

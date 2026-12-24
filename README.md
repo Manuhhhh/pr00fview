@@ -313,7 +313,7 @@ is edited, saved or reloaded in Pr00fview, but a change made elsewhere may go un
 
 Every extension starts disabled, except **SQL**, which starts in **Global** and can be switched off, and palettes, **File icons**, **.env** and **Markdown**: those are always on and carry a padlock. In **Extensions** each entry is **Disabled**, **Project** (this
 workspace only) or **Global** (every workspace, until disabled or uninstalled). The global list
-is in the user configuration and the project's in `.pr00fview/extensions.json`, hidden from the
+is in the user configuration (`pr00fview/extensions.json`) and the project's in `.pr00fview/extensions.json`, hidden from the
 explorer. That file travels with a checkout, so it only says what is on: permission to run a
 language server or a linter is kept in the user configuration and is still asked for.
 
