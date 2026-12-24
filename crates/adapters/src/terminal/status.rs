@@ -1,6 +1,7 @@
 //! OSC 7501, the Program Status Protocol, read from a terminal's raw output, which the
 //! emulator drops. Only the record id and state are taken: messages and titles are not kept.
 
+use super::osc::Osc;
 use pr00fview_core::domain::agent::{Report, ReportState};
 
 const START: &[u8] = b"\x1b]7501;";
@@ -18,22 +19,13 @@ pub enum Found {
     Report(Report),
 }
 
-#[derive(Default)]
-enum State {
-    /// How much of [`START`] has matched.
-    #[default]
-    Outside,
-    Start(usize),
-    Body,
-    /// An ESC inside the body, which `\` turns into the terminator.
-    Escape,
-}
-
 /// Remembers a sequence cut between two reads; holds at most one body.
-#[derive(Default)]
-pub struct Scanner {
-    state: State,
-    body: Vec<u8>,
+pub struct Scanner(Osc);
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Self(Osc::new(START, MAX_BODY))
+    }
 }
 
 fn parse(body: &[u8]) -> Option<Found> {
@@ -80,60 +72,11 @@ fn parse(body: &[u8]) -> Option<Found> {
 impl Scanner {
     /// What ends inside `bytes`, each with the offset right after it.
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<(usize, Found)> {
-        let mut found = Vec::new();
-        for (at, byte) in bytes.iter().copied().enumerate() {
-            let ended = match self.state {
-                State::Body => match byte {
-                    0x07 => true,
-                    0x1b => {
-                        self.state = State::Escape;
-                        continue;
-                    }
-                    // Cancel and substitute abort a sequence.
-                    0x18 | 0x1a => {
-                        self.state = State::Outside;
-                        continue;
-                    }
-                    _ => {
-                        if self.body.len() < MAX_BODY {
-                            self.body.push(byte);
-                        } else {
-                            self.state = State::Outside;
-                        }
-                        continue;
-                    }
-                },
-                State::Escape if byte == b'\\' => true,
-                State::Outside | State::Start(_) | State::Escape => {
-                    let matched = match self.state {
-                        State::Start(matched) => matched,
-                        // The ESC that broke a body may start the next sequence.
-                        State::Escape => 1,
-                        _ => 0,
-                    };
-                    self.state = if byte == START[matched] {
-                        if matched + 1 == START.len() {
-                            self.body.clear();
-                            State::Body
-                        } else {
-                            State::Start(matched + 1)
-                        }
-                    } else if byte == START[0] {
-                        State::Start(1)
-                    } else {
-                        State::Outside
-                    };
-                    continue;
-                }
-            };
-            if ended {
-                self.state = State::Outside;
-                if let Some(what) = parse(&self.body) {
-                    found.push((at + 1, what));
-                }
-            }
-        }
-        found
+        self.0
+            .scan(bytes)
+            .into_iter()
+            .filter_map(|(end, body)| Some((end, parse(&body)?)))
+            .collect()
     }
 }
 

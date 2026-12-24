@@ -5,13 +5,13 @@
 use super::{
     agents::{self, MAX_MESSAGE, Refusal},
     emulator::Emulator,
-    endpoint::{self, Env},
+    endpoint::{self, Env, Listener, Stream},
     pty, wire,
 };
 use crate::{preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
-        agent::{Activity, Chime, Presence, Records, chime, letter, recognize, script_of},
+        agent::{Activity, Chime, Presence, Records, chime, letter},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
@@ -23,13 +23,8 @@ use pr00fview_core::{
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    fs::{self, File},
     io::{self, Read, Write},
     net::Shutdown,
-    os::{
-        fd::AsRawFd,
-        unix::net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
@@ -55,7 +50,7 @@ const PENDING_WORK: usize = 64;
 const PROBE: Duration = Duration::from_millis(500);
 
 enum Work {
-    Connected(u64, UnixStream),
+    Connected(u64, Stream),
     Request(u64, Value),
     Gone(u64),
     Output(u64, Vec<u8>),
@@ -75,7 +70,7 @@ type Mailbox = Arc<(Mutex<Outbox>, Condvar)>;
 struct Client {
     list: String,
     greeted: bool,
-    stream: UnixStream,
+    stream: Stream,
     mail: Mailbox,
     shown: Option<u64>,
     size: (u16, u16),
@@ -102,44 +97,40 @@ type Name = (String, u64);
 struct Terminal {
     /// Tells its process apart from an earlier one of the same tab.
     serial: u64,
-    leader: u32,
+    leader: pty::Leader,
     state: TabState,
     emulator: Emulator,
-    master: File,
+    master: pty::Master,
     input: SyncSender<Vec<u8>>,
-    /// The foreground group the records belong to.
-    reporter: Option<libc::pid_t>,
+    /// Who was in front when the records were reported.
+    reporter: Option<pty::Front>,
     records: Records,
     /// What the windows were last told.
     presence: Option<Presence>,
 }
 
 impl Terminal {
+    fn front(&self) -> Option<pty::Front> {
+        (self.state == TabState::Live)
+            .then(|| pty::front(&self.master, &self.leader))
+            .flatten()
+    }
+
     fn cwd(&self) -> Option<PathBuf> {
-        let group = (self.state == TabState::Live)
-            .then(|| pty::foreground(&self.master))
-            .flatten()?;
-        std::fs::read_link(format!("/proc/{group}/cwd")).ok()
+        (self.state == TabState::Live)
+            .then(|| pty::cwd(&self.master))
+            .flatten()
     }
 
     /// Forgets the reports of a program that is no longer in front, and names the one that is.
     fn look(&mut self) -> Option<Presence> {
-        let group = (self.state == TabState::Live)
-            .then(|| pty::foreground(&self.master))
-            .flatten();
-        if group != self.reporter {
-            self.reporter = group;
+        let front = self.front();
+        if front != self.reporter {
+            self.reporter = front;
             self.records.clear();
         }
-        let agent = pty::group_members(self.leader, group?)
-            .into_iter()
-            .find_map(|pid| {
-                let facts = pty::process_facts(pid);
-                let folder = script_of(&facts).is_some_and(|s| pty::is_folder(pid, s));
-                (!folder).then(|| recognize(&facts)).flatten()
-            })?;
         Some(Presence {
-            agent,
+            agent: pty::agent(&self.master, &self.leader, front?)?,
             activity: self.records.activity(),
         })
     }
@@ -164,14 +155,14 @@ struct Service {
     clients: HashMap<u64, Client>,
     terminals: HashMap<Name, Terminal>,
     /// Sessions still running, and when to kill the ones that were hung up.
-    processes: HashMap<u64, (u32, Option<Instant>)>,
+    processes: HashMap<u64, (pty::Leader, Option<Instant>)>,
     serial: u64,
     idle_since: Instant,
     probed: Instant,
 }
 
 /// Writes a window's mail until it is closed.
-fn deliver(mut stream: UnixStream, mail: Mailbox) {
+fn deliver(mut stream: Stream, mail: Mailbox) {
     loop {
         let message = {
             let mut outbox = mail.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -196,9 +187,9 @@ fn deliver(mut stream: UnixStream, mail: Mailbox) {
     }
 }
 
-fn accept(listener: UnixListener, work: SyncSender<Work>) {
-    for (client, stream) in (1..).zip(listener.incoming()) {
-        let Ok(stream) = stream else {
+fn accept(mut listener: Listener, work: SyncSender<Work>) {
+    for client in 1.. {
+        let Ok(stream) = listener.accept() else {
             // Such as no descriptors left, which lasts: trying at once would only spin.
             thread::sleep(Duration::from_millis(100));
             continue;
@@ -221,7 +212,7 @@ fn accept(listener: UnixListener, work: SyncSender<Work>) {
 }
 
 impl Service {
-    fn connected(&mut self, id: u64, stream: UnixStream) {
+    fn connected(&mut self, id: u64, stream: Stream) {
         let mail = Mailbox::default();
         let Ok(writer) = stream.try_clone() else {
             return;
@@ -471,17 +462,16 @@ impl Service {
 
     fn start(&mut self, name: &Name, cwd: &Path, size: (u16, u16)) -> io::Result<Terminal> {
         let terminal = agents::terminal_value(&name.0, name.1);
-        let pty::Pty { master, mut child } = pty::spawn(&self.env, &terminal, cwd, size.0, size.1)?;
+        let pty::Pty { master, child } = pty::spawn(&self.env, &terminal, cwd, size.0, size.1)?;
         self.serial += 1;
         let serial = self.serial;
-        let leader = child.id();
-        self.processes.insert(serial, (leader, None));
+        let leader = pty::leader(&child);
+        self.processes.insert(serial, (leader.clone(), None));
         let work = self.work.clone();
         thread::spawn(move || {
-            let code = child.wait().ok().and_then(|status| status.code());
-            let _ = work.send(Work::Exited(serial, code));
+            let _ = work.send(Work::Exited(serial, pty::wait(child)));
         });
-        let mut reader = master.try_clone()?;
+        let mut reader = pty::reader(&master)?;
         let work = self.work.clone();
         thread::spawn(move || {
             let mut buffer = [0; 16 * 1024];
@@ -495,7 +485,7 @@ impl Service {
                 }
             }
         });
-        let mut writer = master.try_clone()?;
+        let mut writer = pty::writer(&master)?;
         let (input, typed) = sync_channel::<Vec<u8>>(PENDING_INPUT);
         thread::spawn(move || {
             while let Ok(bytes) = typed.recv() {
@@ -584,7 +574,7 @@ impl Service {
             return;
         };
         if let Some((leader, deadline)) = self.processes.get_mut(&terminal.serial) {
-            pty::signal_session(*leader, libc::SIGHUP);
+            pty::hang_up(leader);
             *deadline = Some(Instant::now() + HANG_UP);
         }
         self.redraw(name);
@@ -704,8 +694,6 @@ impl Service {
         };
         if let Some(terminal) = self.terminals.get_mut(&name) {
             terminal.state = TabState::Ended(code);
-            // Nothing is left to signal once the leader is reaped.
-            terminal.leader = 0;
             self.announce(&name.0, &Update::State(name.1, TabState::Ended(code)));
             self.probe(&name);
         }
@@ -735,7 +723,7 @@ impl Service {
         self.processes.retain(|_, (leader, deadline)| {
             let due = deadline.is_some_and(|at| at <= now);
             if due {
-                pty::signal_session(*leader, libc::SIGKILL);
+                pty::kill(leader);
             }
             !due
         });
@@ -827,20 +815,9 @@ impl Service {
 /// Serves until there has been no window and no running process for `grace`. Returns at
 /// once when another service already serves this user.
 pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
-    let folder = endpoint::prepare(&env)?;
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(folder.join("service.lock"))?;
-    // SAFETY: `flock` only reads the descriptor, which `lock` keeps open.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    let Some((listener, serving)) = endpoint::listen(&env)? else {
         return Ok(());
-    }
-    let socket = endpoint::socket(&folder);
-    // Left behind by a service that did not exit cleanly; the lock proves it is gone.
-    let _ = fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket)?;
+    };
     let (work, received) = sync_channel(PENDING_WORK);
     let accepting = work.clone();
     thread::spawn(move || accept(listener, accepting));
@@ -855,5 +832,5 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
     };
     service.run(received, grace);
-    fs::remove_file(socket)
+    serving.finish()
 }

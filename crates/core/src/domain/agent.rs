@@ -97,8 +97,106 @@ pub struct ProcessFacts {
     pub exe: Option<PathBuf>,
 }
 
+/// The arguments in a command line of Windows, where each program splits its own.
+fn split_arguments(line: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let (mut argument, mut quoted, mut any) = (String::new(), false, false);
+    let mut letters = line.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            // Only before a quote is it more than a letter of a path.
+            '\\' if letters.peek() == Some(&'"') => {
+                argument.push('"');
+                letters.next();
+            }
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            ' ' | '\t' if !quoted => {
+                if any || !argument.is_empty() {
+                    arguments.push(std::mem::take(&mut argument));
+                    any = false;
+                }
+            }
+            letter => argument.push(letter),
+        }
+    }
+    if any || !argument.is_empty() {
+        arguments.push(argument);
+    }
+    arguments
+}
+
+/// The name of a program without its kind, in the lower case that Windows does not tell apart.
+fn without_kind(path: &str) -> String {
+    let lower = path.to_lowercase();
+    [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .find_map(|kind| lower.strip_suffix(kind))
+        .map_or(lower.clone(), str::to_owned)
+}
+
+/// What `cmd` was told to run: `cmd /c ""C:\a folder\x.cmd" arguments"` has quotes around it
+/// all, and then its own.
+fn batch(line: &str) -> Option<&str> {
+    let lower = line.to_ascii_lowercase();
+    let at = [" /c ", " /k "]
+        .iter()
+        .filter_map(|f| lower.find(f))
+        .min()?;
+    let given = line[at + 4..].trim_start();
+    let named = given.trim_start_matches('"');
+    let end = if named.len() < given.len() { '"' } else { ' ' };
+    named.split(end).next()
+}
+
+impl ProcessFacts {
+    /// The facts of a process of Windows from its command line and its file, told as those of
+    /// the other systems: with `/` and without `.exe` or `.cmd`.
+    pub fn of_windows(line: &str, exe: Option<&Path>) -> Self {
+        let forward = |text: &str| text.replace('\\', "/");
+        let mut argv: Vec<_> = split_arguments(line).iter().map(|a| forward(a)).collect();
+        if let Some(program) = argv.first_mut() {
+            *program = without_kind(program);
+        }
+        let shell = argv.first().map(|program| file_name(program));
+        let script = match shell {
+            Some("cmd") => batch(line).map(forward),
+            Some("pwsh" | "powershell") => argv
+                .iter()
+                .skip_while(|a| !a.eq_ignore_ascii_case("-file"))
+                .nth(1)
+                .cloned(),
+            _ => None,
+        };
+        if matches!(shell, Some("cmd" | "pwsh" | "powershell")) {
+            // Whatever else they were given is not a script.
+            argv.truncate(1);
+            argv.extend(script.map(|script| without_kind(&script)));
+        }
+        Self {
+            comm: String::new(),
+            argv,
+            exe: exe.map(|exe| without_kind(&forward(&exe.to_string_lossy())).into()),
+        }
+    }
+}
+
 /// Programs that run a script: only the script says who they are.
-const INTERPRETERS: [&str; 8] = ["node", "nodejs", "bun", "deno", "sh", "bash", "dash", "zsh"];
+const INTERPRETERS: [&str; 11] = [
+    "node",
+    "nodejs",
+    "bun",
+    "deno",
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "cmd",
+    "powershell",
+    "pwsh",
+];
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)

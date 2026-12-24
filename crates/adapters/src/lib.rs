@@ -48,10 +48,6 @@ pub mod sha256;
 pub mod sound;
 pub mod sql;
 pub mod supervisor;
-#[cfg(unix)]
-pub mod terminal;
-#[cfg(windows)]
-#[path = "terminal/unavailable.rs"]
 pub mod terminal;
 pub mod tla;
 pub mod trust;

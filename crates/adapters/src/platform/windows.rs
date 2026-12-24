@@ -20,7 +20,7 @@ use windows::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 SDDL_REVISION_1,
             },
-            GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+            GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
             TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::{
@@ -31,8 +31,10 @@ use windows::{
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+                JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken,
@@ -150,8 +152,23 @@ pub(crate) fn make_executable(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The text form of the identifier of a user or a group.
+///
+/// # Safety
+/// `sid` must point to one.
+pub(crate) unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = PWSTR::null();
+    // SAFETY: the caller answers for `sid`; the text is read before it is freed, once.
+    unsafe {
+        ConvertSidToStringSidW(sid, &mut text)?;
+        let read = text.to_string();
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        read.map_err(io::Error::other)
+    }
+}
+
 /// The identifier of the user this program runs as, in its text form.
-fn user() -> io::Result<String> {
+pub(crate) fn user() -> io::Result<String> {
     let mut token = HANDLE::default();
     // SAFETY: the handle of the own process is always valid and `token` is written once.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
@@ -171,40 +188,44 @@ fn user() -> io::Result<String> {
             &mut length,
         )?;
         let user = &*held.as_ptr().cast::<TOKEN_USER>();
-        let mut text = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut text)?;
-        let read = text.to_string();
-        LocalFree(Some(HLOCAL(text.0.cast())));
-        read.map_err(io::Error::other)
+        sid_text(user.User.Sid)
     }
+}
+
+/// Runs `create` with the permissions that `rules` describes, for something not inherited.
+pub(crate) fn with_rules<T>(
+    rules: &str,
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> T,
+) -> io::Result<T> {
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the text outlives the call, which allocates what is freed below.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(rules),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )?;
+    }
+    let made = create(&SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    });
+    // SAFETY: the descriptor is freed once, after its only use.
+    unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    Ok(made)
 }
 
 /// Creates a folder that only the user and the system can enter, with all it will hold. What
 /// the folder above lets others do is not inherited.
 fn create_private_dir(path: &Path) -> io::Result<()> {
     let user = user()?;
-    let rules = HSTRING::from(format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"));
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: the text outlives the call, which allocates what is freed below.
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &rules,
-            SDDL_REVISION_1,
-            &mut descriptor,
-            None,
-        )?;
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
-        bInheritHandle: false.into(),
-    };
-    // SAFETY: the path and the attributes outlive the call; the descriptor is freed once.
-    let made = unsafe {
-        let made = CreateDirectoryW(&HSTRING::from(path.as_os_str()), Some(&attributes));
-        LocalFree(Some(HLOCAL(descriptor.0)));
-        made
-    };
+    let rules = format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)");
+    // SAFETY: the path and the attributes outlive the call.
+    let made = with_rules(&rules, |attributes| unsafe {
+        CreateDirectoryW(&HSTRING::from(path.as_os_str()), Some(attributes))
+    })?;
     Ok(made?)
 }
 
@@ -316,31 +337,97 @@ pub(crate) fn trashed(ticket: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((ticket.into(), ticket.with_file_name(format!("$I{name}"))))
 }
 
-/// A program and the job that holds it with everything it starts. Closing the job, even because
-/// this program ended, kills them all.
+/// Holds programs with everything they start.
+pub(crate) struct Job(OwnedHandle);
+
+impl Job {
+    /// One that takes all it holds with it when it is closed, even because this program ended.
+    fn new(others: JOB_OBJECT_LIMIT) -> io::Result<Self> {
+        // SAFETY: the call gives a new handle, which nobody else closes. It is not inherited:
+        // a copy in a program would keep the job open.
+        let job = unsafe {
+            let job = CreateJobObjectW(None, None).map_err(system_error)?;
+            Self(OwnedHandle::from_raw_handle(job.0))
+        };
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | others)?;
+        Ok(job)
+    }
+
+    /// The one of a terminal, which a program may leave on purpose, as with `setsid`.
+    pub(crate) fn terminal() -> io::Result<Self> {
+        Self::new(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+    }
+
+    pub(crate) fn handle(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
+
+    fn limit(&self, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: the structure is the one this class asks for, and outlives the call.
+        unsafe {
+            SetInformationJobObject(
+                self.handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        }
+        .map_err(system_error)
+    }
+
+    /// Lets what it still holds go on after it is closed.
+    pub(crate) fn release(&self) {
+        let _ = self.limit(JOB_OBJECT_LIMIT::default());
+    }
+
+    /// Doing it twice does nothing.
+    pub(crate) fn kill(&self) {
+        // SAFETY: the job is open.
+        let _ = unsafe { TerminateJobObject(self.handle(), 1) };
+    }
+
+    /// The processes it holds now; of too many, only some.
+    pub(crate) fn members(&self) -> Vec<u32> {
+        // Two counts of 32 bits, and then a number for each one.
+        let mut held = [0usize; 1024];
+        // SAFETY: the buffer is writable for the length given.
+        let _ = unsafe {
+            QueryInformationJobObject(
+                Some(self.handle()),
+                JobObjectBasicProcessIdList,
+                held.as_mut_ptr().cast(),
+                size_of_val(&held) as u32,
+                None,
+            )
+        };
+        let listed = (held[0] as u64 >> 32) as usize;
+        held[1..]
+            .iter()
+            .take(listed)
+            .map(|pid| *pid as u32)
+            .collect()
+    }
+}
+
+/// A program and the job that holds it with everything it starts.
 pub(crate) struct Leader {
     child: Child,
-    job: OwnedHandle,
+    job: Job,
 }
 
 impl Leader {
     /// Creates the program without letting it run, already in its job: nothing it starts can
     /// be left out. Replaces the creation flags of the command.
     pub(crate) fn suspended(command: &mut Command) -> io::Result<Self> {
-        // SAFETY: the call gives a new handle, which nobody else closes. It is not inherited:
-        // a copy in the program would keep the job open.
-        let job = unsafe {
-            let job = CreateJobObjectW(None, None).map_err(system_error)?;
-            OwnedHandle::from_raw_handle(job.0)
-        };
-        limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        let job = Job::new(JOB_OBJECT_LIMIT::default())?;
         let mut child = command
             .creation_flags((CREATE_NO_WINDOW | CREATE_SUSPENDED).0)
             .spawn()?;
         // SAFETY: both handles are open, and the program has not run yet.
-        let entered = unsafe {
-            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle()))
-        };
+        let entered =
+            unsafe { AssignProcessToJobObject(job.handle(), HANDLE(child.as_raw_handle())) };
         if let Err(e) = entered {
             child.kill()?;
             child.wait()?;
@@ -359,7 +446,7 @@ impl Leader {
 
     /// Lets what the program left running go on without it.
     pub(crate) fn release(self) {
-        let _ = limit(&self.job, JOB_OBJECT_LIMIT::default());
+        self.job.release();
     }
 }
 
@@ -377,21 +464,6 @@ impl DerefMut for Leader {
     }
 }
 
-fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = flags;
-    // SAFETY: the structure is the one this class asks for, and outlives the call.
-    unsafe {
-        SetInformationJobObject(
-            HANDLE(job.as_raw_handle()),
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of_val(&limits) as u32,
-        )
-    }
-    .map_err(system_error)
-}
-
 /// Starts a program at the head of a job of its own, so `kill_group` reaches what it starts.
 pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Leader> {
     let leader = Leader::suspended(command)?;
@@ -401,8 +473,7 @@ pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Leader> {
 
 /// Kills a program of `spawn_group` with everything it started.
 pub(crate) fn kill_group(leader: &Leader) {
-    // SAFETY: the job is open while the leader lives. Killing it twice does nothing.
-    let _ = unsafe { TerminateJobObject(HANDLE(leader.job.as_raw_handle()), 1) };
+    leader.job.kill();
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ pub mod agents;
 mod client;
 mod emulator;
 mod endpoint;
+mod osc;
 mod pty;
 mod service;
 mod status;

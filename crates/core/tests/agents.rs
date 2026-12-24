@@ -5,7 +5,7 @@ use pr00fview_core::domain::agent::{
     Activity, Agent, Chime, Presence, ProcessFacts, Records, Report, ReportState, chime,
     most_urgent, recognize, working,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn facts(comm: &str, argv: &[&str], exe: Option<&str>) -> ProcessFacts {
     ProcessFacts {
@@ -13,6 +13,59 @@ fn facts(comm: &str, argv: &[&str], exe: Option<&str>) -> ProcessFacts {
         argv: argv.iter().map(|a| a.to_string()).collect(),
         exe: exe.map(PathBuf::from),
     }
+}
+
+#[test]
+fn a_command_line_of_windows_names_the_same_agents() {
+    let who =
+        |line: &str, exe: &str| recognize(&ProcessFacts::of_windows(line, Some(Path::new(exe))));
+    let node = r"C:\Program Files\nodejs\node.exe";
+    let npm = r"C:\Users\A B\AppData\Roaming\npm";
+    for (line, exe, agent) in [
+        (
+            r#""C:\Users\A B\.local\bin\claude.exe" --resume"#.into(),
+            "",
+            Some(Agent::ClaudeCode),
+        ),
+        ("CODEX.EXE".into(), "", Some(Agent::Codex)),
+        (
+            "renamed".into(),
+            r"C:\tools\opencode.exe",
+            Some(Agent::OpenCode),
+        ),
+        (
+            format!(r#""{node}"  "{npm}\\node_modules\@openai\codex\bin\codex.js" exec "a b""#),
+            node,
+            Some(Agent::Codex),
+        ),
+        (
+            format!(r#"C:\WINDOWS\system32\cmd.exe /d /s /c ""{npm}\pi.cmd" one two""#),
+            r"C:\WINDOWS\system32\cmd.exe",
+            Some(Agent::Pi),
+        ),
+        ("cmd /c agy.cmd".into(), "", Some(Agent::Antigravity)),
+        (
+            r#"powershell.exe -NoProfile -File "C:\a b\claude.ps1" -x"#.into(),
+            "",
+            Some(Agent::ClaudeCode),
+        ),
+        // Arguments, folders and shells by themselves are nobody.
+        ("cmd.exe".into(), r"C:\WINDOWS\system32\cmd.exe", None),
+        ("cmd /c echo codex".into(), "", None),
+        ("pwsh -NoExit -Command claude".into(), "", None),
+        (
+            r#"notepad.exe "claude""#.into(),
+            r"C:\claude\notepad.exe",
+            None,
+        ),
+        (format!(r#""{node}" -e codex"#), node, None),
+        (String::new(), "", None),
+    ] {
+        assert_eq!(who(&line, exe), agent, "{line}");
+    }
+    // A quote inside an argument does not end it.
+    let facts = ProcessFacts::of_windows(r#"node "say \"hi you\"" "" last"#, None);
+    assert_eq!(facts.argv, ["node", "say \"hi you\"", "", "last"]);
 }
 
 #[test]

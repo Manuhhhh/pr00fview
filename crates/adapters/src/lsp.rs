@@ -414,7 +414,7 @@ fn uri(path: &Path) -> String {
 }
 
 /// The absolute path a `file:` URI names.
-fn path_of(uri: &str) -> Option<PathBuf> {
+pub(crate) fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     let mut bytes = Vec::new();

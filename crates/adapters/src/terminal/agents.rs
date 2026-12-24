@@ -11,7 +11,6 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
-    os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
 
@@ -85,7 +84,7 @@ fn ask(env: &Env, question: impl FnOnce(u64) -> Value, is: &str) -> Result<(u64,
         .and_then(|value| value.to_str()?.split_once(':'))
         .and_then(|(tab, list)| Some((tab.parse().ok()?, list)))
         .ok_or(Error::Outside)?;
-    let mut stream = UnixStream::connect(endpoint::socket(&endpoint::prepare(env)?))?;
+    let mut stream = endpoint::connect(&endpoint::prepare(env)?)?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     wire::write_frame(&mut stream, &wire::hello(list))?;

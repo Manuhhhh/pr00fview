@@ -2,7 +2,12 @@
 //! none answers, forwards requests and collects what comes back. Nothing typed is queued
 //! for later.
 
-use super::{Config, Message, Outbox, endpoint, store::Store, wire};
+use super::{
+    Config, Message, Outbox,
+    endpoint::{self, Address, Stream},
+    store::Store,
+    wire,
+};
 use pr00fview_core::domain::terminal::TabState;
 use pr00fview_core::ports::terminal::{Command, Fault, Link, Unavailable, Update};
 use serde_json::Value;
@@ -10,8 +15,6 @@ use std::{
     collections::HashSet,
     io,
     net::Shutdown,
-    os::unix::{net::UnixStream, process::CommandExt},
-    path::Path,
     process::Stdio,
     sync::{
         Arc, Mutex, PoisonError,
@@ -28,7 +31,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 enum Connection {
     Idle,
-    Up { stream: UnixStream, generation: u64 },
+    Up { stream: Stream, generation: u64 },
     Retrying { at: Instant, delay: Duration },
     Unavailable,
 }
@@ -47,7 +50,7 @@ pub(super) struct Client {
     launching: HashSet<u64>,
 }
 
-/// Starts the service in its own session, so closing the window or its terminal spares it.
+/// Starts the service apart, so closing the window or its terminal spares it.
 fn start_service(config: &Config) -> io::Result<()> {
     let (program, arguments) = config
         .service
@@ -58,30 +61,20 @@ fn start_service(config: &Config) -> io::Result<()> {
         .args(arguments)
         .env_clear()
         .envs(endpoint::shell_env(&config.env))
-        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: `setsid` is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.spawn()?;
+    let mut child = endpoint::spawn_apart(&mut command, &config.env)?;
     // Reaped here if it exits first, as a second service does at once.
     thread::spawn(move || child.wait());
     Ok(())
 }
 
-fn connect_socket(config: &Config, socket: &Path) -> io::Result<UnixStream> {
+fn connect(config: &Config, address: &Address) -> io::Result<Stream> {
     let deadline = Instant::now() + TIMEOUT;
     let mut started: Option<Instant> = None;
     loop {
-        match UnixStream::connect(socket) {
+        match endpoint::connect(address) {
             Ok(stream) => return Ok(stream),
             Err(e) if Instant::now() > deadline => return Err(e),
             Err(_) => {
@@ -188,11 +181,10 @@ impl Client {
         }
     }
 
-    fn open(&mut self, list: &str) -> Result<UnixStream, Unavailable> {
+    fn open(&mut self, list: &str) -> Result<Stream, Unavailable> {
         let failed = |e: io::Error| Unavailable::Failed(e.to_string());
-        let folder = endpoint::prepare(&self.config.env).map_err(failed)?;
-        let mut stream =
-            connect_socket(&self.config, &endpoint::socket(&folder)).map_err(failed)?;
+        let address = endpoint::prepare(&self.config.env).map_err(failed)?;
+        let mut stream = connect(&self.config, &address).map_err(failed)?;
         stream.set_write_timeout(Some(TIMEOUT)).map_err(failed)?;
         stream.set_read_timeout(Some(TIMEOUT)).map_err(failed)?;
         wire::write_frame(&mut stream, &wire::hello(list)).map_err(failed)?;

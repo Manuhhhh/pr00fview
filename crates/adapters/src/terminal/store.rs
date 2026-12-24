@@ -8,9 +8,8 @@ use pr00fview_core::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io,
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -38,8 +37,7 @@ struct Lock(File);
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        // SAFETY: `flock` only reads the descriptor, which `self` still owns.
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        let _ = self.0.unlock();
     }
 }
 
@@ -50,12 +48,10 @@ fn lock(path: &Path) -> Result<Lock, OpenError> {
         .write(true)
         .open(path)
         .map_err(failed)?;
-    // SAFETY: `flock` only reads the descriptor, which `file` keeps open.
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if taken == 0 {
-        Ok(Lock(file))
-    } else {
-        Err(OpenError::Locked)
+    match file.try_lock() {
+        Ok(()) => Ok(Lock(file)),
+        Err(TryLockError::WouldBlock) => Err(OpenError::Locked),
+        Err(TryLockError::Error(e)) => Err(failed(e)),
     }
 }
 
