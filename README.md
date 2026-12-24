@@ -872,8 +872,12 @@ that maps whole file names or lowercase suffixes to SVG or PNG files beside it:
 
 The whole name wins over the longest suffix, and a later folder (sorted by name) wins
 over an earlier one. Files without a declared icon, or whose icon cannot be drawn, keep
-the built-in mark. Each icon is at most 64 KiB and a PNG at most 512 pixels a side. Icons
-are read when the app starts.
+the built-in mark. Each icon is at most 64 KiB and a PNG at most 512 pixels a side.
+
+A `logo` marks the extension in the list. The folder of a program can have one too, in an
+`icons.json` that holds nothing else:
+
+    { "logo": "logo.svg" }
 
 A `palettes.json` at the top of an extension folder declares color palettes, chosen in
 Settings under «Palette»; the monochrome one stays the default:

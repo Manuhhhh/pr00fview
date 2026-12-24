@@ -2,7 +2,13 @@
 //! whole file names or suffixes (`icons`) and folder names (`folders`) to an SVG or PNG file
 //! beside it, or to a `{"label", "background", "color"}` square. Its `logo` marks the
 //! extension in the list. Anything broken is reported and skipped.
-use std::{collections::BTreeSet, ffi::OsStr, fs, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ffi::OsStr,
+    fs,
+    path::Path,
+    sync::Arc,
+};
 
 use pr00fview_core::domain::icons::{Art, IconImage, IconKind, IconSet};
 use serde_json::{Map, Value};
@@ -68,6 +74,33 @@ pub fn load_without(dir: Option<&Path>, off: &BTreeSet<String>) -> (IconSet, Vec
         ..IconSet::default()
     };
     (set, problems)
+}
+
+/// The `logo` of every extension below `dir`, by its folder: it marks the extension in the
+/// list, so one that is switched off keeps it. An `icons.json` with nothing else is enough.
+pub fn logos(dir: Option<&Path>) -> (HashMap<String, Arc<Art>>, Vec<String>) {
+    let (mut found, mut problems) = (HashMap::new(), Vec::new());
+    for folder in folders_without(dir, &BTreeSet::new()) {
+        let manifest = folder.join(MANIFEST);
+        if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        // One that cannot be read is told by `load`, or has no logo.
+        let declared = read_capped(&manifest)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let (Some(logo), Some(name)) = (
+            declared.as_ref().and_then(|value| value.get("logo")),
+            folder.file_name().and_then(OsStr::to_str),
+        ) else {
+            continue;
+        };
+        match art(logo, |file| read_icon(&folder, file)) {
+            Ok(logo) => drop(found.insert(name.to_owned(), Arc::new(logo))),
+            Err(e) => problems.push(format!("{}: logo: {e}", manifest.display())),
+        }
+    }
+    (found, problems)
 }
 
 macro_rules! built_in {
@@ -181,6 +214,7 @@ pub fn built_in() -> Vec<(&'static str, IconSet)> {
                     .flatten()
                     .map(str::to_owned)
                     .collect(),
+                ..IconSet::default()
             };
             (id, set)
         })

@@ -808,6 +808,7 @@ struct Shown {
     files: Icons<Mark>,
     folders: Icons<Mark>,
     logo: Option<Mark>,
+    logos: HashMap<String, Mark>,
     logo_of: Option<String>,
 }
 
@@ -847,6 +848,11 @@ fn shown(set: IconSet) -> Shown {
         files: set.files.map(|art| mark(&art)),
         folders: set.folders.map(|art| mark(&art)),
         logo: set.logo.map(|art| mark(&art)),
+        logos: set
+            .logos
+            .iter()
+            .map(|(id, art)| (id.clone(), mark(art)))
+            .collect(),
         logo_of: set.logo_of,
     }
 }
@@ -890,10 +896,12 @@ fn drawn(mark: &Mark, size: f32, fallback: impl Fn() -> AnyElement + 'static) ->
             square.child(img(image.clone()).size(zpx(size)).with_fallback(fallback))
         }
         Mark::Label(text, background, color) => {
-            let text_size = match (size > 16., text.len()) {
+            // Three letters are about twice as wide as they are high, and stay in the square.
+            let text_size = match (size > 16., text.chars().count()) {
                 (true, _) => 12.,
-                (false, 1) => 13.,
-                (false, _) => 10.,
+                (false, 1) => 12.,
+                (false, 2) => 10.,
+                (false, _) => 7.5,
             };
             square
                 .rounded(zpx(size / 8.))
@@ -931,19 +939,25 @@ pub fn file_icon(path: &std::path::Path) -> Div {
     }
 }
 
-/// The logo of a built-in extension, at the size of the list's icons. It shows whether the
+/// The logo of an extension, at the size of the list's icons. It shows whether the
 /// extension is on or off. See `extensions/native/NOTICE.md`.
 pub fn brand_mark(id: &str) -> Option<Div> {
     let icons = icons();
-    let built_in = &icons.as_ref()?.built_in;
+    let Registry {
+        built_in,
+        installed,
+    } = icons.as_ref()?;
     let set = |id: &str| built_in.iter().find(|(owner, _)| *owner == id);
     // A language's stack and server go by the name of the language.
     let name = id.strip_prefix("stack-").unwrap_or(id);
     let name = name.strip_suffix("-lsp").unwrap_or(name);
-    let (_, found) = set(name)?;
-    let logo = match &found.logo {
-        Some(logo) => logo,
-        None => set(found.logo_of.as_deref()?)?.1.logo.as_ref()?,
+    // An installed one never takes the place of a built-in one.
+    let logo = match set(name) {
+        Some((_, found)) => match &found.logo {
+            Some(logo) => logo,
+            None => set(found.logo_of.as_deref()?)?.1.logo.as_ref()?,
+        },
+        None => installed.logos.get(id)?,
     };
     let size = match logo {
         Mark::Image(_) => 32.,

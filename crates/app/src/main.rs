@@ -435,8 +435,13 @@ fn load_extensions(
     let (dir, off) = (extensions_dir(), switched_off(activation));
     let added = installed_providers();
     let (palettes, mut problems) = verify_core::palettes::all_without(dir.as_deref(), &off);
-    let (icons, more) = verify_core::icons::load_without(dir.as_deref(), &off);
+    let (mut icons, more) = verify_core::icons::load_without(dir.as_deref(), &off);
     problems.extend(more);
+    for folder in [external::directory().ok(), dir] {
+        let (logos, more) = verify_core::icons::logos(folder.as_deref());
+        icons.logos.extend(logos);
+        problems.extend(more);
+    }
     for problem in problems {
         eprintln!("pr00fview: extension ignored: {problem}");
     }

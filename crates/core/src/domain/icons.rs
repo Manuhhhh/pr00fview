@@ -39,6 +39,8 @@ pub struct IconSet {
     pub files: Icons<Arc<Art>>,
     pub folders: Icons<Arc<Art>>,
     pub logo: Option<Arc<Art>>,
+    /// The logos of the installed extensions by their folder, those switched off included.
+    pub logos: HashMap<String, Arc<Art>>,
     /// The extension whose logo this one shares.
     pub logo_of: Option<String>,
     /// Folders listed even while hidden files are not.

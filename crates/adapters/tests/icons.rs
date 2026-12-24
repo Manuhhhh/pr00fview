@@ -133,6 +133,27 @@ fn folders_and_labels_can_be_declared_and_a_bad_label_is_reported() {
 }
 
 #[test]
+fn an_extension_shows_the_logo_beside_it_even_without_icons_of_files() {
+    let tmp = TempDir::new().unwrap();
+    put(&tmp.path().join("panel"), "logo.svg", SVG);
+    put(
+        &tmp.path().join("panel"),
+        "icons.json",
+        r#"{"logo":"logo.svg"}"#,
+    );
+    put(
+        &tmp.path().join("bad"),
+        "icons.json",
+        r#"{"logo":"../logo.svg"}"#,
+    );
+    put(&tmp.path().join("none"), "icons.json", r#"{"icons":{}}"#);
+    let (logos, problems) = verify_core::icons::logos(Some(tmp.path()));
+    assert_eq!(logos.keys().collect::<Vec<_>>(), ["panel"]);
+    assert!(matches!(&*logos["panel"], Art::Image(_)));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+}
+
+#[test]
 fn every_built_in_declaration_reads_whole() {
     let shipped = verify_core::icons::built_in();
     for (id, set) in &shipped {
