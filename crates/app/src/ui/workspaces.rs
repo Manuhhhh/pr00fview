@@ -182,7 +182,10 @@ impl ReviewView {
             MenuKey::Step(step) => {
                 let entries = vec![true; self.selector.entries.len() + 1];
                 self.selector.highlight = step_entry(&entries, self.selector.highlight, step);
-                if let Some(at) = self.selector.highlight {
+                // «Open folder…» is always in view.
+                if let Some(at) = self.selector.highlight
+                    && at < self.selector.entries.len()
+                {
                     self.selector.list.scroll_to_item(at);
                 }
                 cx.notify();
@@ -336,8 +339,6 @@ impl ReviewView {
             .max_w(zpx(360.))
             // The smallest window still reaches every entry.
             .max_h(zpx(300.))
-            .overflow_y_scroll()
-            .track_scroll(&self.selector.list)
             .whitespace_nowrap()
             .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, window, cx| {
                 // The button opens and closes by itself.
@@ -345,76 +346,91 @@ impl ReviewView {
                     v.close_selector(window, cx);
                 }
             }))
-            .children(
-                self.selector
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| {
-                        let mark = if entry.current { "✓ " } else { "" };
-                        let current = entry.current;
-                        let remove = div()
-                            .id(("workspace-forget", index))
-                            .flex_none()
-                            .px(zpx(6.))
-                            .rounded(zpx(4.))
-                            .text_color(rgb(ink::muted()))
-                            .hover(|s| s.bg(rgb(ink::active())).text_color(rgb(ink::white())))
-                            .child("×")
-                            .on_click(cx.listener(move |v, _, window, cx| {
-                                // The row under it would open the folder.
-                                cx.stop_propagation();
-                                // The question takes the place of the list.
-                                if current {
-                                    v.close_selector(window, cx);
-                                }
-                                v.forget_workspace(index, cx);
-                            }));
-                        row()
-                            .id(("workspace", index))
-                            .flex_none()
-                            .gap(zpx(8.))
-                            .px(zpx(14.))
-                            .py(zpx(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(ink::selected())))
-                            .when(highlight == Some(index), |el| el.bg(rgb(ink::selected())))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
+            .child(
+                div()
+                    .id("workspace-folders")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.selector.list)
+                    .children(
+                        self.selector
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .map(|(index, entry)| {
+                                let mark = if entry.current { "✓ " } else { "" };
+                                let current = entry.current;
+                                let remove = div()
+                                    .id(("workspace-forget", index))
+                                    .flex_none()
+                                    .px(zpx(6.))
+                                    .rounded(zpx(4.))
+                                    .text_color(rgb(ink::muted()))
+                                    .hover(|s| {
+                                        s.bg(rgb(ink::active())).text_color(rgb(ink::white()))
+                                    })
+                                    .child("×")
+                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                        // The row under it would open the folder.
+                                        cx.stop_propagation();
+                                        // The question takes the place of the list.
+                                        if current {
+                                            v.close_selector(window, cx);
+                                        }
+                                        v.forget_workspace(index, cx);
+                                    }));
+                                row()
+                                    .id(("workspace", index))
+                                    .flex_none()
+                                    .gap(zpx(8.))
+                                    .px(zpx(14.))
+                                    .py(zpx(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(ink::selected())))
+                                    .when(highlight == Some(index), |el| {
+                                        el.bg(rgb(ink::selected()))
+                                    })
                                     .child(
                                         div()
-                                            .truncate()
-                                            .text_color(rgb(ink::white()))
-                                            .child(format!("{mark}{}", entry.name)),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_color(rgb(ink::white()))
+                                                    .child(format!("{mark}{}", entry.name)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_color(rgb(ink::muted()))
+                                                    .child(entry.root.display().to_string()),
+                                            ),
                                     )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_color(rgb(ink::muted()))
-                                            .child(entry.root.display().to_string()),
-                                    ),
-                            )
-                            .on_drag(
-                                DraggedWorkspace {
-                                    index,
-                                    name: entry.name.clone(),
-                                },
-                                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                            )
-                            .drag_over::<DraggedWorkspace>(|s, _, _, _| {
-                                s.bg(rgb(ink::hover_strong()))
-                            })
-                            .on_drop(cx.listener(move |v, dragged: &DraggedWorkspace, _, cx| {
-                                v.move_workspace(dragged.index, index, cx)
-                            }))
-                            .child(remove)
-                            .on_click(cx.listener(move |v, _, window, cx| {
-                                v.close_selector(window, cx);
-                                v.choose_workspace(index, cx);
-                            }))
-                    }),
+                                    .on_drag(
+                                        DraggedWorkspace {
+                                            index,
+                                            name: entry.name.clone(),
+                                        },
+                                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                                    )
+                                    .drag_over::<DraggedWorkspace>(|s, _, _, _| {
+                                        s.bg(rgb(ink::hover_strong()))
+                                    })
+                                    .on_drop(cx.listener(
+                                        move |v, dragged: &DraggedWorkspace, _, cx| {
+                                            v.move_workspace(dragged.index, index, cx)
+                                        },
+                                    ))
+                                    .child(remove)
+                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                        v.close_selector(window, cx);
+                                        v.choose_workspace(index, cx);
+                                    }))
+                            }),
+                    ),
             )
             .child(
                 menu_entry("workspace-open", tr("Abrir carpeta…", "Open folder…"), true)
@@ -427,5 +443,78 @@ impl ReviewView {
                         v.choose_workspace(count, cx);
                     })),
             )
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::ui::editor_regressions::plain_view;
+    use gpui::{Bounds, Pixels, canvas};
+    use std::{cell::Cell, path::Path, rc::Rc};
+
+    /// A window with nothing but the list, and where the list was laid out.
+    struct Sheet(gpui::Entity<ReviewView>, Rc<Cell<Bounds<Pixels>>>);
+
+    impl Render for Sheet {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let list = self
+                .0
+                .update(cx, |v, cx| v.workspace_list(cx).into_any_element());
+            let seen = self.1.clone();
+            let measure = canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {});
+            div().flex().items_start().child(
+                div()
+                    .relative()
+                    .child(list)
+                    .child(measure.absolute().top_0().left_0().size_full()),
+            )
+        }
+    }
+
+    /// The bounds of the whole list and of what scrolls in it, and how far that goes.
+    fn laid_out(folders: usize) -> (Bounds<Pixels>, ScrollHandle) {
+        let whole = Rc::new(Cell::new(Bounds::default()));
+        let handle = Rc::new(std::cell::RefCell::new(None));
+        let (seen, kept) = (whole.clone(), handle.clone());
+        gpui_platform::headless().run(move |cx| {
+            let view = cx.new(|cx| plain_view(Path::new("demo"), "x", cx));
+            view.update(cx, |v, _| {
+                v.selector.entries = (0..folders)
+                    .map(|n| Recent {
+                        root: format!("/projects/{n}").into(),
+                        name: n.to_string(),
+                        current: false,
+                    })
+                    .collect();
+                *kept.borrow_mut() = Some(v.selector.list.clone());
+            });
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| Sheet(view, seen)));
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let handle = handle.borrow_mut().take().unwrap();
+        (whole.get(), handle)
+    }
+
+    #[test]
+    fn opening_a_folder_stays_below_the_folders_that_scroll() {
+        let (whole, list) = laid_out(30);
+        assert!(f32::from(whole.size.height) <= 301., "{whole:?}");
+        assert!(f32::from(list.max_offset().y) > 100.);
+        // Only the folders scroll: the entry has room of its own under them.
+        assert!(list.bounds_for_item(29).is_some() && list.bounds_for_item(30).is_none());
+        let room = f32::from(whole.bottom() - list.bounds().bottom());
+        assert!(room > 20., "{room}");
+    }
+
+    #[test]
+    fn a_few_folders_do_not_scroll() {
+        let (_, list) = laid_out(2);
+        assert!(list.bounds_for_item(1).is_some());
+        assert_eq!(f32::from(list.max_offset().y), 0.);
     }
 }
