@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2 hecha**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2 y T3 hechas**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -56,7 +56,7 @@ Resultado: un `.exe` que abre un proyecto, edita y muestra Git. Las funciones pe
   - Módulo interno `crates/adapters/src/platform/` con `unix.rs` y `windows.rs`: carpetas, permisos, identidad de archivo, apertura sin seguir enlaces, renombrado exclusivo y grupo de procesos.
   - `libc` pasa a dependencia solo de Unix. Para Windows, usar el crate `windows`, que GPUI ya trae.
   - Mover sin cambiar comportamiento. Las piezas sin implementar devuelven un error "no disponible en Windows".
-- [ ] **T3 · Carpetas, permisos y rutas** (S4, S5) · ~400 · inline · depende de T2 · Risk: item 2 (permisos)
+- [x] **T3 · Carpetas, permisos y rutas** (S4, S5) · ~400 · inline · depende de T2 · Risk: item 2 (permisos)
   - `preferences.rs`, `drafts.rs`, `cache.rs`, `highlight.rs`, `native_lsp.rs`, `external.rs`, `baseline.rs`, `trust.rs`, y los usos de `HOME` en `crates/app/src/ui/`.
   - ACL solo para el usuario en vez de `0700`/`0600`. Una única función normaliza la identidad de una carpeta.
 - [ ] **T17 · Contraseñas de SQL en Windows** (S1, S4) · ~150 · inline · depende de T2 · Risk: item 2 (credenciales)
@@ -169,3 +169,7 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - Los tests que dependen de permisos, enlaces, scripts `sh`, nombres que no son UTF-8, procesos o terminales están limitados a Unix. Cada tarea que porte su función debe volver a activar los suyos en Windows o escribir su equivalente.
   - Los tests de Windows aún corrían al escribir esto; ya se habían visto fallos.
   - `the_wheel_reaches…` tenía una carrera propia: esperaba "200", que ya está en el eco del comando. Ahora espera el final de la salida.
+- **L14 (2026-12-24) · T3 en `4be248b`.** Windows no define `HOME`: no había carpeta de configuración, así que fallaban los borradores y todas las extensiones contaban como apagadas (por eso `contracts.rs` se veía sin colores). `platform::folder` usa `%APPDATA%` para la configuración y `%LOCALAPPDATA%` para el resto; permisos, borradores y conexiones SQL se guardan en carpetas con una DACL protegida (usuario y SYSTEM). `real_path` da una sola identidad a cada carpeta y `domain::files::plain` quita `\\?\` cuando el nombre corto sigue siendo el mismo. Dependencia directa nueva solo en Windows: `windows` 0.62.2, la que ya trae GPUI.
+  - `ssh-keygen` de Windows se cuelga al verificar una firma leída de una tubería; ahora la lee de un archivo.
+  - Windows: 765 pasan y 6 tests fallan (5 del explorador y de CRLF, que son T4; 1 de SQL usaba `:memory:` como nombre de archivo y ya está corregido). Linux: clippy limpio; 1 fallo de `panels` por "Text file busy", que no se repitió en 6 ejecuciones.
+- **L15 (2026-12-24) · Pedido del usuario:** "Instalamelo en la VM y dejame un acceso directo cuando termines". Instalada a mano la versión optimizada en `%LOCALAPPDATA%\Programs\Pr00fview`, con acceso directo en el escritorio y en el menú Inicio. No es el instalador de T14. El acceso abre la consola minimizada hasta que T5 la quite.
