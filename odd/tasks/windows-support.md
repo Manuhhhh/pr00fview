@@ -1,5 +1,5 @@
 # Pr00fview · Soporte nativo para Windows
-Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); T1 a falta de publicar la rama; T2, T3, T4, T5, T6, T8 y T17 hechas**.
+Objetivo: un `.exe` nativo de Windows donde el editor funciona y todo soporte de lenguaje o herramienta se puede dar **creando una extensión**, sin cambiar el comportamiento en Linux. Estado: **autorizado (L8); todo hecho salvo lo que espera al usuario: T1 y la publicación (subir la rama), el instalador de T14 (D4) y la firma (D2)**.
 Rama: `feat/windows-support` desde `develop`. Entrega: `ask-on-risk`, un PR por fase. Pruebas: `make test` y `make ci` en Linux; `cargo test --locked --workspace` en Windows.
 
 ## Specs
@@ -90,20 +90,20 @@ Resultado: linters, servidores LSP y proveedores creados por el usuario funciona
 
 Resultado: además de la terminal, funcionan los botones de comandos de una extensión (`actions.json`), que escriben su línea en ella.
 
-- [ ] **T9 · Pseudoterminal con ConPTY** (S11) · ~400 · inline · depende de T6 · Risk: item 4 (concurrencia)
+- [x] **T9 · Pseudoterminal con ConPTY** (S11) · ~400 · inline · depende de T6 · Risk: item 4 (concurrencia)
   - `terminal/pty.rs`. Evaluar primero `alacritty_terminal::tty::windows`, que ya está en el árbol; usar la API directa solo si no encaja con el servicio.
   - Cierre ordenado: vaciar la salida antes de cerrar el pseudoterminal para no bloquearse.
-- [ ] **T10 · Servicio persistente** (S11) · ~500 · inline · depende de T9 · Risk: items 2 y 4 (acceso local, concurrencia)
+- [x] **T10 · Servicio persistente** (S11) · ~500 · inline · depende de T9 · Risk: items 2 y 4 (acceso local, concurrencia)
   - `terminal/{endpoint,service,client,store,agents}.rs`. Named pipe con ACL del usuario, `PIPE_REJECT_REMOTE_CLIENTS` y `FILE_FLAG_FIRST_PIPE_INSTANCE`; el cliente comprueba quién es el dueño.
   - El protocolo no cambia. El servicio no hereda handles ni el job de la ventana, para sobrevivirla.
   - Tests: dos ventanas al mismo tiempo, cierre y reapertura, servicio caído, otro usuario rechazado.
 ### Fase 4 · Resultados de tests por extensión
 
-- [ ] **T7 · Lecturas confinadas y huellas** (S10) · ~450 · inline · depende de T2 · Risk: item 2 (guardas)
+- [x] **T7 · Lecturas confinadas y huellas** (S10) · ~450 · inline · depende de T2 · Risk: item 2 (guardas) · **resuelta rechazando: ver L21**
   - `execution/fingerprint.rs`, `execution.rs`, `cache.rs`. Abrir por partes con `FILE_FLAG_OPEN_REPARSE_POINT` y validar el handle ya abierto, no la ruta.
   - Sustituir inode y dispositivo por el identificador de archivo de Windows. Usar junctions o copias donde crear symlinks requiera privilegios.
   - Tests de ataque: symlink, junction, cambio entre comprobar y abrir, flujos alternativos (`archivo:flujo`) y nombres reservados (`NUL`, `CON`).
-- [ ] **T16 · Ejecutar tests desde una extensión** (S13, S2) · ~450 · inline · depende de T7 y T8 · Risk: item 3 (contrato de extensiones)
+- [x] **T16 · Ejecutar tests desde una extensión** (S13, S2) · ~450 · inline · depende de T7 y T8 · Risk: item 3 (contrato de extensiones)
   - Petición nueva y opcional en el protocolo: el manifiesto declara que sabe ejecutar, recibe los tests pedidos y devuelve un resultado por identificador.
   - `external.rs`, `execution.rs` y `execution_allowed` en `crates/app/src/ui/execution.rs`. Reutiliza el permiso, la cancelación, los límites y la comprobación de vigencia existentes.
   - Respuestas con tests desconocidos, repetidos, faltantes o mal formados no producen un aprobado.
@@ -111,17 +111,17 @@ Resultado: además de la terminal, funcionan los botones de comandos de una exte
 
 ### Fase 5 · Completar y distribuir
 
-- [ ] **T11 · Agentes y carpeta actual** (S12) · ~350 · inline · depende de T10 · Risk: none previsto
+- [x] **T11 · Agentes y carpeta actual** (S12) · ~350 · inline · depende de T10 · Risk: none previsto
   - Windows no tiene `/proc` ni grupo en primer plano. Usar el árbol de procesos del job y su línea de comandos; ante varias opciones, "desconocido".
   - Carpeta actual por OSC 7 o 9;9 cuando el shell la informa; si no, la carpeta inicial. Reconocer `C:\ruta\archivo.rs:12` como enlace.
   - `domain/agent.rs`: aceptar `.exe`, `.cmd`, `pwsh`, `powershell` y `cmd` con reglas puras y tests en core.
-- [ ] **T12 · Sonidos** (S12) · ~120 · inline · depende de T2 · Risk: none previsto
+- [x] **T12 · Sonidos** (S12) · ~120 · inline · depende de T2 · Risk: none previsto
   - `sound.rs`: API de audio de Windows para reproducir. `ffmpeg` sigue siendo opcional para importar y recortar.
-- [ ] **T14 · Instalador y actualizador** (S14) · ~450 · inline · depende de T5, T10 y D4 · Risk: items 2 y 5 (firma, instalación)
+- [ ] **T14 · Instalador y actualizador** (S14) · ~450 · inline · depende de T5, T10 y D4 · Risk: items 2 y 5 (firma, instalación) · **falta el instalador (D4); el resto está hecho (L21)**
   - Script de empaquetado en `ci/` y artefactos de Windows incluidos en el mismo `SHA256SUMS` firmado.
   - `update.rs`: elegir el artefacto por sistema. Un `.exe` en uso no se sobrescribe: renombrarlo, colocar el nuevo y restaurar si falla. Coordinar con el servicio de terminales activo.
   - Comprobar que `curl` y `ssh-keygen` existen; sin ellos, explicar que no se puede actualizar.
-- [ ] **T15 · Documentación y cierre** (S1-S14) · ~150 · inline · depende de todas · Risk: none
+- [x] **T15 · Documentación y cierre** (S1-S14) · ~150 · inline · depende de todas · Risk: none · **sin Windows 10 ni instalación limpia (L21)**
   - `README.md` (requisitos, carpetas, límites), `ci/README.md`, `docs/release.md`, y un ADR sobre la capa de plataforma.
   - Recorrido completo en una instalación limpia de Windows 10 y otra de Windows 11, con un veredicto por cada `S#`.
 
@@ -196,3 +196,29 @@ T1 → T2 → T3 → T4 y T5 entregan la primera beta. T6 y T8 añaden las exten
   - T6: `platform::Leader` crea el proceso suspendido, lo mete en un job con `KILL_ON_JOB_CLOSE` y recién entonces lo deja correr. Quitando el job fallan 4 tests, así que lo comprueban. Lo que deja corriendo un hook de Git sigue vivo, como en Linux. `runner.rs` (la comprobación de Lean es un script de shell) sigue sin estar disponible.
   - T8: si `command[0]` es un script de otro sistema, en Windows corre el `.exe` o `.cmd` con su mismo nombre; el manifiesto no cambia. Proveedor, linter, servidor LSP y panel creados desde cero pasan en Windows (`extensions_windows.rs`). `cmd.exe` buscaba herramientas primero en la carpeta del proyecto: un repositorio ajeno podía colar la suya. Cerrado y con test que falla sin el arreglo. `hadolint` se instala en Windows con la suma de su release 2.17.0.
   - Linux: 310 + 487 + 422 pasan. Windows: 813 pasan, 0 fallan, clippy limpio.
+- **L21 (2026-12-24) · Resto del plan**, bajo el pedido de L20 ("encargate de todos los pendienntes"). Commits `5666512`, `83f218e`, `be89914`, `5103254`, `fb205af` y los de documentación.
+  - T9 a T11: ConPTY directo. `alacritty_terminal::tty::windows` se descartó: usa `assert!`, carga `conpty.dll` desde `PATH`, pierde handles y no usa un job. El shell nace dentro de su job. Un servicio por usuario en una named pipe; quien corre como administrador tiene otra. La carpeta actual viene de OSC 9;9 u OSC 7 y nunca se consulta una ruta de red. Cerrar una terminal termina todo lo que inició, también programas con ventana. Probado con Windows PowerShell y `cmd`; PowerShell 7 no está en la VM.
+  - T12: `PlaySoundW`. Que el aviso se oiga no se comprobó: la VM se maneja sin audio.
+  - T7: no se portaron las huellas. En Windows npm lanza Vitest y TLA-ts con un script que no dice exactamente qué va a correr, así que esas dos ejecuciones se rechazan. Rust, Blood y Bun sí corren; no declaran huella en ningún sistema. La verificación Lean sigue fuera de alcance, así que nada puede dar `Proved`.
+  - T16: `"runs": true` en el manifiesto y petición `run`. Un resultado no pedido, repetido o mal formado rechaza toda la respuesta; uno faltante se dice y nunca aprueba. `extensions/node-test` lo implementa.
+  - T14: `ci/package-windows.ps1` deja `.exe`, `.com` y `.zip`; `ci/sign-release.sh` firma juntos los archivos de los dos sistemas. El actualizador aparta el programa en uso y lo devuelve si algo falla, probado sobre un proceso vivo. No se probó contra un release publicado. Un corte de luz entre apartar y colocar deja solo `pr00fview.exe.old0`.
+  - Verificación independiente, solo por lectura, en dos partes: seguridad y archivos. Sin bloqueantes. Corregido, con tests: el servicio de terminales retenía la salida de quien abrió la ventana; una ventana de administrador aceptaba un servicio que no lo era; `node-test` ocultaba fallos de hooks; Ctrl+clic seguía rutas de red; el sonido "del sistema" apuntaba a Linux; en Linux se ignoraba una lista de extensiones que fuera un enlace.
+  - En la ventana real: una terminal sobrevive al cierre de la aplicación y reaparece con su pantalla; una extensión instalada muestra ✓ y × por test; la tecla muerta seguida de espacio escribe el acento.
+  - Linux: 1231 pasan, 0 fallan, 12 ignorados. Windows: 864 pasan, 0 fallan, 6 ignorados. Clippy limpio en los dos.
+  - La revisión nativa (`gentle-ai review`) corresponde por riesgo alto y espera el consentimiento del usuario.
+
+### Veredicto por requisito
+
+| S | Estado | Límite |
+| --- | --- | --- |
+| S1, S2 | Cumplidos | `make ci` queda para antes de publicar |
+| S3 | Cumplido | IME, escalado y dos monitores sin probar |
+| S4, S5, S6, S7 | Cumplidos | Discos de red y Windows 10 sin probar |
+| S8, S9 | Cumplidos | — |
+| S10 | Cumplido rechazando | Vitest y TLA-ts no se ejecutan |
+| S11 | Cumplido | PowerShell 7 sin probar |
+| S12 | Cumplido | El sonido no se escuchó |
+| S13 | Cumplido | — |
+| S14 | Parcial | Falta el instalador (D4), la firma (D2) y la primera corrida de CI (T1) |
+
+- Siguiente paso, del usuario: elegir D4 y D2, y decidir si se sube la rama.
