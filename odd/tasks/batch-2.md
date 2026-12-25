@@ -18,6 +18,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S10.** "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos": an orchestrator's workers can be collapsed in the terminal lists. "Y uno de estos por sesion, no por agente" (screenshot of the collapsed rail showing P, F, F): the rail has one icon per session, the orchestrator's with its workers in it (assumption), which still signals a worker that needs you or failed.
 - **S11.** Advisories of the wave A review: an unreadable task list renews the notice every 2 s and drops the last list read; a failed worktree listing looks like a folder outside Git; no process test covers `report` marking a task.
 - **S12.** "quizas mas que workspaces se podrian llamar work branches o algo asi", then "Vamos con sessions": the terminal workspaces of the side bar are called **Sessions** in the interface and the docs. Opened folders keep their name.
+- **S13.** (amends S6) "Cuando el ide tenga el umbral de tiempo, que el orquestador pueda decidir si cortar el proceso o no (quizas tardo mas porque se borro target y hubo que reconstruir la cache), que el orquestador juzgue eso": passing the limit never stops a command by itself. The orchestrator is told, with what it needs to judge (command, elapsed, usual longest, processor time), and can stop it or leave it running; the user can always stop it. Assumption: a command with no orchestrator only warns.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -41,7 +42,7 @@ Wave A (independent):
 Wave B:
 - T4 (S4) pending
 - T5 (S5) pending
-- T6 (S6, S7) pending
+- T6 (S6, S7, S13) pending
 
 Wave C:
 - T7 (S8) pending
@@ -57,3 +58,4 @@ Wave C:
 - 2026-12-25: wave A integrated. Conflict in ui/terminals.rs solved by keeping both exports. Verifier found the task list errors blamed on the terminal service and an overflow; both fixed. Native review of 433c570..HEAD (risk, resilience, reliability) approved, advisories in S11. Nothing of wave A was seen on a screen.
 - 2026-12-25 (user, verbatim): "quizas mas que workspaces se podrian llamar work branches o algo asi" (screenshot of the Workspaces block), then "Vamos con sessions".
 - 2026-12-25 (user, verbatim): "Tambien quiero que se pueda contraer este menu", "contraer por ejemplo proofview para no mostrar los subagentes" (screenshot of the Terminals panel), "Y uno de estos por sesion, no por agente" (screenshot of the rail).
+- 2026-12-25 (user, verbatim): the request quoted in S13.
