@@ -772,13 +772,13 @@ impl ReviewView {
                     .hover(|s| s.bg(rgb(ink::selected())))
                     .on_click(cx.listener(|v, _, _, cx| v.load_pulls(false, cx)))
             });
-        let new = tool_button(
+        let new = tool_frame(
             "pr-new",
             Icon::Plus,
             tr("Crear PR", "Create PR"),
             ink::white(),
-            true,
         )
+        .cursor_pointer()
         .bg(rgb(ink::blue()))
         .border_color(rgb(ink::blue()))
         // Dark on the blue of a dark theme, light on that of a light one.

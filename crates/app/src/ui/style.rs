@@ -482,6 +482,18 @@ pub fn tool_button(
     enabled: bool,
 ) -> Stateful<Div> {
     let color = if enabled { color } else { ink::disabled() };
+    tool_frame(id, drawing, label, color).when(enabled, |el| {
+        el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
+    })
+}
+
+/// A `tool_button` that says itself how it answers the pointer: GPUI takes one hover style.
+pub fn tool_frame(
+    id: impl Into<ElementId>,
+    drawing: Icon,
+    label: &str,
+    color: u32,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -495,9 +507,6 @@ pub fn tool_button(
         .border_color(rgb(ink::line()))
         .text_size(zpx(11.))
         .text_color(rgb(color))
-        .when(enabled, |el| {
-            el.cursor_pointer().hover(|s| s.bg(rgb(ink::selected())))
-        })
         .child(icon(drawing, color))
         .when(!label.is_empty(), |el| el.child(label.to_string()))
 }
