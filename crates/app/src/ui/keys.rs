@@ -1,6 +1,6 @@
 //! The keys of each command: what the handlers ask, and the page that changes them.
 use super::settings::zpx;
-use super::style::{row, small_button};
+use super::style::{Hint, row, small_button};
 use super::theme::ink;
 use super::{Context, ReviewView, editor, localize, tr};
 use gpui::{Div, FontWeight, Keystroke, Modifiers, Window, div, prelude::*, rgb};
@@ -399,10 +399,11 @@ impl ReviewView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(zpx(6.))
                     .child(
                         div()
-                            .pt(zpx(8.))
+                            .pt(zpx(20.))
+                            .pb(zpx(6.))
+                            .text_size(zpx(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(scope_title(scope)),
                     )
@@ -440,32 +441,71 @@ impl ReviewView {
         } else {
             own.iter().map(shown).collect::<Vec<_>>().join(" · ")
         };
-        let color = match (awaited, changed) {
-            (true, _) => ink::amber(),
-            (_, true) => ink::white(),
-            _ => ink::muted(),
+        let (color, border) = match (awaited, own.is_empty()) {
+            (true, _) => (ink::amber(), ink::amber()),
+            (_, true) => (ink::muted(), ink::line()),
+            _ => (ink::white(), ink::line()),
         };
-        let clears = !command.keeps_defaults() && !own.is_empty();
+        let hint = tr("Clic para cambiar las teclas", "Click to change the keys");
+        let keys = div()
+            .id(("key-change", at))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .min_w(zpx(170.))
+            .h(zpx(32.))
+            .px(zpx(14.))
+            .rounded(zpx(6.))
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(ink::selected()))
+            .text_color(rgb(color))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::active())))
+            .when(!awaited, |el| {
+                el.tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+            })
+            .on_click(cx.listener(move |v, _, window, cx| match awaited {
+                true => {
+                    v.nav.keys.close();
+                    cx.notify();
+                }
+                false => v.await_keys(command, window, cx),
+            }))
+            .child(keys);
+        let reset =
+            small_button(
+                ("key-reset", at),
+                tr("Restablecer", "Reset").into(),
+                changed,
+            )
+            .px(zpx(12.))
+            .line_height(zpx(30.))
+            .when(changed, |el| {
+                el.on_click(cx.listener(move |v, _, _, cx| {
+                    v.change_keys(command, |map| map.reset(command), cx)
+                }))
+            });
+        // Leaving a command without keys is part of changing them.
+        let clears = awaited && !command.keeps_defaults() && !own.is_empty();
         let problem = self.nav.keys.problem.as_ref();
         let problem = problem.filter(|(of, _)| *of == command).map(|(_, why)| {
             div()
+                .pt(zpx(6.))
                 .text_size(zpx(12.))
                 .text_color(rgb(ink::red()))
                 .child(why.clone())
         });
         div()
+            .py(zpx(8.))
+            .border_b_1()
+            .border_color(rgb(ink::line()))
             .child(
                 row()
                     .flex_wrap()
-                    .gap(zpx(8.))
+                    .gap(zpx(12.))
                     .child(div().flex_1().min_w(zpx(180.)).child(title(command)))
-                    .child(div().text_color(rgb(color)).child(keys))
-                    .child(
-                        small_button(("key-change", at), tr("Cambiar", "Change").into(), true)
-                            .on_click(cx.listener(move |v, _, window, cx| {
-                                v.await_keys(command, window, cx)
-                            })),
-                    )
                     .when(clears, |el| {
                         el.child(
                             small_button(("key-clear", at), tr("Quitar", "Remove").into(), true)
@@ -474,20 +514,8 @@ impl ReviewView {
                                 })),
                         )
                     })
-                    .when(changed, |el| {
-                        el.child(
-                            small_button(
-                                ("key-reset", at),
-                                tr("Restablecer", "Reset").into(),
-                                true,
-                            )
-                            .on_click(cx.listener(
-                                move |v, _, _, cx| {
-                                    v.change_keys(command, |map| map.reset(command), cx)
-                                },
-                            )),
-                        )
-                    }),
+                    .child(keys)
+                    .child(reset),
             )
             .children(problem)
     }

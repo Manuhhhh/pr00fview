@@ -501,8 +501,9 @@ If a chosen font is no longer installed, the default one is used and a notice sa
 ## Keyboard shortcuts
 
 **Settings → Keybinds** lists the keys of every command under the place where they work.
-**Change** waits for the new keys (**Esc** cancels), **Remove** leaves the command without any and
-**Reset** gives back the usual ones, one command at a time or all at once. Changes apply at once
+Click the box with the keys and press the new ones: **Esc** or another click cancels, and
+**Remove**, shown meanwhile, leaves the command without any. **Reset** gives back the usual ones
+of a command, and **Reset all** those of every one. Changes apply at once
 and the menus show them.
 
 - Keys that already run something in the same place are refused, naming what uses them. So are
