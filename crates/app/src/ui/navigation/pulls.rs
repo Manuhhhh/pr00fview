@@ -425,6 +425,9 @@ impl ReviewView {
 
     /// Makes the named branch at the current commit, from the form.
     pub(super) fn create_pull_branch(&mut self, cx: &mut Context<Self>) {
+        if self.other_tree().is_some() {
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -538,6 +541,9 @@ impl ReviewView {
 
     /// Publishes what is missing and creates the request.
     pub(super) fn submit_pull(&mut self, cx: &mut Context<Self>) {
+        if self.other_tree().is_some() {
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };

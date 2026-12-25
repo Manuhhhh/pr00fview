@@ -1,6 +1,6 @@
 //! The changes of the visible terminal's folder, beside it. Read only. The list of files and
 //! the diffs scroll on their own, under totals that stay put.
-use super::navigation::git_missing_text;
+use super::navigation::{Panel, git_missing_text};
 use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
@@ -105,7 +105,7 @@ pub(super) struct DiffPanel {
     pub(super) files: Arc<Vec<FileDiff>>,
     cut: bool,
     /// The folder has no repository: initializing one is offered.
-    missing: bool,
+    pub(super) missing: bool,
     rows: Vec<DiffRow>,
     list: ListState,
     names: ScrollHandle,
@@ -377,8 +377,10 @@ impl ReviewView {
         else {
             return;
         };
+        // The Git panel lists these too for a terminal of another worktree.
+        let listed = self.nav.shows(Panel::Git) && self.other_tree().is_some();
         let diff = &mut self.terminals.diff;
-        if !diff.open {
+        if !diff.open && !listed {
             return;
         }
         diff.epoch += 1;
@@ -762,6 +764,14 @@ impl ReviewView {
                         })),
                 )
             })
+    }
+
+    /// A file of the Git panel: the diff beside the terminal opens at it.
+    pub(super) fn show_change_beside(&mut self, file: usize, cx: &mut Context<Self>) {
+        if !self.terminals.diff.open {
+            self.toggle_diff(cx);
+        }
+        self.jump_to_file(file, cx);
     }
 
     /// Scrolls the diffs to a file, unfolding it; the file list stays where it is.

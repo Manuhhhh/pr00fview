@@ -408,7 +408,12 @@ impl ReviewView {
                             };
                             el.child(button.on_click(cx.listener(move |v, _, _, cx| {
                                 match panel {
-                                    Panel::Git => v.load_changes(cx),
+                                    Panel::Git => {
+                                        v.load_changes(cx);
+                                        if v.terminals.shown {
+                                            v.load_terminal_diff(cx);
+                                        }
+                                    }
                                     Panel::Extensions => {
                                         v.load_extension_prefs(cx);
                                         v.check_releases(true, cx);

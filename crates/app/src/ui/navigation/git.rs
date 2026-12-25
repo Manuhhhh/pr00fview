@@ -490,6 +490,9 @@ impl ReviewView {
             self.load_pulls(false, cx);
         }
         self.load_changes(cx);
+        if self.terminals.shown {
+            self.load_terminal_diff(cx);
+        }
     }
 
     /// Reads again while the panel is the one shown.
@@ -1519,6 +1522,9 @@ impl ReviewView {
     }
 
     pub(super) fn changes(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(at) = self.other_tree() {
+            return self.other_changes(at, cx);
+        }
         let git = &self.nav.git;
         let filter = self.nav.query(Field::Changes, cx).trim().to_lowercase();
         let message = match &git.read {
