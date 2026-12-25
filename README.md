@@ -502,6 +502,8 @@ pr00fview --agents report "<summary>"        # run by a worker, for whoever spaw
 
 `spawn` runs in the repository it is called from and needs an open window. It creates the worktree as [the window does](#a-worktree-per-agent), without running its hooks or copying ignored files, keeps the task in your state folder, and starts the orchestrator's agent (Claude Code or Codex, else Claude Code) with it. Unlike `send`, **the task is submitted**: approve each `spawn` where your agent asks to run it, and do not add it to the commands it runs unasked. The worker may still stop to ask whether it trusts the new folder. A terminal that does not start within 30 seconds is given up. A report is what an agent says, not proof evidence. Nothing is merged, pushed or removed.
 
+When a report arrives, Pr00fview **submits** one fixed line in the orchestrator's prompt: `[Pr00fview] The worker in <folder> reported. Run pr00fview --agents wait to read it.` Nothing the worker wrote is in it. The line is typed only once the orchestrator reports that its turn is over and accepts pasted text as one block: never while it works or waits for your reply, nor while something you typed there may be unsent. Until then it is kept, and dropped if `wait` reads the report first. After you type in that prompt, press **Enter** and let a turn start before it can be told. An agent that reports no state is never told.
+
 It covers every terminal of your list, in any project, and only works inside one, opened by a terminal service of this version. It exits with 0 when done, 1 when it could not and 2 on a wrong command. Agents do not discover it by themselves; put something like this in your `AGENTS.md` or `CLAUDE.md`:
 
 ```text
