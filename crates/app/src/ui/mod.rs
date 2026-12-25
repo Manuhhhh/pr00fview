@@ -8,6 +8,7 @@ mod aligned;
 mod appearance;
 mod backdrop;
 mod catalog;
+mod checks_side;
 mod dotenv;
 mod drafts;
 mod editor;
@@ -2553,14 +2554,8 @@ impl ReviewView {
         }
     }
 
-    /// The menu bar, and at its right the view selector and Verify.
+    /// The menu bar.
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
-        let views = [
-            (View::Rust, tr("Código", "Code")),
-            (View::Both, tr("Ambos", "Both")),
-            // Theorems, tests or both: named for what it is, not for a language.
-            (View::Lean, tr("Pruebas", "Checks")),
-        ];
         // A narrow window wraps the bar instead of hiding any of it.
         row()
             .flex_none()
@@ -2602,38 +2597,6 @@ impl ReviewView {
                     .text_size(zpx(12.))
                     .font_family(self.mono)
                     .child(self.title()),
-            )
-            .child(
-                row().flex_none().ml_auto().gap(zpx(8.)).child(
-                    row()
-                        .p(zpx(2.))
-                        .rounded(zpx(6.))
-                        .bg(rgb(ink::segments()))
-                        .children(views.into_iter().map(|(view, label)| {
-                            let active =
-                                view == self.view && !self.terminals.shown && !self.code_covered();
-                            div()
-                                .id(label)
-                                .px(zpx(10.))
-                                .line_height(zpx(22.))
-                                .rounded(zpx(4.))
-                                .text_size(zpx(12.))
-                                .text_color(rgb(ink::muted()))
-                                .cursor_pointer()
-                                .when(active, |el| {
-                                    el.bg(rgb(ink::active())).text_color(rgb(ink::white()))
-                                })
-                                .when(!active, |el| {
-                                    el.hover(|s| {
-                                        s.bg(rgb(ink::selected())).text_color(rgb(ink::white()))
-                                    })
-                                })
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.show_view(view, cx)),
-                                )
-                                .child(label)
-                        })),
-                ),
             )
             .children(
                 self.update_button(cx)
@@ -2900,58 +2863,6 @@ impl ReviewView {
         Some(review_states(analysed, verdicts).coverage())
     }
 
-    /// The view on show. Without something beside the code it is only the code.
-    fn shown_view(&self) -> View {
-        if self.panel_offered() || (self.editor.is_none() && self.checks_enabled()) {
-            self.view
-        } else {
-            View::Rust
-        }
-    }
-
-    /// No file is open: the invitation to choose one, and the checks beside it.
-    fn without_file(&self, view: View, stacked: bool, width: f32, cx: &mut Context<Self>) -> Div {
-        if view == View::Rust {
-            return self.empty_state();
-        }
-        let checks = if self.has_theorems() || self.current_category().is_some() {
-            self.lean(stacked, width, cx)
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .min_h_0()
-                .min_w_0()
-                .p(zpx(20.))
-                .when(view == View::Both && !stacked, |el| {
-                    el.w(gpui::px(width)).flex_none()
-                })
-                .when(view == View::Both && stacked, |el| {
-                    el.h(gpui::relative(0.50)).border_t_1()
-                })
-                .when(view == View::Lean, |el| el.flex_1())
-                .border_color(rgb(ink::line()))
-                .bg(rgb(ink::card()))
-                .text_color(rgb(ink::muted()))
-                .child(tr(
-                    "No hay pruebas en este proyecto.",
-                    "No checks in this project.",
-                ))
-        };
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .when(stacked, |el| el.flex_col())
-            .when(view == View::Both, |el| el.child(self.empty_state()))
-            .when(view == View::Both && !stacked, |el| {
-                el.child(self.divider(Divider::Lean, cx))
-            })
-            .child(checks)
-    }
-
     fn empty_state(&self) -> Div {
         let message = self.notice.clone().unwrap_or_else(|| {
             if self.root.is_some() {
@@ -3000,7 +2911,6 @@ impl Render for ReviewView {
             );
         }
         self.surface_focus(window, cx);
-        let view = self.shown_view();
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
         self.nav.look.window = window.viewport_size();
@@ -3103,36 +3013,22 @@ impl Render for ReviewView {
                                 self.file_bar(aside, cx)
                             })
                             .children(self.terminal_bar(cx))
-                            .child(match &self.editor {
-                                _ if self.terminals.shown => self.terminal_view(
-                                    f32::from(width) - layout_left(widths.side),
-                                    window,
-                                    cx,
-                                ),
-                                _ if self.settings_shown() => div()
+                            .child(if self.terminals.shown {
+                                let available = f32::from(width) - layout_left(widths.side);
+                                self.terminal_view(available, window, cx)
+                            } else if self.settings_shown() {
+                                div()
                                     .flex()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(self.settings_view(cx)),
-                                _ if self.git_view_shown() => self.git_diff(cx),
-                                _ if self.surface_shown() => self.surface_view(cx),
-                                Some(_) => {
-                                    div()
-                                        .flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .when(stacked, |el| el.flex_col())
-                                        .when(view != View::Lean, |el| el.child(self.source(cx)))
-                                        .when(view != View::Rust, |el| {
-                                            el.when(!stacked && view == View::Both, |el| {
-                                                el.child(self.divider(Divider::Lean, cx))
-                                            })
-                                            .child(self.lean(stacked, widths.lean, cx))
-                                        })
-                                }
-                                None => self.without_file(view, stacked, widths.lean, cx),
+                                    .child(self.settings_view(cx))
+                            } else if self.git_view_shown() {
+                                self.git_diff(cx)
+                            } else if self.surface_shown() {
+                                self.surface_view(cx)
+                            } else {
+                                self.code_and_checks(stacked, widths.lean, cx)
                             })
                             .children(self.surface_below(window, cx))
                             .children(self.terminal_dock(window, cx)),

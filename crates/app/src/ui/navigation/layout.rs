@@ -9,6 +9,7 @@ pub(in crate::ui) struct Layout {
     /// Scroll of the tests panel, kept here for its scrollbar.
     pub(in crate::ui) panel_scroll: gpui::ScrollHandle,
     pub(in crate::ui) drag: Option<Divider>,
+    pub(in crate::ui) checks: crate::ui::checks_side::ChecksSlide,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

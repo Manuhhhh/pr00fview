@@ -177,7 +177,9 @@ Or review one pair of files against an explicit module:
 
 ## Menu bar
 
-The top bar holds the logo, the menus, the [workspace selector](#recent-workspaces) with the open file and, on the right, the **Code / Both / Checks** selector and **Verify**. A narrow window wraps the bar onto more lines. Menus only offer what Pr00fview already does, with its shortcut; an entry that does not apply now is dimmed.
+The arrow tab between the code and its checks hides them and brings them back; it is at the right edge of the window while they are hidden, and at the bottom when the window is too narrow to have them at the side. **View › Code**, **Both** and **Checks** (keys **1**, **2** and **3**) do the same, and **Checks** leaves them alone on screen.
+
+The top bar holds the logo, the menus, the [workspace selector](#recent-workspaces) with the open file. A narrow window wraps the bar onto more lines. Menus only offer what Pr00fview already does, with its shortcut; an entry that does not apply now is dimmed.
 
 | Menu | Entries |
 | --- | --- |
@@ -498,7 +500,7 @@ The comparison of **Git changes** takes notes too, on the new side: press **Note
 
 Notes survive closing the app: they are private files under `$XDG_STATE_HOME/pr00fview/notes` (`~/.local/state/…`), one per project folder, never inside the repository. With two copies of the app open on one folder, the last one to save wins.
 
-The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the Code/Both/Checks buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
+The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the **View** menu and the footer arrows go back to the code, and verification controls are disabled until you do.
 
 ## Panes and scrollbars
 

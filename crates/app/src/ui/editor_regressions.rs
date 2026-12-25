@@ -5238,6 +5238,34 @@ mod native_switches {
     }
 
     #[test]
+    fn the_arrow_hides_the_checks_and_brings_them_back_beside_the_code() {
+        gpui_platform::headless().run(|cx| {
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            services.external.names = vec![("tests".into(), "Tests".into())];
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                v.ext.pending = false;
+                for (from, to) in [
+                    (View::Both, View::Rust),
+                    (View::Rust, View::Both),
+                    // The checks alone, as key 3 leaves them.
+                    (View::Lean, View::Rust),
+                ] {
+                    v.view = from;
+                    v.toggle_checks(cx);
+                    assert!(v.shown_view() == to);
+                }
+            });
+            stop_after(cx, 50, move |_| drop(view));
+        });
+    }
+
+    #[test]
     fn without_an_open_file_the_checks_stay_beside_when_something_checks() {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let report = seen.clone();

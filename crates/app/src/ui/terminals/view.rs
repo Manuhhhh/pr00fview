@@ -356,9 +356,17 @@ impl ReviewView {
         )
     }
 
-    /// The arrow that shows and hides the diff: a tab raised out of the diff's near edge,
-    /// or of the window's where the diff would be.
-    fn diff_handle(&self, open: bool, beside: bool, stacked: bool, cx: &mut Context<Self>) -> Div {
+    /// The arrow that shows and hides a panel, the diff or the checks: a tab raised out of
+    /// its near edge, or of the window's where the panel would be.
+    pub(in crate::ui) fn side_handle(
+        &self,
+        id: &'static str,
+        open: bool,
+        beside: bool,
+        stacked: bool,
+        toggle: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mark = match (stacked, open) {
             (false, true) => Icon::Right,
             (false, false) => Icon::Left,
@@ -366,13 +374,13 @@ impl ReviewView {
             (true, false) => Icon::Up,
         };
         let handle = row()
-            .id("toggle-diff")
+            .id(id)
             .absolute()
             .justify_center()
             .cursor_pointer()
             .occlude()
-            .on_click(cx.listener(|v, _, _, cx| v.toggle_diff(cx)));
-        // A line of no size where the diff begins; only the handle takes room, over it.
+            .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)));
+        // A line of no size where the panel begins; only the handle takes room, over it.
         let edge = div().relative().flex_none();
         if stacked {
             edge.w_full().h_0().child(
@@ -393,7 +401,7 @@ impl ReviewView {
                 handle
                     .right_0()
                     .bottom(zpx(16.))
-                    // Beside a diff it also covers the whole divider: anything left of it
+                    // Beside a panel it also covers the whole divider: anything left of it
                     // would show as a dark line between the tab and the panel.
                     .w(zpx(if beside { 21. } else { 19. }))
                     .h(zpx(72.))
@@ -538,7 +546,14 @@ impl ReviewView {
                 )
                 // Before the handle, which covers the divider's line where they meet.
                 .when(beside, |el| el.child(self.divider(Divider::Diff, cx)))
-                .child(self.diff_handle(open, beside, stacked, cx))
+                .child(self.side_handle(
+                    "toggle-diff",
+                    open,
+                    beside,
+                    stacked,
+                    Self::toggle_diff,
+                    cx,
+                ))
                 .when(beside, |el| el.child(self.sliding_diff(width, height, cx)))
                 .when(open && stacked, |el| {
                     el.child(
@@ -553,7 +568,7 @@ impl ReviewView {
     }
 }
 
-/// The outline of the handle beside a diff: it leaves the edge on its right in one curve,
+/// The outline of the handle beside a panel: it leaves the edge on its right in one curve,
 /// runs straight and returns in another.
 fn side_tab() -> impl IntoElement {
     canvas(
