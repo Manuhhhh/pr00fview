@@ -22,7 +22,7 @@ use pr00fview_core::{
 };
 use tempfile::TempDir;
 
-use crate::{staged, verify::CHECK_SCRIPT};
+use crate::{platform, staged, verify::CHECK_SCRIPT};
 
 /// Held while staged files are open for writing and while the child starts.
 /// A child forked by another run in that window would inherit the open write
@@ -191,13 +191,15 @@ fn start_check(
 ) -> Result<(TempDir, Child), String> {
     let _spawn = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let staging = stage(inputs, names, aeneas).map_err(|e| format!("staging failed: {e}"))?;
-    let child = Command::new(staging.path().join(CHECK_SCRIPT))
+    let mut command = Command::new(staging.path().join(CHECK_SCRIPT));
+    command
         .current_dir(staging.path())
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    // The lock keeps other runs out; the rest of the program forks without it.
+    let child = platform::spawn_written(&mut command)
         .map_err(|e| format!("could not start {CHECK_SCRIPT}: {e}"))?;
     Ok((staging, child))
 }
