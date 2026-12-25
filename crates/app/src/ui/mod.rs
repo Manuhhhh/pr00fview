@@ -3305,6 +3305,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         | Mode::Tell(..)
                         | Mode::Spawn(..)
                         | Mode::Close(_)
+                        | Mode::Status(_)
                         | Mode::Report(_)
                         | Mode::Wait => {}
                         Mode::Files(target) => {

@@ -1,7 +1,8 @@
 //! `pr00fview --agents`: what an agent in a terminal learns about the others, how it
-//! writes to them, and how it opens, hears and closes its workers. Its readers are programs, so it speaks English only.
+//! writes to them, and how it opens, hears, checks and closes its workers. Its readers are
+//! programs, so it speaks English only. A check shows facts and stops nothing.
 use pr00fview_core::{
-    domain::agent::Activity,
+    domain::agent::{Activity, possibly_stuck},
     ports::{
         git::{GitRead, Status},
         worktree::{CreateError, Worktrees},
@@ -14,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use verify_core::terminal::agents::{
-    self, Agents, Closed, Error, News, Refusal, Refused, WorkerState,
+    self, Agents, Closed, Commands, Error, News, Refusal, Refused, WorkerState, WorkerStatus,
 };
 
 /// Changed files listed for each agent.
@@ -176,6 +177,21 @@ pub fn report(text: &str) -> i32 {
     }
 }
 
+pub fn status(target: Option<&str>) -> i32 {
+    let env = std::env::vars_os().collect();
+    let folder = match target.map(worker_folder).transpose() {
+        Ok(folder) => folder,
+        Err(e) => return fail(&Error::Io(e)),
+    };
+    match agents::status(&env, folder.as_deref()) {
+        Ok(workers) => {
+            print!("{}", report_status(&workers));
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
 pub fn close(target: Option<&str>) -> i32 {
     let env = std::env::vars_os().collect();
     let folder = match target.map(worker_folder).transpose() {
@@ -256,19 +272,18 @@ fn tidings(news: &News) -> String {
         out.push_str("No worker is open.\n");
     }
     for worker in &news.workers {
-        let state = match worker.state {
-            WorkerState::Starting => "starting",
-            WorkerState::Gone => "its terminal ended",
-            WorkerState::Left => "its agent left, its shell is still open",
-            WorkerState::Running(Some(Activity::Working)) => "working",
-            WorkerState::Running(Some(Activity::AwaitingReply)) => {
-                "waiting for the user: ask them to answer in its terminal"
-            }
-            WorkerState::Running(Some(Activity::Done)) => "finished its turn",
-            WorkerState::Running(Some(Activity::Error)) => "reports an error",
-            WorkerState::Running(None) => "running, it says nothing",
-        };
-        out.push_str(&format!("- {}: {state}\n", worker.folder.display()));
+        let state = state_text(worker.state);
+        out.push_str(&format!("- {}: {state}", worker.folder.display()));
+        if worker.state == WorkerState::Running(Some(Activity::Working))
+            && worker.since >= VERY_LONG
+        {
+            let _ = write!(
+                out,
+                " for {}; see what it runs with pr00fview --agents status",
+                duration(worker.since)
+            );
+        }
+        out.push('\n');
     }
     if news.closable > 0 {
         let _ = writeln!(
@@ -279,6 +294,109 @@ fn tidings(news: &News) -> String {
         );
     }
     out
+}
+
+/// A turn this long is worth a look at what it runs.
+const VERY_LONG: Duration = Duration::from_secs(15 * 60);
+
+fn state_text(state: WorkerState) -> &'static str {
+    match state {
+        WorkerState::Starting => "starting",
+        WorkerState::Gone => "its terminal ended",
+        WorkerState::Left => "its agent left, its shell is still open",
+        WorkerState::Running(Some(Activity::Working)) => "working",
+        WorkerState::Running(Some(Activity::AwaitingReply)) => {
+            "waiting for the user: ask them to answer in its terminal"
+        }
+        WorkerState::Running(Some(Activity::Done)) => "finished its turn",
+        WorkerState::Running(Some(Activity::Error)) => "reports an error",
+        WorkerState::Running(None) => "running, it says nothing",
+    }
+}
+
+/// Whole seconds under a minute, else whole minutes, with hours from the first one.
+fn duration(time: Duration) -> String {
+    let secs = time.as_secs();
+    match (secs / 3600, secs / 60) {
+        (0, 0) => format!("{secs} s"),
+        (0, minutes) => format!("{minutes} min"),
+        (hours, minutes) => format!("{hours} h {} min", minutes % 60),
+    }
+}
+
+fn report_status(workers: &[WorkerStatus]) -> String {
+    if workers.is_empty() {
+        return "No worker is open.\n".into();
+    }
+    let mut out = String::new();
+    for worker in workers {
+        let state = state_text(worker.state);
+        let _ = write!(out, "- {}: {state}", worker.folder.display());
+        // How long only says something of what the agent reports.
+        if let (WorkerState::Running(Some(_)), Some(since)) = (worker.state, worker.since) {
+            let _ = write!(out, " for {}", duration(since));
+        }
+        if let Some(quiet) = worker.quiet {
+            let _ = write!(
+                out,
+                "; its terminal printed nothing for {}",
+                duration(quiet)
+            );
+        }
+        out.push('\n');
+        if matches!(worker.state, WorkerState::Running(_)) {
+            commands(&mut out, &worker.commands);
+        }
+    }
+    out.push_str(
+        "These are facts, not a verdict: a command may wait on purpose. Nothing was stopped.\n",
+    );
+    out
+}
+
+fn commands(out: &mut String, commands: &Commands) {
+    let (list, helpers, more) = match commands {
+        Commands::Unavailable => {
+            out.push_str("    the commands it runs cannot be read on this system\n");
+            return;
+        }
+        Commands::NoAgent => {
+            out.push_str("    no agent is in front of its terminal\n");
+            return;
+        }
+        Commands::Running {
+            list,
+            helpers,
+            more,
+        } => (list, *helpers, *more),
+    };
+    if list.is_empty() && more == 0 {
+        out.push_str("    no command is running below its agent\n");
+    }
+    for process in list {
+        let _ = write!(
+            out,
+            "    {:indent$}{} (running {}, CPU {})",
+            "",
+            process.command,
+            duration(process.elapsed),
+            duration(process.cpu),
+            indent = process.depth * 2,
+        );
+        if possibly_stuck(process.elapsed, process.cpu) {
+            out.push_str(": possibly stuck, long with little CPU");
+        }
+        out.push('\n');
+    }
+    if more > 0 {
+        let _ = writeln!(out, "    and {more} more processes, not listed");
+    }
+    if helpers > 0 {
+        let _ = writeln!(
+            out,
+            "    not listed: {helpers} processes that started with the agent, such as MCP servers"
+        );
+    }
 }
 
 fn fail(error: &Error) -> i32 {
@@ -490,6 +608,7 @@ mod orchestration_tests {
             tab: Some(2),
             state,
             fresh: true,
+            since: Duration::ZERO,
         };
         let told = tidings(&News {
             reports: vec![("/w/a".into(), "done".into())],
@@ -523,6 +642,119 @@ mod orchestration_tests {
             }),
             "Closed the worker in /w/a.\nWorktrees and branches are kept, with their \
              commits.\nUnread reports are kept: run pr00fview --agents wait to read them.\n"
+        );
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use verify_core::terminal::agents::{Commands, Process, Worker, WorkerStatus};
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn worker(folder: &str, state: WorkerState, commands: Commands) -> WorkerStatus {
+        WorkerStatus {
+            folder: folder.into(),
+            tab: Some(2),
+            state,
+            since: Some(secs(1500)),
+            quiet: Some(secs(200)),
+            commands,
+        }
+    }
+
+    #[test]
+    fn status_shows_facts_and_points_out_a_long_command_with_little_cpu() {
+        let process = |depth, command: &str, elapsed, cpu| Process {
+            depth,
+            command: command.into(),
+            elapsed: secs(elapsed),
+            cpu: secs(cpu),
+        };
+        let working = WorkerState::Running(Some(Activity::Working));
+        let text = report_status(&[
+            worker(
+                "/w/a",
+                working,
+                Commands::Running {
+                    list: vec![
+                        process(0, "cargo test", 1440, 300),
+                        process(1, "target/deps/it", 1440, 12),
+                        process(0, "sleep 1", 40, 0),
+                    ],
+                    helpers: 2,
+                    more: 0,
+                },
+            ),
+            worker(
+                "/w/b",
+                working,
+                Commands::Running {
+                    list: vec![],
+                    helpers: 0,
+                    more: 0,
+                },
+            ),
+            worker("/w/c", working, Commands::Unavailable),
+            worker("/w/d", WorkerState::Left, Commands::NoAgent),
+        ]);
+        assert_eq!(
+            text,
+            "- /w/a: working for 25 min; its terminal printed nothing for 3 min\n\
+             \x20   cargo test (running 24 min, CPU 5 min)\n\
+             \x20     target/deps/it (running 24 min, CPU 12 s): possibly stuck, long with little CPU\n\
+             \x20   sleep 1 (running 40 s, CPU 0 s)\n\
+             \x20   not listed: 2 processes that started with the agent, such as MCP servers\n\
+             - /w/b: working for 25 min; its terminal printed nothing for 3 min\n\
+             \x20   no command is running below its agent\n\
+             - /w/c: working for 25 min; its terminal printed nothing for 3 min\n\
+             \x20   the commands it runs cannot be read on this system\n\
+             - /w/d: its agent left, its shell is still open; its terminal printed nothing for 3 min\n\
+             These are facts, not a verdict: a command may wait on purpose. Nothing was stopped.\n"
+        );
+        assert_eq!(report_status(&[]), "No worker is open.\n");
+    }
+
+    #[test]
+    fn a_list_that_was_cut_says_how_many_are_missing() {
+        let text = |more| {
+            report_status(&[worker(
+                "/w/a",
+                WorkerState::Running(None),
+                Commands::Running {
+                    list: vec![],
+                    helpers: 0,
+                    more,
+                },
+            )])
+        };
+        assert!(text(3).contains("    and 3 more processes, not listed\n"));
+        assert!(!text(0).contains("more processes"));
+        assert!(!text(3).contains("no command is running"));
+    }
+
+    #[test]
+    fn wait_points_to_status_once_a_worker_has_worked_very_long() {
+        let told = |since, activity| {
+            tidings(&News {
+                workers: vec![Worker {
+                    folder: "/w/a".into(),
+                    tab: Some(2),
+                    state: WorkerState::Running(Some(activity)),
+                    fresh: false,
+                    since: secs(since),
+                }],
+                ..News::default()
+            })
+        };
+        assert_eq!(told(60, Activity::Working), "- /w/a: working\n");
+        assert_eq!(told(3600, Activity::Done), "- /w/a: finished its turn\n");
+        assert_eq!(
+            told(1320, Activity::Working),
+            "- /w/a: working for 22 min; see what it runs with pr00fview --agents status\n"
         );
     }
 }

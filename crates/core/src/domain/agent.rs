@@ -4,6 +4,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// The supported profiles.
@@ -529,6 +530,15 @@ impl Hearing {
             Self::Always => true,
         }
     }
+}
+
+/// From this long on, a command that used little processor is worth a look.
+const LONG: Duration = Duration::from_secs(300);
+
+/// Whether a command ran long and used under a twentieth of one processor, counting what it
+/// started. It points at it and claims nothing: it may wait on purpose.
+pub fn possibly_stuck(elapsed: Duration, cpu: Duration) -> bool {
+    elapsed >= LONG && cpu < elapsed / 20
 }
 
 /// What a tab's change from `before` to `after` asks to sound. An agent first heard of as

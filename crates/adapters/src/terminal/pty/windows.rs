@@ -4,7 +4,7 @@
 //! system refuses, takes a `conpty.dll` from any folder of `PATH` and has no job.
 
 use super::super::{
-    agents::TERMINAL_VARIABLE,
+    agents::{Commands, TERMINAL_VARIABLE},
     endpoint::{Env, shell_env},
     osc::Osc,
 };
@@ -519,6 +519,11 @@ fn start(
             started.dwProcessId,
         ))
     }
+}
+
+/// What runs below the agent is not read on Windows yet.
+pub fn commands(_: &Master, _: &Leader, _: Front) -> Commands {
+    Commands::Unavailable
 }
 
 /// Starts a shell in `cwd`. `terminal` tells its programs which terminal they are in.

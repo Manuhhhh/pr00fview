@@ -1,12 +1,12 @@
 //! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
 //! `pr00fview --install <extension-folder or GitHub link>` or
 //! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait |
-//! close [<branch or folder>]]`.
+//! status [<branch or folder>] | close [<branch or folder>]]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | close [<branch or folder>]]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>]]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -27,6 +27,8 @@ pub enum Mode {
     Report(String),
     /// Wait for news of the workers and exit.
     Wait,
+    /// Tell how the workers, or the one named, are and what they run, and exit.
+    Status(Option<String>),
     /// Close the terminals of finished workers, or of the one named, and exit.
     Close(Option<String>),
 }
@@ -54,6 +56,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
                 Some(Mode::Report(text.clone()))
             }
             [_, wait] if wait == "wait" => Some(Mode::Wait),
+            [_, status] if status == "status" => Some(Mode::Status(None)),
+            [_, status, target] if status == "status" && !target.trim().is_empty() => {
+                Some(Mode::Status(Some(target.clone())))
+            }
             [_, close] if close == "close" => Some(Mode::Close(None)),
             [_, close, target] if close == "close" && !target.trim().is_empty() => {
                 Some(Mode::Close(Some(target.clone())))
@@ -159,6 +165,12 @@ mod tests {
             parsed(&["--agents", "close", "feat/x"]),
             Some(Mode::Close(Some("feat/x".into())))
         );
+        assert_eq!(parsed(&["--agents", "status"]), Some(Mode::Status(None)));
+        assert_eq!(
+            parsed(&["--agents", "status", "feat/x"]),
+            Some(Mode::Status(Some("feat/x".into())))
+        );
+        assert_eq!(parsed(&["--agents", "status", " "]), None);
         assert_eq!(parsed(&["--agents", "close", " "]), None);
         assert_eq!(parsed(&["--agents", "spawn", "feat/x", " "]), None);
         assert_eq!(parsed(&["--agents", "report"]), None);

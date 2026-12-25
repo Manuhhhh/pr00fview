@@ -124,6 +124,10 @@ struct Terminal {
     /// When something was last typed: a command takes a moment to start after it.
     typed: Instant,
     draft: Option<Draft>,
+    /// Since when its agent has done what `presence` says.
+    since: Instant,
+    /// When its programs last printed something.
+    printed: Instant,
 }
 
 impl Terminal {
@@ -139,6 +143,14 @@ impl Terminal {
         (self.typed.elapsed() >= SETTLED && pty::at_prompt(&self.master, &self.leader))
             .then(|| self.cwd())
             .flatten()
+    }
+
+    /// What runs below its agent. Read when asked, sent to who asked and not kept.
+    fn commands(&self) -> agents::Commands {
+        match self.front() {
+            Some(front) => pty::commands(&self.master, &self.leader, front),
+            None => agents::Commands::NoAgent,
+        }
     }
 
     fn front(&self) -> Option<pty::Front> {
@@ -478,6 +490,9 @@ impl Service {
                 agents::encode_refused("reported", self.report(list, from, &text))
             }
             agents::Question::News { from } => agents::encode_news(&self.news(list, from)),
+            agents::Question::Status { from, folder } => {
+                agents::encode_status(self.status(list, from, folder.as_deref()))
+            }
             agents::Question::Close { from, folder } => {
                 agents::encode_closed(self.close_workers(list, from, folder.as_deref()))
             }
@@ -584,6 +599,8 @@ impl Service {
             free: None,
             typed: Instant::now(),
             draft: None,
+            since: Instant::now(),
+            printed: Instant::now(),
         })
     }
 
@@ -606,6 +623,9 @@ impl Service {
                 && terminal.draft == Some(Draft::Submitted)
             {
                 terminal.draft = None;
+            }
+            if moved || presence.map(|p| p.agent) != terminal.presence.map(|p| p.agent) {
+                terminal.since = Instant::now();
             }
             let old = std::mem::replace(&mut terminal.presence, presence);
             self.note_worker(name, old, presence);
@@ -798,6 +818,7 @@ impl Service {
         let Some(terminal) = self.terminals.get_mut(&name) else {
             return;
         };
+        terminal.printed = Instant::now();
         let reports = terminal.emulator.feed(bytes);
         let replies = terminal.emulator.take_replies();
         if !replies.is_empty() {

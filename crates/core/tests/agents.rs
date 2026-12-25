@@ -3,7 +3,7 @@
 
 use pr00fview_core::domain::agent::{
     Activity, Agent, Chime, Presence, ProcessFacts, Records, Report, ReportState, chime,
-    most_urgent, recognize, working,
+    most_urgent, possibly_stuck, recognize, working,
 };
 use std::path::{Path, PathBuf};
 
@@ -322,4 +322,13 @@ fn sounds_are_heard_never_from_unseen_terminals_or_always() {
         assert_eq!(hearing.hears(true), seen, "{stored}");
         assert_eq!(hearing.hears(false), unseen, "{stored}");
     }
+}
+
+#[test]
+fn only_a_long_command_that_used_little_cpu_may_be_stuck() {
+    let secs = std::time::Duration::from_secs;
+    assert!(possibly_stuck(secs(1440), secs(12)));
+    assert!(possibly_stuck(secs(300), secs(0)));
+    assert!(!possibly_stuck(secs(299), secs(0)));
+    assert!(!possibly_stuck(secs(1440), secs(72)));
 }
