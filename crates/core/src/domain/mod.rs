@@ -35,6 +35,7 @@ pub mod standing;
 pub mod statement;
 pub mod surface;
 pub mod symbols;
+pub mod task_list;
 pub mod terminal;
 pub mod terminal_overview;
 pub mod verdict;
