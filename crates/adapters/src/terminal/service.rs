@@ -137,8 +137,10 @@ impl Terminal {
     /// Something was typed for its program. What answers a question stays out of the prompt.
     fn wrote(&mut self, draft: Draft) {
         let asked = self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply);
+        // Enter where nothing was typed sends nothing, so no turn would follow to clear it.
+        let empty = draft == Draft::Submitted && self.draft.is_none() && !self.answering;
         self.answering = asked && draft == Draft::Unsent;
-        if !asked {
+        if !asked && !empty {
             self.draft = Some(draft);
         }
     }
@@ -810,8 +812,10 @@ impl Service {
                 key: if lines > 0 { "up" } else { "down" }.into(),
                 ..KeyPress::default()
             };
-            // Arrows may bring back an old prompt.
-            terminal.wrote(Draft::Unsent);
+            // Arrows may bring back an old prompt, though not downwards from an empty one.
+            if lines > 0 || terminal.draft.is_some() {
+                terminal.wrote(Draft::Unsent);
+            }
             encode_key(&press, terminal.emulator.app_cursor()).map(|arrow| arrow.repeat(steps))
         } else {
             None
