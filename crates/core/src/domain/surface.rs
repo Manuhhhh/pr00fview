@@ -1,6 +1,6 @@
 //! What an extension shows in a panel of its own, as blocks the app draws, and what the
 //! user does there. Pure: no I/O. Nothing here is ever verification evidence.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 /// The two places a panel can fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,6 +208,9 @@ pub enum Update {
     Show(Place, Option<View>),
     /// A brief message.
     Notice(String),
+    /// The answer to the [`Action::Create`] of that revision: the new file, from the project,
+    /// or why there is none.
+    Created(u64, Result<String, String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +238,41 @@ pub enum Action {
     Column(usize),
     /// The main place was closed by the user; the extension need not close it.
     Close,
+    /// A name was given in the explorer to one of its [`Creation`]s, whose id the event has.
+    /// It is about no view: its revision is a number of its own, that the answer brings back.
+    Create {
+        /// From the project, with `/`; empty is its root.
+        folder: String,
+        name: String,
+    },
+}
+
+/// A kind of file an extension offers to create in the menu of the explorer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creation {
+    pub id: String,
+    pub label: String,
+    /// The same in Spanish, when it says it.
+    pub spanish: Option<String>,
+    /// Offered only in a folder that has, or is inside one that has, a file ending in one of
+    /// these. Empty is everywhere.
+    pub beside: Vec<String>,
+}
+
+impl Creation {
+    /// Whether it is offered in `folder` of a project with `files`, all from its root.
+    pub fn offered<'a>(&self, folder: &Path, files: impl IntoIterator<Item = &'a Path>) -> bool {
+        let named = |file: &Path| {
+            let name = file.file_name().map(|n| n.to_string_lossy().to_lowercase());
+            let mut endings = self.beside.iter();
+            name.is_some_and(|name| endings.any(|e| name.ends_with(&e.to_lowercase())))
+        };
+        let above = |file: &Path| {
+            file.parent()
+                .is_some_and(|parent| folder.starts_with(parent))
+        };
+        self.beside.is_empty() || files.into_iter().any(|file| above(file) && named(file))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,4 +354,29 @@ pub fn column_widths(table: &Table) -> Vec<usize> {
         widest.clamp(*WIDTHS.start(), *WIDTHS.end())
     });
     widths.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_creation_is_offered_below_the_file_it_goes_beside() {
+        let beside = |endings: &[&str]| Creation {
+            id: "class".into(),
+            label: "New class".into(),
+            spanish: None,
+            beside: endings.iter().map(|e| e.to_string()).collect(),
+        };
+        let files = ["README.md", "src/Api/Api.CSPROJ", "src/Api/Models/Order.cs"];
+        let offered = |creation: &Creation, folder: &str| {
+            creation.offered(Path::new(folder), files.iter().map(Path::new))
+        };
+        let class = beside(&[".fsproj", ".csproj"]);
+        assert!(offered(&class, "src/Api") && offered(&class, "src/Api/Models/Old"));
+        for folder in ["", "src", "src/ApiTests", "docs"] {
+            assert!(!offered(&class, folder), "{folder}");
+        }
+        assert!(offered(&beside(&[]), "docs"));
+    }
 }

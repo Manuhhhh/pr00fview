@@ -5,13 +5,14 @@ use super::*;
 use crate::ui::keys;
 use crate::ui::theme::ink;
 use crate::ui::windows::WindowRef;
-use gpui::{ClipboardItem, MouseMoveEvent, Pixels, Point};
+use gpui::{ClipboardItem, ElementId, MouseMoveEvent, Pixels, Point};
 use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{
     domain::explorer::{
         Done, History, MoveError, NameError, Operation, check_move, check_name, edge_speed, rebase,
         target_folder,
     },
+    domain::surface::Creation,
     ports::explorer::Failure,
 };
 
@@ -20,6 +21,8 @@ const SLACK: f32 = 4.;
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a notice of a file operation stays on screen.
 pub(super) const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+/// How long an extension has to create a file before the user is told.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// Older notices make room for newer ones.
 const TOASTS: usize = 3;
 
@@ -27,12 +30,16 @@ struct Menu {
     at: Point<Pixels>,
     /// The row it was opened on, and whether it is a folder; `None` is the empty area.
     target: Option<(PathBuf, bool)>,
+    /// What the extensions offer to create there, each with its panel.
+    creations: Vec<(String, Creation)>,
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     NewFile,
     NewFolder,
+    /// One of the menu's creations.
+    Extension(usize),
     Reveal,
     Terminal,
     Cut,
@@ -46,8 +53,9 @@ enum Action {
 }
 
 impl Action {
-    fn id(self) -> &'static str {
-        match self {
+    fn id(self) -> ElementId {
+        let name = match self {
+            Self::Extension(at) => return ("menu-extension", at).into(),
             Self::NewFile => "menu-new-file",
             Self::NewFolder => "menu-new-folder",
             Self::Reveal => "menu-reveal",
@@ -60,17 +68,22 @@ impl Action {
             Self::Rename => "menu-rename",
             Self::Delete => "menu-delete",
             Self::Undo => "menu-undo",
-        }
+        };
+        name.into()
     }
 }
 
 /// A name being typed in the tree.
-pub(super) struct Naming {
+pub(in crate::ui) struct Naming {
     parent: PathBuf,
     /// The entry being renamed; `None` while creating one.
     rename: Option<PathBuf>,
     folder: bool,
-    pub(super) error: Option<String>,
+    /// The panel and the creation that make the file, instead of an empty one.
+    maker: Option<(String, String)>,
+    /// The name went to the maker with this number, and there is no answer yet.
+    asked: Option<u64>,
+    pub(in crate::ui) error: Option<String>,
 }
 
 impl Naming {
@@ -120,10 +133,12 @@ pub(crate) struct ExplorerState {
     /// The window takes the keyboard back to the tree, not to the review.
     pub(crate) keep: bool,
     name: Entity<Editor>,
-    pub(super) naming: Option<Naming>,
+    pub(in crate::ui) naming: Option<Naming>,
     menu: Option<Menu>,
     clip: Option<Clip>,
     history: History,
+    /// Files asked to extensions so far.
+    tickets: u64,
     pub(super) drag: Option<Drag>,
     drags: u64,
     pub(super) empty: Vec<PathBuf>,
@@ -152,6 +167,7 @@ impl ExplorerState {
             menu: None,
             clip: None,
             history: History::default(),
+            tickets: 0,
             drag: None,
             drags: 0,
             empty: Vec::new(),
@@ -165,7 +181,7 @@ impl ExplorerState {
         self.drag.as_ref().map(|d| d.at)
     }
 
-    pub(super) fn name_input(&self) -> &Entity<Editor> {
+    pub(in crate::ui) fn name_input(&self) -> &Entity<Editor> {
         &self.name
     }
 }
@@ -364,7 +380,7 @@ impl ReviewView {
         self.nav.explorer.menu = None;
     }
 
-    pub(super) fn open_explorer_menu(
+    pub(in crate::ui) fn open_explorer_menu(
         &mut self,
         target: Option<(PathBuf, bool)>,
         at: Point<Pixels>,
@@ -374,7 +390,13 @@ impl ReviewView {
         self.cancel_naming(cx);
         self.nav.explorer.drag = None;
         self.close_file_menu();
-        self.nav.explorer.menu = Some(Menu { at, target });
+        let into = target_folder(target.as_ref().map(|(p, folder)| (p.as_path(), *folder)));
+        let creations = self.creations(&into);
+        self.nav.explorer.menu = Some(Menu {
+            at,
+            target,
+            creations,
+        });
         self.nav.explorer.keep = true;
         window.focus(&self.nav.explorer.focus, cx);
         cx.notify();
@@ -398,11 +420,16 @@ impl ReviewView {
         );
         use Action::*;
         let text = |es, en| String::from(tr(es, en));
+        let creations = menu.creations.iter().enumerate().map(|(at, (_, made))| {
+            let spanish = made.spanish.as_ref().unwrap_or(&made.label);
+            (Extension(at), text(spanish, &made.label), true)
+        });
         let groups = [
             vec![
                 (NewFile, text("Nuevo archivo", "New file"), true),
                 (NewFolder, text("Nueva carpeta", "New folder"), true),
             ],
+            creations.collect(),
             vec![
                 (
                     Reveal,
@@ -446,7 +473,8 @@ impl ReviewView {
                 v.close_explorer_menu();
                 cx.notify();
             }));
-        for (group, entries) in groups.into_iter().enumerate() {
+        let groups = groups.into_iter().filter(|entries| !entries.is_empty());
+        for (group, entries) in groups.enumerate() {
             if group > 0 {
                 panel = panel.child(div().my(zpx(4.)).h(zpx(1.)).bg(rgb(ink::line())));
             }
@@ -476,6 +504,15 @@ impl ReviewView {
         match action {
             Action::NewFile => self.start_naming(into, None, false, window, cx),
             Action::NewFolder => self.start_naming(into, None, true, window, cx),
+            Action::Extension(at) => {
+                let (panel, creation) = &menu.creations[at];
+                if self.creation_ready(panel, cx) {
+                    self.start_naming(into, None, false, window, cx);
+                    if let Some(naming) = &mut self.nav.explorer.naming {
+                        naming.maker = Some((panel.clone(), creation.id.clone()));
+                    }
+                }
+            }
             Action::Reveal => self.reveal_in_files(parent, cx),
             Action::Terminal => self.terminal_in(into, cx),
             Action::Cut => self.nav.explorer.clip = Some(Clip { path, cut: true }),
@@ -488,6 +525,22 @@ impl ReviewView {
             Action::Undo => self.undo_file_operation(cx),
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn menu_creations(&self) -> Vec<&str> {
+        let menu = self.nav.explorer.menu.as_ref().unwrap();
+        menu.creations.iter().map(|(_, c)| c.id.as_str()).collect()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn choose_creation(
+        &mut self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose(Action::Extension(at), window, cx);
     }
 
     fn start_naming(
@@ -516,6 +569,8 @@ impl ReviewView {
             parent,
             rename,
             folder,
+            maker: None,
+            asked: None,
             error: None,
         });
         self.nav.rebuild("", false);
@@ -533,7 +588,10 @@ impl ReviewView {
     }
 
     pub(in crate::ui) fn cancel_naming(&mut self, cx: &mut Context<Self>) {
-        if self.nav.explorer.naming.take().is_some() {
+        if let Some(naming) = self.nav.explorer.naming.take() {
+            if let Some(ticket) = naming.asked {
+                self.forget_creation(ticket);
+            }
             let query = self.nav.query(Field::Files, cx);
             self.nav.rebuild(query, false);
             cx.notify();
@@ -549,13 +607,34 @@ impl ReviewView {
     }
 
     /// Enter in the name input.
-    pub(super) fn commit_naming(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn commit_naming(&mut self, cx: &mut Context<Self>) {
         let name = self.nav.explorer.name.read(cx).text().to_string();
         let Some(naming) = &self.nav.explorer.naming else {
             return;
         };
         if let Err(error) = check_name(&name) {
             return self.naming_error(name_error(error).into(), cx);
+        }
+        if let Some((panel, creation)) = naming.maker.clone() {
+            if naming.asked.is_some() {
+                return;
+            }
+            let parts = naming.parent.components();
+            let parts = parts.map(|part| part.as_os_str().to_string_lossy());
+            let folder = parts.collect::<Vec<_>>().join("/");
+            self.nav.explorer.tickets += 1;
+            let ticket = self.nav.explorer.tickets;
+            return match self.ask_creation(&panel, ticket, creation, (folder, name), cx) {
+                Ok(()) => {
+                    if let Some(naming) = &mut self.nav.explorer.naming {
+                        (naming.asked, naming.error) = (Some(ticket), None);
+                    }
+                    self.nav.remeasure_naming();
+                    self.hurry_creation(ticket, cx);
+                    cx.notify();
+                }
+                Err(why) => self.naming_error(why, cx),
+            };
         }
         let path = naming.parent.join(&name);
         let request = match &naming.rename {
@@ -564,6 +643,74 @@ impl ReviewView {
             None => Request::Create(path, naming.folder),
         };
         self.run_explorer(request, cx);
+    }
+
+    /// Says so when the program takes too long. The name can be given again.
+    fn hurry_creation(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            this.update(cx, |v, cx| {
+                v.forget_creation(ticket);
+                let why = tr("La extensión no contesta", "The extension does not answer");
+                v.creation_answered(ticket, Err(why.into()), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The number of the file asked to the program of `panel` that has no answer.
+    pub(in crate::ui) fn awaited_creation(&self, panel: &str) -> Option<u64> {
+        let naming = self.nav.explorer.naming.as_ref()?;
+        naming.maker.as_ref().filter(|maker| maker.0 == panel)?;
+        naming.asked
+    }
+
+    /// What a program answered to the name it was given with `ticket`.
+    pub(in crate::ui) fn creation_answered(
+        &mut self,
+        ticket: u64,
+        answer: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let naming = self.nav.explorer.naming.as_mut();
+        let naming = naming.filter(|n| n.asked == Some(ticket));
+        let awaited = naming.is_some();
+        if let Some(naming) = naming {
+            naming.asked = None;
+        }
+        let path = match answer {
+            Ok(path) => PathBuf::from(path),
+            // Of one that was given up, nothing is left to tell.
+            Err(why) if awaited => return self.naming_error(why, cx),
+            Err(_) => return,
+        };
+        self.evidence.invalidate_after_save();
+        self.verdict_epoch += 1;
+        let request = Request::Create(path, false);
+        self.announce(announcement(&request, None), false, cx);
+        if awaited {
+            self.nav.explorer.keep = true;
+            self.refocus = true;
+            self.show_created(&request, cx);
+        }
+        // The file came from outside: it is listed and what ran is out of date.
+        self.invalidate_execution();
+        self.outdate_execution();
+        self.index_files(cx);
+        self.refresh_execution(cx);
+    }
+
+    /// Ends the naming of what was created, and opens it when it is a file.
+    fn show_created(&mut self, request: &Request, cx: &mut Context<Self>) {
+        let Request::Create(path, folder) = request else {
+            return;
+        };
+        self.cancel_naming(cx);
+        self.nav.reveal(path, cx);
+        if !folder {
+            self.browse(path.clone(), None, cx);
+        }
     }
 
     fn paste_into(&mut self, into: PathBuf, cx: &mut Context<Self>) {
@@ -864,13 +1011,7 @@ impl ReviewView {
                 self.cancel_naming(cx);
                 self.follow(from, to, cx);
             }
-            (Request::Create(path, folder), _) => {
-                self.cancel_naming(cx);
-                self.nav.reveal(path, cx);
-                if !folder {
-                    self.browse(path.clone(), None, cx);
-                }
-            }
+            (Request::Create(..), _) => self.show_created(&request, cx),
             (_, Some(Done::Copied { path, .. })) => self.nav.reveal(path, cx),
             (Request::Trash(path), _) => self.removed(path, cx),
             (Request::Undo(step), _) => match step {

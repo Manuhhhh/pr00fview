@@ -334,6 +334,9 @@ as in any Git command; a file they convert is staged whole, not by blocks.
 
 Right click a file, a folder or the empty area (the project root) for **New file**, **New folder** · **Reveal in file manager**, **Open in terminal** · **Cut**, **Copy**, **Paste** · **Copy path**, **Copy relative path** · **Rename**, **Delete** · **Undo**. The menu closes with Escape or a press outside; while it is open no key reaches the editor or a terminal.
 
+- An extension that is on may add what it creates below **New folder**, such as **New class** inside a C# project
+  ([how](#panels)). The name is typed in the tree as any other, the extension writes the file and Pr00fview opens it.
+  Its first use asks you to allow the extension. **Undo** does not take these files back: delete them.
 - New names are typed in the tree: **Enter** accepts, **Escape** cancels. An empty name, `/`, `.`, `..` or a taken name is refused with its reason.
 - Nothing is overwritten. Paste takes a free name (`name copy`, `name copy 2`; a file keeps its extension). Rename and drag and drop refuse a taken name.
 - Drag an entry onto a folder (or a file in it) to move it there, or onto the empty area to move it to the root. The receiving folder is highlighted, the dragged row is dimmed, a label by the pointer says where it would go or why it cannot, resting near the top or bottom edge scrolls the tree, and Escape or releasing outside the tree cancels.
@@ -803,6 +806,23 @@ and the program writes to stdout, whenever it wants:
 buttons that show only their `icon`. The icons are `add`, `close`, `refresh`, `search`, `edit`, `trash`,
 `power`, `play`, `history`, `previous`, `next`, `file`, `folder`, `server`, `database`, `table`, `view`,
 `key`, `console` and `check`. The `id` of every block and button of a view is its own.
+
+`creates` in the manifest is optional: up to 8 kinds of file for the right-click menu of the explorer.
+
+    "creates":[{"id":"class","label":"New class","label_es":"Nueva clase","beside":[".csproj"]}]
+
+`label_es` is for Spanish. With `beside`, it is offered only in a folder that has a file ending in one of
+those, or is inside one that does. Once a name is given, the program, started if it was not running, gets an
+event about no view. It answers with the `revision` of that event and the file it wrote, or the reason it did
+not, which is shown under the name:
+
+    {"type":"event","place":"side","revision":5,"id":"class","action":"create",
+     "folder":"src/Api","name":"Order","fields":{}}
+    {"type":"created","revision":5,"path":"src/Api/Order.cs"}
+    {"type":"created","revision":5,"problem":"Order.cs already exists"}
+
+`folder` and `path` are from the workspace, with `/`; an empty `folder` is the workspace itself. Without
+an answer in 10 seconds, the user is told.
 
 Closing the main place sends `close`. Right-clicking a row of a table copies it. A message has 8 MiB, a
 view 1,000 blocks, a list 10,000 items and a table 5,000 rows of 500 columns; A program that sends anything invalid, or ends, is stopped and the panel says why, with

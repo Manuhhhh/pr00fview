@@ -196,7 +196,11 @@ pub fn menu_panel(id: &'static str) -> Stateful<Div> {
 }
 
 /// One entry of a right-click menu; a disabled one is only dimmed text.
-pub fn menu_entry(id: &'static str, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+pub fn menu_entry(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .px(zpx(14.))

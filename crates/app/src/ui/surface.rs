@@ -19,8 +19,8 @@ use gpui::{
 use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{
     domain::surface::{
-        Action, Block, Button, Event, Glyph, Input, Item, Layout, Place, Strokes, Table, Tone,
-        Update, Value, View, column_widths, matching, row_text,
+        Action, Block, Button, Creation, Event, Glyph, Input, Item, Layout, Place, Strokes, Table,
+        Tone, Update, Value, View, column_widths, matching, row_text,
     },
     ports::surface::{PanelProgram, PanelSession},
 };
@@ -35,7 +35,7 @@ use super::{
     style::*,
     theme::ink,
 };
-use crate::language::{Language, tr};
+use crate::language::{Language, localize, tr};
 
 /// An extension with a panel of its own.
 #[derive(Clone)]
@@ -43,6 +43,8 @@ pub struct PanelInfo {
     pub id: String,
     pub name: String,
     pub icon: Strokes,
+    /// What it offers to create in the menu of the explorer.
+    pub creates: Vec<Creation>,
     /// Shipped with Pr00fview: it asks for no permission and needs no project.
     pub built_in: bool,
 }
@@ -97,6 +99,8 @@ struct Surface {
     picking: Option<(Place, String)>,
     /// The user did something and its answer is on its way.
     asked: bool,
+    /// The file asked for while it was starting.
+    waiting: Option<Event>,
 }
 
 /// A view with what is long taken out of it, to be drawn by rows.
@@ -119,6 +123,27 @@ enum Field {
     Text(String, Entity<Editor>),
     On(bool, bool),
     Choice(String, String, ScrollHandle),
+}
+
+fn no_permission() -> String {
+    tr("no tiene permiso", "it has no permission").into()
+}
+
+impl Surface {
+    /// Sends what is about no view.
+    /// While it starts, it is kept for when it can.
+    fn ask(&mut self, event: Event) -> Result<(), String> {
+        match &self.state {
+            State::Running(session) => return session.send(event),
+            State::Stopped(why) => return Err(why.clone()),
+            State::Denied => return Err(no_permission()),
+            State::NoProject => {
+                return Err(tr("no hay un proyecto abierto", "no project is open").into());
+            }
+            State::Starting => self.waiting = Some(event),
+        }
+        Ok(())
+    }
 }
 
 impl Shown {
@@ -477,6 +502,7 @@ impl ReviewView {
                 confirming: None,
                 picking: None,
                 asked: false,
+                waiting: None,
             },
         );
         cx.notify();
@@ -524,6 +550,12 @@ impl ReviewView {
                     Ok(None) => State::Denied,
                     Err(why) => State::Stopped(why),
                 };
+                if let Some(event) = surface.waiting.take() {
+                    let ticket = event.revision;
+                    if let Err(why) = surface.ask(event) {
+                        v.creation_answered(ticket, Err(why), cx);
+                    }
+                }
                 v.poll_surface(&id, run, cx)
             });
             if !running.unwrap_or(false) {
@@ -551,9 +583,11 @@ impl ReviewView {
         let (updates, problem) = (session.poll(), session.problem());
         let mut said = None;
         let mut arrived = false;
+        let mut created = Vec::new();
         for update in updates {
             match update {
                 Update::Notice(text) => said = Some(text),
+                Update::Created(ticket, answer) => created.push((ticket, answer)),
                 Update::Show(place, view) => {
                     surface.confirming = surface.confirming.take().filter(|c| c.0 != place);
                     surface.picking = surface.picking.take().filter(|p| p.0 != place);
@@ -578,8 +612,10 @@ impl ReviewView {
             }
         }
         let running = problem.is_none();
+        let mut ended = None;
         if let Some(problem) = problem {
-            surface.state = State::Stopped(problem);
+            surface.state = State::Stopped(problem.clone());
+            ended = Some(problem);
             surface.main = None;
             surface.side = None;
             surface.fields.clear();
@@ -598,8 +634,79 @@ impl ReviewView {
             self.refocus |= self.surfaces.focus.is_none() && self.find.open;
             self.find.open = false;
         }
+        for (ticket, answer) in created {
+            self.creation_answered(ticket, answer, cx);
+        }
+        if let Some(why) = ended
+            && let Some(ticket) = self.awaited_creation(id)
+        {
+            self.creation_answered(ticket, Err(why), cx);
+        }
         cx.notify();
         running
+    }
+
+    /// What the extensions that are on offer to create in `folder`, each with its panel.
+    pub(super) fn creations(&self, folder: &Path) -> Vec<(String, Creation)> {
+        let panels = self.surface_rail().into_iter();
+        let all = panels.flat_map(|(_, p)| p.creates.iter().map(|c| (p.id.clone(), c.clone())));
+        let files = || self.nav.files.iter().map(|file| file.as_path());
+        all.filter(|(_, c)| c.offered(folder, files())).collect()
+    }
+
+    /// Whether the program of `id` may be asked for a file, starting it if it is not running.
+    /// Without permission its panel opens, which is where that is given.
+    pub(super) fn creation_ready(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let mut panels = self.services.external.panels.iter();
+        let Some(at) = panels.position(|p| p.id == id) else {
+            return false;
+        };
+        let info = self.services.external.panels[at].clone();
+        if !info.built_in && !self.ext.allowed.contains(id) {
+            self.nav.show_extension(at);
+            self.open_surface(at, cx);
+            let name = &info.name;
+            self.notice = Some(localize!(
+                "{name} necesita permiso para crear archivos: dáselo en su panel.",
+                "{name} needs permission to create files: give it in its panel."
+            ));
+            return false;
+        }
+        let state = self.surfaces.open.get(id).map(|s| &s.state);
+        if !matches!(state, Some(State::Starting | State::Running(_))) {
+            self.start_surface(&info, cx);
+        }
+        true
+    }
+
+    /// The file asked for with `ticket` is not wanted any more: one not sent yet never is.
+    pub(super) fn forget_creation(&mut self, ticket: u64) {
+        for surface in self.surfaces.open.values_mut() {
+            surface.waiting = surface.waiting.take().filter(|e| e.revision != ticket);
+        }
+    }
+
+    /// Asks the program of `id` for a file. Its answer goes to `creation_answered`, with `ticket`.
+    pub(super) fn ask_creation(
+        &mut self,
+        id: &str,
+        ticket: u64,
+        creation: String,
+        (folder, name): (String, String),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        // It may have ended since the menu.
+        if !self.creation_ready(id, cx) {
+            return Err(no_permission());
+        }
+        let surface = self.surfaces.open.get_mut(id).ok_or_else(no_permission)?;
+        surface.ask(Event {
+            place: Place::Side,
+            revision: ticket,
+            id: creation,
+            action: Action::Create { folder, name },
+            fields: BTreeMap::new(),
+        })
     }
 
     pub(super) fn stop_surface(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1968,6 +2075,12 @@ mod tests {
                         id: "demo".into(),
                         name: "Demo".into(),
                         icon: vec![vec![(1, 1), (9, 9)]],
+                        creates: vec![Creation {
+                            id: "class".into(),
+                            label: "New class".into(),
+                            spanish: None,
+                            beside: vec![".csproj".into()],
+                        }],
                         built_in,
                     }];
                     let program = fake.clone();
@@ -2196,6 +2309,98 @@ mod tests {
                     let state = &v.surface().unwrap().state;
                     matches!(state, State::Stopped(why) if why == "it exited")
                         && v.notice.as_deref() == Some("bye")
+                }),
+            ],
+        );
+    }
+
+    fn named(v: &mut ReviewView, name: &str, w: &mut Window, cx: &mut Context<ReviewView>) {
+        let input = v.nav.explorer.name_input().clone();
+        input.update(cx, |input, cx| {
+            input.clear_query(cx);
+            input.type_text(name, cx);
+        });
+        assert!(input.focus_handle(cx).is_focused(w));
+        v.commit_naming(cx);
+    }
+
+    #[test]
+    fn a_file_named_in_the_explorer_is_made_by_the_extension_and_opened() {
+        let fake = Arc::new(Fake::default());
+        let (refusing, making, last) = (fake.clone(), fake.clone(), fake.clone());
+        let asked = |fake: &Fake| fake.heard.lock().unwrap().len();
+        with_panel(
+            &fake,
+            false,
+            vec![
+                once(|v, w, cx| {
+                    v.nav.files = Arc::new(vec!["src/A.csproj".into(), "b.txt".into()]);
+                    let at = point(px(9.), px(9.));
+                    v.open_explorer_menu(None, at, w, cx);
+                    assert_eq!(v.menu_creations(), [""; 0]);
+                    v.open_explorer_menu(Some(("src/A.csproj".into(), false)), at, w, cx);
+                    assert_eq!(v.menu_creations(), ["class"]);
+                    // Without permission its panel opens, where it is given.
+                    v.choose_creation(0, w, cx);
+                    assert!(v.nav.explorer.naming.is_none() && v.nav.shows(Panel::Extension(0)));
+                }),
+                Box::new(|v, _, _| matches!(v.surface().unwrap().state, State::Denied)),
+                once(|v, w, cx| {
+                    let services = Arc::make_mut(&mut v.services);
+                    services.external.allowed = Arc::new(|_| ["demo".to_owned()].into());
+                    v.ext.allowed.insert("demo".into());
+                    v.nav.show_files();
+                    let at = point(px(9.), px(9.));
+                    v.open_explorer_menu(Some(("src".into(), true)), at, w, cx);
+                    v.choose_creation(0, w, cx);
+                }),
+                once(|v, w, cx| {
+                    // It is still starting: the name waits for it, and one given up is never
+                    // sent.
+                    named(v, "Dropped", w, cx);
+                    v.cancel_naming(cx);
+                    let at = point(px(9.), px(9.));
+                    v.open_explorer_menu(Some(("src".into(), true)), at, w, cx);
+                    v.choose_creation(0, w, cx);
+                    named(v, "Order", w, cx);
+                    v.commit_naming(cx);
+                    assert!(v.nav.shows(Panel::Files) && !v.surface_shown());
+                }),
+                Box::new(move |_, _, _| asked(&refusing) == 1),
+                once(move |_, _, _| {
+                    let heard = making.heard.lock().unwrap().remove(0);
+                    let (folder, name) = ("src".into(), "Order".into());
+                    assert_eq!(heard.id, "class");
+                    assert_eq!(heard.action, Action::Create { folder, name });
+                    making.say(Update::Created(heard.revision, Err("taken".into())));
+                }),
+                Box::new(|v, _, _| {
+                    let naming = v.nav.explorer.naming.as_ref().unwrap();
+                    naming.error.as_deref() == Some("taken")
+                }),
+                once(move |v, w, cx| {
+                    // Given up after it was sent, its answer says nothing about the next one.
+                    named(v, "Late", w, cx);
+                    v.cancel_naming(cx);
+                    let at = point(px(9.), px(9.));
+                    v.open_explorer_menu(Some(("src".into(), true)), at, w, cx);
+                    v.choose_creation(0, w, cx);
+                    named(v, "Other", w, cx);
+                    let sent = last.heard.lock().unwrap();
+                    let tickets: Vec<u64> = sent.iter().map(|e| e.revision).collect();
+                    drop(sent);
+                    assert!(tickets.len() == 2 && tickets[0] != tickets[1]);
+                    v.creation_answered(tickets[0], Err("late".into()), cx);
+                    v.creation_answered(tickets[0], Ok("src/Late.cs".into()), cx);
+                    let naming = v.nav.explorer.naming.as_ref().unwrap();
+                    assert!(naming.error.is_none() && v.editor.is_none());
+                    last.say(Update::Created(tickets[1], Ok("src/Other.cs".into())));
+                }),
+                Box::new(|v, _, _| {
+                    let opened = v.editor.as_ref().map(|d| d.path.ends_with("src/Other.cs"));
+                    // The files were listed again: those of this fake project are none.
+                    let listed = v.nav.files.is_empty();
+                    v.nav.explorer.naming.is_none() && opened == Some(true) && listed
                 }),
             ],
         );

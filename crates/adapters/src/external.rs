@@ -18,7 +18,7 @@ use pr00fview_core::{
         diagnostic::{Diagnostic, Severity},
         execution::{Outcome, RunReport, RunRequest, Status, attribute_rows},
         panel::{Category, Declaration, Identity, Relation},
-        surface::Strokes,
+        surface::{Creation, Strokes},
     },
     ports::{
         execution::Execution,
@@ -90,6 +90,8 @@ pub struct Installed {
     pub language: Option<String>,
     /// The drawing of an extension that has a panel of its own; `None` for everything else.
     pub panel: Option<Strokes>,
+    /// The kinds of file a panel offers to create in the explorer.
+    pub creates: Vec<Creation>,
     pub folder: PathBuf,
     /// Whether it also runs the tests it lists.
     pub runs: bool,
@@ -285,6 +287,15 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
         }
     };
     let panel = drawing(&value)?;
+    let creates = panels::creations(&value["creates"])
+        .filter(|creates| creates.is_empty() || panel.is_some())
+        .ok_or_else(|| {
+            refuse(format!(
+                "creates is for category \"panel\": at most {}, each with an id of its own, a \
+                 label and, if wanted, label_es and beside",
+                panels::MAX_CREATIONS
+            ))
+        })?;
     // A panel is opened by the user, not by a file.
     let suffixes = match (list(&value["detect"]["file_suffixes"]), &panel) {
         (Some(suffixes), _) => suffixes,
@@ -295,6 +306,7 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
         name: text(&value["name"]).ok_or_else(|| refuse("name is missing"))?,
         suffixes,
         panel,
+        creates,
         folder: folder.to_owned(),
         id,
         category,

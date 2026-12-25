@@ -95,6 +95,7 @@ impl Panel {
                     Update::Show(Place::Side, view) => self.side = view,
                     Update::Show(Place::Main, view) => self.main = view,
                     Update::Notice(text) => self.notices.push(text),
+                    Update::Created(..) => panic!("it creates no files"),
                 }
             }
             if ready(self) {

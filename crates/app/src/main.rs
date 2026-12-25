@@ -541,15 +541,19 @@ fn external_services(
         })
         .collect();
     let shipped = external::natives().into_iter();
-    let shipped = shipped.filter_map(|n| Some((n.id, n.name, n.panel?, true)));
+    let shipped = shipped.filter_map(|n| Some((n.id, n.name, n.panel?, Vec::new(), true)));
     let added = installed.iter();
-    let added = added.filter_map(|i| Some((i.id.clone(), i.name.clone(), i.panel.clone()?, false)));
+    let added = added.filter_map(|i| {
+        let (panel, creates) = (i.panel.clone()?, i.creates.clone());
+        Some((i.id.clone(), i.name.clone(), panel, creates, false))
+    });
     let panels = shipped
         .chain(added)
-        .map(|(id, name, icon, built_in)| ui::PanelInfo {
+        .map(|(id, name, icon, creates, built_in)| ui::PanelInfo {
             id,
             name,
             icon,
+            creates,
             built_in,
         })
         .collect();

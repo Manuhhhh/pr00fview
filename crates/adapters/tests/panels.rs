@@ -13,7 +13,7 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::surface::{Action, Block, Event, Glyph, Layout, Place, Update, Value},
+    domain::surface::{Action, Block, Creation, Event, Glyph, Layout, Place, Update, Value},
     ports::surface::PanelSession,
 };
 use support::{PROBED, runnable};
@@ -104,6 +104,95 @@ fn a_panel_without_a_drawing_is_refused() {
         let refused = external::install(source.path(), to.path()).unwrap_err();
         assert!(refused.to_string().contains("icon"), "{refused}");
     }
+}
+
+#[test]
+fn a_panel_may_offer_files_to_create() {
+    let with = |creates: &str| {
+        let creates = format!(r#""creates":{creates},"command""#);
+        let source = folder(&MANIFEST.replace(r#""command""#, &creates), "");
+        let to = tempfile::tempdir().unwrap();
+        external::install(source.path(), to.path())?;
+        Ok::<_, std::io::Error>(external::installed(to.path()).0.remove(0).creates)
+    };
+    let creation = |id: &str, spanish: Option<&str>, beside: &[&str]| Creation {
+        id: id.into(),
+        label: "New".into(),
+        spanish: spanish.map(Into::into),
+        beside: beside.iter().map(|e| e.to_string()).collect(),
+    };
+    assert_eq!(
+        with(
+            r#"[{"id":"a","label":"New","label_es":"Nueva","beside":[".csproj"]},
+                {"id":"b","label":"New"}]"#
+        )
+        .unwrap(),
+        [
+            creation("a", Some("Nueva"), &[".csproj"]),
+            creation("b", None, &[])
+        ]
+    );
+    for wrong in [
+        r#"{}"#,
+        r#"[{"id":"a"}]"#,
+        r#"[{"id":"","label":"New"}]"#,
+        r#"[{"id":"a","label":" "}]"#,
+        r#"[{"id":"a","label":"New","beside":".cs"}]"#,
+        r#"[{"id":"a","label":"New"},{"id":"a","label":"New"}]"#,
+    ] {
+        let refused = with(wrong).unwrap_err();
+        assert!(
+            refused.to_string().contains("creates"),
+            "{wrong}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn a_file_is_asked_for_and_its_place_or_the_reason_comes_back() {
+    let (_home, session, woken) = started(
+        r#"read -r open; read -r line
+all=yes # in any order
+for part in '"action":"create"' '"folder":"src/a"' '"id":"class"' '"name":"Order"' '"revision":5'; do
+  case "$line" in *"$part"*) ;; *) all=no ;; esac
+done
+[ $all = yes ] && echo '{"type":"created","revision":5,"path":"src/a/Order.cs"}'
+echo '{"type":"notice","text":"between"}'
+read -r line; echo '{"type":"created","revision":6,"problem":"taken"}'
+read -r line; echo '{"type":"created","revision":7,"path":"../out.cs"}'"#,
+    );
+    let ask = |revision| {
+        let action = Action::Create {
+            folder: "src/a".into(),
+            name: "Order".into(),
+        };
+        let event = Event {
+            place: Place::Side,
+            revision,
+            id: "class".into(),
+            action,
+            fields: BTreeMap::new(),
+        };
+        session.send(event).unwrap();
+    };
+    ask(5);
+    assert_eq!(
+        updates(&*session, &woken, 2)[0],
+        Update::Created(5, Ok("src/a/Order.cs".into()))
+    );
+    ask(6);
+    assert_eq!(
+        updates(&*session, &woken, 1),
+        [Update::Created(6, Err("taken".into()))]
+    );
+    // A path that leaves the project ends the program, as anything else malformed.
+    ask(7);
+    let end = Instant::now() + Duration::from_secs(10);
+    while session.problem().is_none() && Instant::now() < end {
+        woken.recv_timeout(Duration::from_millis(100)).ok();
+    }
+    assert!(session.problem().unwrap().contains("inside the project"));
+    assert!(session.poll().is_empty());
 }
 
 #[test]

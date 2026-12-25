@@ -64,6 +64,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - A provider that runs tests gives one result per requested key and exits with 0 even when a test fails. Leave out a test whose result is unknown: never report it as passed. Say `"failed": true` when a hook or an unlisted test failed.
    - Paths in the messages use `/` on every system.
    - Panel: the program stays running and draws by sending blocks, one JSON message per line.
+     - To add files to the right-click menu of the explorer, declare `creates` in the manifest and answer the action `create`, giving back its `revision`, which is of no view: do not drop it as an old event. Never replace a file that exists.
      - stdout is only protocol: write logs to stderr and flush each line. One invalid message stops it.
      - Raise `revision` when what an event refers to changes, and ignore events with another one.
      - Values come in `fields`. A field keeps what the user writes until its `value` changes; to empty it, change its `id`.

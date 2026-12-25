@@ -418,6 +418,10 @@ impl Navigator {
         self.panel = Some(Panel::Files);
     }
 
+    pub(super) fn show_extension(&mut self, at: usize) {
+        self.panel = Some(Panel::Extension(at));
+    }
+
     /// Opens the side bar on the files when it is closed.
     pub(super) fn ensure_panel(&mut self) {
         self.panel.get_or_insert(Panel::Files);

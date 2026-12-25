@@ -4,7 +4,7 @@
 use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -17,8 +17,8 @@ use std::{
 
 use pr00fview_core::{
     domain::surface::{
-        Action, Block, Button, Event, Glyph, Input, Item, Layout, Place, Strokes, Table, Tone,
-        Update, Value as Held, View,
+        Action, Block, Button, Creation, Event, Glyph, Input, Item, Layout, Place, Strokes, Table,
+        Tone, Update, Value as Held, View,
     },
     ports::surface::{PanelSession, Woken},
 };
@@ -38,6 +38,9 @@ const MAX_COLUMNS: usize = 500;
 const MAX_DEPTH: usize = 16;
 /// Small buttons of one title or item.
 const MAX_ACTIONS: usize = 8;
+/// Characters of an entry of the menu of the explorer.
+const MAX_LABEL: usize = 60;
+pub(crate) const MAX_CREATIONS: usize = 8;
 const MAX_LINES_SHOWN: usize = 40;
 const MAX_NOTICES: usize = 20;
 const STDERR_KEPT: usize = 2 * 1024;
@@ -62,8 +65,8 @@ impl Mailbox {
                 Update::Show(place, _) => {
                     waiting.retain(|u| !matches!(u, Update::Show(p, _) if p == place));
                 }
-                Update::Notice(_) if waiting.len() >= MAX_NOTICES => continue,
-                Update::Notice(_) => {}
+                Update::Notice(_) | Update::Created(..) if waiting.len() >= MAX_NOTICES => continue,
+                Update::Notice(_) | Update::Created(..) => {}
             }
             waiting.push(update);
         }
@@ -89,6 +92,41 @@ pub(crate) fn strokes(value: &Value) -> Option<Strokes> {
             points.iter().map(point).collect()
         })
         .collect()
+}
+
+/// The kinds of file a manifest offers to create; `None` when they are not well written.
+pub(crate) fn creations(value: &Value) -> Option<Vec<Creation>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    let mut seen = HashSet::new();
+    let label = |value: &Value| {
+        let label = value.as_str()?.trim();
+        let fits = (1..=MAX_LABEL).contains(&label.chars().count());
+        (fits && !label.chars().any(char::is_control)).then(|| label.to_owned())
+    };
+    let creation = |value: &Value| {
+        let id = value["id"].as_str().filter(|id| !id.is_empty())?;
+        let endings = match &value["beside"] {
+            Value::Null => Vec::new(),
+            endings => endings
+                .as_array()?
+                .iter()
+                .map(label)
+                .collect::<Option<_>>()?,
+        };
+        Some(Creation {
+            id: seen.insert(id.to_owned()).then(|| id.to_owned())?,
+            label: label(&value["label"])?,
+            spanish: match &value["label_es"] {
+                Value::Null => None,
+                spanish => Some(label(spanish)?),
+            },
+            beside: endings,
+        })
+    };
+    let all = value.as_array().filter(|all| all.len() <= MAX_CREATIONS)?;
+    all.iter().map(creation).collect()
 }
 
 pub(crate) struct Launch {
@@ -298,6 +336,11 @@ fn written(event: Event) -> Value {
             "column"
         }
         Action::Close => "close",
+        Action::Create { folder, name } => {
+            out["folder"] = folder.into();
+            out["name"] = name.into();
+            "create"
+        }
     }
     .into();
     let fields = event.fields.into_iter().map(|(id, value)| {
@@ -315,6 +358,20 @@ fn read(line: &[u8]) -> Result<Update, String> {
     let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
     match value["type"].as_str() {
         Some("notice") => Ok(Update::Notice(needed(&value, "text")?)),
+        Some("created") => {
+            let revision = value["revision"].as_u64();
+            let revision = revision.ok_or("revision is missing")?;
+            if !value["problem"].is_null() {
+                return Ok(Update::Created(revision, Err(needed(&value, "problem")?)));
+            }
+            let path = needed(&value, "path")?;
+            // It is opened: only a file of the project can be named.
+            let inside = |part| matches!(part, Component::Normal(_));
+            if path.is_empty() || !Path::new(&path).components().all(inside) {
+                return Err("path must be a file inside the project".into());
+            }
+            Ok(Update::Created(revision, Ok(path)))
+        }
         Some("render") => {
             let place = match value["place"].as_str() {
                 Some("side") => Place::Side,
