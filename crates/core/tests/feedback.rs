@@ -46,3 +46,20 @@ fn what_others_wrote_stays_quoted_and_cannot_forge_a_heading() {
         assert!(said.lines().any(|l| l == quoted), "{quoted:?} in {said}");
     }
 }
+
+#[test]
+fn characters_that_cannot_be_seen_do_not_reach_the_prompt() {
+    let review = Item::Review(Review {
+        id: "r".into(),
+        author: "ann".into(),
+        decision: Decision::Commented,
+        text: "a\u{202e}b\u{2066}c\u{200b}d\u{e0041}e\u{feff} 👩\u{200d}💻".into(),
+        commit: "abc".into(),
+    });
+    let said = message("PR #3", &[review]);
+    // The joiner of an emoji stays.
+    assert!(
+        said.lines().any(|l| l == "> abcde 👩\u{200d}💻"),
+        "{said:?}"
+    );
+}

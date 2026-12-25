@@ -209,6 +209,14 @@ impl ReviewView {
                 feedback.checks.take(checks);
                 feedback.discussion.take(discussion);
                 feedback.chosen = feedback.picked();
+                // The request moved since it was listed: its comparison would be the old one.
+                let moved = feedback
+                    .discussion
+                    .get()
+                    .is_some_and(|d| feedback.pull.head_sha.as_deref() != Some(d.commit.as_str()));
+                if moved {
+                    v.load_pulls(false, cx);
+                }
                 v.read_feedback_later(epoch, cx);
                 cx.notify();
             })
@@ -463,7 +471,8 @@ impl ReviewView {
         let head = row()
             .gap(zpx(6.))
             .child(div().truncate().child(review.author.clone()))
-            .child(text(decision, color));
+            .child(text(decision, color))
+            .child(text(short(&review.commit), ink::muted()));
         column().child(head).when(!review.text.is_empty(), |el| {
             el.child(div().child(review.text.clone()))
         })
@@ -483,6 +492,11 @@ impl ReviewView {
             .text_color(rgb(ink::blue()))
             .child(place)
             .on_click(cx.listener(move |v, _, _, cx| v.show_thread(&wanted, cx)));
+        let commit = short(&thread.commit);
+        let written = text(
+            localize!("Sobre el commit {commit}", "On commit {commit}"),
+            ink::muted(),
+        );
         let outdated = thread
             .outdated
             .then(|| text(tr("Desactualizado", "Outdated"), ink::amber()));
@@ -494,6 +508,7 @@ impl ReviewView {
         column()
             .gap(zpx(2.))
             .child(place)
+            .child(written)
             .children(outdated)
             .children(comments)
     }

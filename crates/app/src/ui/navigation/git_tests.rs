@@ -303,9 +303,11 @@ impl PullRequests for Fake {
         if *self.offline.lock().unwrap() {
             return Err(PrError::SignedOut);
         }
+        let head = Some(self.discussion.lock().unwrap().commit.clone());
         let of = |n: u64| PullRequest {
             number: n,
             title: format!("{filter:?} {n}"),
+            head_sha: head.clone().filter(|sha| !sha.is_empty()),
             ..PullRequest::default()
         };
         Ok(Listing {
@@ -1821,4 +1823,30 @@ fn the_checks_and_comments_of_the_open_request_are_drawn() {
         .detach();
     });
     assert!(*drawn.borrow());
+}
+
+#[test]
+fn a_request_that_moved_is_opened_at_its_new_head() {
+    fn head(v: &ReviewView, _: &App) -> Option<String> {
+        let feedback = v.nav.git.pulls.feedback.as_ref();
+        feedback.and_then(|f| f.pull.head_sha.clone())
+    }
+    let (fake, pull) = reviewed();
+    let pushed = fake.clone();
+    let seen = run(
+        fake,
+        head,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_git_tab(GitTab::Pulls, cx)),
+            step(move |v, cx| v.load_feedback(pull, cx)),
+            // A push, then only what the timer of a running check does.
+            step(move |v, cx| {
+                pushed.discussion.lock().unwrap().commit = "def".into();
+                let pull = v.nav.git.pulls.feedback.as_ref().unwrap().pull.clone();
+                v.load_feedback(pull, cx);
+            }),
+        ],
+    );
+    assert_eq!(seen[3].as_deref(), Some("def"));
 }

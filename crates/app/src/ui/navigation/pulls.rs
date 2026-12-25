@@ -222,6 +222,13 @@ impl ReviewView {
                 match read {
                     Ok((repository, listing)) => {
                         pulls.error = None;
+                        // The open request follows what is listed now.
+                        if let Some(feedback) = &mut pulls.feedback
+                            && let Some(pull) =
+                                (listing.pulls.iter()).find(|p| p.number == feedback.pull.number)
+                        {
+                            feedback.pull = pull.clone();
+                        }
                         pulls.listed = Some(Listed {
                             repository,
                             pulls: listing.pulls,

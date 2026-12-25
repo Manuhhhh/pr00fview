@@ -96,7 +96,19 @@ pub enum Item {
 
 /// Line breaks that are not control characters are told apart too, so none can end a quote.
 fn lines(text: &str) -> String {
-    clean(&text.replace(['\u{2028}', '\u{2029}'], "\n"))
+    let mut text = clean(&text.replace(['\u{2028}', '\u{2029}'], "\n"));
+    text.retain(|c| !unseen(c));
+    text
+}
+
+/// Takes no room on screen and changes what is read: text the user cannot see in the prompt.
+/// The joiners stay, which emoji and some scripts are written with.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 fn one_line(text: &str) -> String {
