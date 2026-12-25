@@ -104,12 +104,7 @@ pub trait PullRequests: Send + Sync {
         new: &NewPull,
     ) -> Result<PullRequest, PrError>;
     /// The checks of the last commit of a request.
-    fn checks(
-        &self,
-        root: &Path,
-        repository: &Repository,
-        number: u64,
-    ) -> Result<Checks, PrError>;
+    fn checks(&self, root: &Path, repository: &Repository, number: u64) -> Result<Checks, PrError>;
     /// The review threads that are not resolved, and the reviews that say something.
     fn discussion(
         &self,
