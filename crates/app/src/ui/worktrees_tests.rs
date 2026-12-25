@@ -9,7 +9,10 @@ use pr00fview_core::{
         worktree::Worktrees as Port,
     },
 };
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 #[derive(Default)]
 struct Repo {
@@ -17,6 +20,7 @@ struct Repo {
     /// What removing the worktree would lose now.
     loss: Mutex<Loss>,
     fails: bool,
+    gone: AtomicBool,
 }
 
 impl Repo {
@@ -38,11 +42,15 @@ fn tree(folder: &str, branch: &str, main: bool) -> Worktree {
 }
 
 impl Port for Repo {
-    fn list(&self, _: &Path) -> io::Result<Vec<Worktree>> {
-        Ok(vec![
-            tree("/w/web", "main", true),
-            tree("/w/web-worktrees/agent", "agent", false),
-        ])
+    fn list(&self, base: &Path) -> io::Result<Vec<Worktree>> {
+        let agent = tree("/w/web-worktrees/agent", "agent", false);
+        if self.gone.load(Relaxed) {
+            return match base.starts_with(&agent.folder) {
+                true => Err(io::ErrorKind::NotFound.into()),
+                false => Ok(vec![tree("/w/web", "main", true)]),
+            };
+        }
+        Ok(vec![tree("/w/web", "main", true), agent])
     }
     fn starts(&self, _: &Path) -> io::Result<Vec<String>> {
         Ok(vec![
@@ -92,6 +100,7 @@ impl Port for Repo {
             folder.display(),
             from.display()
         ));
+        self.gone.store(true, Relaxed);
         Ok(())
     }
     fn private_files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
@@ -363,6 +372,32 @@ fn a_worktree_with_changes_is_not_even_asked_about_and_one_of_the_list_opens_its
                 v.open_worktrees(w, cx);
                 assert_eq!(sheet(v).base, Path::new("/w/web-worktrees/agent"));
                 assert!(v.worktrees_key("escape", w, cx) && v.worktrees.open.is_none());
+            }),
+        ],
+    );
+}
+
+#[test]
+fn removing_the_one_it_was_opened_from_leaves_the_list_working() {
+    run(
+        Arc::new(Repo::default()),
+        Host::default(),
+        vec![
+            step(|v, w, cx| {
+                let tree = tree("/w/web-worktrees/agent", "agent", false);
+                v.visit_worktree(&tree, w, cx);
+                v.open_worktrees(w, cx);
+                assert_eq!(sheet(v).base, Path::new("/w/web-worktrees/agent"));
+            }),
+            ask_remove(),
+            step(|v, _, cx| v.remove_worktree(cx)),
+            step(|_, _, _| std::thread::sleep(ENDING)),
+            step(|v, w, cx| {
+                assert_eq!(sheet(v).base, Path::new("/w/web"));
+                assert!(matches!(&sheet(v).rows, Some(Ok(rows)) if rows.len() == 1));
+                assert!(v.worktrees_key("escape", w, cx) && v.worktrees.open.is_none());
+                // Its terminal is gone: the keys go to the window.
+                assert!(v.focus.is_focused(w));
             }),
         ],
     );

@@ -189,7 +189,12 @@ impl ReviewView {
 
     pub(super) fn close_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(sheet) = self.worktrees.open.take() {
-            window.focus(sheet.back.as_ref().unwrap_or(&self.focus), cx);
+            // The terminal it was opened from may have been closed with its worktree.
+            let gone = |back: &gpui::FocusHandle| {
+                *back == self.terminals.focus && !self.terminals.visible()
+            };
+            let back = sheet.back.as_ref().filter(|back| !gone(back));
+            window.focus(back.unwrap_or(&self.focus), cx);
         }
         cx.notify();
     }
@@ -558,11 +563,13 @@ impl ReviewView {
         let Some(Removal { tree, loss }) = sheet.removing.take() else {
             return;
         };
-        sheet.busy = true;
         let folder = tree.folder;
         let Some(from) = self.removal_from(&folder) else {
             return;
         };
+        if let Some(sheet) = &mut self.worktrees.open {
+            sheet.busy = true;
+        }
         let (look, at) = (from.clone(), folder.clone());
         self.ask_worktrees(
             move |services| services.worktrees.loss(&look, &at),
@@ -589,12 +596,22 @@ impl ReviewView {
                     for (id, _) in sessions {
                         v.close_terminal(id, cx);
                     }
+                    let (left, gone) = (from.clone(), folder.clone());
                     v.ask_worktrees(
                         move |services| {
                             std::thread::sleep(wait);
                             services.worktrees.remove(&from, &folder, &loss)
                         },
-                        |v, done, cx| v.worktree_removed(done, cx),
+                        move |v, done, cx| {
+                            // The list may have been opened from the folder that is gone.
+                            if done.is_ok()
+                                && let Some(sheet) = &mut v.worktrees.open
+                                && sheet.base.starts_with(&gone)
+                            {
+                                sheet.base = left;
+                            }
+                            v.worktree_removed(done, cx);
+                        },
                         cx,
                     );
                 }
