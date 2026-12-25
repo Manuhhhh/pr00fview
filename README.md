@@ -158,6 +158,9 @@ initials: a press opens one, resting the pointer names it, its border takes the 
 waits for you and a charge running around the
 border marks a working agent.
 
+The **Workspaces** block under a panel of the side bar is resized by dragging its border. It gives way
+when the window is short or the zoom high, so the panel above keeps room for its sections.
+
 ### Projects and worktrees
 
 The **Projects** panel of the side bar (the layers icon, above the settings button) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. A new one goes first, and dragging an entry onto another moves it there for good. The current one is highlighted, and **Open folder…** is always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. Switching asks before dropping unsaved changes.
