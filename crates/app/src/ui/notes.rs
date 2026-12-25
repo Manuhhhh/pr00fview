@@ -780,22 +780,24 @@ impl ReviewView {
             .border_color(rgb(ink::blue()))
             .text_size(zpx(12.))
             .text_color(rgb(ink::text()))
+            .when(!inline, |el| {
+                el.child(
+                    div()
+                        .id(("note-place", key))
+                        .truncate()
+                        .cursor_pointer()
+                        .text_color(rgb(ink::blue()))
+                        .child(location(note))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.go_to_note(&file, source.is_some(), cx)
+                        })),
+                )
+            })
             .child(
                 row()
+                    .flex_wrap()
+                    .justify_end()
                     .gap(zpx(8.))
-                    .child(div().flex_1().min_w_0().when(!inline, |el| {
-                        el.child(
-                            div()
-                                .id(("note-place", key))
-                                .truncate()
-                                .cursor_pointer()
-                                .text_color(rgb(ink::blue()))
-                                .child(location(note))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.go_to_note(&file, source.is_some(), cx)
-                                })),
-                        )
-                    }))
                     .children(outdated.map(tag))
                     .child(tag(state))
                     .child(
@@ -861,20 +863,24 @@ impl ReviewView {
         let sendable = unsent > 0 && self.notes.waiting.is_none();
         let target = place.clone();
         let foot = row()
+            .flex_wrap()
+            .justify_end()
             .flex_none()
             .px(zpx(12.))
             .py(zpx(6.))
             .gap(zpx(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(rgb(ink::muted()))
-                    .child(localize!(
-                        "{total} notas · {unsent} sin enviar",
-                        "{total} notes · {unsent} unsent"
-                    )),
-            )
+            .when(total > 0, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .mr_auto()
+                        .text_color(rgb(ink::muted()))
+                        .child(localize!(
+                            "{total} notas · {unsent} sin enviar",
+                            "{total} notes · {unsent} unsent"
+                        )),
+                )
+            })
             .when(can_add && writing.is_none(), |el| {
                 let keys = super::keys::hint(Keys::AddNote);
                 let label = format!("{}{keys}", tr("Agregar nota", "Add note"));
