@@ -5,9 +5,9 @@ Pr00fview helps people review code in any language beside what checks it: tests,
 ## Default local compiler: Flint
 
 - Use GNU Make from the workspace root as the primary interface for developers and agents. `make check`, `make build`, `make test` and `make run` use `./flint` by default. Bare `make` opens the GUI; use `make build` for headless work. See `make help` for all targets.
-- Use `COMPILER=cargo` only for an explicit override. `make fmt` and `make lint` always use Cargo, also inside `make ci`: Flint has no rustfmt or Clippy. After changing the Makefile, run `bash ci/test-make.sh`.
+- Use `COMPILER=cargo` only for an explicit override. `make fmt` always uses Cargo, also inside `make ci`: Flint has no command of its own to format. `make lint` uses Flint, whose toolchain needs the `clippy` component. After changing the Makefile, run `bash ci/test-make.sh`.
 - The launcher uses the project-local installation or Flint on `PATH`. See [Local development](README.md#local-development) for setup. If Flint is unavailable or fails, report it explicitly; do not switch to Cargo in silence. Do not change global toolchains or install tools without authorization.
-- A pass with Flint is enough: do not repeat a build or a test with Cargo. Cargo builds only where Flint is not installed: GitLab CI, the container of `make appimage` and Windows. Before packaging a release, run Clippy on Windows first: it sees code that Linux does not compile.
+- A pass with Flint is enough: do not repeat a build, a lint or a test with Cargo. Cargo builds only where Flint is not installed: GitLab CI, the container of `make appimage` and Windows. Before packaging a release, run Clippy on Windows first: it sees code that Linux does not compile.
 
 ## Branches
 

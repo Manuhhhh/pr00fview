@@ -30,7 +30,7 @@ fmt:
 	cargo fmt --all
 
 lint:
-	cargo clippy --workspace --all-targets --locked -- -D warnings
+	$(runner) clippy --workspace --all-targets --locked -- -D warnings
 
 release:
 	$(runner) build --locked --release -p pr00fview
@@ -54,9 +54,9 @@ help:
 	  'make test   Run workspace tests' \
 	  'make clean  Remove only workspace package artifacts' \
 	  'make fmt    Format the workspace with Cargo' \
-	  'make lint   Run Cargo Clippy with warnings as errors' \
+	  'make lint   Run Clippy with warnings as errors' \
 	  'make release  Build the release binary' \
 	  'make appimage  Package HEAD as a Linux AppImage (needs Docker)' \
 	  'make ci     Run the quality gate' \
 	  'make help   Show these commands' \
-	  'Use COMPILER=cargo instead of Flint for run, build, check, test, release, ci or clean.'
+	  'Use COMPILER=cargo instead of Flint for run, build, check, test, lint, release, ci or clean.'

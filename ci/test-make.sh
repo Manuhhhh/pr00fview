@@ -31,7 +31,8 @@ expect 'flint <build> <--locked> <-p> <pr00fview>' build
 expect 'cargo <check> <--locked> <--workspace>' check COMPILER=cargo
 expect 'flint <test> <--locked> <--workspace>' test
 expect 'cargo <fmt> <--all>' fmt
-expect 'cargo <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' lint
+expect 'flint <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' lint
+expect 'cargo <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' lint COMPILER=cargo
 expect $'flint <build> <--locked> <--release> <-p> <pr00fview>\nBuilt target/flint/release/pr00fview' release
 expect $'cargo <build> <--locked> <--release> <-p> <pr00fview>\nBuilt target/release/pr00fview' release COMPILER=cargo
 expect $'flint <build> <--locked> <--release> <-p> <pr00fview>\nBuilt /elsewhere/release/pr00fview' release CARGO_TARGET_DIR=/elsewhere
@@ -42,7 +43,7 @@ expect 'flint <clean> <-p> <pr00fview> <-p> <pr00fview-core> <-p> <verify-core>'
 make -s help >out
 for name in run build check test fmt lint release appimage ci clean help; do grep -qw "$name" out; done
 
-# The real gate, with every tool replaced: which compiler builds the tests.
+# The real gate, with every tool replaced: which compiler lints and builds the tests.
 cp "$gate" ci/quality.sh
 cp flint rustc
 cp flint pkg-config
@@ -50,10 +51,22 @@ tests() { bash ci/quality.sh | grep -x '[a-z]* <test>.*'; }
 [ "$(tests)" = 'cargo <test> <--workspace> <--locked>' ]
 [ "$(COMPILER=cargo tests)" = 'cargo <test> <--workspace> <--locked>' ]
 [ "$(COMPILER=flint tests)" = 'flint <test> <--workspace> <--locked>' ]
+lints() { bash ci/quality.sh | grep -x '[a-z]* <clippy> <--workspace>.*'; }
+[ "$(lints)" = 'cargo <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' ]
+[ "$(COMPILER=flint lints)" = 'flint <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' ]
 code=0
 COMPILER=other bash ci/quality.sh >out 2>err || code=$?
 [ "$code" = 2 ]
 grep -q 'COMPILER must be flint or cargo' err
+# Without Clippy in Flint's toolchain, the gate stops before any build and names the compiler.
+cp flint flint.whole
+printf '%s\n' '#!/bin/sh' '[ "$1" != clippy ]' > flint
+code=0
+COMPILER=flint bash ci/quality.sh >out 2>err || code=$?
+[ "$code" = 2 ]
+grep -q 'clippy component missing (./flint clippy unavailable' err
+! grep -q '<fetch>' out || exit 1
+mv flint.whole flint
 # Without a Flint that runs, the gate stops and says so: Cargo does not take its place.
 printf '%s\n' '#!/bin/sh' 'exit 127' > flint
 code=0

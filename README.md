@@ -65,7 +65,7 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
     make run COMPILER=cargo  # use Cargo for this invocation
     make help                # list all commands
 
-`COMPILER=cargo` also works with `build`, `check`, `test`, `release`, `ci` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt` and `make lint`, also inside `make ci`, use standard Cargo: Flint has no rustfmt or Clippy.
+`COMPILER=cargo` also works with `build`, `check`, `test`, `lint`, `release`, `ci` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, also inside `make ci`, uses standard Cargo: Flint has no command of its own to format.
 
 ### Updates
 
@@ -130,6 +130,12 @@ anything, and asks you to close Pr00fview first.
 Projects on network drives have not been tried.
 
 `./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
+
+`make lint` and `make ci` need Clippy in Flint's toolchain. For the local installation, add it with:
+
+    RUSTUP_HOME="$PWD/.flint-local/rustup" rustup component add --toolchain nightly-2026-11-13 clippy
+
+That Clippy is newer than the pinned one that GitLab CI and Windows use, so each can report lints the other does not.
 
 Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. A change that passes with Flint needs no second pass with Cargo. Cargo still builds where Flint is not installed: GitLab CI, the container of `make appimage` and Windows. Cargo uses the Rust version pinned in `rust-toolchain.toml` (1.100.1; GPUI needs 1.100 or newer).
 

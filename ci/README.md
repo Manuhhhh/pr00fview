@@ -8,7 +8,7 @@ dependency-boundary architecture suite. GitLab runs it as the `quality` job in `
 
 1. Install the Rust toolchain with `rustfmt` and `clippy`, and the Linux dev packages in [Native libraries](#native-libraries).
 2. From the repo root, run `CARGO_NET_OFFLINE=true bash ci/quality.sh`. Drop the variable to let cargo download.
-   `make ci` runs the same script with the tests built by Flint (`COMPILER=flint`). It is online unless you set that variable too.
+   `make ci` runs the same script with the lints and tests run by Flint (`COMPILER=flint`). It is online unless you set that variable too.
 3. Expect `quality: all gates passed` and exit code 0. Preflight failures explain the missing prerequisite. A failing gate stops the run and prints `quality: FAILED at '<step>' (exit N)`.
 
 ## Details
@@ -17,10 +17,10 @@ dependency-boundary architecture suite. GitLab runs it as the `quality` job in `
 
 | Step | Command | Catches |
 |------|---------|---------|
-| Preflight | `cargo fmt --version`, `cargo clippy --version`, `pkg-config --exists …` | Missing components or native libraries, before any build |
+| Preflight | `cargo fmt --version`, `cargo clippy --version` (`./flint clippy --version` with Flint), `pkg-config --exists …` | Missing components or native libraries, before any build |
 | Fetch | `cargo fetch --locked --target <host>` | `Cargo.lock` drift; a cache that is missing offline |
 | Format | `cargo fmt --all --check` | Formatting |
-| Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Lints in libs, tests and benches. No `allow` waivers are used |
+| Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` (`./flint clippy …` with Flint) | Lints in libs, tests and benches. No `allow` waivers are used |
 | Tests | `cargo test --workspace --locked`, or `./flint test …` with `COMPILER=flint` | Behavior, including the architecture suite |
 
 ### Architecture suite
