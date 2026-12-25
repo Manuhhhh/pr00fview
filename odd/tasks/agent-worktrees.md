@@ -1,0 +1,58 @@
+# A worktree per agent
+
+Objective: create a branch, its Git worktree and a terminal in it in one step, and remove them without losing work. Status: plan only, nothing implemented or authorized. Order: 2 of 6; `compare-attempts.md` depends on it. Proposed branch: `feature/agent-worktrees` from `develop`.
+Delivery: ask-on-risk. Runner: focused `./flint test --locked -p <crate> <filter>` while iterating, `make ci` before publishing.
+
+## Specs
+
+Requested: "Redacta en odd todo lo que agregarías." The proposal it refers to: "Worktree por agente. Crear rama, worktree y terminal en un paso, con limpieza segura." Everything else below is a proposed assumption until the user accepts it.
+
+- S1 Create: **New worktree…** asks for a branch name and where it starts (the current commit by default, or a local or remote branch) and shows the folder before creating anything. The result opens as a workspace of the project's list with a terminal in it.
+- S2 Folder: `<repo-parent>/<repo-name>-worktrees/<name>`, beside the repository. A taken name, folder or branch is refused with its reason; nothing is overwritten.
+- S3 Agent: optionally one recognized agent is started by typing its command into the new terminal. No prompt is sent.
+- S4 List: the worktrees of the repository are shown with branch, folder, changed files and the agent in them, including those created outside Pr00fview. Choosing one opens its terminal and diff.
+- S5 Copied files: ignored files such as `.env` are not in a new worktree. The user can choose which to copy, by name, each time; none is copied by default.
+- S6 Remove: removing asks first and names what would be lost: modified and untracked files, **ignored files**, commits that are on no other branch or remote, and running terminals. It never forces: with modified or untracked files it refuses.
+- S7 Branch: removing a worktree keeps its branch. The main worktree, a locked one, and the one open in the window cannot be removed.
+- S8 Trust: a new worktree is a new folder and follows **Trusted folders**. Creating one can run the repository's `post-checkout` hook, so in a folder that is not trusted the hook does not run without asking.
+- S9 Failure: a creation that fails halfway says what was left behind and offers to remove only what this attempt created.
+
+Out of scope: merging or rebasing, automatic cleanup, remote machines, sharing build folders between worktrees.
+
+## Tasks
+
+- T1 S2 S4: read the worktrees: port in `ports/git.rs` and adapter from `git worktree list --porcelain -z`. Inline. Pending. Risk: none.
+- T2 S1 S2 S8 S9: create a worktree and its branch, checking the repository as the other writes of `GitWrite` do. Inline. Pending. Risk: item 2 (runs a hook of the repository).
+- T3 S6 S7: what a removal would lose, and the removal. Its own commit. Inline. Pending. Risk: item 1 (deletes files that Git cannot restore).
+- T4 S1 S3 S4: the action, its form and the list in the interface. Depends on T1 and T2. Inline. Pending. Risk: none.
+- T5 S6 S7: the removal in the interface. Depends on T3 and T4. Inline. Pending. Risk: none.
+- T6 S5: copy the chosen ignored files, never following links out of the repository. Inline. Pending. Risk: item 2 (may copy credentials).
+- T7: README, including the advice of **Agents that coordinate**, and both languages. Inline. Pending. Risk: none.
+
+T1, T2 and T4 are the first usable version; until T5, a worktree is removed from a terminal.
+
+## Acceptance
+
+- Two agents in two worktrees show different changed files in `pr00fview --agents`.
+- A worktree with an untracked file is not removed, and the file is still there.
+- One with only ignored files names them before removing.
+- A commit that exists only on that branch is still reachable after the removal.
+- With an untrusted folder, a `post-checkout` hook that writes a marker file does not run unasked.
+- Paths with spaces and with characters that are not ASCII work on Linux and Windows.
+
+## Design notes
+
+- `git worktree remove` refuses with modified or untracked files, but deletes ignored ones without a word. S6 has to look for them itself, just before removing.
+- The build folder (`target`) starts empty in each worktree: the first build is a full one and takes disk space. The form should say so rather than share it, because two agents building in the same folder block each other.
+- `.pr00fview/baseline/` belongs to each checkout. A worktree has the accepted statements of its commit, not later ones that were not committed.
+- Terminals start with `Command::Launch { tab, cwd }`, which already accepts any folder. No protocol change is expected.
+
+## Open points
+
+- Whether worktrees are listed with the workspaces of the lower sidebar or in the Git panel. Recommended: the lower sidebar, which already shows the state of the agents.
+
+## Log
+
+- L1: 2026-12-24, original requests, verbatim: "Compara este IDE con el IDE Orca y decime que  poodríamos agregar" and, after the comparison, "Redacta en odd todo lo que agregarías."
+- L2: 2026-12-24, reference: [Orca, worktrees](https://orca.dev/docs/model/worktrees), read but not tried. There every task has one; here it stays optional. It also links shared folders and has cleanup rules, off by default; both are left out.
+- L3: 2026-12-24, a search of `crates/` found no worktree management. The README already advises one worktree per agent, made by hand.

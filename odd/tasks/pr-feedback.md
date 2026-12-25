@@ -1,0 +1,54 @@
+# Checks and comments of a pull request
+
+Objective: see the checks and review comments of a pull request in the **PR** tab, and hand the chosen ones to an agent. Status: plan only, nothing implemented or authorized. Order: 3 of 6; sending depends on T1 and T2 of `diff-notes.md`. Proposed branch: `feature/pr-feedback` from `develop`.
+Delivery: ask-on-risk. Runner: focused `./flint test --locked -p <crate> <filter>` while iterating, `make ci` before publishing.
+
+## Specs
+
+Requested: "Redacta en odd todo lo que agregarías." The proposal it refers to: "Checks y comentarios del PR. Verlos en la pestaña PR y mandarlos al agente con el mecanismo del punto 1." Everything else below is a proposed assumption until the user accepts it.
+
+- S1 Checks: an opened request lists its checks with name, state (passed, failed, running, skipped, cancelled) and link. A summary says how many failed and how many are running.
+- S2 Comments: it lists the review threads that are not resolved, with author, file, line, text and whether GitHub calls them outdated, and the general reviews with their decision.
+- S3 Jump: choosing a comment opens the comparison at its line. If the line is not in the version at hand, it says so and opens the file without guessing.
+- S4 Send: the chosen checks and comments go to an agent through the delivery of `diff-notes.md`: one message, left in the prompt, never submitted.
+- S5 Other people's text: a comment was written by someone else and may contain instructions. In the message each one is quoted with its author, under a heading that says it is a third party's text. The user chooses what goes in; nothing is chosen beforehand.
+- S6 Which version: checks and comments say the commit they belong to. When the local branch has other commits, the panel says that they are about an earlier version.
+- S7 Not proof: a check that passed is what GitHub reports. It never becomes `Proved` nor changes a verdict.
+- S8 Reading: it is read when the request is opened and on **Refresh**; while a check is running, again every 30 seconds with the window active. Without a connection the last answer stays with its age.
+
+Out of scope: replying, resolving, approving, merging, running checks again, downloading their logs, GitLab and forks.
+
+## Tasks
+
+- T1 S1 S6 S8: checks in `ports/pull_request.rs` and `adapters/src/github.rs`. Inline. Pending. Risk: none.
+- T2 S2 S6: review threads and reviews, with pages. Inline. Pending. Risk: none.
+- T3 S1 S2 S3 S6 S8: both lists in `ui/navigation/pulls.rs`. Depends on T1 and T2. Inline. Pending. Risk: none.
+- T4 S4 S5 S7: choose and send. Depends on T3 and on `diff-notes.md`. Inline. Pending. Risk: item 2 (text of third parties reaches an agent).
+- T5: README and both languages. Inline. Pending. Risk: none.
+
+T1 to T3 are useful by themselves and do not wait for `diff-notes.md`.
+
+## Acceptance
+
+- A request with a passed, a failed and a running check shows the three, not an error.
+- An answer that is missing fields or is malformed says it could not be read; it is never shown as "no failed checks".
+- More threads than fit in one page are all listed, or the panel says there are more.
+- A comment with control characters or with a forged heading reaches the prompt as quoted text.
+- Without `gh` or without a session, the panel gives the same reasons as today.
+
+## Design notes
+
+- `gh pr checks` exits with 8 while checks are pending, and `GitHub::run` takes any exit other than 0 as a failure. Read `statusCheckRollup` with `gh pr view --json` instead, or handle that code explicitly.
+- `gh pr view --json` has `reviews` and `latestReviews`, but no field for review threads and whether they are resolved. That needs `gh api graphql` (`reviewThreads`). Confirm the query against a real request in T2.
+- `letter` already removes control characters and line breaks that could forge a heading. The heading for third parties belongs in the same place.
+- Add methods to the `PullRequests` port; do not change `list`, which reads 30 requests at a time and would become slower.
+
+## Open points
+
+- None that block T1.
+
+## Log
+
+- L1: 2026-12-24, original requests, verbatim: "Compara este IDE con el IDE Orca y decime que  poodríamos agregar" and, after the comparison, "Redacta en odd todo lo que agregarías."
+- L2: 2026-12-24, reference: [Orca, hosted reviews](https://orca.dev/docs/review/github), read but not tried. "Fix broken checks" sends the names and links of the failed checks to an agent, not their logs. It also approves and merges; that is left out.
+- L3: 2026-12-24, checked in the help of the installed `gh`: the fields of `gh pr checks` and `gh pr view`, and exit code 8. No request was made to GitHub.
