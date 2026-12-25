@@ -104,18 +104,6 @@ pub(super) struct Goto {
     pub(super) line: Option<(usize, bool)>,
 }
 
-impl Goto {
-    /// Whether `path`, named from the open folder `root`, is that file. A comment names it
-    /// from the top of the repository, which may be above the folder.
-    pub(super) fn is(&self, root: &Path, path: &Path) -> bool {
-        let mut above = self.file.as_path();
-        for _ in path.components() {
-            above = above.parent().unwrap_or(Path::new(""));
-        }
-        self.file.ends_with(path) && root.ends_with(above)
-    }
-}
-
 pub(super) struct GitView {
     pub(super) sections: Vec<Section>,
     /// Set when it shows a commit instead of the changes.
@@ -719,18 +707,14 @@ impl ReviewView {
         let Some(view) = &self.nav.git.view else {
             return;
         };
-        let (Some(goto), Some(root)) = (view.goto.clone(), self.root.clone()) else {
+        let Some(Goto { file, line }) = view.goto.clone() else {
             return;
         };
-        let line = goto.line;
-        // The file of that very name first.
-        let exact = view.sections.iter().position(|s| s.entry.path == goto.file);
-        let found = exact.or_else(|| {
-            view.sections.iter().position(|s| {
-                let old = s.entry.old_path.as_ref();
-                goto.is(&root, &s.entry.path) || old.is_some_and(|old| goto.is(&root, old))
-            })
-        });
+        let named = |s: &Section| s.entry.path == file;
+        let renamed = |s: &Section| s.entry.old_path.as_ref() == Some(&file);
+        // The file of that name first, else the one that had it.
+        let found = view.sections.iter().position(named);
+        let found = found.or_else(|| view.sections.iter().position(renamed));
         let Some(at) = found else {
             if let Some(view) = &mut self.nav.git.view {
                 view.goto = None;
@@ -782,13 +766,16 @@ impl ReviewView {
                 row = find(text);
             }
         });
-        if let Some(row) = row
-            && let Body::Text(text) = &view.sections[at].body
-        {
-            let above = text.first_screen(row.saturating_sub(CONTEXT)) as f32 * zf(row_height());
-            view.set_offset(view.top(at) + above);
-            self.git_scrolled(cx);
-        }
+        let (Some(row), Body::Text(text)) = (row, &view.sections[at].body) else {
+            let text = tr(
+                "No se pudo mostrar esa línea: se muestra el archivo desde arriba",
+                "That line could not be shown: the file is shown from its top",
+            );
+            return self.announce(text.into(), false, cx);
+        };
+        let above = text.first_screen(row.saturating_sub(CONTEXT)) as f32 * zf(row_height());
+        view.set_offset(view.top(at) + above);
+        self.git_scrolled(cx);
         cx.notify();
     }
 

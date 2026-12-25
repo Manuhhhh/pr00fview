@@ -64,3 +64,4 @@ T1 to T3 are useful by themselves and do not wait for `diff-notes.md`.
   - A refresh with the agent menu open can drop chosen items without saying so.
   - Updating references after a press on a comment forgets its line.
   - No test of the 30 seconds nor of where the comparison scrolls.
+- L9: 2026-12-25, user: "arreglá los tres avisos y después mergeá a develop". Fixed, each with a test seen failing: a comment on a file outside the open folder no longer opens the one of the same name in it (the discussion says where the folder is, so no path is guessed); a line that cannot be shown is told; U+061C and U+E0100 to U+E01EF do not reach the prompt. The other follow-ups of L8 stay.

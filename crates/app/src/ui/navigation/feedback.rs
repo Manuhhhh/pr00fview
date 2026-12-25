@@ -310,13 +310,15 @@ impl ReviewView {
             return;
         };
         let pull = feedback.pull.clone();
-        let current = feedback
-            .discussion
-            .get()
-            .is_some_and(|d| pull.head_sha.as_deref() == Some(d.commit.as_str()));
+        let Some(discussion) = feedback.discussion.get() else {
+            return;
+        };
+        let current = pull.head_sha.as_deref() == Some(discussion.commit.as_str());
+        // Named from the top of the repository. Outside the open folder it is in no section.
+        let file = thread.file.strip_prefix(&discussion.folder);
         let line = thread.line.filter(|_| current && !thread.outdated);
         let goto = Goto {
-            file: PathBuf::from(&thread.file),
+            file: PathBuf::from(file.unwrap_or_default()),
             line: line.map(|line| (line, thread.old_side)),
         };
         self.show_pull_files(pull, Some(goto), cx);

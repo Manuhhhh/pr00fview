@@ -376,3 +376,16 @@ fn a_discussion_that_does_not_end_says_there_is_more() {
     let read = gh.discussion(&f.root, &repository(), 7);
     assert!(matches!(read, Err(PrError::Failed(_))));
 }
+
+#[test]
+fn a_discussion_says_where_the_open_folder_is_in_the_repository() {
+    let f = Fixture::new("git@github.com:o/r.git");
+    let page = page(&thread("t", false), "");
+    let gh = f.gh(&format!("cat <<'END'\n{page}\nEND"));
+    let read = gh.discussion(&f.root, &repository(), 7).unwrap();
+    assert_eq!(read.folder, "");
+    let web = f.root.join("web");
+    fs::create_dir(&web).unwrap();
+    let read = gh.discussion(&web, &repository(), 7).unwrap();
+    assert_eq!(read.folder, "web/");
+}

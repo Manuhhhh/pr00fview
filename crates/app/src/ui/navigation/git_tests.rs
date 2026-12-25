@@ -1,7 +1,6 @@
 //! The comparison of the Git panel: which change it shows, how the list follows it, and how
 //! the working side shares the draft of the editor. Repository and disk are faked.
 use super::super::settings::GitTab;
-use super::git::Goto;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use crate::ui::theme::ink;
@@ -1617,6 +1616,7 @@ fn reviewed() -> (Arc<Fake>, PullRequest) {
         }],
     };
     *fake.discussion.lock().unwrap() = Discussion {
+        folder: String::new(),
         commit: "abc".into(),
         threads: vec![Thread {
             id: "t".into(),
@@ -1755,21 +1755,6 @@ fn a_comment_opens_the_comparison_at_its_file() {
 }
 
 #[test]
-fn a_comment_names_its_file_from_the_top_of_the_repository() {
-    let is = |file: &str, root: &str, path: &str| {
-        let goto = Goto {
-            file: file.into(),
-            line: None,
-        };
-        goto.is(Path::new(root), Path::new(path))
-    };
-    assert!(is("a.rs", "/r", "a.rs"));
-    assert!(is("web/a.rs", "/r/web", "a.rs"));
-    assert!(!is("web/a.rs", "/r/api", "a.rs"));
-    assert!(!is("web/b.rs", "/r/web", "a.rs"));
-}
-
-#[test]
 fn the_checks_and_comments_of_the_open_request_are_drawn() {
     let (fake, pull) = reviewed();
     let drawn = Rc::new(RefCell::new(false));
@@ -1849,4 +1834,45 @@ fn a_request_that_moved_is_opened_at_its_new_head() {
         ],
     );
     assert_eq!(seen[3].as_deref(), Some("def"));
+}
+
+/// What opening `file` at `line`, with `folder` of the repository open, ends up saying, and
+/// the file it marks.
+fn opened(folder: &str, file: &str, line: usize) -> (String, Vec<String>) {
+    fn read(v: &ReviewView, _: &App) -> (String, Vec<String>) {
+        let selected = v.nav.git.selected.as_ref();
+        let file = selected.map(|(_, path)| path.display().to_string());
+        let said = v.nav.explorer.toasts.iter().map(|t| t.text.clone());
+        (file.unwrap_or_default(), said.collect())
+    }
+    let (fake, pull) = reviewed();
+    fake.discussion.lock().unwrap().folder = folder.into();
+    let mut thread = fake.discussion.lock().unwrap().threads[0].clone();
+    (thread.file, thread.line) = (file.into(), Some(line));
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_git_tab(GitTab::Pulls, cx)),
+            step(move |v, cx| v.load_feedback(pull, cx)),
+            step(move |v, cx| v.show_thread(&thread, cx)),
+        ],
+    );
+    seen[3].clone()
+}
+
+#[test]
+fn a_comment_names_its_file_from_the_top_of_the_repository() {
+    assert_eq!(opened("web/", "web/a.rs", 1), ("a.rs".into(), vec![]));
+    // A file of the top is not the one of the same name in the open folder.
+    let (_, said) = opened("web/", "a.rs", 1);
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+#[test]
+fn a_line_that_cannot_be_shown_is_told() {
+    assert_eq!(opened("", "a.rs", 1), ("a.rs".into(), vec![]));
+    let (file, said) = opened("", "a.rs", 999);
+    assert_eq!((file.as_str(), said.len()), ("a.rs", 1), "{said:?}");
 }

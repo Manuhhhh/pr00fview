@@ -1,6 +1,10 @@
 //! Pull requests through the GitHub CLI and the session it already has. No token is read or
 //! stored here. Every call names its repository, never prompts and is bounded.
-use crate::{bounded::bounded, git::publishing_repository, platform};
+use crate::{
+    bounded::bounded,
+    git::{publishing_repository, repository_prefix},
+    platform,
+};
 use pr00fview_core::{
     domain::feedback::{Check, CheckState, Checks, Comment, Decision, Discussion, Review, Thread},
     ports::pull_request::{
@@ -395,7 +399,7 @@ impl PullRequests for GitHub {
 
     fn discussion(
         &self,
-        _: &Path,
+        root: &Path,
         repository: &Repository,
         number: u64,
     ) -> Result<Discussion, PrError> {
@@ -403,7 +407,11 @@ impl PullRequests for GitHub {
             .slug
             .split_once('/')
             .ok_or(PrError::Unsupported)?;
-        let mut found = Discussion::default();
+        let prefix = repository_prefix(root).map_err(|e| PrError::Failed(e.to_string()))?;
+        let mut found = Discussion {
+            folder: String::from_utf8_lossy(&prefix).into_owned(),
+            ..Discussion::default()
+        };
         let mut after: Option<String> = None;
         for read in 0..PAGES {
             // `-f` sends text as it is: a name made of digits is still a name.

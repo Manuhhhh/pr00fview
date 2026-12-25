@@ -80,6 +80,8 @@ pub struct Review {
 pub struct Discussion {
     /// The last commit of the request when it was read.
     pub commit: String,
+    /// Where the open folder is in the repository: empty, or a path ending in a slash.
+    pub folder: String,
     pub threads: Vec<Thread>,
     pub reviews: Vec<Review>,
     /// The service holds more than was read.
@@ -106,7 +108,7 @@ fn lines(text: &str) -> String {
 fn unseen(c: char) -> bool {
     matches!(
         c,
-        '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+        '\u{061c}' | '\u{e0100}'..='\u{e01ef}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
     )
 }

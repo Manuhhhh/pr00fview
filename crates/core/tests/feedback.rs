@@ -53,7 +53,9 @@ fn characters_that_cannot_be_seen_do_not_reach_the_prompt() {
         id: "r".into(),
         author: "ann".into(),
         decision: Decision::Commented,
-        text: "a\u{202e}b\u{2066}c\u{200b}d\u{e0041}e\u{feff} 👩\u{200d}💻".into(),
+        text:
+            "a\u{202e}b\u{2066}c\u{200b}d\u{e0041}e\u{feff}\u{61c}\u{e0100}\u{e01ef} 👩\u{200d}💻"
+                .into(),
         commit: "abc".into(),
     });
     let said = message("PR #3", &[review]);
