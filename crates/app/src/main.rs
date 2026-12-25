@@ -151,6 +151,12 @@ fn main() {
         cli::Mode::Wait => process::exit(agents::wait()),
         cli::Mode::Status(target) => process::exit(agents::status(target.as_deref())),
         cli::Mode::Close(target) => process::exit(agents::close(target.as_deref())),
+        cli::Mode::TaskAdd {
+            title,
+            batch,
+            branch,
+        } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
+        cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         _ => {}
     }
     // The execution port takes an absolute workspace, including for a CLI-opened project.

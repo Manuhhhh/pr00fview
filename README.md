@@ -541,6 +541,19 @@ If a tool or a hook asks you to authorize a review, skip it and say so in your r
 
 A worker follows it as far as its agent follows instructions: nothing is enforced, and Pr00fview answers no question for you.
 
+#### The task list
+
+An agent (or you) keeps the tasks of a project, so what is planned, running and finished is in one place:
+
+```text
+pr00fview --agents task add "<title>" [--batch <name>] [--branch <branch>]
+pr00fview --agents task done <number>
+```
+
+Tasks are grouped in **batches**. Without `--batch` a task joins the current one, the oldest with something left, or opens the next number when all are finished. `--branch` ties a task to the worker on that branch, the one `spawn <branch>` opens; a task without it stays pending until it is done. A `report` run in that worktree marks its tasks as reported. A title is one line of at most 200 characters; it is only shown, never run.
+
+The list is one file for each repository, shared by its worktrees, in your state folder (`pr00fview/task-lists`), never in the repository. `task` works outside Pr00fview's terminals too.
+
 #### A worktree per agent
 
 Two agents in one folder write over each other's files. The branch button beside **+** in **Workspaces** lists the worktrees of the repository on screen, including those made outside Pr00fview, with their branch, folder, changed files and agent. Choose one to open its terminal and diff. A worktree whose folder was deleted is listed only while it still holds a branch, which stays taken until `git worktree prune`.

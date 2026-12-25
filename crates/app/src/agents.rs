@@ -1,8 +1,11 @@
 //! `pr00fview --agents`: what an agent in a terminal learns about the others, how it
 //! writes to them, and how it opens, hears, checks and closes its workers. Its readers are
-//! programs, so it speaks English only. A check shows facts and stops nothing.
+//! programs, so it speaks English only. It also keeps the task list of a project. A check shows facts and stops nothing.
 use pr00fview_core::{
-    domain::agent::{Activity, AiFeature, possibly_stuck},
+    domain::{
+        agent::{Activity, AiFeature, possibly_stuck},
+        terminal_overview::{Place, Tree, place},
+    },
     ports::{
         git::{GitRead, Status},
         worktree::{CreateError, Worktrees},
@@ -14,8 +17,11 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use verify_core::terminal::agents::{
-    self, Agents, Closed, Commands, Error, News, Refusal, Refused, WorkerState, WorkerStatus,
+use verify_core::{
+    task_list,
+    terminal::agents::{
+        self, Agents, Closed, Commands, Error, News, Refusal, Refused, WorkerState, WorkerStatus,
+    },
 };
 
 /// Changed files listed for each agent.
@@ -184,9 +190,82 @@ pub fn report(text: &str) -> i32 {
     match agents::report(&env, text) {
         Ok(()) => {
             println!("Reported.");
+            // The report itself arrived: a list that cannot be written only warns.
+            if let Err(e) = mark_reported() {
+                eprintln!("pr00fview: the task list was not updated: {e}");
+            }
             0
         }
         Err(e) => fail(&e),
+    }
+}
+
+/// The project the command was called in, by its main folder, and the branch checked out.
+/// A folder outside Git is a project of its own.
+fn here() -> io::Result<Place> {
+    let folder = std::env::current_dir()?;
+    let listed = verify_core::navigation::Project
+        .list(&folder)
+        .unwrap_or_default();
+    let trees: Vec<Tree> = listed
+        .into_iter()
+        .map(|t| Tree {
+            folder: t.folder,
+            branch: t.branch,
+            main: t.main,
+        })
+        .collect();
+    Ok(place(&folder, &trees))
+}
+
+/// The tasks of the branch a worker reports from show it.
+fn mark_reported() -> io::Result<()> {
+    let at = here()?;
+    let Some(branch) = at.branch else {
+        return Ok(());
+    };
+    // Nothing is written for a project without such a task.
+    if task_list::load(&at.project)?.report(&branch) {
+        task_list::change(&at.project, |list| list.report(&branch))?;
+    }
+    Ok(())
+}
+
+pub fn task_add(title: &str, batch: Option<&str>, branch: Option<&str>) -> i32 {
+    let added = here().and_then(|at| {
+        task_list::change(&at.project, |list| {
+            let id = list.add(title, batch, branch)?;
+            let task = list.tasks.iter().find(|t| t.id == id)?;
+            Some((id, task.batch.clone()))
+        })
+    });
+    match added {
+        Ok(Some((id, batch))) => {
+            println!(
+                "Added task {id} to batch {batch}. Run pr00fview --agents task done {id} once \
+                 it is finished."
+            );
+            0
+        }
+        Ok(None) => {
+            eprintln!("pr00fview: the title or the batch has nothing to show");
+            1
+        }
+        Err(e) => fail(&Error::Io(e)),
+    }
+}
+
+pub fn task_done(id: u64) -> i32 {
+    match here().and_then(|at| task_list::change(&at.project, |list| list.finish(id))) {
+        Ok(true) => {
+            println!("Task {id} is done.");
+            0
+        }
+        Ok(false) => {
+            eprintln!("pr00fview: this project has no task {id}");
+            1
+        }
+        Err(e) => fail(&Error::Io(e)),
     }
 }
 

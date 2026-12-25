@@ -3316,6 +3316,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         | Mode::Close(_)
                         | Mode::Status(_)
                         | Mode::Report(_)
+                        | Mode::TaskAdd { .. }
+                        | Mode::TaskDone(_)
                         | Mode::Wait => {}
                         Mode::Files(target) => {
                             view.targets = vec![target];

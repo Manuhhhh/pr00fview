@@ -51,6 +51,7 @@ pub mod sql;
 #[path = "runner/staged.rs"]
 mod staged;
 pub mod supervisor;
+pub mod task_list;
 pub mod terminal;
 pub mod tla;
 pub mod trust;

@@ -1,12 +1,13 @@
 //! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
 //! `pr00fview --install <extension-folder or GitHub link>` or
 //! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait |
-//! status [<branch or folder>] | close [<branch or folder>]]`.
+//! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
+//! [--branch <branch>] | task done <number>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>]]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -31,6 +32,14 @@ pub enum Mode {
     Status(Option<String>),
     /// Close the terminals of finished workers, or of the one named, and exit.
     Close(Option<String>),
+    /// Add a task to the list of this project and exit.
+    TaskAdd {
+        title: String,
+        batch: Option<String>,
+        branch: Option<String>,
+    },
+    /// Mark a task of this project done and exit.
+    TaskDone(u64),
 }
 
 /// `None` unless there are zero, one or three arguments, `--install <folder or link>` or
@@ -64,6 +73,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
             [_, close, target] if close == "close" && !target.trim().is_empty() => {
                 Some(Mode::Close(Some(target.clone())))
             }
+            [_, task, add, title, options @ ..]
+                if task == "task" && add == "add" && !title.trim().is_empty() =>
+            {
+                task_add(title, options)
+            }
+            [_, task, done, id] if task == "task" && done == "done" => {
+                Some(Mode::TaskDone(id.parse().ok()?))
+            }
             _ => None,
         };
     }
@@ -81,12 +98,70 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
     }
 }
 
+/// The options of `task add`, each at most once.
+fn task_add(title: &str, options: &[String]) -> Option<Mode> {
+    let (mut batch, mut branch) = (None, None);
+    for pair in options.chunks(2) {
+        let [flag, value] = pair else {
+            return None;
+        };
+        let into = match flag.as_str() {
+            "--batch" => &mut batch,
+            "--branch" => &mut branch,
+            _ => return None,
+        };
+        if value.trim().is_empty() || into.replace(value.clone()).is_some() {
+            return None;
+        }
+    }
+    Some(Mode::TaskAdd {
+        title: title.to_owned(),
+        batch,
+        branch,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_task_is_added_with_its_batch_and_branch_and_marked_done_by_number() {
+        let parsed = |items: &[&str]| parse(argv(items));
+        let add = |batch: Option<&str>, branch: Option<&str>| {
+            Some(Mode::TaskAdd {
+                title: "Fix it".into(),
+                batch: batch.map(Into::into),
+                branch: branch.map(Into::into),
+            })
+        };
+        let base = ["--agents", "task", "add", "Fix it"];
+        assert_eq!(parsed(&base), add(None, None));
+        let with = |rest: &[&str]| parsed(&[&base[..], rest].concat());
+        assert_eq!(with(&["--batch", "two"]), add(Some("two"), None));
+        assert_eq!(
+            with(&["--branch", "feat/x", "--batch", "two"]),
+            add(Some("two"), Some("feat/x"))
+        );
+        assert_eq!(
+            parsed(&["--agents", "task", "done", "3"]),
+            Some(Mode::TaskDone(3))
+        );
+        for wrong in [
+            &["--batch"][..],
+            &["--batch", " "],
+            &["--branch", "a", "--branch", "b"],
+            &["x"],
+        ] {
+            assert_eq!(with(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(parsed(&["--agents", "task", "add", " "]), None);
+        assert_eq!(parsed(&["--agents", "task", "done", "x"]), None);
+        assert_eq!(parsed(&["--agents", "task"]), None);
     }
 
     #[test]
