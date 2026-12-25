@@ -106,6 +106,10 @@ impl ReviewView {
                 if let Some(chime) = chime(before, presence) {
                     self.chime(chime, self.terminals.on_screen(tab), cx);
                 }
+                // An agent that moved on may have changed its folder.
+                if self.nav.shows(super::Panel::Terminals) {
+                    self.place_terminals(cx);
+                }
             }
             Update::Free(tab, folder) => {
                 match folder {

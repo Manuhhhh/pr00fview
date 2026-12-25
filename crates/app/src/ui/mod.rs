@@ -2521,10 +2521,6 @@ impl ReviewView {
             KeyRoute::Ignore => return,
             KeyRoute::Shortcut => {}
         }
-        if self.overview_shown() && event.keystroke.key == "escape" {
-            self.back_to_code(window, cx);
-            return;
-        }
         // The review is hidden: its shortcuts must not act on it.
         if self.terminals.shown || self.code_covered() {
             return;
@@ -3031,10 +3027,8 @@ impl Render for ReviewView {
                                 .flatten();
                                 self.file_bar(aside, cx)
                             })
-                            .children(self.terminal_bar(cx).filter(|_| !self.overview_shown()))
-                            .child(if self.overview_shown() {
-                                self.overview_view(cx)
-                            } else if self.terminals.shown {
+                            .children(self.terminal_bar(cx))
+                            .child(if self.terminals.shown {
                                 let available = f32::from(width) - layout_left(widths.side);
                                 self.terminal_view(available, window, cx)
                             } else if self.settings_shown() {
@@ -3051,10 +3045,8 @@ impl Render for ReviewView {
                             } else {
                                 self.code_and_checks(stacked, widths.lean, cx)
                             })
-                            .when(!self.overview_shown(), |el| {
-                                el.children(self.surface_below(window, cx))
-                                    .children(self.terminal_dock(window, cx))
-                            }),
+                            .children(self.surface_below(window, cx))
+                            .children(self.terminal_dock(window, cx)),
                     )
                     .when(widths.side > 0. && width < zpx(620.), |el| {
                         el.child(self.narrow_sidebar(widths.side, cx))

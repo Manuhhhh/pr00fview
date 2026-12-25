@@ -140,13 +140,10 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
-        // These show something in the main area, which the terminals would hide.
-        if self.overview_shown() && matches!(panel, Panel::Git | Panel::Extension(_)) {
-            self.leave_terminal(cx);
-        }
         window.focus(&self.focus, cx);
         match self.nav.panel {
             Some(Panel::Projects) => self.load_projects(cx),
+            Some(Panel::Terminals) => self.place_terminals(cx),
             Some(Panel::Git) => self.open_git(cx),
             Some(Panel::Extension(at)) => self.open_surface(at, cx),
             Some(Panel::Search) => {
@@ -186,6 +183,11 @@ impl ReviewView {
                         Icon::Extensions,
                         tr("Extensiones", "Extensions"),
                     ),
+                    (
+                        Panel::Terminals,
+                        Icon::Terminal,
+                        tr("Terminales", "Terminals"),
+                    ),
                 ]
                 .map(|(panel, glyph, label)| {
                     let active = self.nav.panel == Some(panel);
@@ -208,7 +210,6 @@ impl ReviewView {
                         ))
                 }),
             )
-            .child(self.terminals_button(cx))
             .children(
                 self.surface_rail()
                     .into_iter()
@@ -221,27 +222,6 @@ impl ReviewView {
             })
             .child(self.projects_button(cx))
             .child(self.settings_button(cx))
-    }
-
-    /// The view of the terminals of every project; it is not a panel of the side bar.
-    fn terminals_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.overview_shown();
-        row()
-            .id("terminals-button")
-            .h(zpx(44.))
-            .flex_none()
-            .justify_center()
-            .border_l_2()
-            .border_color(rgb(if active { ink::white() } else { ink::panel() }))
-            .when(active, |el| el.bg(rgb(ink::selected())))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(ink::hover())))
-            .tooltip(|_, cx| cx.new(|_| Hint(tr("Terminales", "Terminals"))).into())
-            .on_click(cx.listener(|v, _, w, cx| v.toggle_overview(w, cx)))
-            .child(icon(
-                Icon::Terminal,
-                if active { ink::white() } else { ink::muted() },
-            ))
     }
 
     fn projects_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -311,6 +291,7 @@ impl ReviewView {
             Panel::Git => tr("Cambios de Git", "Git changes").into(),
             Panel::Search => tr("Buscar", "Search").into(),
             Panel::Extensions => tr("Extensiones", "Extensions").into(),
+            Panel::Terminals => tr("Terminales", "Terminals").into(),
             Panel::Settings => tr("Configuración", "Settings").into(),
             Panel::Extension(at) => self.surface_title(at),
         };
@@ -343,6 +324,15 @@ impl ReviewView {
                         el.child(
                             small_button("quick-open", quick, true)
                                 .on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
+                        )
+                    })
+                    .when(panel == Panel::Terminals, |el| {
+                        el.child(
+                            plus_button(
+                                "panel-new-terminal",
+                                tr("Nuevo workspace", "New workspace"),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| v.new_terminal(w, cx))),
                         )
                     })
                     .when(panel == Panel::Settings, |el| {
@@ -378,7 +368,10 @@ impl ReviewView {
                         |el, button| el.child(button),
                     )
                     .when(
-                        !own && !matches!(panel, Panel::Projects | Panel::Files | Panel::Settings),
+                        !own && !matches!(
+                            panel,
+                            Panel::Projects | Panel::Files | Panel::Settings | Panel::Terminals
+                        ),
                         |el| {
                             // The changes follow the disk by themselves: an icon is enough.
                             let button = match panel {
@@ -428,6 +421,10 @@ impl ReviewView {
                         Panel::Settings => {
                             (Field::Settings, tr("Buscar ajustes", "Search settings"))
                         }
+                        Panel::Terminals => (
+                            Field::Terminals,
+                            tr("Buscar terminales", "Search terminals"),
+                        ),
                         _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
                     };
                     el.child(
@@ -441,6 +438,7 @@ impl ReviewView {
             )
             .child(match panel {
                 Panel::Projects => self.projects_panel(cx),
+                Panel::Terminals => self.terminals_panel(cx),
                 Panel::Files => self.file_tree(cx),
                 Panel::Git => self.changes(cx),
                 Panel::Search => self.hits(cx),
@@ -448,7 +446,10 @@ impl ReviewView {
                 Panel::Settings => self.settings_categories(cx),
                 Panel::Extension(at) => self.surface_panel(at, cx),
             })
-            .child(self.terminal_block(cx))
+            // The terminals panel lists them all already.
+            .when(panel != Panel::Terminals, |el| {
+                el.child(self.terminal_block(cx))
+            })
     }
 
     fn file_tree(&self, cx: &mut Context<Self>) -> Div {

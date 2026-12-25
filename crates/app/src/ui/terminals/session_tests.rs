@@ -1,6 +1,6 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
-use crate::ui::windows::WindowRef;
+use crate::ui::{navigation::Panel, windows::WindowRef};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
@@ -1393,25 +1393,19 @@ fn overview_of_two(
         Update::Agent(second, Some(working)),
     ]);
     v.poll_terminals(cx);
-    v.show_overview(cx);
+    v.nav.show_terminals();
+    v.place_terminals(cx);
     host.asked();
     (host, ids)
 }
 
 #[test]
-fn the_overview_takes_the_place_of_the_terminal_until_something_else_is_opened() {
+fn a_terminal_chosen_in_the_panel_is_shown_and_the_panel_stays() {
     with_view(|v, cx| {
         let (_, [(first_id, _), _]) = overview_of_two(v, cx);
-        assert!(v.overview_shown());
-        assert!(!v.terminals.shown);
-        assert!(v.code_covered() && v.draft_hidden());
-
         v.show_terminal(first_id, cx);
-        assert!(!v.overview_shown() && v.terminals.shown);
-
-        v.show_overview(cx);
-        v.leave_terminal(cx);
-        assert!(!v.overview_shown() && !v.terminals.shown);
+        assert!(v.terminals.shown && v.nav.shows(Panel::Terminals));
+        assert_eq!(v.terminals.selected, Some(first_id));
     });
 }
 
@@ -1426,7 +1420,7 @@ fn close_finished_ends_idle_shells_and_leaves_working_agents() {
         assert_eq!(host.asked(), [Command::Close { tab: first }]);
         assert!(v.terminals.sessions.get(second_id).is_some());
         assert_eq!(v.terminals.sessions.len(), 1);
-        assert!(v.overview_shown());
+        assert!(v.nav.shows(Panel::Terminals));
     });
 }
 

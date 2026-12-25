@@ -40,6 +40,7 @@ pub(super) enum Panel {
     Git,
     Search,
     Extensions,
+    Terminals,
     /// The panel of an extension, by its place among those with one.
     Extension(usize),
     Settings,
@@ -426,6 +427,11 @@ impl Navigator {
 
     pub(super) fn close_panel(&mut self) {
         self.panel = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn show_terminals(&mut self) {
+        self.panel = Some(Panel::Terminals);
     }
 
     pub(super) fn show_files(&mut self) {
