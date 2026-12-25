@@ -256,13 +256,17 @@ impl NativeTool {
         if !platform::is_rustup(&found) {
             return Some(found);
         }
-        let asked = platform::program(found.with_file_name("rustup"))
+        let mut rustup = platform::program(found.with_file_name("rustup"));
+        rustup
             .args(["which", self.program])
             .current_dir(asking)
             // Looking for a program never downloads a toolchain.
             .env("RUSTUP_AUTO_INSTALL", "0")
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let asked = platform::spawn_written(&mut rustup)
+            .and_then(|child| child.wait_with_output())
             .ok()
             .filter(|out| out.status.success())?;
         let real = PathBuf::from(String::from_utf8(asked.stdout).ok()?.trim());
