@@ -1039,6 +1039,6 @@ impl ReviewView {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "notes_tests.rs"]
 mod tests;

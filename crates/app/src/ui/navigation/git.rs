@@ -1748,7 +1748,7 @@ impl ReviewView {
     }
 
     /// Selects `range` in the new side of section `at`.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::ui) fn git_select(
         &mut self,
         at: usize,
