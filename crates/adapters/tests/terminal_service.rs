@@ -1356,6 +1356,160 @@ fn the_turn_after_a_report_is_news_even_if_nobody_saw_the_first_one_end() {
     }
 }
 
+/// A worker that keeps its process id, works until `go` is written in its folder and then ends
+/// its turn. With `die`, its shell is killed instead.
+const WORKER: &str = "#!/bin/sh\nsay() { printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }\n\
+    echo $$ >pid\nsay working\n\
+    while [ ! -e go ]; do [ -e die ] && kill -KILL $PPID; sleep 0.05; done\n\
+    say done\nsleep 30\n";
+
+#[test]
+fn an_orchestrator_closes_only_its_own_workers_and_never_a_busy_one() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, WORKER);
+    let work = sandbox.work();
+    let boss = inside(1);
+    let folders = ["reported", "silent", "ended"].map(|name| work.join(name));
+    for (tab, folder) in (2..).zip(&folders) {
+        fs::create_dir(folder).unwrap();
+        agents::spawn(&boss, folder, &work.join("task.md")).unwrap();
+        host.send(Command::Launch {
+            tab,
+            cwd: folder.clone(),
+        });
+    }
+    let [reported, silent, ended] = &folders;
+    let state = |folder: &Path| {
+        let news = agents::news(&boss).unwrap();
+        let worker = news.workers.iter().find(|w| w.folder == folder);
+        worker.map(|w| w.state)
+    };
+    let running = |activity| Some(agents::WorkerState::Running(Some(activity)));
+    until("them working", || {
+        [reported, silent]
+            .iter()
+            .all(|f| state(f) == running(Activity::Working))
+    });
+    let refused = |env: &Env, folder: &Path, why| {
+        let closed = agents::close(env, Some(folder));
+        assert!(
+            matches!(closed, Err(agents::Error::Spawn(r)) if r == why),
+            "{closed:?}"
+        );
+    };
+
+    agents::report(&inside(2), "the result").unwrap();
+    // Its turn is not over.
+    assert!(agents::close(&boss, None).unwrap().folders.is_empty());
+    refused(&boss, reported, agents::Refused::Working);
+    // Neither another terminal nor a worker may close it.
+    refused(&inside(3), reported, agents::Refused::NotWorker);
+    assert!(agents::close(&inside(3), None).unwrap().folders.is_empty());
+
+    fs::write(reported.join("go"), "").unwrap();
+    fs::write(ended.join("die"), "").unwrap();
+    until("the shell ending", || {
+        seen.updates.extend(host.poll());
+        matches!(seen.state(4), Some(TabState::Ended(_)))
+    });
+    // Listed once, and it can still be closed.
+    until("the turn ending", || {
+        state(reported) == running(Activity::Done)
+    });
+    let news = agents::news(&boss).unwrap();
+    assert_eq!(news.closable, 2);
+    assert!(news.workers.iter().all(|w| w.folder != *ended));
+
+    // The report that nobody read yet stays.
+    agents::report(&inside(2), "the last one").unwrap();
+    let pid = fs::read_to_string(reported.join("pid")).unwrap();
+    let closed = agents::close(&boss, None).unwrap();
+    assert_eq!(closed.folders, [reported.clone(), ended.clone()]);
+    assert_eq!(closed.unread, 1);
+    seen.until(&host, "the rows going", |s| {
+        [2, 4].iter().all(|tab| {
+            s.updates
+                .iter()
+                .any(|u| matches!(u, Update::Dismiss(t) if t == tab))
+        })
+    });
+    until("its process ending", || {
+        !Path::new("/proc").join(pid.trim()).exists()
+    });
+    assert!(reported.is_dir());
+    let news = agents::news(&boss).unwrap();
+    assert_eq!(
+        news.reports,
+        [(reported.clone(), "the last one".to_owned())]
+    );
+    assert_eq!(news.closable, 0);
+    assert_eq!(news.workers.len(), 1);
+
+    // One that did not report is closed only when it is named and its turn is over.
+    fs::write(silent.join("go"), "").unwrap();
+    until("its turn ending", || {
+        state(silent) == running(Activity::Done)
+    });
+    assert!(agents::close(&boss, None).unwrap().folders.is_empty());
+    assert_eq!(
+        agents::close(&boss, Some(silent)).unwrap().folders,
+        std::slice::from_ref(silent)
+    );
+    refused(&boss, silent, agents::Refused::NotWorker);
+    assert!(agents::news(&boss).unwrap().workers.is_empty());
+    host.send(Command::Close { tab: 1 });
+}
+
+#[test]
+fn a_worker_that_waits_for_the_user_or_never_started_is_told_apart() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(
+        &mut sandbox,
+        "#!/bin/sh\nprintf '\\033]7501;state=blocked\\033\\\\'\nsleep 30\n",
+    );
+    let work = sandbox.work();
+    let boss = inside(1);
+    let folder = work.join("asks");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&boss, &folder, &work.join("task.md")).unwrap();
+    let close = || agents::close(&boss, Some(&folder));
+    assert!(matches!(
+        close(),
+        Err(agents::Error::Spawn(agents::Refused::Starting))
+    ));
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    // Asked about, not closed: before it says anything, naming it would close it.
+    until("its question", || {
+        agents::news(&boss).unwrap().workers[0].state
+            == agents::WorkerState::Running(Some(Activity::AwaitingReply))
+    });
+    assert!(matches!(
+        close(),
+        Err(agents::Error::Spawn(agents::Refused::Awaiting))
+    ));
+
+    // Its folder does not exist: the row the window keeps for it is closed too.
+    let late = work.join("late");
+    agents::spawn(&boss, &late, &work.join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 3,
+        cwd: late.clone(),
+    });
+    seen.until(&host, "the failure", |s| {
+        s.state(3) == Some(TabState::Interrupted)
+    });
+    assert_eq!(agents::close(&boss, None).unwrap().folders, [late]);
+    seen.until(&host, "the row going", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::Dismiss(3)))
+    });
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}
+
 /// An orchestrator in tab 1 that keeps what reaches its prompt and reports what it is told to,
 /// with a worker it spawned in tab 2.
 struct Orchestrator {

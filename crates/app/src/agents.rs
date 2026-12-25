@@ -1,5 +1,5 @@
-//! `pr00fview --agents`: what an agent in a terminal learns about the others, and how it
-//! writes to them. Its readers are programs, so it speaks English only.
+//! `pr00fview --agents`: what an agent in a terminal learns about the others, how it
+//! writes to them, and how it opens, hears and closes its workers. Its readers are programs, so it speaks English only.
 use pr00fview_core::{
     domain::agent::Activity,
     ports::{
@@ -10,10 +10,12 @@ use pr00fview_core::{
 use std::{
     fmt::Write,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use verify_core::terminal::agents::{self, Agents, Error, News, Refusal, Refused, WorkerState};
+use verify_core::terminal::agents::{
+    self, Agents, Closed, Error, News, Refusal, Refused, WorkerState,
+};
 
 /// Changed files listed for each agent.
 const MAX_FILES: usize = 30;
@@ -174,6 +176,54 @@ pub fn report(text: &str) -> i32 {
     }
 }
 
+pub fn close(target: Option<&str>) -> i32 {
+    let env = std::env::vars_os().collect();
+    let folder = match target.map(worker_folder).transpose() {
+        Ok(folder) => folder,
+        Err(e) => return fail(&Error::Io(e)),
+    };
+    match agents::close(&env, folder.as_deref()) {
+        Ok(closed) => {
+            print!("{}", farewell(&closed));
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// The folder of the worker named by `target`: that of the branch of that name in the
+/// repository it is called from, else `target` as a folder.
+fn worker_folder(target: &str) -> io::Result<PathBuf> {
+    // Outside a repository there is no branch to look up.
+    let worktrees = verify_core::navigation::Project
+        .list(&std::env::current_dir()?)
+        .unwrap_or_default();
+    match worktrees
+        .into_iter()
+        .find(|w| w.branch.as_deref() == Some(target))
+    {
+        Some(worktree) => Ok(worktree.folder),
+        None => std::path::absolute(target),
+    }
+}
+
+fn farewell(closed: &Closed) -> String {
+    if closed.folders.is_empty() {
+        return "No worker to close: without a name, one is closed once it reported and its \
+                turn is over, or once its terminal ended.\n"
+            .into();
+    }
+    let mut out = String::new();
+    for folder in &closed.folders {
+        let _ = writeln!(out, "Closed the worker in {}.", folder.display());
+    }
+    out.push_str("Worktrees and branches are kept, with their commits.\n");
+    if closed.unread > 0 {
+        out.push_str("Unread reports are kept: run pr00fview --agents wait to read them.\n");
+    }
+    out
+}
+
 /// How long one `wait` waits: agents end a command of theirs after two minutes.
 const PATIENCE: Duration = Duration::from_secs(100);
 
@@ -204,7 +254,6 @@ fn tidings(news: &News) -> String {
     }
     if news.workers.is_empty() {
         out.push_str("No worker is open.\n");
-        return out;
     }
     for worker in &news.workers {
         let state = match worker.state {
@@ -220,6 +269,14 @@ fn tidings(news: &News) -> String {
             WorkerState::Running(None) => "running, it says nothing",
         };
         out.push_str(&format!("- {}: {state}\n", worker.folder.display()));
+    }
+    if news.closable > 0 {
+        let _ = writeln!(
+            out,
+            "Workers that can be closed: {}. Run pr00fview --agents close once you have what \
+             you need from them.",
+            news.closable
+        );
     }
     out
 }
@@ -246,6 +303,12 @@ fn explain(error: &Error) -> String {
             Refused::UnsafePath => "the path of the task cannot be typed in a shell",
             Refused::NotSpawned => "no agent spawned this terminal, so nobody awaits a report",
             Refused::TooLong => "the report is longer than 16 KiB",
+            Refused::NotWorker => "no worker of yours is there",
+            Refused::Working => "that worker is working; close it once its turn is over",
+            Refused::Awaiting => {
+                "that worker is waiting for the user: ask them to answer in its terminal"
+            }
+            Refused::Starting => "that worker is still starting; try again later",
         }
         .into(),
         Error::Refused(why) => match why {
@@ -435,6 +498,7 @@ mod orchestration_tests {
                 worker("/w/b", WorkerState::Gone),
                 worker("/w/c", WorkerState::Left),
             ],
+            closable: 0,
         });
         assert_eq!(
             told,
@@ -444,6 +508,22 @@ mod orchestration_tests {
              - /w/c: its agent left, its shell is still open\n"
         );
         assert_eq!(tidings(&News::default()), "No worker is open.\n");
+        assert_eq!(
+            tidings(&News {
+                closable: 2,
+                ..News::default()
+            }),
+            "No worker is open.\nWorkers that can be closed: 2. Run pr00fview --agents close \
+             once you have what you need from them.\n"
+        );
+        assert_eq!(
+            farewell(&Closed {
+                folders: vec!["/w/a".into()],
+                unread: 1,
+            }),
+            "Closed the worker in /w/a.\nWorktrees and branches are kept, with their \
+             commits.\nUnread reports are kept: run pr00fview --agents wait to read them.\n"
+        );
     }
 }
 

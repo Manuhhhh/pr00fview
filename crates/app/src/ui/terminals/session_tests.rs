@@ -1486,3 +1486,35 @@ fn a_spawned_terminal_is_listed_and_started_while_the_shown_one_stays() {
         assert!(host.asked().contains(&Command::Launch { tab, cwd: folder }));
     });
 }
+
+#[test]
+fn a_dismissed_worker_loses_its_row_and_the_shown_terminal_stays() {
+    with_view(|v, cx| {
+        let (host, [(first_id, _), (second_id, second)]) = overview_of_two(v, cx);
+        v.show_terminal(first_id, cx);
+        host.asked();
+
+        host.answer([Update::Dismiss(second)]);
+        v.poll_terminals(cx);
+
+        assert!(v.terminals.sessions.get(second_id).is_none());
+        assert_eq!(v.terminals.selected, Some(first_id));
+        assert!(host.asked().contains(&Command::Close { tab: second }));
+    });
+}
+
+#[test]
+fn dismissing_a_worker_keeps_the_other_tabs_of_its_row() {
+    with_view(|v, cx| {
+        let (host, [_, (second_id, second)]) = overview_of_two(v, cx);
+        let other = v.terminals.sessions.open_tab(second_id).unwrap();
+        host.asked();
+
+        host.answer([Update::Dismiss(second)]);
+        v.poll_terminals(cx);
+
+        let tabs = &v.terminals.sessions.get(second_id).unwrap().tabs;
+        assert_eq!(tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [other]);
+        assert!(!host.asked().contains(&Command::Close { tab: other }));
+    });
+}

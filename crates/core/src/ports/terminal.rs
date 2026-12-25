@@ -165,6 +165,8 @@ pub enum Update {
         /// The tab whose agent asked. A service from before it was added never says.
         spawner: Option<u64>,
     },
+    /// An agent closed the worker it had in this tab: the window drops it from its list.
+    Dismiss(u64),
     Screen(u64, Arc<Screen>),
     /// The agent in a tab's foreground, sent when it changes, on screen or not.
     Agent(u64, Option<Presence>),

@@ -507,11 +507,14 @@ One agent, the orchestrator, can open others, each on its own branch and worktre
 pr00fview --agents spawn <branch> "<task>"   # worktree, terminal and agent with the task
 pr00fview --agents wait                      # until a worker reports, needs you or ends, or 100 s
 pr00fview --agents report "<summary>"        # run by a worker, for whoever spawned it
+pr00fview --agents close [<branch or folder>] # end the terminals of workers no longer needed
 ```
 
 `spawn` runs in the repository it is called from and needs an open window. It creates the worktree as [the window does](#a-worktree-per-agent), without running its hooks or copying ignored files, keeps the task in your state folder (removed if the command fails; it stays if the terminal later does not start), and starts the orchestrator's agent (Claude Code or Codex, else Claude Code) with it. Unlike `send`, **the task is submitted**: approve each `spawn` where your agent asks to run it, and do not add it to the commands it runs unasked. The worker may still stop to ask whether it trusts the new folder. A terminal that does not start within 30 seconds is given up. `wait` also returns, once, when a worker's agent exits or crashes, even if its shell stays open. A report is what an agent says, not proof evidence. Nothing is merged, pushed or removed.
 
 When a report arrives, Pr00fview **submits** one fixed line in the orchestrator's prompt: `[Pr00fview] The worker in <folder> reported. Run pr00fview --agents wait to read it.` Nothing the worker wrote is in it. The line is typed only once the orchestrator reports that its turn is over and accepts pasted text as one block: never while it works or waits for your reply, nor while something you typed there may be unsent. Until then it is kept, and dropped if `wait` reads the report first. After you type in that prompt, press **Enter** and let a turn start before it can be told. An agent that reports no state is never told.
+
+`close` ends the terminal of a worker and its processes, and removes its row; a row you added tabs to keeps those. Without an argument it closes every worker of the caller that has reported and whose turn is over, or whose terminal already ended; `wait` says when there are any. With a branch or folder it closes that one, even if it did not report, but never while it is starting, working or waiting for your reply. It only closes workers the calling terminal spawned. **The worktree, the branch and their commits are kept**, and a report not yet read stays for `wait`.
 
 The lists of terminals show each worker right under whoever spawned it, indented and joined by a tree line, also in the Terminals panel when it works in another worktree. It becomes a normal row when the tab that spawned it is closed.
 
