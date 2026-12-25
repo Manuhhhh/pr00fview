@@ -170,7 +170,6 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .children(
                 [
-                    (Panel::Projects, Icon::Projects, tr("Proyectos", "Projects")),
                     (Panel::Files, Icon::Files, tr("Explorador", "Explorer")),
                     (Panel::Git, Icon::Git, tr("Cambios de Git", "Git changes")),
                     (
@@ -215,7 +214,23 @@ impl ReviewView {
                 true => el.child(self.fading_rail(cx)),
                 false => el.child(div().flex_1()),
             })
+            .child(self.projects_button(cx))
             .child(self.settings_button(cx))
+    }
+
+    fn projects_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.nav.panel == Some(Panel::Projects);
+        row()
+            .id("projects-button")
+            .size(zpx(40.))
+            .flex_none()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .tooltip(|_, cx| cx.new(|_| Hint(tr("Proyectos", "Projects"))).into())
+            .when(active, |el| el.bg(rgb(ink::selected())))
+            .on_click(cx.listener(|v, _, w, cx| v.toggle_panel(Panel::Projects, w, cx)))
+            .child(icon(Icon::Projects, ink::text()))
     }
 
     fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {

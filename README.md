@@ -153,14 +153,14 @@ The side bar slides closed and open, and the initials fade in and out with it.
 
 With no file open, the Checks pane stays beside the invitation to choose one while something that checks code is on: **Project** lists everything, and **This file only** asks for a file. Turning a coloring on or off also recolors the diffs on show.
 
-While the side bar is closed, the terminal workspaces show above the settings button as their
+While the side bar is closed, the terminal workspaces show above the Projects and settings buttons as their
 initials: a press opens one, resting the pointer names it, its border takes the color of what
 waits for you and a charge running around the
 border marks a working agent.
 
 ### Projects and worktrees
 
-The **Projects** panel of the side bar (the layers icon) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. A new one goes first, and dragging an entry onto another moves it there for good. The current one is highlighted, and **Open folder…** is always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. Switching asks before dropping unsaved changes.
+The **Projects** panel of the side bar (the layers icon, above the settings button) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. A new one goes first, and dragging an entry onto another moves it there for good. The current one is highlighted, and **Open folder…** is always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. Switching asks before dropping unsaved changes.
 
 In a Git repository the button beside the menus names the branch of the open worktree, or its folder when detached. Its list opens another worktree of the same repository, and **Manage worktrees…** creates and removes them. **↑/↓** choose, **Enter** or **Space** open, **Escape** or a press outside close. A linked worktree of a listed project is not listed as a project of its own. The branch name is read when the folder is opened and when the list is opened.
 
