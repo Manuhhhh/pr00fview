@@ -221,16 +221,6 @@ impl ReviewView {
                     )
                     .child(
                         entry(
-                            "check-extensions",
-                            tr("Buscar actualizaciones", "Check for updates"),
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.ext.adding = false;
-                            v.check_releases(true, cx);
-                        })),
-                    )
-                    .child(
-                        entry(
                             "create-extension",
                             tr("Crear con un agente", "Create with an agent"),
                         )

@@ -343,6 +343,13 @@ impl ReviewView {
                                     .rounded(zpx(4.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(ink::selected())))
+                                    .when(panel == Panel::Extensions, |el| {
+                                        el.tooltip(|_, cx| {
+                                            let hint =
+                                                tr("Buscar actualizaciones", "Check for updates");
+                                            cx.new(|_| Hint(hint)).into()
+                                        })
+                                    })
                                     .child(icon(Icon::Refresh, ink::muted())),
                                 _ => small_button(
                                     "refresh",
@@ -353,7 +360,10 @@ impl ReviewView {
                             el.child(button.on_click(cx.listener(move |v, _, _, cx| {
                                 match panel {
                                     Panel::Git => v.load_changes(cx),
-                                    Panel::Extensions => v.load_extension_prefs(cx),
+                                    Panel::Extensions => {
+                                        v.load_extension_prefs(cx);
+                                        v.check_releases(true, cx);
+                                    }
                                     _ => v.index_files(cx),
                                 }
                                 cx.notify();

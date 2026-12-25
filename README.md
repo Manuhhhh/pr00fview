@@ -985,12 +985,13 @@ Private repositories need Git to have access to them already, and count as havin
 **Nothing downloaded runs when it is installed**, and a program still needs **Allow…** in each project. Nothing
 checks who wrote it: read an extension before allowing it.
 
-**Updates.** Pr00fview asks GitHub for the latest release of the repositories you installed from when it starts, and when
-you choose **+ → Check for updates**. An extension with a later one shows **Update to v1.2.0**, which replaces every
-extension you installed from that repository, or none if one fails. Nothing is updated by itself, and a program that
-changed needs **Allow…** again. Extensions installed from a folder, from a link to a branch, or before this existed are not
-followed: delete their folder and install them from the link of the repository. One whose files you changed is not
-replaced. `extension-releases.json`, beside the `extensions` folder of your configuration, keeps where each one came from.
+**Updates.** Pr00fview asks GitHub for the latest release of the repositories you installed from when it starts, and
+when you press **Check for updates**, the circular arrow above the list. An extension with a later one shows **Update to
+v1.2.0**, which replaces every extension you installed from that repository, or none if one fails. Nothing is updated by
+itself, and a program that changed needs **Allow…** again. Extensions installed from a folder, from a link to a branch,
+or before this existed are not followed: delete their folder and install them from the link of the repository. One whose
+files you changed is not replaced. `extension-releases.json`, beside the `extensions` folder of your configuration,
+keeps where each one came from.
 
 To publish yours, put each extension in its own folder of the repository, or a single one at its top level. A program
 there can only have regular files beside it, so with folders such as `.github` it needs a folder of its own. Publish a
