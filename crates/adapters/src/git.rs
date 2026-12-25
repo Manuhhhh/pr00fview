@@ -4,6 +4,8 @@
 mod history;
 #[path = "git_publish.rs"]
 mod publish;
+#[path = "git_worktree.rs"]
+mod worktree;
 #[path = "git_write.rs"]
 mod write;
 use crate::navigation::{
@@ -13,7 +15,7 @@ use crate::navigation::{
 use pr00fview_core::ports::{
     git::{
         Commit, CommitFiles, Compared, Entry, GitRead, Group, History, Proposal, Query, Sides,
-        Status,
+        Status, WriteError,
     },
     navigation::Navigation,
 };

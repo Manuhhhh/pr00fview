@@ -1,6 +1,6 @@
 # A worktree per agent
 
-Objective: create a branch, its Git worktree and a terminal in it in one step, and remove them without losing work. Status: plan only, nothing implemented or authorized. Order: 2 of 6; `compare-attempts.md` depends on it. Proposed branch: `feature/agent-worktrees` from `develop`.
+Objective: create a branch, its Git worktree and a terminal in it in one step, and remove them without losing work. Status: authorized on 2026-12-25 (L4); in progress. Order: 2 of 6; `compare-attempts.md` depends on it. Branch: `feature/agent-worktrees` from `develop`.
 Delivery: ask-on-risk. Runner: focused `./flint test --locked -p <crate> <filter>` while iterating, `make ci` before publishing.
 
 ## Specs
@@ -56,3 +56,5 @@ T1, T2 and T4 are the first usable version; until T5, a worktree is removed from
 - L1: 2026-12-24, original requests, verbatim: "Compara este IDE con el IDE Orca y decime que  poodríamos agregar" and, after the comparison, "Redacta en odd todo lo que agregarías."
 - L2: 2026-12-24, reference: [Orca, worktrees](https://orca.dev/docs/model/worktrees), read but not tried. There every task has one; here it stays optional. It also links shared folders and has cleanup rules, off by default; both are left out.
 - L3: 2026-12-24, a search of `crates/` found no worktree management. The README already advises one worktree per agent, made by hand.
+- L4: 2026-12-25, user, after the list of what is left and the question "¿Arranco con `agent-worktrees`?": "dale, arrancá con agent-worktrees". Authorizes T1 to T7 on the branch; publishing is asked for apart.
+- L5: 2026-12-25, decisions of the design. A port of its own (`ports/worktree.rs`), so the readers and writers of Git stay as they are. A creation adds the worktree without files, looks at the filters as seen from it, and only then writes the files: a repository's own filter would otherwise run on the way. Without trust no hook of the repository runs, and the form says so instead of asking. A detached worktree whose commits are on no branch, remote or tag is not removed: its commits would be lost.

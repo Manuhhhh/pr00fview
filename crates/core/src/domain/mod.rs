@@ -36,4 +36,5 @@ pub mod surface;
 pub mod symbols;
 pub mod terminal;
 pub mod verdict;
+pub mod worktree;
 pub mod wrap;
