@@ -45,19 +45,34 @@ pub fn tell(to: u64, text: &str) -> i32 {
 }
 
 /// What a worker is told besides its task.
-fn brief(task: &str, branch: &str) -> String {
-    format!(
+fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
+    let mut brief = format!(
         "# Task on branch {branch}\n\n{task}\n\n## How to work\n\n\
          - You are in a worktree of your own on that branch. Commit your work there.\n\
          - Do not merge, push or touch other worktrees.\n\
          - When you are done, or if you cannot go on, run:\n  \
          `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n"
-    )
+    );
+    if let Some(instructions) = instructions {
+        brief.push_str("\n## From the user, for every worker\n\n");
+        brief.push_str(instructions);
+        brief.push('\n');
+    }
+    brief
 }
 
 pub fn spawn(branch: &str, task: &str) -> i32 {
     let env = std::env::vars_os().collect();
-    let saved = match agents::save_task(&brief(task, branch)) {
+    // Not opened without what the user tells every worker.
+    let instructions = match agents::worker_instructions() {
+        Ok(instructions) => instructions,
+        Err(e) => {
+            eprintln!("pr00fview: cannot read the instructions for workers: {e}");
+            return 1;
+        }
+    };
+    let brief = brief(task, branch, instructions.as_deref());
+    let saved = match agents::save_task(&brief) {
         Ok(saved) => saved,
         Err(e) => return fail(&Error::Io(e)),
     };
@@ -429,5 +444,20 @@ mod orchestration_tests {
              - /w/c: its agent left, its shell is still open\n"
         );
         assert_eq!(tidings(&News::default()), "No worker is open.\n");
+    }
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_gets_the_users_instructions_after_the_built_in_ones() {
+        let plain = brief("Add x", "feat/x", None);
+        assert!(!plain.contains("From the user"));
+        assert_eq!(
+            brief("Add x", "feat/x", Some("Skip reviews.")),
+            format!("{plain}\n## From the user, for every worker\n\nSkip reviews.\n")
+        );
     }
 }

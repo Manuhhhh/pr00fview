@@ -158,6 +158,34 @@ pub fn news(env: &Env) -> Result<News, Error> {
     Ok(News { reports, workers })
 }
 
+/// Longest instructions for workers: they are read whole by every one of them.
+const MAX_INSTRUCTIONS: usize = 16 * 1024;
+
+/// What the user tells every worker, from `pr00fview/worker-instructions.md` in their
+/// configuration folder. Never from a repository: it would give its authors orders to agents.
+pub fn worker_instructions() -> io::Result<Option<String>> {
+    instructions_in(&crate::preferences::config_dir()?)
+}
+
+fn instructions_in(config: &Path) -> io::Result<Option<String>> {
+    let file = config.join("pr00fview").join("worker-instructions.md");
+    let found = match std::fs::metadata(&file) {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // Not a pipe or a device, which would never end.
+    if !found.is_file() || found.len() > MAX_INSTRUCTIONS as u64 {
+        return Err(io::Error::other(format!(
+            "{} is not a file of at most 16 KiB",
+            file.display()
+        )));
+    }
+    let text = std::fs::read_to_string(&file)?;
+    let text = text.trim();
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
 /// Keeps a task outside every repository, where only the user reads it.
 pub fn save_task(text: &str) -> io::Result<PathBuf> {
     let state = platform::folder(Folder::State).ok_or(io::ErrorKind::NotFound)?;
@@ -168,4 +196,28 @@ pub fn save_task(text: &str) -> io::Result<PathBuf> {
     let file = folder.join(format!("{nanos:x}-{}.md", std::process::id()));
     crate::preferences::write_private(&file, text.as_bytes())?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_instructions_for_workers_are_the_users_own_file_and_nothing_is_cut() {
+        let config = tempfile::tempdir().unwrap();
+        let read = || instructions_in(config.path());
+        assert_eq!(read().unwrap(), None);
+        let folder = config.path().join("pr00fview");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("worker-instructions.md");
+        std::fs::write(&file, "  \n").unwrap();
+        assert_eq!(read().unwrap(), None);
+        std::fs::write(&file, "\nSkip reviews.\n").unwrap();
+        assert_eq!(read().unwrap().as_deref(), Some("Skip reviews."));
+        std::fs::write(&file, "x".repeat(MAX_INSTRUCTIONS + 1)).unwrap();
+        assert!(read().is_err());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(read().is_err());
+    }
 }
