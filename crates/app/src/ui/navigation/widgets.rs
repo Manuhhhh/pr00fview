@@ -340,11 +340,8 @@ impl ReviewView {
                     })
                     .when(panel == Panel::Terminals, |el| {
                         el.child(
-                            plus_button(
-                                "panel-new-terminal",
-                                tr("Nuevo workspace", "New workspace"),
-                            )
-                            .on_click(cx.listener(|v, _, w, cx| v.new_terminal(w, cx))),
+                            plus_button("panel-new-terminal", tr("Nueva sesión", "New session"))
+                                .on_click(cx.listener(|v, _, w, cx| v.new_terminal(w, cx))),
                         )
                     })
                     .when(panel == Panel::Settings, |el| {

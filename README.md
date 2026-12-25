@@ -153,12 +153,12 @@ The side bar slides closed and open, and the initials fade in and out with it.
 
 With no file open, the Checks pane stays beside the invitation to choose one while something that checks code is on: **Project** lists everything, and **This file only** asks for a file. Turning a coloring on or off also recolors the diffs on show.
 
-While the side bar is closed, the terminal workspaces show above the Projects and settings buttons as their
+While the side bar is closed, the sessions show above the Projects and settings buttons as their
 initials: a press opens one, resting the pointer names it, its border takes the color of what
 waits for you and a charge running around the
 border marks a working agent.
 
-The **Workspaces** block under a panel of the side bar is resized by dragging its border. It gives way
+The **Sessions** block under a panel of the side bar is resized by dragging its border. It gives way
 when the window is short or the zoom high, so the panel above keeps room for its sections.
 
 ### Projects and worktrees
@@ -448,7 +448,7 @@ An extension of your own adds commands with an `actions.json` in its folder, ins
 
 `kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command from ever being offered for the open file. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
 
-The lower part of the sidebar lists **workspaces**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A workspace row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
+The lower part of the sidebar lists **sessions**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A session row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 
 ### The terminal service
 
@@ -571,7 +571,7 @@ The list is one file for each repository, shared by its worktrees, in your state
 
 #### A worktree per agent
 
-Two agents in one folder write over each other's files. The branch button beside **+** in **Workspaces** lists the worktrees of the repository on screen, including those made outside Pr00fview, with their branch, folder, changed files and agent. Choose one to open its terminal and diff. A worktree whose folder was deleted is listed only while it still holds a branch, which stays taken until `git worktree prune`.
+Two agents in one folder write over each other's files. The branch button beside **+** in **Sessions** lists the worktrees of the repository on screen, including those made outside Pr00fview, with their branch, folder, changed files and agent. Choose one to open its terminal and diff. A worktree whose folder was deleted is listed only while it still holds a branch, which stays taken until `git worktree prune`.
 
 To add one, write the name of a new branch and press **Create worktree**. It starts at the current commit unless you choose another branch in **Starts at**, and the folder is shown before anything is created: `<repository>-worktrees/<branch>`, beside the repository, with `-` for each `/`. A name, branch or folder that is taken is refused. It opens as a workspace with a terminal; choose an agent to have its command typed there, without any prompt.
 

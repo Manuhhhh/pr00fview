@@ -1483,9 +1483,8 @@ fn a_spawned_terminal_is_listed_and_started_while_the_shown_one_stays() {
             v.terminals.sessions.orchestrator(spawned.id),
             Some(first_id)
         );
-        // Listed under it, also where the side bar is closed.
-        let listed: Vec<u64> = v.terminal_marks().iter().map(|m| m.id).collect();
-        assert_eq!(listed[..2], [first_id, spawned.id]);
+        // Where the side bar is closed it is part of its orchestrator's session.
+        assert!(v.terminal_marks().iter().all(|m| m.id != spawned.id));
         assert_eq!((spawned.name.as_str(), &spawned.cwd), ("feat/x", &folder));
         let tab = spawned.active_tab().id;
         assert_ne!(tab, first);
@@ -1568,42 +1567,30 @@ fn an_orchestrator_says_how_its_workers_are_apart_from_those_that_wait() {
 }
 
 #[test]
-fn the_closed_side_bar_names_an_orchestrator_with_its_workers() {
-    with_view(|v, cx| {
-        crate::language::Language::English.select();
-        let (_, orchestrator, worker) = with_workers(v, cx);
-
-        let marks = v.terminal_marks();
-
-        let name = |id| marks.iter().find(|m| m.id == id).unwrap().name.clone();
-        assert_eq!(name(orchestrator), "api — 1 needs you · 1 done");
-        assert_eq!(name(worker), "web");
-    });
-}
-
-#[test]
-fn a_collapsed_orchestrator_hides_its_workers_and_still_signals_one_that_waits() {
+fn the_closed_side_bar_has_one_initial_per_session_not_per_agent() {
     with_view(|v, cx| {
         crate::language::Language::English.select();
         let (_, orchestrator, worker) = with_workers(v, cx);
         v.show_terminal(orchestrator, cx);
-        let listed = |v: &ReviewView| {
+        let amber = crate::ui::theme::ink::amber();
+
+        for collapsed in [false, true] {
+            if collapsed {
+                v.toggle_workers(orchestrator, cx);
+            }
             let marks = v.terminal_marks();
-            marks.iter().map(|m| m.id).collect::<Vec<_>>()
-        };
-        assert_eq!(listed(v).len(), 3);
+            assert_eq!(marks.len(), 1);
+            assert_eq!(marks[0].id, orchestrator);
+            assert_eq!(marks[0].name, "api — 1 needs you · 1 done");
+            // It signals a worker that waits, listed or not.
+            assert_eq!(marks[0].attention, Some(amber));
+        }
 
-        v.toggle_workers(orchestrator, cx);
-
-        assert_eq!(listed(v), [orchestrator]);
-        let mark = &v.terminal_marks()[0];
-        assert_eq!(mark.name, "api — 1 needs you · 1 done");
-        assert_eq!(mark.attention, Some(crate::ui::theme::ink::amber()));
-
-        // The one on screen stays listed, and asks nothing of its orchestrator.
+        // A worker on screen lights the initial of its session, which asks for nothing.
         v.show_terminal(worker, cx);
-        assert_eq!(listed(v), [orchestrator, worker]);
-        assert_eq!(v.terminal_marks()[0].attention, None);
+        let marks = v.terminal_marks();
+        assert_eq!((marks.len(), marks[0].selected), (1, true));
+        assert_eq!(marks[0].attention, None);
     });
 }
 

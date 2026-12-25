@@ -516,6 +516,11 @@ impl Sessions {
         if !self.is_folded(id) {
             return Vec::new();
         }
+        self.workers(id)
+    }
+
+    /// Every worker of `id`, theirs included.
+    pub fn workers(&self, id: u64) -> Vec<u64> {
         let ids = self.list.iter().map(|s| s.id);
         ids.filter(|&worker| self.above(worker).contains(&id))
             .collect()

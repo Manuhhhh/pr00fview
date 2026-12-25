@@ -178,7 +178,7 @@ impl ReviewView {
         let about_agent = !answers.contains(&CloseAnswer::DontAskAgain);
         let tabs = self.terminals.closing_tabs.len();
         let title = match tabs {
-            0 => tr("¿Cerrar este workspace?", "Close this workspace?"),
+            0 => tr("¿Cerrar esta sesión?", "Close this session?"),
             1 => tr("¿Cerrar esta terminal?", "Close this terminal?"),
             _ => tr("¿Cerrar estas terminales?", "Close these terminals?"),
         };

@@ -190,6 +190,12 @@ impl ReviewView {
     /// The color of what waits on the user in a row: its own, else that of a collapsed
     /// worker, a failed one first.
     fn row_attention(&self, session: &Session) -> Option<u32> {
+        let folded = self.terminals.sessions.folded_workers(session.id);
+        self.attention(session, folded)
+    }
+
+    /// The color of what waits on the user in `session`, else in one of `workers`.
+    fn attention(&self, session: &Session, workers: Vec<u64>) -> Option<u32> {
         let terminals = &self.terminals;
         let waits = |session: &Session| {
             let agent = terminals.session_agent(session);
@@ -198,7 +204,6 @@ impl ReviewView {
                 .and_then(|a| a.activity)
         };
         let activity = waits(session).or_else(|| {
-            let workers = terminals.sessions.folded_workers(session.id);
             workers
                 .into_iter()
                 .filter_map(|id| waits(terminals.sessions.get(id)?))
@@ -222,29 +227,40 @@ impl ReviewView {
             .collect()
     }
 
+    /// One for each session: a terminal nobody spawned, with its workers in it.
     pub(in crate::ui) fn terminal_marks(&self) -> Vec<Mark> {
         let terminals = &self.terminals;
-        let workers = self.worker_summaries();
-        let rows = terminals.sessions.shown_rows("", terminals.selected);
-        let rows = rows.into_iter();
-        rows.map(|(session, _)| Mark {
-            id: session.id,
-            initial: initial(&session.name),
-            name: match workers.get(&session.id) {
-                Some(parts) => {
-                    let parts: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
-                    format!("{} — {}", session.name, parts.join(" · "))
+        let sessions = &terminals.sessions;
+        let summaries = self.worker_summaries();
+        let rows = sessions.rows("").into_iter();
+        rows.filter(|(_, guides)| guides.is_empty())
+            .map(|(session, _)| {
+                let workers = sessions.workers(session.id);
+                let selected = terminals.selected;
+                let held = |id| id == session.id || workers.contains(&id);
+                let busy = std::iter::once(session.id)
+                    .chain(workers.iter().copied())
+                    .filter_map(|id| sessions.get(id))
+                    .any(|s| terminals.session_working(s) > 0);
+                Mark {
+                    id: session.id,
+                    initial: initial(&session.name),
+                    name: match summaries.get(&session.id) {
+                        Some(parts) => {
+                            let parts: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+                            format!("{} — {}", session.name, parts.join(" · "))
+                        }
+                        None => session.name.clone(),
+                    },
+                    selected: selected.is_some_and(held),
+                    attention: self.attention(session, workers),
+                    busy,
                 }
-                None => session.name.clone(),
-            },
-            selected: terminals.selected == Some(session.id),
-            attention: self.row_attention(session),
-            busy: terminals.session_working(session) > 0,
-        })
-        .collect()
+            })
+            .collect()
     }
 
-    /// One initial per terminal workspace, stacked at the bottom of the closed side bar.
+    /// One initial per session, stacked at the bottom of the closed side bar.
     pub(in crate::ui) fn terminal_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("terminal-rail")
@@ -308,8 +324,8 @@ impl ReviewView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if collapsed { "›" } else { "⌄" })
                     .child(localize!(
-                        "Workspaces  {}",
-                        "Workspaces  {}",
+                        "Sesiones  {}",
+                        "Sessions  {}",
                         terminals.sessions.len()
                     )),
             )
@@ -333,7 +349,7 @@ impl ReviewView {
                     .child(icon(Icon::Git, ink::white())),
             )
             .child(
-                plus_button("new-terminal", tr("Nuevo workspace", "New workspace")).on_click(
+                plus_button("new-terminal", tr("Nueva sesión", "New session")).on_click(
                     cx.listener(|v, _, window, cx| {
                         v.new_terminal(window, cx);
                     }),
@@ -594,7 +610,8 @@ impl ReviewView {
                             }),
                     )
                     // In the line that is already there, so the row does not grow.
-                    .children((busy > 0).then(|| {
+                    // The orchestrator's row says of its workers below.
+                    .children((busy > 0 && !workers.contains_key(&id)).then(|| {
                         row()
                             .ml_auto()
                             .flex_none()

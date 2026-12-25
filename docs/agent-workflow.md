@@ -8,8 +8,8 @@ How coding agents work together inside Pr00fview, and what each word means. The 
 | --- | --- |
 | **Project** | A repository, known by its main folder. A folder outside Git is a project of its own. |
 | **Worktree** | A second working folder of a repository, on its own branch. Agents that write at the same time each need one. |
-| **Session** | One row of the terminal lists. It keeps the folder it was created in and holds one or more tabs. The side bar block that lists them is still labelled **Workspaces**. |
-| **Terminal** | What the interface calls a session when you open, rename or close it. |
+| **Session** | One row of the terminal lists. It keeps the folder it was created in and holds one or more tabs. The side bar lists them under **Sessions**. |
+| **Terminal** | What the Terminals panel and the agent commands call a session or one of its tabs. |
 | **Tab** | One screen of a session, with its own shell. Agent commands name a tab by its number: `terminal 3`. |
 | **Process** | Anything running in a tab: the shell, an agent, a test run. Closing the tab ends it. |
 | **Terminal service** | The background program that owns the processes, so they keep running after the window is closed. |
