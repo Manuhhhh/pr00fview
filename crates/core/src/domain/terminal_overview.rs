@@ -1,6 +1,8 @@
-//! The terminals of every project at once: where each one belongs and which ones can go.
+//! The terminals of every project at once: where each one belongs, how the workers of an
+//! orchestrator are and which terminals can go.
+use super::agent::Activity;
 use super::terminal::{TabState, nest};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A working folder of a repository.
@@ -111,6 +113,70 @@ pub fn arrange(project: &ProjectGroup, parent: impl Fn(u64) -> Option<u64>) -> V
         found.entry(at).or_default().push((id, guides));
     }
     found.into_iter().collect()
+}
+
+/// How a worker is, over all its tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerState {
+    NeedsYou,
+    Working,
+    Done,
+    /// No agent, or one that said nothing.
+    NoStatus,
+}
+
+/// What a tab waits from the user wins over work in progress, and that over work done.
+pub fn worker_state(tabs: impl IntoIterator<Item = Option<Activity>>) -> WorkerState {
+    let mut found = WorkerState::NoStatus;
+    for activity in tabs.into_iter().flatten() {
+        match activity {
+            _ if activity.needs_attention() => return WorkerState::NeedsYou,
+            Activity::Working => found = WorkerState::Working,
+            _ if found == WorkerState::NoStatus => found = WorkerState::Done,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// How many workers of an orchestrator are in each state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub working: usize,
+    pub needs_you: usize,
+    pub done: usize,
+    pub no_status: usize,
+}
+
+/// The workers of each orchestrator, those of its workers too. Each terminal comes with its
+/// orchestrator; one without workers has no tally.
+pub fn tallies(
+    terminals: impl IntoIterator<Item = (u64, Option<u64>, WorkerState)>,
+) -> BTreeMap<u64, Tally> {
+    let terminals: Vec<_> = terminals.into_iter().collect();
+    let parents: BTreeMap<u64, u64> = terminals
+        .iter()
+        .filter_map(|&(id, parent, _)| Some((id, parent?)))
+        .collect();
+    let mut found: BTreeMap<u64, Tally> = BTreeMap::new();
+    for &(id, _, state) in &terminals {
+        // Once each, also where terminals spawned each other.
+        let mut seen = BTreeSet::from([id]);
+        let mut at = id;
+        while let Some(&parent) = parents.get(&at)
+            && seen.insert(parent)
+        {
+            let tally = found.entry(parent).or_default();
+            match state {
+                WorkerState::NeedsYou => tally.needs_you += 1,
+                WorkerState::Working => tally.working += 1,
+                WorkerState::Done => tally.done += 1,
+                WorkerState::NoStatus => tally.no_status += 1,
+            }
+            at = parent;
+        }
+    }
+    found
 }
 
 /// What is known about a tab when deciding whether closing it loses something.
@@ -246,5 +312,56 @@ mod tests {
         assert!(!finished([tab(TabState::Starting, false, false)]));
         assert!(!finished([tab(TabState::Interrupted, false, false)]));
         assert!(!finished([]));
+    }
+
+    #[test]
+    fn a_worker_is_what_its_most_pressing_tab_says() {
+        use Activity::{AwaitingReply, Done, Error, Working};
+        let of = |tabs: &[Option<Activity>]| worker_state(tabs.iter().copied());
+        assert_eq!(
+            of(&[Some(Working), Some(AwaitingReply)]),
+            WorkerState::NeedsYou
+        );
+        assert_eq!(of(&[Some(Done), Some(Error)]), WorkerState::NeedsYou);
+        assert_eq!(of(&[Some(Done), Some(Working)]), WorkerState::Working);
+        assert_eq!(of(&[None, Some(Done)]), WorkerState::Done);
+        assert_eq!(of(&[None]), WorkerState::NoStatus);
+        assert_eq!(of(&[]), WorkerState::NoStatus);
+    }
+
+    #[test]
+    fn an_orchestrator_counts_every_worker_below_it() {
+        use WorkerState::{Done, NeedsYou, NoStatus, Working};
+        let found = tallies([
+            (1, None, NoStatus),
+            (2, Some(1), Working),
+            (3, Some(1), Done),
+            (4, Some(2), NeedsYou),
+            (5, Some(1), NoStatus),
+            (6, None, Working),
+        ]);
+        let tally = |working, needs_you, done, no_status| Tally {
+            working,
+            needs_you,
+            done,
+            no_status,
+        };
+        assert_eq!(
+            found,
+            BTreeMap::from([(1, tally(1, 1, 1, 1)), (2, tally(0, 1, 0, 0))])
+        );
+    }
+
+    #[test]
+    fn terminals_that_spawned_each_other_do_not_count_themselves() {
+        let found = tallies([
+            (1, Some(2), WorkerState::Done),
+            (2, Some(1), WorkerState::Done),
+        ]);
+        let other = Tally {
+            done: 1,
+            ..Tally::default()
+        };
+        assert_eq!(found, BTreeMap::from([(1, other), (2, other)]));
     }
 }

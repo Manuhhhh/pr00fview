@@ -516,7 +516,7 @@ When a report arrives, Pr00fview **submits** one fixed line in the orchestrator'
 
 `close` ends the terminal of a worker and its processes, and removes its row; a row you added tabs to keeps those. Without an argument it closes every worker of the caller that has reported and whose turn is over, or whose terminal already ended; `wait` says when there are any. With a branch or folder it closes that one, even if it did not report, but never while it is starting, working or waiting for your reply. It only closes workers the calling terminal spawned. **The worktree, the branch and their commits are kept**, and a report not yet read stays for `wait`.
 
-The lists of terminals show each worker right under whoever spawned it, indented and joined by a tree line, also in the Terminals panel when it works in another worktree. It becomes a normal row when the tab that spawned it is closed.
+The lists of terminals show each worker right under whoever spawned it, indented and joined by a tree line, also in the Terminals panel when it works in another worktree. It becomes a normal row when the tab that spawned it is closed. The orchestrator's row also counts its workers, theirs included, as in `1 needs you · 3 working · 8 done`: all of them, also those the search leaves out or that work in another project. With the side bar closed, the counts are in the tooltip of its initial.
 
 
 To give every worker the same orders, write them in `worker-instructions.md`, in the `pr00fview` folder of your configuration (`~/.config/pr00fview/` on Linux, `%APPDATA%\pr00fview\` on Windows). `spawn` adds them to each task, up to 16 KiB, and opens nothing when the file cannot be read. It is read only from there, never from a repository. For example:

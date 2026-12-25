@@ -1518,3 +1518,59 @@ fn dismissing_a_worker_keeps_the_other_tabs_of_its_row() {
         assert!(!host.asked().contains(&Command::Close { tab: other }));
     });
 }
+
+/// Two workers of the first terminal, one of them in another project: one waits for an
+/// answer and one is done. Gives the orchestrator and the worker that waits.
+fn with_workers(v: &mut ReviewView, cx: &mut Context<ReviewView>) -> (FakeHost, u64, u64) {
+    let (host, [(first_id, first), (second_id, second)]) = overview_of_two(v, cx);
+    v.terminals.sessions.set_spawner(second_id, first);
+    let done = v.terminals.sessions.create(Path::new("/w/api"));
+    v.terminals.sessions.set_spawner(done, first);
+    let presence = |activity| {
+        Some(Presence {
+            agent: Agent::Codex,
+            activity: Some(activity),
+        })
+    };
+    let tab = v.terminals.sessions.get(done).unwrap().active_tab().id;
+    host.answer([
+        Update::Agent(second, presence(Activity::AwaitingReply)),
+        Update::Agent(tab, presence(Activity::Done)),
+    ]);
+    v.poll_terminals(cx);
+    (host, first_id, second_id)
+}
+
+#[test]
+fn an_orchestrator_says_how_its_workers_are_apart_from_those_that_wait() {
+    with_view(|v, cx| {
+        crate::language::Language::English.select();
+        let (_, orchestrator, worker) = with_workers(v, cx);
+
+        let said = v.worker_summaries();
+
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            said[&orchestrator],
+            [
+                ("1 needs you".to_owned(), true),
+                ("1 done".to_owned(), false)
+            ]
+        );
+        assert!(!said.contains_key(&worker));
+    });
+}
+
+#[test]
+fn the_closed_side_bar_names_an_orchestrator_with_its_workers() {
+    with_view(|v, cx| {
+        crate::language::Language::English.select();
+        let (_, orchestrator, worker) = with_workers(v, cx);
+
+        let marks = v.terminal_marks();
+
+        let name = |id| marks.iter().find(|m| m.id == id).unwrap().name.clone();
+        assert_eq!(name(orchestrator), "api — 1 needs you · 1 done");
+        assert_eq!(name(worker), "web");
+    });
+}

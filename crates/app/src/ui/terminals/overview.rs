@@ -271,6 +271,7 @@ impl ReviewView {
     pub(in crate::ui) fn terminals_panel(&self, cx: &mut Context<Self>) -> Div {
         let done = self.finished_terminals().len();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let workers = self.worker_summaries();
         for (at, project) in self.overview_groups(cx).into_iter().enumerate() {
             let sessions = project.worktrees.iter().flat_map(|w| w.sessions.clone());
             let ids: Vec<u64> = sessions.collect();
@@ -346,7 +347,7 @@ impl ReviewView {
                     // One that works elsewhere says where, and what it has not committed.
                     let here = tree.sessions.contains(&id);
                     let elsewhere = (!here).then(|| self.changes_of(&session.cwd)).flatten();
-                    let row = self.terminal_row(session, here, &guides, cx);
+                    let row = self.terminal_row(session, here, &guides, &workers, cx);
                     rows.push(
                         div()
                             .pl(zpx(12.))
