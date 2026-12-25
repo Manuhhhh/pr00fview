@@ -14,13 +14,22 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S6.** Command queue owned by the IDE: agents declare commands (build, run, lint, check, test, and custom ones listed as "Commands"); the user approves each before it runs, and again when it changes; nothing is taken from the repository unasked. Shows running, queued, passed, failed. Limit for a hung command: longest successful run + 20% (configurable), warning only; no limit before a successful run.
 - **S7.** Footer buttons run the declared command of their label; the agent says whether it overrides the extension's, which stays in the button's list.
 - **S8.** Integrated agent mode (docs/agent-integrations.md), then a resource monitor that postpones commands, in that mode only.
+- **S9.** Follow-ups of the review of batch 1: `close` acts on a worker with no reported state and selects by folder; `Dismiss` is lost with no window; a report line can stall after some Enter or wheel input; a flaky 200 ms wait test.
+
+Decisions (2026-12-25, user):
+- S6: the hung warning has a 30 s floor, configurable.
+- S4: "Only AI" is a real preset: every AI feature on and the agents' terminal in front, the code one click away; it never approves commands by itself.
+- S8: ACP with the official `agent-client-protocol` crate, OpenCode first; check that `preserve_order` in `serde_json` changes no stored file, digest or test. One short real OpenCode session in a disposable repository is authorized.
+- Delivery: push `develop` and reinstall pr00fview at the end of each wave.
+- Older unstarted plans stay out of this batch.
 
 ## Tasks
 
 Wave A (independent):
-- T1 (S1) worker. pending
-- T2 (S2) worker. pending
-- T3 (S3) worker. pending
+- T1 (S1) worker. running on feat/workspaces-max-height
+- T2 (S2) worker. running on feat/scrollbar-track
+- T3 (S3) worker. running on feat/task-list
+- T8 (S9) worker. pending; next free slot
 
 Wave B:
 - T4 (S4) pending
@@ -28,9 +37,12 @@ Wave B:
 - T6 (S6, S7) pending
 
 Wave C:
-- T7 (S8) pending; needs the user's decision on the protocol dependency first
+- T7 (S8) pending
 
 ## Log
 
 - L1 (2026-12-25, user, verbatim): "vamos con la siguiente tanda".
 - 2026-12-25: not started yet: the running terminal service is from another version, so the new CLI cannot spawn until every terminal and window is closed.
+- 2026-12-25 (user): "Sos el orquestador. Lanzá la ola A de odd/tasks/batch-2.md". Three workers spawned from 7789296.
+- 2026-12-25 (user, verbatim): "Encargate de las otras olas. Preguntame ahora todo lo que esté pendiente y encargate del resto vos". Answers recorded under Specs.
+- 2026-12-25 (user, verbatim): "Podes detenerte si algo requiere reiniciar el ide".
