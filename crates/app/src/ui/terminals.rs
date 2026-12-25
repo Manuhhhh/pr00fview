@@ -7,11 +7,13 @@ mod grid;
 mod host;
 mod links;
 mod list;
+mod overview;
 pub(in crate::ui) use list::activity_text;
 mod screen;
 mod view;
 
 use super::keys;
+use super::navigation::Panel;
 use super::windows;
 use super::windows::WindowRef;
 use super::*;
@@ -148,6 +150,8 @@ pub(super) struct Terminals {
     pub(super) sessions: Sessions,
     pub(super) diff: terminal_diff::DiffPanel,
     pub(super) selected: Option<u64>,
+    /// The panel with the terminals of every project.
+    overview: overview::Overview,
     /// The terminal replaces the editor and the review panel.
     pub(super) shown: bool,
     /// The terminal is a panel under them; it counts only while not `shown`.
@@ -214,6 +218,7 @@ impl Terminals {
             sessions: Sessions::default(),
             diff: Default::default(),
             selected: None,
+            overview: Default::default(),
             shown: false,
             docked: false,
             dock_tab: None,
@@ -406,6 +411,9 @@ impl ReviewView {
                 .update(cx, |input, cx| input.clear_query(cx));
         }
         self.terminals.collapsed = false;
+        if self.nav.shows(Panel::Terminals) {
+            self.place_terminals(cx);
+        }
         id
     }
 

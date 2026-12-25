@@ -393,6 +393,8 @@ The panel always shows and changes the extensions of the open project, and **Run
 
 ## Terminals
 
+The **Terminals** button of the side bar (below Extensions) opens a panel with the terminals of every project, grouped by project and then by the worktree each one was opened in, with a search by name, project or branch. Choosing one shows it in the main area and the panel stays. Each worktree shows the lines added and removed that are not committed, read when the panel opens, when a terminal is added and when an agent changes state. The **×** of a row closes it. **Close finished** ends at once those whose tabs have ended or are a shell waiting for a command, and hold no agent; a job left in the background of such a shell ends with it. **Close** on a project or a worktree ends all of its terminals after a second press (at once if you chose not to be asked). Neither touches a pinned terminal nor one whose agent is working or waiting for an answer.
+
 Dragging the top border of the footer up opens a terminal panel under the code; dragging it
 down closes the panel, which ends no process. Each tab of the bar over the code has a panel
 icon: press it to show that terminal in the panel; it is lit on the chosen one, and pressing

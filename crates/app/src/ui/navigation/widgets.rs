@@ -143,6 +143,7 @@ impl ReviewView {
         window.focus(&self.focus, cx);
         match self.nav.panel {
             Some(Panel::Projects) => self.load_projects(cx),
+            Some(Panel::Terminals) => self.place_terminals(cx),
             Some(Panel::Git) => self.open_git(cx),
             Some(Panel::Extension(at)) => self.open_surface(at, cx),
             Some(Panel::Search) => {
@@ -181,6 +182,11 @@ impl ReviewView {
                         Panel::Extensions,
                         Icon::Extensions,
                         tr("Extensiones", "Extensions"),
+                    ),
+                    (
+                        Panel::Terminals,
+                        Icon::Terminal,
+                        tr("Terminales", "Terminals"),
                     ),
                 ]
                 .map(|(panel, glyph, label)| {
@@ -285,6 +291,7 @@ impl ReviewView {
             Panel::Git => tr("Cambios de Git", "Git changes").into(),
             Panel::Search => tr("Buscar", "Search").into(),
             Panel::Extensions => tr("Extensiones", "Extensions").into(),
+            Panel::Terminals => tr("Terminales", "Terminals").into(),
             Panel::Settings => tr("Configuración", "Settings").into(),
             Panel::Extension(at) => self.surface_title(at),
         };
@@ -317,6 +324,15 @@ impl ReviewView {
                         el.child(
                             small_button("quick-open", quick, true)
                                 .on_click(cx.listener(|v, _, w, cx| v.show_picker(w, cx))),
+                        )
+                    })
+                    .when(panel == Panel::Terminals, |el| {
+                        el.child(
+                            plus_button(
+                                "panel-new-terminal",
+                                tr("Nuevo workspace", "New workspace"),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| v.new_terminal(w, cx))),
                         )
                     })
                     .when(panel == Panel::Settings, |el| {
@@ -352,7 +368,10 @@ impl ReviewView {
                         |el, button| el.child(button),
                     )
                     .when(
-                        !own && !matches!(panel, Panel::Projects | Panel::Files | Panel::Settings),
+                        !own && !matches!(
+                            panel,
+                            Panel::Projects | Panel::Files | Panel::Settings | Panel::Terminals
+                        ),
                         |el| {
                             // The changes follow the disk by themselves: an icon is enough.
                             let button = match panel {
@@ -402,6 +421,10 @@ impl ReviewView {
                         Panel::Settings => {
                             (Field::Settings, tr("Buscar ajustes", "Search settings"))
                         }
+                        Panel::Terminals => (
+                            Field::Terminals,
+                            tr("Buscar terminales", "Search terminals"),
+                        ),
                         _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
                     };
                     el.child(
@@ -415,6 +438,7 @@ impl ReviewView {
             )
             .child(match panel {
                 Panel::Projects => self.projects_panel(cx),
+                Panel::Terminals => self.terminals_panel(cx),
                 Panel::Files => self.file_tree(cx),
                 Panel::Git => self.changes(cx),
                 Panel::Search => self.hits(cx),
@@ -422,7 +446,10 @@ impl ReviewView {
                 Panel::Settings => self.settings_categories(cx),
                 Panel::Extension(at) => self.surface_panel(at, cx),
             })
-            .child(self.terminal_block(cx))
+            // The terminals panel lists them all already.
+            .when(panel != Panel::Terminals, |el| {
+                el.child(self.terminal_block(cx))
+            })
     }
 
     fn file_tree(&self, cx: &mut Context<Self>) -> Div {

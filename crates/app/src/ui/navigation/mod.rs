@@ -40,6 +40,7 @@ pub(super) enum Panel {
     Git,
     Search,
     Extensions,
+    Terminals,
     /// The panel of an extension, by its place among those with one.
     Extension(usize),
     Settings,
@@ -80,6 +81,8 @@ pub(super) enum Field {
     Worktree,
     /// The search over the branches it can start from.
     WorktreeStart,
+    /// The search over the terminals of every project.
+    Terminals,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -104,7 +107,7 @@ fn is_space(typed: &Keystroke) -> bool {
 }
 
 impl Field {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -128,6 +131,7 @@ impl Field {
         Self::ExtensionLink,
         Self::Worktree,
         Self::WorktreeStart,
+        Self::Terminals,
     ];
 }
 
@@ -199,7 +203,7 @@ pub(super) struct Navigator {
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
-    inputs: [Entity<Editor>; 23],
+    inputs: [Entity<Editor>; 24],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -277,7 +281,9 @@ impl Navigator {
                 let query = input.read(cx).text().to_string();
                 match field {
                     Field::Files => view.nav.rebuild(&query, true),
-                    Field::Changes | Field::Commit | Field::Settings => cx.notify(),
+                    Field::Changes | Field::Commit | Field::Settings | Field::Terminals => {
+                        cx.notify()
+                    }
                     Field::PaletteName
                     | Field::SoundName
                     | Field::ImageName
@@ -421,6 +427,11 @@ impl Navigator {
 
     pub(super) fn close_panel(&mut self) {
         self.panel = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn show_terminals(&mut self) {
+        self.panel = Some(Panel::Terminals);
     }
 
     pub(super) fn show_files(&mut self) {
@@ -1266,7 +1277,8 @@ impl ReviewView {
                     | Field::SliderValue
                     | Field::ExtensionSettings
                     | Field::Worktree
-                    | Field::WorktreeStart => {}
+                    | Field::WorktreeStart
+                    | Field::Terminals => {}
                 },
                 _ => return,
             }

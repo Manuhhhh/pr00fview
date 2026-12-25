@@ -284,7 +284,11 @@ impl ReviewView {
             )
     }
 
-    fn terminal_row(&self, session: &Session, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn terminal_row(
+        &self,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let id = session.id;
         let selected = self.terminals.selected == Some(id);
         let folder = session

@@ -1,6 +1,6 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
-use crate::ui::windows::WindowRef;
+use crate::ui::{navigation::Panel, windows::WindowRef};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
@@ -1370,4 +1370,87 @@ fn the_extensions_and_the_commands_stay_the_projects_beside_a_terminal_of_anothe
         stop_after(cx, 5000, |_| {});
     });
     assert!(done.get(), "the script did not finish");
+}
+
+/// The two stored terminals, both shells alive: the first one idle, the second one with a
+/// working agent.
+fn overview_of_two(
+    v: &mut ReviewView,
+    cx: &mut Context<ReviewView>,
+) -> (FakeHost, [(u64, u64); 2]) {
+    let host = FakeHost::default();
+    let (list, ids) = stored();
+    v.adopt_terminals(list, Box::new(host.clone()), cx);
+    let [(_, first), (_, second)] = ids;
+    let working = Presence {
+        agent: Agent::Codex,
+        activity: Some(Activity::Working),
+    };
+    host.answer([
+        Update::Link(Link::Connected),
+        Update::Snapshot(vec![(first, TabState::Live), (second, TabState::Live)]),
+        Update::Free(first, Some("/w/api".into())),
+        Update::Agent(second, Some(working)),
+    ]);
+    v.poll_terminals(cx);
+    v.nav.show_terminals();
+    v.place_terminals(cx);
+    host.asked();
+    (host, ids)
+}
+
+#[test]
+fn a_terminal_chosen_in_the_panel_is_shown_and_the_panel_stays() {
+    with_view(|v, cx| {
+        let (_, [(first_id, _), _]) = overview_of_two(v, cx);
+        v.show_terminal(first_id, cx);
+        assert!(v.terminals.shown && v.nav.shows(Panel::Terminals));
+        assert_eq!(v.terminals.selected, Some(first_id));
+    });
+}
+
+#[test]
+fn close_finished_ends_idle_shells_and_leaves_working_agents() {
+    with_view(|v, cx| {
+        let (host, [(_, first), (second_id, _)]) = overview_of_two(v, cx);
+        assert_eq!(v.finished_terminals().len(), 1);
+
+        v.close_finished(cx);
+
+        assert_eq!(host.asked(), [Command::Close { tab: first }]);
+        assert!(v.terminals.sessions.get(second_id).is_some());
+        assert_eq!(v.terminals.sessions.len(), 1);
+        assert!(v.nav.shows(Panel::Terminals));
+    });
+}
+
+#[test]
+fn closing_a_group_takes_two_presses_and_leaves_agents_in_progress() {
+    with_view(|v, cx| {
+        let (host, [(first_id, first), (second_id, _)]) = overview_of_two(v, cx);
+        let group = (false, PathBuf::from("/w/api"));
+        let ids = vec![first_id, second_id];
+
+        v.close_group(group.clone(), ids.clone(), cx);
+        assert_eq!(host.asked(), []);
+        v.close_group(group, ids, cx);
+
+        assert_eq!(host.asked(), [Command::Close { tab: first }]);
+        assert!(v.terminals.sessions.get(second_id).is_some());
+    });
+}
+
+#[test]
+fn nothing_is_closed_in_bulk_while_reconnecting() {
+    with_view(|v, cx| {
+        let (host, _) = overview_of_two(v, cx);
+        host.answer([Update::Link(Link::Reconnecting)]);
+        v.poll_terminals(cx);
+        host.asked();
+
+        v.close_finished(cx);
+
+        assert_eq!(host.asked(), []);
+        assert_eq!(v.terminals.sessions.len(), 2);
+    });
 }
