@@ -22,6 +22,7 @@ pub mod keys;
 pub mod license;
 pub mod link;
 pub mod markdown;
+pub mod note;
 pub mod overview;
 pub mod palette;
 pub mod panel;

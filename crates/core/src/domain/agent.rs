@@ -408,15 +408,17 @@ impl Presence {
     }
 }
 
+/// `text` without control characters, which could act on the program it is pasted in.
+pub fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect()
+}
+
 /// What reaches an agent when the one in terminal `tab` writes to it: who asks, how to answer
 /// and the text without control characters, which could act on the program.
 pub fn letter(from: Option<Agent>, tab: u64, folder: Option<&Path>, text: &str) -> String {
-    let clean = |text: &str| -> String {
-        text.replace("\r\n", "\n")
-            .chars()
-            .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
-            .collect()
-    };
     let name = from.map_or("a program", Agent::name);
     // A folder name may hold a line break, which would forge what follows.
     let folder = folder.map_or_else(String::new, |f| {

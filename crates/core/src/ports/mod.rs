@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod lint;
 pub mod lsp;
 pub mod navigation;
+pub mod notes;
 pub mod picture;
 pub mod pull_request;
 pub mod recent;
