@@ -142,6 +142,7 @@ impl ReviewView {
         self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
         window.focus(&self.focus, cx);
         match self.nav.panel {
+            Some(Panel::Projects) => self.load_projects(cx),
             Some(Panel::Git) => self.open_git(cx),
             Some(Panel::Extension(at)) => self.open_surface(at, cx),
             Some(Panel::Search) => {
@@ -169,6 +170,7 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .children(
                 [
+                    (Panel::Projects, Icon::Projects, tr("Proyectos", "Projects")),
                     (Panel::Files, Icon::Files, tr("Explorador", "Explorer")),
                     (Panel::Git, Icon::Git, tr("Cambios de Git", "Git changes")),
                     (
@@ -263,6 +265,7 @@ impl ReviewView {
     pub(in crate::ui) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let panel = self.nav.panel.or(self.side.panel).unwrap_or(Panel::Files);
         let label: SharedString = match panel {
+            Panel::Projects => tr("Proyectos", "Projects").into(),
             Panel::Files => tr("Explorador", "Explorer").into(),
             Panel::Git => tr("Cambios de Git", "Git changes").into(),
             Panel::Search => tr("Buscar", "Search").into(),
@@ -334,7 +337,7 @@ impl ReviewView {
                         |el, button| el.child(button),
                     )
                     .when(
-                        !own && !matches!(panel, Panel::Files | Panel::Settings),
+                        !own && !matches!(panel, Panel::Projects | Panel::Files | Panel::Settings),
                         |el| {
                             // The changes follow the disk by themselves: an icon is enough.
                             let button = match panel {
@@ -372,25 +375,31 @@ impl ReviewView {
                         },
                     ),
             )
-            .when(panel != Panel::Git && !own, |el| {
-                let (field, label) = match panel {
-                    Panel::Files => (Field::Files, tr("Buscar archivos", "Find files")),
-                    Panel::Extensions => (
-                        Field::Extensions,
-                        tr("Buscar extensiones", "Search extensions"),
-                    ),
-                    Panel::Settings => (Field::Settings, tr("Buscar ajustes", "Search settings")),
-                    _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
-                };
-                el.child(
-                    row()
-                        .flex_none()
-                        .px(zpx(10.))
-                        .pb(zpx(8.))
-                        .child(self.search_box(field, label, cx)),
-                )
-            })
+            .when(
+                !own && !matches!(panel, Panel::Projects | Panel::Git),
+                |el| {
+                    let (field, label) = match panel {
+                        Panel::Files => (Field::Files, tr("Buscar archivos", "Find files")),
+                        Panel::Extensions => (
+                            Field::Extensions,
+                            tr("Buscar extensiones", "Search extensions"),
+                        ),
+                        Panel::Settings => {
+                            (Field::Settings, tr("Buscar ajustes", "Search settings"))
+                        }
+                        _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
+                    };
+                    el.child(
+                        row()
+                            .flex_none()
+                            .px(zpx(10.))
+                            .pb(zpx(8.))
+                            .child(self.search_box(field, label, cx)),
+                    )
+                },
+            )
             .child(match panel {
+                Panel::Projects => self.projects_panel(cx),
                 Panel::Files => self.file_tree(cx),
                 Panel::Git => self.changes(cx),
                 Panel::Search => self.hits(cx),

@@ -70,7 +70,7 @@ impl RecentWorkspaces for UserRecent {
             .take(recent::LIMIT)
             .map(|root| Recent {
                 name: self.name(&root),
-                current: current.is_some_and(|open| same_folder(open, &root)),
+                current: current.is_some_and(|open| holds(&root, open)),
                 root,
             })
             .collect()
@@ -83,8 +83,13 @@ impl RecentWorkspaces for UserRecent {
         } else {
             root.to_path_buf()
         };
-        let list = recent::remember(self.stored(), root.clone(), |a, b| same_folder(a, b));
-        self.save(&list)?;
+        // A linked worktree of a listed project is opened under it, not as another one.
+        let stored = self.stored();
+        let own = stored.iter().any(|listed| same_folder(listed, &root));
+        if own || !stored.iter().any(|listed| holds(listed, &root)) {
+            let list = recent::remember(stored, root.clone(), |a, b| same_folder(a, b));
+            self.save(&list)?;
+        }
         let text = serde_json::to_string(&root).map_err(io::Error::other)?;
         match self.last_file() {
             Some(path) => preferences::write_atomic(&path, text.as_bytes()),
@@ -95,7 +100,7 @@ impl RecentWorkspaces for UserRecent {
     fn last(&self) -> Option<PathBuf> {
         let text = read_small(&self.last_file()?)?;
         let last: PathBuf = serde_json::from_str(&text).ok()?;
-        let listed = self.stored().iter().any(|root| same_folder(root, &last));
+        let listed = self.stored().iter().any(|root| holds(root, &last));
         (listed && last.is_dir()).then_some(last)
     }
 
@@ -107,7 +112,7 @@ impl RecentWorkspaces for UserRecent {
 
     fn forget(&self, root: &Path) -> io::Result<()> {
         let mut list = self.stored();
-        list.retain(|stored| !same_folder(stored, root));
+        list.retain(|stored| !holds(stored, root));
         self.save(&list)
     }
 
@@ -131,6 +136,21 @@ impl RecentWorkspaces for UserRecent {
 
 fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether `folder` is `project` or one of its linked worktrees.
+fn holds(project: &Path, folder: &Path) -> bool {
+    same_folder(project, folder) || main_of(folder).is_some_and(|main| same_folder(project, &main))
+}
+
+/// The main folder of a linked worktree, from its `.git` file. Runs nothing.
+fn main_of(folder: &Path) -> Option<PathBuf> {
+    let text = read_small(&folder.join(".git"))?;
+    let git = folder.join(text.strip_prefix("gitdir:")?.trim());
+    let worktrees = git.parent()?;
+    let common = worktrees.parent()?;
+    let linked = worktrees.file_name()? == "worktrees" && common.file_name()? == ".git";
+    linked.then(|| common.parent().map(Path::to_path_buf))?
 }
 
 /// The text of a regular file of acceptable size. Never blocks on a pipe or a device.

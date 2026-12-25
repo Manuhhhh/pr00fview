@@ -160,3 +160,30 @@ fn listed_entries_carry_the_project_name() {
     store.remember(&a).unwrap();
     assert_eq!(store.list(None)[0].name, "gridlib");
 }
+
+#[test]
+fn a_linked_worktree_belongs_to_its_listed_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (main, tree) = (folder(tmp.path(), "main"), folder(tmp.path(), "tree"));
+    let git = folder(&main, ".git/worktrees/tree");
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+    let other = folder(tmp.path(), "other");
+    let store = UserRecent::in_config(&tmp.path().join("config"));
+
+    // Without its project listed it is a project of its own.
+    store.remember(&tree).unwrap();
+    assert_eq!(roots(&store), std::slice::from_ref(&tree));
+    store.forget(&tree).unwrap();
+
+    store.remember(&other).unwrap();
+    store.remember(&main).unwrap();
+    store.remember(&tree).unwrap();
+    assert_eq!(roots(&store), [main.clone(), other.clone()]);
+    assert_eq!(store.last(), Some(tree.clone()));
+    let current: Vec<_> = store.list(Some(&tree)).iter().map(|r| r.current).collect();
+    assert_eq!(current, [true, false]);
+    // Removing the open project takes it off from any of its worktrees.
+    store.forget(&tree).unwrap();
+    assert_eq!(roots(&store), [other]);
+    assert_eq!(store.last(), None);
+}

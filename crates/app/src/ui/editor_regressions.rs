@@ -3865,6 +3865,7 @@ mod workspace_selector {
     use std::sync::Mutex;
 
     use pr00fview_core::ports::recent::{Recent, RecentWorkspaces};
+    use pr00fview_core::ports::worktree::Worktree;
 
     use super::super::menubar::MenuKey;
     use super::gathered_panel::later;
@@ -3961,7 +3962,7 @@ mod workspace_selector {
                 });
             },
             move |v, _| {
-                assert!(v.root.is_none() && v.selector.name.is_none());
+                assert!(v.root.is_none() && v.selector.entries.iter().all(|e| !e.current));
                 assert!(v.windows.files.is_empty() && v.discard.is_none());
                 assert_eq!(*seen.lock().unwrap(), [PathBuf::from("/open")]);
             },
@@ -4023,7 +4024,7 @@ mod workspace_selector {
             |v, cx| v.open_last_workspace(cx),
             |v, _| {
                 assert_eq!(v.root, Some(PathBuf::from("/open")));
-                assert_eq!(v.selector.name.as_deref(), Some("name of /open"));
+                assert!(v.selector.entries.iter().any(|e| e.current));
             },
         );
         assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/open")]);
@@ -4098,11 +4099,18 @@ mod workspace_selector {
     }
 
     #[test]
-    fn the_arrows_and_enter_open_an_entry_and_escape_opens_none() {
+    fn the_arrows_and_enter_open_a_worktree_and_escape_opens_none() {
         let opened = run(
             Some("/open"),
             |v, cx| {
-                listed(v);
+                v.selector.open = true;
+                v.selector.here = Some(0);
+                v.selector.trees = ["/open", "/other"]
+                    .map(|folder| Worktree {
+                        folder: folder.into(),
+                        ..Worktree::default()
+                    })
+                    .into();
                 assert!(v.selector_key(MenuKey::Close, cx));
                 assert!(!v.selector_key(MenuKey::Step(1), cx));
                 assert!(!v.selector_key(MenuKey::Step(1), cx));

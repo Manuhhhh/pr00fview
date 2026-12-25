@@ -147,7 +147,7 @@ Open a workspace and let Pr00fview find the files:
 A workspace follows one convention: Rust files in `src/**/*.rs` and Lean specs directly
 in `verification/*.lean`. For each review target the Aeneas module is
 the file name (`mod.rs` uses its directory name) and each file is linked against all the
-Lean specs. Use the workspace selector in the top bar or **Archivo › Abrir…** to switch workspace.
+Lean specs. Use the **Projects** panel of the side bar or **Archivo › Abrir…** to switch project; the selector in the top bar switches between the Git worktrees of the open one.
 
 The side bar slides closed and open, and the initials fade in and out with it.
 
@@ -158,13 +158,11 @@ initials: a press opens one, resting the pointer names it, its border takes the 
 waits for you and a charge running around the
 border marks a working agent.
 
-### Recent workspaces
+### Projects and worktrees
 
-The button beside the menus names the open workspace: the `[package]` name in its `Cargo.toml`,
-otherwise the `name` in its `package.json`, otherwise the folder name. Reading it runs nothing
-from the project. It lists up to 10 recently opened workspaces, with name and
-path: a new one goes first, and dragging an entry onto another moves it there for good. It marks the current one and offers **Open folder…**, always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. **↑/↓** choose, **Enter** or **Space**
-open, **Escape** or a press outside close. Switching asks before dropping unsaved changes.
+The **Projects** panel of the side bar (the layers icon) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. A new one goes first, and dragging an entry onto another moves it there for good. The current one is highlighted, and **Open folder…** is always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. Switching asks before dropping unsaved changes.
+
+In a Git repository the button beside the menus names the branch of the open worktree, or its folder when detached. Its list opens another worktree of the same repository, and **Manage worktrees…** creates and removes them. **↑/↓** choose, **Enter** or **Space** open, **Escape** or a press outside close. A linked worktree of a listed project is not listed as a project of its own. The branch name is read when the folder is opened and when the list is opened.
 
 Without an argument Pr00fview reopens the last workspace whose folder still exists; an argument
 always wins. The first time there is none: choose a folder with **File → Open…**. The list is `pr00fview/workspaces.json` under `$XDG_CONFIG_HOME` (or
@@ -185,7 +183,7 @@ Or review one pair of files against an explicit module:
 
 The arrow tab between the code and its checks hides them and brings them back; it is at the right edge of the window while they are hidden, and at the bottom when the window is too narrow to have them at the side. **View › Code**, **Both** and **Checks** (keys **1**, **2** and **3**) do the same, and **Checks** leaves them alone on screen.
 
-The top bar holds the logo, the menus, the [workspace selector](#recent-workspaces) with the open file. A narrow window wraps the bar onto more lines. Menus only offer what Pr00fview already does, with its shortcut; an entry that does not apply now is dimmed.
+The top bar holds the logo, the menus, the [worktree selector](#projects-and-worktrees) with the open file. A narrow window wraps the bar onto more lines. Menus only offer what Pr00fview already does, with its shortcut; an entry that does not apply now is dimmed.
 
 | Menu | Entries |
 | --- | --- |
@@ -199,7 +197,7 @@ The top bar holds the logo, the menus, the [workspace selector](#recent-workspac
 
 Click a title, or press **F10** (not while a terminal has the keyboard); with a menu open, point at another title to switch. **←/→** change menu, **↑/↓** choose, **Enter** or **Space** run, **Escape** or a press outside close. While a menu is open no key reaches the editor or a terminal. With a terminal shown, entries that would act on the hidden code are dimmed; the view choices and the function arrows go back to the code. Nothing in the bar starts a verification except **Verify**.
 
-An extension that is allowed to run may [add to the bar](#what-goes-around-the-code): its menus go before **Help**, and its selectors and buttons beside the workspace.
+An extension that is allowed to run may [add to the bar](#what-goes-around-the-code): its menus go before **Help**, and its selectors and buttons beside the worktree.
 
 ## Workspace navigation
 
