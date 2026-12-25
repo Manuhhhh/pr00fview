@@ -34,6 +34,7 @@ pub enum Error {
     /// The service speaks another version, or does not know the question.
     Unsupported,
     Refused(Refusal),
+    Spawn(super::Refused),
     Io(io::Error),
 }
 

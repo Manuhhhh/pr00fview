@@ -1454,3 +1454,27 @@ fn nothing_is_closed_in_bulk_while_reconnecting() {
         assert_eq!(v.terminals.sessions.len(), 2);
     });
 }
+
+#[test]
+fn a_spawned_terminal_is_listed_and_started_while_the_shown_one_stays() {
+    with_view(|v, cx| {
+        let (host, [(first_id, first), _]) = overview_of_two(v, cx);
+        v.show_terminal(first_id, cx);
+        host.asked();
+
+        let folder = PathBuf::from("/w/api-worktrees/feat-x");
+        host.answer([Update::Spawn {
+            folder: folder.clone(),
+            name: "feat/x".into(),
+        }]);
+        v.poll_terminals(cx);
+
+        assert_eq!(v.terminals.selected, Some(first_id));
+        assert_eq!(v.terminals.sessions.len(), 3);
+        let spawned = v.terminals.sessions.all().last().unwrap();
+        assert_eq!((spawned.name.as_str(), &spawned.cwd), ("feat/x", &folder));
+        let tab = spawned.active_tab().id;
+        assert_ne!(tab, first);
+        assert!(host.asked().contains(&Command::Launch { tab, cwd: folder }));
+    });
+}

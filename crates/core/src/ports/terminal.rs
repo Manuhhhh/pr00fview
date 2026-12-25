@@ -158,6 +158,11 @@ pub enum Update {
     /// Every record the service holds for the list; the rest was lost.
     Snapshot(Vec<(u64, TabState)>),
     State(u64, TabState),
+    /// An agent asked for a terminal in `folder`: the window lists it, without showing it.
+    Spawn {
+        folder: PathBuf,
+        name: String,
+    },
     Screen(u64, Arc<Screen>),
     /// The agent in a tab's foreground, sent when it changes, on screen or not.
     Agent(u64, Option<Presence>),

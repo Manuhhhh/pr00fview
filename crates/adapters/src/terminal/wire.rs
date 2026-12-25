@@ -287,14 +287,16 @@ pub fn activity(activity: Activity) -> &'static str {
     }
 }
 
+pub fn read_activity(value: &Value) -> Option<Activity> {
+    Activity::ALL.into_iter().find(|a| *value == activity(*a))
+}
+
 /// An agent or activity this build does not know is shown as none.
 pub fn read_presence(value: &Value) -> Option<Presence> {
     let agent = value["agent"].as_str()?;
     Some(Presence {
         agent: Agent::ALL.into_iter().find(|a| a.command() == agent)?,
-        activity: Activity::ALL
-            .into_iter()
-            .find(|a| value["activity"] == activity(*a)),
+        activity: read_activity(&value["activity"]),
     })
 }
 
@@ -302,6 +304,9 @@ pub fn read_presence(value: &Value) -> Option<Presence> {
 pub fn encode_update(update: &Update) -> Option<Value> {
     Some(match update {
         Update::Link(_) => return None,
+        Update::Spawn { folder, name } => {
+            json!({"is": "spawn", "folder": folder.to_string_lossy(), "name": name})
+        }
         Update::Snapshot(records) => {
             let records: Vec<Value> = records
                 .iter()
@@ -358,6 +363,10 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 .collect::<Option<_>>()?,
         ),
         "state" => Update::State(number(&value["tab"])?, read_state(&value["state"])?),
+        "spawn" => Update::Spawn {
+            folder: value["folder"].as_str()?.into(),
+            name: value["name"].as_str()?.into(),
+        },
         "screen" => {
             let lines = value["lines"]
                 .as_array()?

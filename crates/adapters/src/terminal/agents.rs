@@ -3,6 +3,8 @@
 
 mod answers;
 pub use answers::*;
+mod orchestration;
+pub use orchestration::*;
 
 use super::{
     endpoint::{self, Env},
@@ -11,6 +13,7 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -41,8 +44,29 @@ pub(super) fn read_refusal(code: &str) -> Option<Refusal> {
 }
 
 pub(super) enum Question {
-    List { from: u64 },
-    Tell { from: u64, to: u64, text: String },
+    List {
+        from: u64,
+    },
+    Tell {
+        from: u64,
+        to: u64,
+        text: String,
+    },
+    Ready {
+        from: u64,
+    },
+    Spawn {
+        from: u64,
+        folder: PathBuf,
+        task: PathBuf,
+    },
+    Report {
+        from: u64,
+        text: String,
+    },
+    News {
+        from: u64,
+    },
 }
 
 pub(super) fn terminal_value(list: &str, tab: u64) -> String {
@@ -58,6 +82,17 @@ pub(super) fn decode_question(value: &Value) -> Option<Question> {
             to: value["to"].as_u64()?,
             text: value["text"].as_str()?.into(),
         },
+        "ready" => Question::Ready { from: from? },
+        "spawn" => Question::Spawn {
+            from: from?,
+            folder: value["folder"].as_str()?.into(),
+            task: value["task"].as_str()?.into(),
+        },
+        "report" => Question::Report {
+            from: from?,
+            text: value["text"].as_str()?.into(),
+        },
+        "news" => Question::News { from: from? },
         _ => return None,
     })
 }

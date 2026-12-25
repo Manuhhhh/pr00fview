@@ -11,7 +11,7 @@ use super::{
 use crate::{preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
-        agent::{Activity, Chime, Presence, Records, chime, clean, letter},
+        agent::{Activity, Agent, Chime, Presence, Records, chime, clean, letter},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
@@ -78,6 +78,8 @@ struct Client {
     size: (u16, u16),
     /// Its screen changed since the last one sent.
     stale: bool,
+    /// A window shows the list; a program asking a question only greets it.
+    window: bool,
     published: Instant,
 }
 
@@ -162,6 +164,8 @@ fn ring(chime: Chime) {
     });
 }
 
+mod orchestration;
+
 struct Service {
     env: Env,
     work: SyncSender<Work>,
@@ -172,6 +176,8 @@ struct Service {
     serial: u64,
     idle_since: Instant,
     probed: Instant,
+    spawned: Vec<orchestration::Spawned>,
+    reports: Vec<orchestration::Report>,
 }
 
 /// Writes a window's mail until it is closed.
@@ -242,6 +248,7 @@ impl Service {
                 shown: None,
                 size: (80, 24),
                 stale: false,
+                window: false,
                 published: Instant::now() - FRAME,
             },
         );
@@ -322,6 +329,7 @@ impl Service {
         let shown = client.shown.map(|tab| (list.clone(), tab));
         match command {
             Command::Connect => {
+                client.window = true;
                 let records = self
                     .terminals
                     .iter()
@@ -443,6 +451,17 @@ impl Service {
             agents::Question::Tell { from, to, text } => {
                 agents::encode_told(self.tell(list, from, to, &text))
             }
+            agents::Question::Ready { from } => {
+                agents::encode_refused("ready", self.ready(list, from))
+            }
+            agents::Question::Spawn { from, folder, task } => {
+                let done = self.spawn_worker(list, from, folder, &task);
+                agents::encode_refused("spawned", done)
+            }
+            agents::Question::Report { from, text } => {
+                agents::encode_refused("reported", self.report(list, from, &text))
+            }
+            agents::Question::News { from } => agents::encode_news(&self.news(list, from)),
         }
     }
 
@@ -612,6 +631,7 @@ impl Service {
             Ok(terminal) => {
                 self.terminals.insert(name.clone(), terminal);
                 // No screen yet: a blank one would make the prompt wait for the next frame.
+                self.start_spawned(&name, cwd);
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
             }
             Err(fault) => {
@@ -891,6 +911,8 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         serial: 0,
         idle_since: Instant::now(),
         probed: Instant::now(),
+        spawned: Vec::new(),
+        reports: Vec::new(),
     };
     service.run(received, grace);
     serving.finish()

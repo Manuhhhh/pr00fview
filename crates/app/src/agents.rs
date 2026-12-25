@@ -2,10 +2,18 @@
 //! writes to them. Its readers are programs, so it speaks English only.
 use pr00fview_core::{
     domain::agent::Activity,
-    ports::git::{GitRead, Status},
+    ports::{
+        git::{GitRead, Status},
+        worktree::{CreateError, Worktrees},
+    },
 };
-use std::{fmt::Write, io, path::Path};
-use verify_core::terminal::agents::{self, Agents, Error, Refusal};
+use std::{
+    fmt::Write,
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+use verify_core::terminal::agents::{self, Agents, Error, News, Refusal, Refused, WorkerState};
 
 /// Changed files listed for each agent.
 const MAX_FILES: usize = 30;
@@ -36,6 +44,128 @@ pub fn tell(to: u64, text: &str) -> i32 {
     }
 }
 
+/// What a worker is told besides its task.
+fn brief(task: &str, branch: &str) -> String {
+    format!(
+        "# Task on branch {branch}\n\n{task}\n\n## How to work\n\n\
+         - You are in a worktree of your own on that branch. Commit your work there.\n\
+         - Do not merge, push or touch other worktrees.\n\
+         - When you are done, or if you cannot go on, run:\n  \
+         `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n"
+    )
+}
+
+pub fn spawn(branch: &str, task: &str) -> i32 {
+    let env = std::env::vars_os().collect();
+    // Asked first: nothing is created for a terminal that could not be opened.
+    if let Err(e) = agents::ready(&env) {
+        return fail(&e);
+    }
+    let git = verify_core::navigation::Project;
+    let root = match std::env::current_dir() {
+        Ok(root) => root,
+        Err(e) => return fail(&Error::Io(e)),
+    };
+    let plan = match git.plan(&root, branch, None) {
+        Ok(plan) => plan,
+        Err(e) => return not_created(&e),
+    };
+    // Its hooks are programs of the repository: the window asks before running them.
+    if let Err(e) = git.create(&root, &plan, false) {
+        return not_created(&e);
+    }
+    let folder = plan.folder.display();
+    let started = agents::save_task(&brief(task, &plan.branch))
+        .map_err(Error::Io)
+        .and_then(|task| agents::spawn(&env, &plan.folder, &task));
+    match started {
+        Ok(()) => {
+            println!(
+                "Opened a worker on branch {} in {folder}. Run pr00fview --agents wait to \
+                 hear from it.",
+                plan.branch
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("pr00fview: the worktree {folder} was created, with no worker in it");
+            fail(&e)
+        }
+    }
+}
+
+fn not_created(error: &CreateError) -> i32 {
+    let why = match error {
+        CreateError::BranchTaken(branch) => format!("the branch {branch} already exists"),
+        CreateError::FolderTaken(folder) => format!("{} already exists", folder.display()),
+        CreateError::NoStart => "there is no commit to start from".into(),
+        CreateError::Git(why) => why.clone(),
+        CreateError::Halfway { reason, .. } => format!("{reason}; part of it was left behind"),
+    };
+    eprintln!("pr00fview: {why}");
+    1
+}
+
+pub fn report(text: &str) -> i32 {
+    let env = std::env::vars_os().collect();
+    match agents::report(&env, text) {
+        Ok(()) => {
+            println!("Reported.");
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// How long one `wait` waits: agents end a command of theirs after two minutes.
+const PATIENCE: Duration = Duration::from_secs(100);
+
+pub fn wait() -> i32 {
+    let env = std::env::vars_os().collect();
+    let until = Instant::now() + PATIENCE;
+    loop {
+        let news = match agents::news(&env) {
+            Ok(news) => news,
+            Err(e) => return fail(&e),
+        };
+        let fresh = !news.reports.is_empty() || news.workers.iter().any(|w| w.fresh);
+        if fresh || news.workers.is_empty() || Instant::now() >= until {
+            print!("{}", tidings(&news));
+            return 0;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn tidings(news: &News) -> String {
+    let mut out = String::new();
+    for (folder, text) in &news.reports {
+        out.push_str(&format!(
+            "Report of the worker in {} (its claim, not proof: check it):\n{text}\n\n",
+            folder.display()
+        ));
+    }
+    if news.workers.is_empty() {
+        out.push_str("No worker is open.\n");
+        return out;
+    }
+    for worker in &news.workers {
+        let state = match worker.state {
+            WorkerState::Starting => "starting",
+            WorkerState::Gone => "its terminal ended",
+            WorkerState::Running(Some(Activity::Working)) => "working",
+            WorkerState::Running(Some(Activity::AwaitingReply)) => {
+                "waiting for the user: ask them to answer in its terminal"
+            }
+            WorkerState::Running(Some(Activity::Done)) => "finished its turn",
+            WorkerState::Running(Some(Activity::Error)) => "reports an error",
+            WorkerState::Running(None) => "running, it says nothing",
+        };
+        out.push_str(&format!("- {}: {state}\n", worker.folder.display()));
+    }
+    out
+}
+
 fn fail(error: &Error) -> i32 {
     eprintln!("pr00fview: {}", explain(error));
     1
@@ -52,6 +182,14 @@ fn explain(error: &Error) -> String {
                 .into()
         }
         Error::Io(e) => format!("cannot reach the terminal service: {e}"),
+        Error::Spawn(why) => match why {
+            Refused::NoWindow => "open a Pr00fview window: it lists the terminals",
+            Refused::UnknownSender => "your terminal is no longer running",
+            Refused::UnsafePath => "the path of the task cannot be typed in a shell",
+            Refused::NotSpawned => "no agent spawned this terminal, so nobody awaits a report",
+            Refused::TooLong => "the report is longer than 16 KiB",
+        }
+        .into(),
         Error::Refused(why) => match why {
             Refusal::Yourself => "that is your own terminal",
             Refusal::TooLong => "the message is longer than 16 KiB",

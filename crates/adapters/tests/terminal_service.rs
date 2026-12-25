@@ -1130,3 +1130,93 @@ fn notes_without_a_service_are_not_left_and_none_is_started_for_them() {
         "{answers:?}"
     );
 }
+
+/// Stands for an agent that keeps the prompt it was started with in `<folder>/got`.
+fn prompted_agent(folder: &Path, name: &str) {
+    let path = folder.join(name);
+    fs::write(&path, "#!/bin/sh\nprintf %s \"$1\" >got\nsleep 30\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn an_agent_spawns_a_worker_hears_its_report_and_learns_that_it_left() {
+    let mut sandbox = Sandbox::new();
+    let work = sandbox.work();
+    let bin = sandbox.root.path().join("bin");
+    let folder = work.join("feature");
+    for new in [&bin, &folder] {
+        fs::create_dir(new).unwrap();
+    }
+    prompted_agent(&bin, "claude");
+    sandbox.env.insert(
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", bin.display()).into(),
+    );
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(
+        &host,
+        "printf %s \"$PR00FVIEW_TERMINAL\" > me; echo said-$((1+1))",
+    );
+    seen.shows(&host, "said-2");
+    let me = fs::read_to_string(work.join("me")).unwrap();
+    let (_, list) = me.split_once(':').unwrap();
+    let inside = |tab: u64| {
+        let mut env = sandbox.env.clone();
+        env.insert(TERMINAL_VARIABLE.into(), format!("{tab}:{list}").into());
+        env
+    };
+    let boss = inside(1);
+    let task = work.join("task.md");
+
+    agents::ready(&boss).unwrap();
+    // It would be read by the shell.
+    assert!(matches!(
+        agents::spawn(&boss, &folder, &work.join("$(x).md")),
+        Err(agents::Error::Spawn(agents::Refused::UnsafePath))
+    ));
+    agents::spawn(&boss, &folder, &task).unwrap();
+    seen.until(&host, "the request for a terminal", |s| {
+        s.updates.iter().any(
+            |u| matches!(u, Update::Spawn { folder: f, name } if *f == folder && name == "feature"),
+        )
+    });
+    assert_eq!(agents::news(&boss).unwrap().workers[0].tab, None);
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    let prompt = format!("Read {} and do the task it describes.", task.display());
+    until("the prompt", || {
+        fs::read_to_string(folder.join("got")).is_ok_and(|got| got == prompt)
+    });
+
+    assert!(matches!(
+        agents::report(&boss, "mine"),
+        Err(agents::Error::Spawn(agents::Refused::NotSpawned))
+    ));
+    agents::report(&inside(2), "done\x1b[2J").unwrap();
+    let news = agents::news(&boss).unwrap();
+    assert_eq!(news.reports, [(folder.clone(), "done[2J".to_owned())]);
+    assert_eq!(news.workers[0].tab, Some(2));
+    // Told once.
+    assert!(agents::news(&boss).unwrap().reports.is_empty());
+
+    host.send(Command::Close { tab: 2 });
+    until("the worker leaving", || {
+        let news = agents::news(&boss).unwrap();
+        news.workers
+            .iter()
+            .any(|w| w.state == agents::WorkerState::Gone && w.fresh)
+    });
+    assert!(agents::news(&boss).unwrap().workers.is_empty());
+
+    drop(host);
+    until("no window", || {
+        matches!(
+            agents::ready(&boss),
+            Err(agents::Error::Spawn(agents::Refused::NoWindow))
+        )
+    });
+}
