@@ -1,0 +1,23 @@
+# Pr00fview · Terminals view
+
+Goal: see and quickly close the terminals of every project. Branch `feat/terminals-view` from `develop`. Delivery: `ask-on-risk`. Tests: `./flint test --locked -p <package> <filter>`.
+
+## Specs
+
+- **S1.** A "Terminals" button in the side bar rail opens a view that uses the whole main area, not a narrow panel. The side bar list stays as it is. Pressing it again, Esc, or opening anything else leaves the view.
+- **S2.** It lists the terminals of all projects at once, grouped project → worktree. The association is derived from the folder the terminal was opened in; nothing new is persisted. A folder outside Git is its own project. Each row shows the branch, the agent or "shell", its state and a close button that is always visible. Selecting a row opens that terminal.
+- **S3.** The close button of a row behaves as the one in the side bar.
+- **S4.** "Close finished (N)" closes at once the terminals where every tab has ended or is a shell with nothing running, and no tab has an agent. A project or worktree header closes all of its terminals.
+- **S5.** A bulk close never ends a terminal with an agent working or waiting for a response, nor a pinned one.
+
+Assumption: a header's close needs a second press unless the user chose not to be asked. The "2h" age column of the sketch is left out: no start time is kept.
+
+## Tasks
+
+- T1 (S2, S4, S5) domain: placing, grouping and what counts as finished. inline. done, `feat(core)` commit (RED 4 failed, GREEN 4 passed)
+- T2 (S1-S3) view, rail button and leaving it. inline. pending
+- T3 (S4, S5) bulk close. inline. pending
+
+## Log
+
+- L1 (2026-12-25): "Sí, implementalo así, con el botón de Terminales en la sidebar". Accepted sketch and earlier answers: "todos los proyectos a la vez. Para poder cerrar las terminales con rapidez. Creo que estaria bueno unn boton en la sidebar para tener ese recuadro con mas espacio".
