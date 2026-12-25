@@ -109,20 +109,31 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> i32 {
     }
 }
 
-/// The command that removes the worktree of a worker that was not opened.
+/// How to remove the worktree of a worker that was not opened.
+#[cfg(not(windows))]
 fn recovery(folder: &str, branch: &str) -> String {
-    #[cfg(not(windows))]
     use crate::shell::quoted;
-    #[cfg(windows)]
-    use crate::shell::quoted_windows as quoted;
-    // Windows PowerShell has no `&&`. Running the second alone is harmless: Git keeps a
-    // branch that a worktree still holds.
-    let then = if cfg!(windows) { "\n" } else { " && " };
     format!(
-        "git worktree remove {}{then}git branch -d {}",
+        "git worktree remove {} && git branch -d {}",
         quoted(folder),
         quoted(branch)
     )
+}
+
+/// How to remove the worktree of a worker that was not opened. Windows PowerShell has no
+/// `&&`; running the second alone is harmless, as Git keeps a branch a worktree still holds.
+#[cfg(windows)]
+fn recovery(folder: &str, branch: &str) -> String {
+    use crate::shell::quoted_windows;
+    match (quoted_windows(folder), quoted_windows(branch)) {
+        (Some(folder), Some(branch)) => {
+            format!("\ngit worktree remove {folder}\ngit branch -d {branch}")
+        }
+        // Nothing to paste: a shell would read part of a name as a command.
+        _ => "remove that worktree and its branch by hand, as their names are not safe to \
+              paste in a shell"
+            .into(),
+    }
 }
 
 fn not_created(error: &CreateError) -> i32 {
