@@ -470,6 +470,8 @@ The list (names, folders, tabs, identifiers and last known states) is stored in 
 
 ### Coding agents
 
+[The agent workflow](docs/agent-workflow.md) explains the words used here (session, tab, orchestrator, worker) and how a request becomes a result.
+
 When the program in a tab's foreground is a coding agent, the row and the tab name it next to the session name, which never changes. It is recognized by the running program (or, under `node`, `bun`, `deno` or a shell, by the script it runs), not by arguments, folder names or printed text, and the mark goes away when it exits.
 
 | Profile | Command | Seen with the real program |
