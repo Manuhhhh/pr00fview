@@ -1,6 +1,8 @@
 //! The side bar panel with the terminals of every project, grouped by where each one is. The
 //! main area stays for the terminal itself.
 use super::*;
+use crate::ui::style::sized_icon;
+use list::Name;
 use pr00fview_core::domain::terminal_overview::{
     Place, ProjectGroup, TabFacts, Tree, finished, group, place,
 };
@@ -219,9 +221,9 @@ impl ReviewView {
         }))
     }
 
-    /// The close control of a header, absent when it would close nothing. It says so once it
-    /// waits for the second press.
-    fn group_button(
+    /// The close control of a header: a quiet × in line with those of the rows, seen while the
+    /// pointer is on the header. Once pressed it stays and says what a second press does.
+    fn group_close(
         &self,
         element: (&'static str, usize),
         group: Group,
@@ -230,15 +232,32 @@ impl ReviewView {
     ) -> Option<gpui::Stateful<Div>> {
         let armed = self.terminals.overview.armed.as_ref() == Some(&group);
         let count = ids.iter().filter(|&&id| self.closes_in_bulk(id)).count();
-        let label = if armed {
-            localize!("Confirmar: cerrar {}", "Confirm: close {}", count)
-        } else {
-            localize!("Cerrar {}", "Close {}", count)
-        };
-        (count > 0).then(|| {
-            small_button(element, label, true).on_click(
+        let hover: gpui::SharedString =
+            localize!("Cerrar terminales: {}", "Close terminals: {}", count).into();
+        let control = row()
+            .id(element)
+            .flex_none()
+            .h(zpx(22.))
+            .min_w(zpx(22.))
+            .justify_center()
+            .rounded(zpx(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::hover_strong())))
+            .on_click(
                 cx.listener(move |v, _, _, cx| v.close_group(group.clone(), ids.clone(), cx)),
-            )
+            );
+        (count > 0).then(|| match armed {
+            true => control
+                .px(zpx(8.))
+                .bg(rgb(ink::hover()))
+                .text_size(zpx(11.))
+                .text_color(rgb(ink::red()))
+                .child(localize!("¿Cerrar {}?", "Close {}?", count)),
+            false => control
+                .invisible()
+                .group_hover(element_group(element), |s| s.visible())
+                .tooltip(move |_, cx| cx.new(|_| Name(hover.clone())).into())
+                .child(icon(Icon::Close, ink::muted())),
         })
     }
 
@@ -246,54 +265,68 @@ impl ReviewView {
         let done = self.finished_terminals().len();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for (at, project) in self.overview_groups(cx).into_iter().enumerate() {
-            let ids = project.worktrees.iter().flat_map(|w| w.sessions.clone());
+            let sessions = project.worktrees.iter().flat_map(|w| w.sessions.clone());
+            let ids: Vec<u64> = sessions.collect();
+            let total = ids.len();
             let key = (true, project.folder.clone());
+            let element = ("close-project", at);
             rows.push(
                 row()
+                    .group(element_group(element))
                     .gap(zpx(8.))
                     .px(zpx(12.))
-                    .pt(zpx(10.))
-                    .pb(zpx(2.))
+                    .h(zpx(28.))
+                    .when(at > 0, |el| {
+                        el.mt(zpx(8.)).border_t_1().border_color(rgb(ink::line()))
+                    })
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(ink::white()))
                             .child(folder_name(&project.folder)),
                     )
-                    .children(self.group_button(("close-project", at), key, ids.collect(), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(zpx(11.))
+                            .text_color(rgb(ink::muted()))
+                            .child(total.to_string()),
+                    )
+                    .children(self.group_close(element, key, ids, cx))
                     .into_any_element(),
             );
-            for tree in project.worktrees {
+            for (place, tree) in project.worktrees.into_iter().enumerate() {
                 // Unique among all of them: its first terminal is in no other folder.
                 let first = tree.sessions.first().map_or(0, |&id| id as usize);
                 let name = tree.branch.unwrap_or_else(|| folder_name(&tree.folder));
                 let found = self.terminals.overview.changes.get(&tree.folder).copied();
                 let key = (false, tree.folder);
+                let element = ("close-worktree", first);
                 rows.push(
                     row()
-                        .gap(zpx(8.))
-                        .pl(zpx(20.))
-                        .pr(zpx(12.))
-                        .h(zpx(26.))
+                        .group(element_group(element))
+                        .gap(zpx(6.))
+                        .px(zpx(12.))
+                        .h(zpx(24.))
+                        // A line between one working folder and the next.
+                        .when(place > 0, |el| {
+                            el.mt(zpx(6.)).border_t_1().border_color(rgb(ink::white()))
+                        })
                         .text_size(zpx(12.))
                         .text_color(rgb(ink::muted()))
+                        .child(sized_icon(Icon::Git, ink::muted(), 0.75))
                         .child(div().min_w_0().truncate().child(name))
                         .children(found.map(counters))
                         .child(div().flex_1())
-                        .children(self.group_button(
-                            ("close-worktree", first),
-                            key,
-                            tree.sessions.clone(),
-                            cx,
-                        ))
+                        .children(self.group_close(element, key, tree.sessions.clone(), cx))
                         .into_any_element(),
                 );
                 for id in tree.sessions {
                     if let Some(session) = self.terminals.sessions.get(id) {
-                        let row = self.terminal_row(session, cx);
-                        rows.push(div().pl(zpx(16.)).child(row).into_any_element());
+                        let row = self.terminal_row(session, true, cx);
+                        rows.push(div().pl(zpx(12.)).child(row).into_any_element());
                     }
                 }
             }
@@ -304,15 +337,6 @@ impl ReviewView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when(done > 0, |el| {
-                let label = localize!("Cerrar finalizadas ({})", "Close finished ({})", done);
-                el.child(
-                    row().flex_none().px(zpx(10.)).pb(zpx(6.)).child(
-                        small_button("close-finished", label, true)
-                            .on_click(cx.listener(|v, _, _, cx| v.close_finished(cx))),
-                    ),
-                )
-            })
             .children(self.terminal_service_notice())
             .child(
                 div()
@@ -330,7 +354,35 @@ impl ReviewView {
                         )
                     }),
             )
+            // At the foot, apart from the list, so it never moves what is about to be pressed.
+            .when(done > 0, |el| {
+                el.child(
+                    row()
+                        .id("close-finished")
+                        .flex_none()
+                        .h(zpx(32.))
+                        .px(zpx(12.))
+                        .border_t_1()
+                        .border_color(rgb(ink::line()))
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(ink::hover())).text_color(rgb(ink::white())))
+                        .on_click(cx.listener(|v, _, _, cx| v.close_finished(cx)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(tr("Cerrar finalizadas", "Close finished")),
+                        )
+                        .child(done.to_string()),
+                )
+            })
     }
+}
+
+/// The hover group of a header, unique for each one.
+fn element_group((kind, at): (&'static str, usize)) -> gpui::SharedString {
+    format!("{kind}-{at}").into()
 }
 
 #[cfg(test)]

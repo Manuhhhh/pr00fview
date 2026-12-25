@@ -7,7 +7,7 @@ use pr00fview_core::domain::{agent::Presence, terminal::Session};
 use std::time::Duration;
 
 /// The tooltip of an initial.
-struct Name(gpui::SharedString);
+pub(super) struct Name(pub(super) gpui::SharedString);
 
 impl gpui::Render for Name {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -240,7 +240,7 @@ impl ReviewView {
         let query = terminals.query(cx).to_string();
         let mut rows = Vec::new();
         for session in terminals.sessions.matching(&query) {
-            rows.push(self.terminal_row(session, cx));
+            rows.push(self.terminal_row(session, false, cx));
         }
         let focus = terminals.filter.focus_handle(cx);
         block
@@ -284,9 +284,21 @@ impl ReviewView {
             )
     }
 
+    /// What a row says when nothing else does.
+    fn shell_state(&self, session: &Session, working: bool) -> &'static str {
+        let free = &self.terminals.free;
+        match working {
+            true => activity_text(Some(Activity::Working)),
+            false if session.tabs.iter().all(|t| free.contains_key(&t.id)) => tr("Libre", "Idle"),
+            false => tr("Ejecutando", "Running"),
+        }
+    }
+
+    /// `grouped` under its folder, which is then not said again.
     pub(super) fn terminal_row(
         &self,
         session: &Session,
+        grouped: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let id = session.id;
@@ -385,13 +397,21 @@ impl ReviewView {
                     .gap(zpx(4.))
                     .text_size(zpx(11.))
                     .text_color(rgb(ink::muted()))
-                    .child(div().min_w_0().truncate().child(folder))
-                    .children(state.map(|state| {
-                        div()
-                            .flex_none()
-                            .text_color(rgb(color))
-                            .child(format!("· {state}"))
-                    }))
+                    .children((!grouped).then(|| div().min_w_0().truncate().child(folder)))
+                    // Alone on its line a state is always said, also that of a plain shell.
+                    .children(
+                        state
+                            .or_else(|| grouped.then(|| self.shell_state(session, busy > 0)))
+                            .map(|state| {
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(color))
+                                    .child(match grouped {
+                                        true => state.to_owned(),
+                                        false => format!("· {state}"),
+                                    })
+                            }),
+                    )
                     // In the line that is already there, so the row does not grow.
                     .children((busy > 0).then(|| {
                         row()
