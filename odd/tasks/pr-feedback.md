@@ -56,3 +56,11 @@ T1 to T3 are useful by themselves and do not wait for `diff-notes.md`.
 - L5: 2026-12-25, T1 and T2 in `490c86c`, T3 to T5 after it. Tests were written beside the code: RED was not observed. Not confirmed: the `reviewThreads` query against a real request (it needs the user's `gh` session), nor the 30 seconds of S8 in a test. The path of a comment is matched to the open folder without reading the disk, as the interface may not.
 - L6: 2026-12-25, user, while T1 was done, with a picture of two worktrees listed as gone: "Estas deberian desaparecer". Delivered apart on this branch: a deleted folder without a branch is not listed. Also fixed apart, found by the first test that drew the **PR** tab: the **Create PR** button set two hover styles.
 - L7: 2026-12-25, an independent verifier found two failures, both fixed: after a push, **Refresh** and the timer kept the old head of the open request, so a comment opened the old comparison (S3, S8); and reviews and threads did not show their own commit (S6). Also fixed: characters that cannot be seen (direction overrides, tag characters) reached the prompt. The first and the last with tests seen failing. Left: a line that matches no row leaves the file at its top without saying so; a resolved thread with more than 50 comments says there is more; a request with over 100 checks was not checked.
+- L8: 2026-12-25, native review of `develop..d1e1f5b` granted by the user (risk, resilience, reliability): approved, no blocking findings. Follow-ups, none fixed yet:
+  - With a folder below the top of the repository, a comment on a file of the top with the same name as one of the folder opens the wrong one.
+  - A line that matches no row (an old line in a fold) leaves the file at its top without saying so.
+  - Direction mark U+061C and the variation selectors U+E0100 to U+E01EF still reach the prompt.
+  - A slow discussion holds back the checks, and the timer reads all its pages again.
+  - A refresh with the agent menu open can drop chosen items without saying so.
+  - Updating references after a press on a comment forgets its line.
+  - No test of the 30 seconds nor of where the comparison scrolls.
