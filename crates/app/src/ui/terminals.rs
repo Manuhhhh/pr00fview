@@ -501,12 +501,9 @@ impl ReviewView {
 
     fn reveal_terminal(&self, cx: &App) {
         let query = self.terminals.query(cx);
-        if let Some(row) = self
-            .terminals
-            .sessions
-            .matching(query)
-            .position(|s| Some(s.id) == self.terminals.selected)
-        {
+        let selected = self.terminals.selected;
+        let rows = self.terminals.sessions.shown_rows(query, selected);
+        if let Some(row) = rows.iter().position(|(s, _)| Some(s.id) == selected) {
             self.terminals.scroll.scroll_to_item(row);
         }
     }

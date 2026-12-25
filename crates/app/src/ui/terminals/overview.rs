@@ -567,6 +567,14 @@ impl ReviewView {
                         .children(self.group_close(element, key, own, cx))
                         .into_any_element(),
                 );
+                // A search also finds the collapsed workers.
+                let under = match searched {
+                    true => {
+                        let ids: Vec<u64> = under.iter().map(|row| row.0).collect();
+                        sessions.shown_under(&ids, self.terminals.selected)
+                    }
+                    false => under,
+                };
                 for (id, guides) in under {
                     let Some(session) = self.terminals.sessions.get(id) else {
                         continue;

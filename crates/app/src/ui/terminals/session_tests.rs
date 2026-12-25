@@ -1575,6 +1575,32 @@ fn the_closed_side_bar_names_an_orchestrator_with_its_workers() {
     });
 }
 
+#[test]
+fn a_collapsed_orchestrator_hides_its_workers_and_still_signals_one_that_waits() {
+    with_view(|v, cx| {
+        crate::language::Language::English.select();
+        let (_, orchestrator, worker) = with_workers(v, cx);
+        v.show_terminal(orchestrator, cx);
+        let listed = |v: &ReviewView| {
+            let marks = v.terminal_marks();
+            marks.iter().map(|m| m.id).collect::<Vec<_>>()
+        };
+        assert_eq!(listed(v).len(), 3);
+
+        v.toggle_workers(orchestrator, cx);
+
+        assert_eq!(listed(v), [orchestrator]);
+        let mark = &v.terminal_marks()[0];
+        assert_eq!(mark.name, "api — 1 needs you · 1 done");
+        assert_eq!(mark.attention, Some(crate::ui::theme::ink::amber()));
+
+        // The one on screen stays listed, and asks nothing of its orchestrator.
+        v.show_terminal(worker, cx);
+        assert_eq!(listed(v), [orchestrator, worker]);
+        assert_eq!(v.terminal_marks()[0].attention, None);
+    });
+}
+
 fn at(
     project: &str,
     folder: &str,
