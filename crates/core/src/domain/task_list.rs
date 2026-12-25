@@ -60,7 +60,13 @@ impl TaskList {
             Some(batch) => line(batch)?,
             None => self.open_batch(),
         };
-        let id = self.tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        let id = self
+            .tasks
+            .iter()
+            .map(|t| t.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)?;
         self.tasks.push(Task {
             id,
             title,
@@ -78,7 +84,7 @@ impl TaskList {
             return current.name.to_owned();
         }
         let numbers = batches.iter().filter_map(|b| b.name.parse::<u64>().ok());
-        (numbers.max().unwrap_or(0) + 1).to_string()
+        numbers.max().unwrap_or(0).saturating_add(1).to_string()
     }
 
     /// False when there is no such task.
@@ -250,5 +256,15 @@ mod tests {
         );
         task.done = true;
         assert_eq!(states(&task), [S::Done; 5]);
+    }
+
+    #[test]
+    fn the_largest_numbers_do_not_overflow() {
+        let mut list = TaskList::default();
+        list.add("a", Some(&u64::MAX.to_string()), None);
+        assert!(list.finish(1));
+        assert_eq!(list.add("b", None, None), Some(2));
+        list.tasks[1].id = u64::MAX;
+        assert_eq!(list.add("c", None, None), None);
     }
 }

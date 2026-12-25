@@ -251,7 +251,7 @@ pub fn task_add(title: &str, batch: Option<&str>, branch: Option<&str>) -> i32 {
             eprintln!("pr00fview: the title or the batch has nothing to show");
             1
         }
-        Err(e) => fail(&Error::Io(e)),
+        Err(e) => unusable_list(&e),
     }
 }
 
@@ -265,8 +265,13 @@ pub fn task_done(id: u64) -> i32 {
             eprintln!("pr00fview: this project has no task {id}");
             1
         }
-        Err(e) => fail(&Error::Io(e)),
+        Err(e) => unusable_list(&e),
     }
+}
+
+fn unusable_list(error: &io::Error) -> i32 {
+    eprintln!("pr00fview: the task list could not be used: {error}");
+    1
 }
 
 pub fn status(target: Option<&str>) -> i32 {
