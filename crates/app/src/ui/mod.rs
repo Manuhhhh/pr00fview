@@ -3300,7 +3300,12 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
                         Mode::Workspace(None) => view.open_last_workspace(cx),
                         // `main` runs these and exits before a window opens.
-                        Mode::Install(_) | Mode::Agents | Mode::Tell(..) => {}
+                        Mode::Install(_)
+                        | Mode::Agents
+                        | Mode::Tell(..)
+                        | Mode::Spawn(..)
+                        | Mode::Report(_)
+                        | Mode::Wait => {}
                         Mode::Files(target) => {
                             view.targets = vec![target];
                             view.open_target(0, cx);

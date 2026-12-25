@@ -145,6 +145,9 @@ fn main() {
     match &mode {
         cli::Mode::Agents => process::exit(agents::list()),
         cli::Mode::Tell(to, text) => process::exit(agents::tell(*to, text)),
+        cli::Mode::Spawn(branch, task) => process::exit(agents::spawn(branch, task)),
+        cli::Mode::Report(text) => process::exit(agents::report(text)),
+        cli::Mode::Wait => process::exit(agents::wait()),
         _ => {}
     }
     // The execution port takes an absolute workspace, including for a CLI-opened project.

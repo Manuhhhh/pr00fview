@@ -2,6 +2,7 @@
 use super::*;
 use pr00fview_core::domain::agent::chime;
 use pr00fview_core::ports::terminal::Update;
+use std::path::Path;
 
 impl ReviewView {
     /// Takes the stored list and its service, and keeps reading it.
@@ -97,6 +98,7 @@ impl ReviewView {
                     self.terminals.free.remove(&tab);
                 }
             }
+            Update::Spawn { folder, name } => self.adopt_spawned(&folder, &name, cx),
             // A row changes where it is: nothing takes the focus or answers for the user.
             Update::Agent(tab, presence) => {
                 let before = match presence {
@@ -129,6 +131,17 @@ impl ReviewView {
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
+    }
+
+    /// A terminal an agent asked for: listed and started, while what is on screen stays.
+    fn adopt_spawned(&mut self, folder: &Path, name: &str, cx: &mut Context<Self>) {
+        let id = self.list_terminal(folder, cx);
+        self.terminals.sessions.rename(id, name);
+        if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
+            self.launch(id, tab);
+        }
+        self.sync_terminals();
+        cx.notify();
     }
 
     /// A terminal whose processes are gone closes instead of staying as interrupted.

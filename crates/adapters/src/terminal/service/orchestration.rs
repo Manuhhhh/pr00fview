@@ -1,0 +1,258 @@
+//! The workers an agent spawned: what to type in the shell of each, what they report and how
+//! they are doing.
+use super::*;
+use crate::terminal::agents::{Worker, WorkerState};
+
+/// How long a window has to start a terminal it was asked for. Past it, nothing is typed.
+const START_WITHIN: Duration = Duration::from_secs(30);
+
+/// A terminal asked for on behalf of an agent. Its folder is its identity until it starts.
+pub(super) struct Spawned {
+    list: String,
+    spawner: u64,
+    folder: PathBuf,
+    /// What is typed once its shell starts.
+    line: Option<String>,
+    asked: Instant,
+    /// The end of its turn says nothing its report did not.
+    reported: bool,
+    tab: Option<u64>,
+    /// It came to need attention and who spawned it was not told yet.
+    unheard: bool,
+}
+
+impl Spawned {
+    /// Forgets the command of a terminal that did not start: whoever opens that folder later
+    /// did not ask for it.
+    fn give_up(&mut self, now: Instant) {
+        if now.duration_since(self.asked) > START_WITHIN {
+            self.line = None;
+        }
+    }
+}
+
+/// What waits for the terminal that spawned the workers.
+pub(super) struct Report {
+    list: String,
+    to: u64,
+    folder: PathBuf,
+    text: String,
+}
+
+/// The command that starts `agent` on the task of `file`, or `None` when the path could be read
+/// as something else by any of the shells a terminal may run.
+fn line(agent: Agent, file: &Path) -> Option<String> {
+    let file = file.to_str()?;
+    let unsafe_in_quotes = |c: char| c.is_control() || "\"'$`%!^".contains(c);
+    if file.contains(unsafe_in_quotes) {
+        return None;
+    }
+    let command = match agent {
+        Agent::Codex => Agent::Codex.command(),
+        // The others take no first prompt this way.
+        _ => Agent::ClaudeCode.command(),
+    };
+    Some(format!(
+        "{command} \"Read {file} and do the task it describes.\""
+    ))
+}
+
+impl Service {
+    /// Why a worker of `from` cannot be opened now.
+    pub(super) fn ready(&self, list: &str, from: u64) -> Result<(), agents::Refused> {
+        let sender = self.terminals.get(&(list.to_owned(), from));
+        if !sender.is_some_and(|t| t.state == TabState::Live) {
+            return Err(agents::Refused::UnknownSender);
+        }
+        let shown = self.clients.values().any(|c| c.window && c.list == list);
+        match shown {
+            true => Ok(()),
+            false => Err(agents::Refused::NoWindow),
+        }
+    }
+
+    /// Asks the window to list a terminal in `folder`, to be started on the task of `task`.
+    pub(super) fn spawn_worker(
+        &mut self,
+        list: &str,
+        from: u64,
+        folder: PathBuf,
+        task: &Path,
+    ) -> Result<(), agents::Refused> {
+        self.ready(list, from)?;
+        let sender = self.terminals.get(&(list.to_owned(), from));
+        let agent = sender.and_then(|t| t.presence).map(|p| p.agent);
+        let line =
+            line(agent.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        let name = name.to_string_lossy().into_owned();
+        self.spawned
+            .retain(|s| s.list != list || s.folder != folder);
+        self.spawned.push(Spawned {
+            list: list.to_owned(),
+            spawner: from,
+            folder: folder.clone(),
+            line: Some(line),
+            asked: Instant::now(),
+            reported: false,
+            tab: None,
+            unheard: false,
+        });
+        self.announce(list, &Update::Spawn { folder, name });
+        Ok(())
+    }
+
+    /// Whether a worker of `from` could be opened on the task of `task`. Asked before
+    /// anything is created for it.
+    pub(super) fn ready_for(
+        &self,
+        list: &str,
+        from: u64,
+        task: &Path,
+    ) -> Result<(), agents::Refused> {
+        self.ready(list, from)?;
+        line(Agent::ClaudeCode, task)
+            .map(drop)
+            .ok_or(agents::Refused::UnsafePath)
+    }
+
+    /// The terminal asked for in `cwd` could not be started.
+    pub(super) fn fail_spawned(&mut self, list: &str, cwd: &Path) {
+        for spawned in &mut self.spawned {
+            if spawned.list == list && spawned.folder == cwd {
+                spawned.line = None;
+            }
+        }
+    }
+
+    /// Types its command in a terminal that was spawned, once its shell started.
+    pub(super) fn start_spawned(&mut self, name: &Name, cwd: &Path) {
+        let now = Instant::now();
+        self.spawned.iter_mut().for_each(|s| s.give_up(now));
+        let waiting = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.list == name.0 && s.folder == cwd && s.line.is_some());
+        let Some(spawned) = waiting else {
+            return;
+        };
+        let Some(mut line) = spawned.line.take() else {
+            return;
+        };
+        spawned.tab = Some(name.1);
+        line.push('\r');
+        if let Some(terminal) = self.terminals.get_mut(name) {
+            // A full queue is that of a shell that just started: there is room.
+            let _ = terminal.input.try_send(line.into_bytes());
+            terminal.typed = Instant::now();
+        }
+    }
+
+    /// The agent of a terminal came to do something else. Noted when it happens, not when
+    /// somebody asks: what nobody saw must not be told as something else.
+    pub(super) fn note_worker(&mut self, name: &Name, activity: Option<Activity>) {
+        let worker = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.list == name.0 && s.tab == Some(name.1));
+        let Some(worker) = worker else {
+            return;
+        };
+        match activity {
+            // The end of the turn that reported says nothing new.
+            Some(Activity::Done) => {
+                worker.unheard = !worker.reported;
+                worker.reported = false;
+            }
+            Some(Activity::AwaitingReply | Activity::Error) => worker.unheard = true,
+            Some(Activity::Working) | None => worker.unheard = false,
+        }
+    }
+
+    pub(super) fn report(
+        &mut self,
+        list: &str,
+        from: u64,
+        text: &str,
+    ) -> Result<(), agents::Refused> {
+        if text.len() > MAX_MESSAGE {
+            return Err(agents::Refused::TooLong);
+        }
+        let spawned = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.list == list && s.tab == Some(from))
+            .ok_or(agents::Refused::NotSpawned)?;
+        spawned.reported = true;
+        self.reports.push(Report {
+            list: list.to_owned(),
+            to: spawned.spawner,
+            folder: spawned.folder.clone(),
+            text: clean(text),
+        });
+        Ok(())
+    }
+
+    /// The reports for `from`, taken, and its workers. One that is gone is told once.
+    pub(super) fn news(&mut self, list: &str, from: u64) -> agents::News {
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reports)
+            .into_iter()
+            .partition(|r| r.list == list && r.to == from);
+        self.reports = others;
+        let terminals = &self.terminals;
+        let mut workers = Vec::new();
+        self.spawned.retain_mut(|spawned| {
+            if spawned.list != list || spawned.spawner != from {
+                return true;
+            }
+            spawned.give_up(Instant::now());
+            let state = match spawned.tab {
+                None if spawned.line.is_some() => WorkerState::Starting,
+                None => WorkerState::Gone,
+                Some(tab) => terminals
+                    .get(&(spawned.list.clone(), tab))
+                    .filter(|t| t.state == TabState::Live)
+                    .map_or(WorkerState::Gone, |t| {
+                        WorkerState::Running(t.presence.and_then(|p| p.activity))
+                    }),
+            };
+            // One that is gone is listed once, so it is always news.
+            let fresh = std::mem::take(&mut spawned.unheard) || state == WorkerState::Gone;
+            workers.push(Worker {
+                folder: spawned.folder.clone(),
+                tab: spawned.tab,
+                state,
+                fresh,
+            });
+            state != WorkerState::Gone
+        });
+        agents::News {
+            reports: mine.into_iter().map(|r| (r.folder, r.text)).collect(),
+            workers,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_nobody_started_in_time_is_forgotten() {
+        let asked = Instant::now();
+        let mut spawned = Spawned {
+            list: "l".into(),
+            spawner: 1,
+            folder: "/w".into(),
+            line: Some("claude".into()),
+            asked,
+            reported: false,
+            tab: None,
+            unheard: false,
+        };
+        spawned.give_up(asked + START_WITHIN);
+        assert!(spawned.line.is_some());
+        spawned.give_up(asked + START_WITHIN + Duration::from_secs(1));
+        assert!(spawned.line.is_none());
+    }
+}
