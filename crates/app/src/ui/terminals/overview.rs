@@ -5,6 +5,7 @@ use list::{activity_color, spinner};
 use pr00fview_core::domain::terminal_overview::{
     Place, ProjectGroup, TabFacts, Tree, finished, group, place,
 };
+use pr00fview_core::ports::git::Entry;
 use std::collections::HashSet;
 
 /// What closes together: a whole project, or one of its working folders.
@@ -14,8 +15,50 @@ pub(in crate::ui) type Group = (bool, PathBuf);
 pub(in crate::ui) struct Overview {
     /// Where each folder with a terminal belongs; one not read yet is a project of its own.
     places: HashMap<PathBuf, Place>,
+    /// By working folder; absent until Git answers, and outside Git.
+    changes: HashMap<PathBuf, Changes>,
     /// The group whose close was pressed once.
     armed: Option<Group>,
+}
+
+/// What a working folder has not committed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Changes {
+    files: usize,
+    added: u32,
+    removed: u32,
+}
+
+fn changes(entries: &[Entry]) -> Changes {
+    // One with staged and unstaged changes is one file, with the lines of both.
+    let files: HashSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
+    let lines = entries.iter().filter_map(|e| e.lines);
+    let (added, removed) = lines.fold((0, 0), |(a, r), (added, removed)| (a + added, r + removed));
+    Changes {
+        files: files.len(),
+        added,
+        removed,
+    }
+}
+
+/// The counters of a working folder, as the Git panel draws them. A change without lines, as
+/// in a binary, still shows.
+fn counters(found: Changes) -> Div {
+    let part = |color, text: String| div().text_color(rgb(color)).child(text);
+    row()
+        .flex_none()
+        .gap(zpx(6.))
+        .text_size(zpx(12.))
+        .when(found.added > 0, |el| {
+            el.child(part(ink::green(), format!("+{}", found.added)))
+        })
+        .when(found.removed > 0, |el| {
+            el.child(part(ink::red(), format!("−{}", found.removed)))
+        })
+        .when(found.files > 0 && found.added + found.removed == 0, |el| {
+            let text = localize!("Cambios: {}", "Changed: {}", found.files);
+            el.child(part(ink::muted(), text))
+        })
 }
 
 /// The repository of each folder. Blocks.
@@ -81,13 +124,37 @@ impl ReviewView {
             let found = job.await;
             this.update(cx, |v, cx| {
                 if let Some(overview) = &mut v.terminals.overview {
+                    let folders = found.values().map(|at| at.worktree.clone()).collect();
                     overview.places = found;
+                    v.count_changes(folders, cx);
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Asks Git about each working folder apart, so a slow one delays only itself.
+    fn count_changes(&mut self, folders: HashSet<PathBuf>, cx: &mut Context<Self>) {
+        for folder in folders {
+            let services = self.services.clone();
+            let asked = folder.clone();
+            let job = cx
+                .background_executor()
+                .spawn(async move { services.git.status(&asked) });
+            cx.spawn(async move |this, cx| {
+                let status = job.await;
+                this.update(cx, |v, cx| {
+                    if let (Some(overview), Ok(status)) = (&mut v.terminals.overview, status) {
+                        overview.changes.insert(folder, changes(&status.entries));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Those a bulk close may end: nothing pinned and no agent in progress.
@@ -320,6 +387,11 @@ impl ReviewView {
                 // Unique among all of them: its first terminal is in no other folder.
                 let first = tree.sessions.first().map_or(0, |&id| id as usize);
                 let name = tree.branch.unwrap_or_else(|| folder_name(&tree.folder));
+                let found = self
+                    .terminals
+                    .overview
+                    .as_ref()
+                    .and_then(|o| o.changes.get(&tree.folder).copied());
                 let key = (false, tree.folder);
                 rows.push(
                     row()
@@ -328,7 +400,9 @@ impl ReviewView {
                         .pr(zpx(12.))
                         .h(zpx(28.))
                         .text_color(rgb(ink::muted()))
-                        .child(div().flex_1().child(name))
+                        .child(div().child(name))
+                        .children(found.map(counters))
+                        .child(div().flex_1())
                         .child(self.group_button(
                             ("close-worktree", first),
                             key,
@@ -369,5 +443,39 @@ impl ReviewView {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pr00fview_core::ports::git::Group as Staging;
+
+    fn entry(path: &str, group: Staging, lines: Option<(u32, u32)>) -> Entry {
+        Entry {
+            group,
+            path: path.into(),
+            old_path: None,
+            status: 'M',
+            lines,
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_worktree_add_up_and_a_file_counts_once() {
+        let found = changes(&[
+            entry("a", Staging::Staged, Some((10, 2))),
+            entry("a", Staging::Unstaged, Some((2, 1))),
+            entry("logo.png", Staging::Untracked, None),
+        ]);
+        assert_eq!(
+            found,
+            Changes {
+                files: 2,
+                added: 12,
+                removed: 3
+            }
+        );
+        assert_eq!(changes(&[]), Changes::default());
     }
 }
