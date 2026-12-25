@@ -92,6 +92,8 @@ pub struct Installed {
     pub panel: Option<Strokes>,
     /// The kinds of file a panel offers to create in the explorer.
     pub creates: Vec<Creation>,
+    /// Whether a panel fills part of the header, for which it starts with the project.
+    pub header: bool,
     pub folder: PathBuf,
     /// Whether it also runs the tests it lists.
     pub runs: bool,
@@ -297,6 +299,15 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
                 panels::MAX_LABEL
             ))
         })?;
+    let header = match &value["header"] {
+        Value::Null | Value::Bool(false) => false,
+        Value::Bool(true) if panel.is_some() => true,
+        _ => {
+            return Err(refuse(
+                "header is true or false, and only for category \"panel\"",
+            ));
+        }
+    };
     // A panel is opened by the user, not by a file.
     let suffixes = match (list(&value["detect"]["file_suffixes"]), &panel) {
         (Some(suffixes), _) => suffixes,
@@ -308,6 +319,7 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
         suffixes,
         panel,
         creates,
+        header,
         folder: folder.to_owned(),
         id,
         category,

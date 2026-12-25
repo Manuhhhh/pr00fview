@@ -13,7 +13,9 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::surface::{Action, Block, Creation, Event, Glyph, Layout, Place, Update, Value},
+    domain::surface::{
+        Action, Block, Creation, Entry, Event, Glyph, Layout, Place, Tone, Update, Value,
+    },
     ports::surface::PanelSession,
 };
 use support::{PROBED, runnable};
@@ -239,7 +241,7 @@ done"#,
     assert_eq!(
         opened,
         serde_json::json!({"protocol": 1, "type": "open", "language": "es",
-            "workspace": home.path()})
+            "workspace": home.path(), "features": ["menu", "open", "bottom", "header"]})
     );
     session
         .send(Event {
@@ -268,6 +270,31 @@ fn a_panel_that_ends_or_sends_something_else_is_reported() {
     for (sent, why) in [
         ("hello", "invalid message"),
         (r#"{"type":"render","place":"top","blocks":[]}"#, "place"),
+        (
+            r#"{"type":"open","path":"/etc/passwd"}"#,
+            "inside the project",
+        ),
+        (
+            r#"{"type":"open","path":"src/../../out"}"#,
+            "inside the project",
+        ),
+        (r#"{"type":"open","path":"a.cs","line":0}"#, "line"),
+        (
+            r#"{"type":"render","place":"header","blocks":[{"kind":"list","id":"l","items":[]}]}"#,
+            "header",
+        ),
+        (
+            r#"{"type":"render","place":"side","blocks":[{"kind":"menu","id":"m","label":"M","menu":[]}]}"#,
+            "header",
+        ),
+        (
+            r#"{"type":"render","place":"side","blocks":[{"kind":"list","id":"l","menus":{},"items":[{"id":"1","label":"x","menu":"gone"}]}]}"#,
+            "unknown menu",
+        ),
+        (
+            r#"{"type":"render","place":"header","blocks":[{"kind":"menu","id":"m","label":"M","menu":[[{"id":"a","label":"A"},{"id":"a","label":"B"}]]}]}"#,
+            "repeated",
+        ),
         (
             r#"{"type":"render","place":"side","blocks":[{"kind":"frame"}]}"#,
             "unknown block",
@@ -362,4 +389,109 @@ fn a_view_is_drawn_with_icons_small_buttons_and_a_search() {
     assert_eq!(input.filters, "l");
     assert!(items[0].dim && items[0].icon == Some(Glyph::Table));
     assert_eq!(items[0].actions[0].confirm.as_deref(), Some("Sure?"));
+}
+
+#[test]
+fn a_menu_belongs_to_the_items_that_name_it_or_to_the_header() {
+    let entry = |id: &str, confirm: Option<&str>, enabled| Entry {
+        id: id.into(),
+        label: id.to_uppercase(),
+        enabled,
+        confirm: confirm.map(Into::into),
+    };
+    let menu = r#"[[{"id":"build","label":"BUILD"}],
+        [{"id":"remove","label":"REMOVE","enabled":false,"confirm":"Sure?"}]]"#;
+    let read = vec![
+        vec![entry("build", None, true)],
+        vec![entry("remove", Some("Sure?"), false)],
+    ];
+    let side = format!(
+        r#"{{"type":"render","place":"side","blocks":[{{"kind":"list","id":"tree",
+        "menus":{{"project":{menu}}},"items":[
+        {{"id":"p","label":"Shop","menu":"project","strong":true,"tone":"bad"}},{{"id":"f","label":"a.cs","tone":"warning"}}]}}]}}"#
+    );
+    let header = format!(
+        r#"{{"type":"render","place":"header","blocks":[
+        {{"kind":"menu","id":"m","label":"Build","menu":{menu}}},
+        {{"kind":"select","id":"s","options":[{{"value":"Debug"}}],"value":"Debug"}}]}}"#
+    );
+    // It answers with the line it was sent, once the entry was chosen.
+    let (_home, session, woken) = started(&format!(
+        r#"echo '{}'; echo '{}'; read -r open; read -r line
+case "$line" in *'"action":"menu"'*) echo "$line" | grep -q '"entry":"build"' &&
+  echo "$line" | grep -q '"item":"p"' && echo '{{"type":"notice","text":"heard"}}' ;; esac; sleep 30"#,
+        side.replace('\n', ""),
+        header.replace('\n', "")
+    ));
+    let shown = updates(&*session, &woken, 2);
+    let blocks = |place| {
+        let found = shown.iter().find_map(|update| match update {
+            Update::Show(at, Some(view)) if *at == place => Some(view.blocks.clone()),
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let side = blocks(Place::Side);
+    let [Block::List { items, menus, .. }] = &side[..] else {
+        panic!("{side:?}");
+    };
+    assert_eq!(menus["project"], read);
+    assert_eq!(items[0].menu.as_deref(), Some("project"));
+    assert_eq!((items[0].tone, items[1].tone), (Tone::Bad, Tone::Warning));
+    assert!(items[0].strong && !items[1].strong && items[1].menu.is_none());
+    let header = blocks(Place::Header);
+    assert!(
+        matches!(&header[0], Block::Menu { label, menu, .. } if label == "Build" && *menu == read)
+    );
+    session
+        .send(Event {
+            place: Place::Side,
+            revision: 1,
+            id: "tree".into(),
+            action: Action::Menu {
+                item: Some("p".into()),
+                entry: "build".into(),
+            },
+            fields: BTreeMap::new(),
+        })
+        .unwrap();
+    assert_eq!(
+        updates(&*session, &woken, 1),
+        [Update::Notice("heard".into())]
+    );
+}
+
+#[test]
+fn a_file_of_the_project_is_opened_where_the_panel_says() {
+    let (_home, session, woken) = started(
+        r#"echo '{"type":"open","path":"src/A.cs","line":12,"column":5}'
+echo '{"type":"render","place":"bottom","blocks":[]}'; sleep 30"#,
+    );
+    let said = updates(&*session, &woken, 2);
+    assert_eq!(said[0], Update::Open("src/A.cs".into(), Some((12, 5))));
+    assert!(matches!(said[1], Update::Show(Place::Bottom, Some(_))));
+}
+
+#[test]
+fn a_panel_says_in_its_manifest_that_it_fills_the_header() {
+    for (header, expected) in [("", false), (r#""header":true,"#, true)] {
+        let manifest = MANIFEST.replace(r#""command""#, &format!(r#"{header}"command""#));
+        let source = folder(&manifest, "");
+        let to = tempfile::tempdir().unwrap();
+        assert_eq!(installed(source.path(), to.path()).header, expected);
+    }
+    for wrong in [
+        MANIFEST.replace(r#""command""#, r#""header":"yes","command""#),
+        MANIFEST
+            .replace(r#""command""#, r#""header":true,"command""#)
+            .replace(
+                r#""panel""#,
+                r#""linter","detect":{"file_suffixes":[".a"]}"#,
+            ),
+    ] {
+        let source = folder(&wrong, "");
+        let to = tempfile::tempdir().unwrap();
+        let refused = external::install(source.path(), to.path()).unwrap_err();
+        assert!(refused.to_string().contains("header"), "{refused}");
+    }
 }

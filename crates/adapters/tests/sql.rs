@@ -95,7 +95,7 @@ impl Panel {
                     Update::Show(Place::Side, view) => self.side = view,
                     Update::Show(Place::Main, view) => self.main = view,
                     Update::Notice(text) => self.notices.push(text),
-                    Update::Created(..) => panic!("it creates no files"),
+                    other => panic!("not of the SQL panel: {other:?}"),
                 }
             }
             if ready(self) {
@@ -116,6 +116,7 @@ impl Panel {
         match place {
             Place::Side => self.side.as_ref().unwrap(),
             Place::Main => self.main.as_ref().expect("nothing in the main place"),
+            Place::Bottom | Place::Header => unreachable!("the SQL panel leaves {place:?} alone"),
         }
     }
 
@@ -215,7 +216,7 @@ impl Panel {
     /// The connections of the tree: the one in use between brackets, and a dot if open.
     fn connections(&self) -> Vec<String> {
         for block in self.view(Place::Side).each() {
-            if let Block::List { id, items } = block
+            if let Block::List { id, items, .. } = block
                 && id == "tree"
             {
                 let name = |i: &Item| {

@@ -160,6 +160,7 @@ impl Desk {
             blocks.push(Block::List {
                 id: "tree".into(),
                 items: self.tree(),
+                menus: Default::default(),
             });
         }
         View {

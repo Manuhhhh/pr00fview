@@ -4,7 +4,7 @@ use crate::ui::keys;
 use crate::ui::theme::ink;
 use gpui::{
     Action, App, Context, FocusHandle, Focusable, KeystrokeEvent, MouseButton, MouseDownEvent,
-    ScrollHandle, Window, div, prelude::*, rgb,
+    ScrollHandle, SharedString, Window, div, prelude::*, rgb,
 };
 use pr00fview_core::application::standing::SUFFICIENCY_NOTE;
 use pr00fview_core::domain::keymap::Command;
@@ -205,10 +205,17 @@ pub(super) fn menu_key(key: &str, modified: bool) -> MenuKey {
     }
 }
 
-/// The menu `step` places away, wrapping around the bar.
-fn sibling(menu: Menu, step: isize) -> Menu {
-    let at = MENUS.iter().position(|&m| m == menu).unwrap_or(0) as isize;
-    MENUS[(at + step).rem_euclid(MENUS.len() as isize) as usize]
+/// The one `step` places away from `from`, wrapping around.
+fn beside<'a, T: PartialEq>(all: &'a [T], from: &T, step: isize) -> Option<&'a T> {
+    let at = all.iter().position(|one| one == from)? as isize;
+    all.get((at + step).rem_euclid(all.len() as isize) as usize)
+}
+
+/// One of the menus of the bar: of Pr00fview, or of the header of an extension.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Title {
+    Own(Menu),
+    Added(super::surface::Spot, String),
 }
 
 /// The next entry that can act, wrapping around; `None` when none can.
@@ -333,7 +340,7 @@ impl Item {
 
 impl ReviewView {
     pub(super) fn menus_open(&self) -> bool {
-        self.menus.open.is_some() || self.selector.open
+        self.menus.open.is_some() || self.selector.open || self.added_menu_open()
     }
 
     fn menu_facts(&self, cx: &App) -> Facts {
@@ -378,6 +385,7 @@ impl ReviewView {
         }
         self.close_file_menu();
         self.close_explorer_menu();
+        self.close_added_menu();
         self.confirm_clear = false;
         self.menus.open = Some(menu);
         self.menus.highlight = None;
@@ -398,6 +406,7 @@ impl ReviewView {
         self.close_file_menu();
         self.close_explorer_menu();
         self.close_window_menu();
+        self.close_added_menu();
         self.confirm_clear = false;
         let held = if std::mem::take(&mut self.selector.open) {
             self.selector.back.take()
@@ -410,7 +419,55 @@ impl ReviewView {
         held
     }
 
-    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_menu_titles(&self, at: gpui::Point<gpui::Pixels>) -> bool {
+        self.menus.titles.bounds().contains(&at)
+    }
+
+    /// The titles from left to right. Those of extensions go before Help, which stays last.
+    fn titles(&self) -> Vec<Title> {
+        let added = self.added_menus().into_iter();
+        let mut titles: Vec<Title> = MENUS.map(Title::Own).into();
+        let help = titles.len() - 1;
+        titles.splice(
+            help..help,
+            added.map(|(spot, id, _)| Title::Added(spot, id)),
+        );
+        titles
+    }
+
+    /// Opens the menu `step` places away from the one of `from`, wrapping around the bar.
+    pub(super) fn step_title(
+        &mut self,
+        from: &Title,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(next) = beside(&self.titles(), from, step) {
+            self.open_title(next, window, cx);
+        }
+    }
+
+    fn open_title(&mut self, title: &Title, window: &mut Window, cx: &mut Context<Self>) {
+        match title {
+            Title::Own(menu) => self.open_menu(*menu, window, cx),
+            Title::Added(spot, id) => {
+                let at = Default::default();
+                self.open_added_menu(*spot, id.clone(), None, at, window, cx);
+            }
+        }
+    }
+
+    /// The menu of the bar that is open.
+    fn open_one(&self) -> Option<Title> {
+        let added = || {
+            let (spot, id) = self.added_title_open()?;
+            Some(Title::Added(spot, id.to_owned()))
+        };
+        self.menus.open.map(Title::Own).or_else(added)
+    }
+
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menus.open.take().is_none() {
             return;
         }
@@ -435,6 +492,11 @@ impl ReviewView {
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         let opens = keys::pressed(Command::Menu, &event.keystroke);
+        if self.added_menu_open() {
+            let key = if opens { "escape" } else { key };
+            self.added_menu_key(key, modified && !opens, window, cx);
+            return true;
+        }
         let Some(menu) = self.menus.open else {
             // F10 opens the bar, unless a program or something over the window has the keys.
             let free = !(self.terminals.visible() && self.terminals.focus.is_focused(window))
@@ -451,7 +513,7 @@ impl ReviewView {
         match menu_key(key, modified) {
             _ if opens => self.close_menu(window, cx),
             MenuKey::Close => self.close_menu(window, cx),
-            MenuKey::Switch(step) => self.open_menu(sibling(menu, step), window, cx),
+            MenuKey::Switch(step) => self.step_title(&Title::Own(menu), step, window, cx),
             MenuKey::Step(step) => {
                 self.confirm_clear = false;
                 self.menus.highlight = step_entry(&enabled, self.menus.highlight, step);
@@ -598,20 +660,35 @@ impl ReviewView {
 
     /// The titles of the bar; the open one carries its list.
     pub(super) fn menu_titles(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (opened, added) = (self.open_one(), self.added_menus());
         div()
             .id("menu-titles")
             .flex()
             .flex_wrap()
             .min_w_0()
             .track_scroll(&self.menus.titles)
-            .children(MENUS.map(|menu| {
-                let open = self.menus.open == Some(menu);
+            .children(self.titles().into_iter().map(|title| {
+                let open = opened.as_ref() == Some(&title);
+                let (id, label): (SharedString, SharedString) = match &title {
+                    Title::Own(menu) => (menu.id().into(), menu.label().into()),
+                    Title::Added(spot, id) => {
+                        let label = added.iter().find(|(s, i, _)| s == spot && i == id);
+                        let label = label.map_or("", |(_, _, label)| label).to_owned();
+                        (format!("{spot:?}-{id}").into(), SharedString::from(label))
+                    }
+                };
+                let list = match &title {
+                    _ if !open => None,
+                    Title::Own(menu) => Some(self.menu_list(*menu, cx).into_any_element()),
+                    Title::Added(..) => self.added_menu(cx),
+                };
+                let (pressed, passed) = (title.clone(), title);
                 div()
                     .relative()
                     .flex_none()
                     .child(
                         div()
-                            .id(menu.id())
+                            .id(id)
                             .px(zpx(8.))
                             .line_height(zpx(24.))
                             .rounded(zpx(4.))
@@ -625,21 +702,23 @@ impl ReviewView {
                                 cx.listener(move |v, _, window, cx| {
                                     // The root would take the keyboard before it is remembered.
                                     window.prevent_default();
-                                    if v.menus.open == Some(menu) {
-                                        v.close_menu(window, cx);
+                                    if v.open_one().as_ref() != Some(&pressed) {
+                                        v.open_title(&pressed, window, cx);
                                     } else {
-                                        v.open_menu(menu, window, cx);
+                                        v.close_added_menu();
+                                        v.close_menu(window, cx);
+                                        cx.notify();
                                     }
                                 }),
                             )
                             .on_mouse_move(cx.listener(move |v, _, window, cx| {
-                                if v.menus.open.is_some_and(|open| open != menu) {
-                                    v.open_menu(menu, window, cx);
+                                if v.open_one().is_some_and(|open| open != passed) {
+                                    v.open_title(&passed, window, cx);
                                 }
                             }))
-                            .child(menu.label()),
+                            .child(label),
                     )
-                    .when(open, |el| el.child(dropdown(self.menu_list(menu, cx))))
+                    .children(list.map(dropdown))
             }))
     }
 
@@ -844,8 +923,8 @@ mod tests {
 
     #[test]
     fn menus_and_entries_wrap_and_disabled_entries_are_skipped() {
-        assert_eq!(sibling(Menu::File, -1), Menu::Help);
-        assert_eq!(sibling(Menu::Help, 1), Menu::File);
+        assert_eq!(beside(&MENUS, &Menu::File, -1), Some(&Menu::Help));
+        assert_eq!(beside(&MENUS, &Menu::Help, 1), Some(&Menu::File));
         let on = [false, true, false, true];
         assert_eq!(step_entry(&on, None, 1), Some(1));
         assert_eq!(step_entry(&on, Some(1), 1), Some(3));

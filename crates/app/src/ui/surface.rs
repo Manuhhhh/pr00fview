@@ -25,6 +25,8 @@ use pr00fview_core::{
     ports::surface::{PanelProgram, PanelSession},
 };
 
+mod around;
+
 use super::{
     ReviewView,
     editor::{Editor, Pan, TextChanged},
@@ -45,6 +47,8 @@ pub struct PanelInfo {
     pub icon: Strokes,
     /// What it offers to create in the menu of the explorer.
     pub creates: Vec<Creation>,
+    /// It fills part of the bar at the top, so it starts with the project.
+    pub header: bool,
     /// Shipped with Pr00fview: it asks for no permission and needs no project.
     pub built_in: bool,
 }
@@ -73,6 +77,22 @@ pub(super) struct Surfaces {
     focus: Option<Entity<Editor>>,
     /// Fields that left with another in their place, which keeps the keyboard they had.
     replaced: Vec<Replaced>,
+    /// What is under the code, and the menu that is open.
+    around: around::Around,
+}
+
+/// A place of one panel, known by its number among the panels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Spot {
+    panel: usize,
+    place: Place,
+}
+
+/// The beginning of the names of what is drawn there.
+impl std::fmt::Debug for Spot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}{}", self.place, self.panel)
+    }
 }
 
 /// A field that left and the one in its place.
@@ -92,6 +112,8 @@ struct Surface {
     state: State,
     side: Option<Shown>,
     main: Option<Shown>,
+    bottom: Option<Shown>,
+    header: Option<Shown>,
     fields: HashMap<(Place, String), Field>,
     /// The button whose question is on screen.
     confirming: Option<(Place, String)>,
@@ -99,6 +121,10 @@ struct Surface {
     picking: Option<(Place, String)>,
     /// The user did something and its answer is on its way.
     asked: bool,
+    /// The same for what is under the code.
+    asked_below: bool,
+    /// It was done out of its panel, which opens if the answer goes over the code.
+    outside: bool,
     /// The file asked for while it was starting.
     waiting: Option<Event>,
 }
@@ -127,6 +153,20 @@ enum Field {
 
 fn no_permission() -> String {
     tr("no tiene permiso", "it has no permission").into()
+}
+
+/// It is text to be read as it grows, such as that of a build.
+fn is_output(view: &View) -> bool {
+    view.each()
+        .any(|block| matches!(block, Block::Text { code: true, .. }))
+}
+
+/// The end of the output was in view, or there was none: what comes next is shown too.
+fn follows(before: Option<&Shown>) -> bool {
+    before.is_none_or(|b| {
+        let hidden = b.scroll.max_offset().y + b.scroll.offset().y;
+        !is_output(&b.view) || hidden < px(4.)
+    })
 }
 
 impl Surface {
@@ -164,7 +204,7 @@ impl Shown {
         }
         for block in view.each_mut() {
             match block {
-                Block::List { id, items } => {
+                Block::List { id, items, .. } => {
                     let items = std::mem::take(items);
                     shown.items.insert(id.clone(), Rc::new(items));
                 }
@@ -204,6 +244,8 @@ impl Surface {
         match place {
             Place::Side => self.side.as_ref(),
             Place::Main => self.main.as_ref(),
+            Place::Bottom => self.bottom.as_ref(),
+            Place::Header => self.header.as_ref(),
         }
     }
 
@@ -247,10 +289,11 @@ impl Surface {
         let now = view.map(inputs).unwrap_or_default();
         let mut old = HashMap::new();
         for (key, field) in std::mem::take(&mut self.fields) {
-            match key.0 == place {
-                true => old.insert(key.1, field),
-                false => self.fields.insert((place_other(place), key.1), field),
-            };
+            if key.0 == place {
+                old.insert(key.1, field);
+            } else {
+                self.fields.insert(key, field);
+            }
         }
         let mut large = None;
         let first = now.first().cloned();
@@ -314,13 +357,6 @@ impl Surface {
             }
         });
         (large, replaced.collect())
-    }
-}
-
-fn place_other(place: Place) -> Place {
-    match place {
-        Place::Side => Place::Main,
-        Place::Main => Place::Side,
     }
 }
 
@@ -410,9 +446,21 @@ impl ReviewView {
         self.surfaces.open.get(self.surface_id()?)
     }
 
-    fn surface_mut(&mut self) -> Option<&mut Surface> {
-        let id = self.surface_id()?.to_owned();
+    fn surface_of(&self, panel: usize) -> Option<&Surface> {
+        self.surfaces.open.get(&self.panel_info(panel)?.id)
+    }
+
+    fn surface_at(&mut self, panel: usize) -> Option<&mut Surface> {
+        let id = self.panel_info(panel)?.id.clone();
         self.surfaces.open.get_mut(&id)
+    }
+
+    /// A place of the panel in the side bar.
+    pub(super) fn spot(&self, place: Place) -> Option<Spot> {
+        match self.nav.open_panel() {
+            Some(Panel::Extension(panel)) => Some(Spot { panel, place }),
+            _ => None,
+        }
     }
 
     /// The main place of an extension covers the code.
@@ -474,8 +522,11 @@ impl ReviewView {
         let Some(info) = self.panel_info(at).cloned() else {
             return;
         };
-        let again =
-            |s: &Surface| matches!(s.state, State::Denied | State::NoProject) || s.side.is_none();
+        // One that started with the project may not have drawn its side yet.
+        let starts = |s: &Surface| info.header && matches!(s.state, State::Running(_));
+        let again = |s: &Surface| {
+            matches!(s.state, State::Denied | State::NoProject) || s.side.is_none() && !starts(s)
+        };
         match self.surfaces.open.get(&info.id) {
             Some(s) if matches!(s.state, State::Starting) || !again(s) => {}
             _ => self.start_surface(&info, cx),
@@ -501,7 +552,11 @@ impl ReviewView {
                 fields: HashMap::new(),
                 confirming: None,
                 picking: None,
+                bottom: None,
+                header: None,
                 asked: false,
+                asked_below: false,
+                outside: false,
                 waiting: None,
             },
         );
@@ -573,7 +628,7 @@ impl ReviewView {
 
     /// Takes what the program sent; false once it is over.
     fn poll_surface(&mut self, id: &str, run: usize, cx: &mut Context<Self>) -> bool {
-        let shown = self.surface_id() == Some(id);
+        let mut shown = self.surface_id() == Some(id);
         let Some(surface) = self.surfaces.open.get_mut(id).filter(|s| s.run == run) else {
             return false;
         };
@@ -584,10 +639,13 @@ impl ReviewView {
         let mut said = None;
         let mut arrived = false;
         let mut created = Vec::new();
+        let (mut called, mut below) = (false, None);
+        let mut opened = None;
         for update in updates {
             match update {
                 Update::Notice(text) => said = Some(text),
                 Update::Created(ticket, answer) => created.push((ticket, answer)),
+                Update::Open(path, at) => opened = Some((path, at)),
                 Update::Show(place, view) => {
                     surface.confirming = surface.confirming.take().filter(|c| c.0 != place);
                     surface.picking = surface.picking.take().filter(|p| p.0 != place);
@@ -598,12 +656,27 @@ impl ReviewView {
                     let slot = match place {
                         Place::Side => &mut surface.side,
                         Place::Main => &mut surface.main,
+                        Place::Bottom => &mut surface.bottom,
+                        Place::Header => &mut surface.header,
                     };
                     let before = slot.take();
+                    if place == Place::Bottom {
+                        let asked = std::mem::take(&mut surface.asked_below);
+                        below = match &view {
+                            Some(_) => (asked || before.is_none()).then_some(true),
+                            None => Some(false),
+                        };
+                    }
+                    let last = place == Place::Bottom && follows(before.as_ref());
                     *slot = view.map(|view| Shown::new(view, before));
+                    if let Some(shown) = slot.as_ref().filter(|s| last && is_output(&s.view)) {
+                        shown.scroll.scroll_to_bottom();
+                    }
                     if place == Place::Main && surface.main.is_some() {
                         let asked = std::mem::take(&mut surface.asked);
                         arrived |= asked;
+                        called |= asked && std::mem::take(&mut surface.outside);
+                        shown |= called;
                         if asked && shown && large.is_some() {
                             self.surfaces.focus = large;
                         }
@@ -618,10 +691,29 @@ impl ReviewView {
             ended = Some(problem);
             surface.main = None;
             surface.side = None;
+            surface.bottom = None;
+            surface.header = None;
             surface.fields.clear();
+            below = Some(false);
+        }
+        if opened.is_some() {
+            // The code is what was asked for.
+            surface.asked = false;
+            arrived = false;
         }
         if said.is_some() {
             self.notice = said;
+        }
+        match below {
+            Some(true) => self.show_below(id, cx),
+            Some(false) => self.surfaces.around.leave(id),
+            None => {}
+        }
+        if called
+            && arrived
+            && let Some(at) = self.panel_at(id)
+        {
+            self.nav.show_extension(at);
         }
         // The answer to what was done in the panel shows itself over the code.
         if arrived && shown && !self.surfaces.front {
@@ -636,6 +728,16 @@ impl ReviewView {
         }
         for (ticket, answer) in created {
             self.creation_answered(ticket, answer, cx);
+        }
+        if let Some((path, at)) = opened {
+            self.surfaces.front = false;
+            self.nav.settings = false;
+            match at {
+                Some((line, column)) => {
+                    self.browse_definition(path.into(), line, column.saturating_sub(1), cx);
+                }
+                None => self.browse(path.into(), None, cx),
+            }
         }
         if let Some(why) = ended
             && let Some(ticket) = self.awaited_creation(id)
@@ -654,11 +756,31 @@ impl ReviewView {
         all.filter(|(_, c)| c.offered(folder, files())).collect()
     }
 
+    fn panel_at(&self, id: &str) -> Option<usize> {
+        let mut panels = self.services.external.panels.iter();
+        panels.position(|p| p.id == id)
+    }
+
+    /// Those with a part of the header start with the project, once they are allowed to.
+    pub(super) fn start_headers(&mut self, cx: &mut Context<Self>) {
+        if self.root.is_none() {
+            return;
+        }
+        let panels = self.surface_rail().into_iter();
+        let mine = panels.filter(|(_, p)| p.header && self.ext.allowed.contains(&p.id));
+        let waits = mine.filter(|(_, p)| {
+            let state = self.surfaces.open.get(&p.id).map(|s| &s.state);
+            matches!(state, None | Some(State::Denied | State::NoProject))
+        });
+        for info in waits.map(|(_, p)| p.clone()).collect::<Vec<_>>() {
+            self.start_surface(&info, cx);
+        }
+    }
+
     /// Whether the program of `id` may be asked for a file, starting it if it is not running.
     /// Without permission its panel opens, which is where that is given.
     pub(super) fn creation_ready(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let mut panels = self.services.external.panels.iter();
-        let Some(at) = panels.position(|p| p.id == id) else {
+        let Some(at) = self.panel_at(id) else {
             return false;
         };
         let info = self.services.external.panels[at].clone();
@@ -711,6 +833,7 @@ impl ReviewView {
 
     pub(super) fn stop_surface(&mut self, id: &str, cx: &mut Context<Self>) {
         let stopped = self.surfaces.open.remove(id);
+        self.surfaces.around.leave(id);
         if let Some(State::Running(session)) = stopped.map(|s| s.state) {
             // Killing a program waits for it.
             cx.background_executor()
@@ -737,6 +860,7 @@ impl ReviewView {
                 self.stop_surface(&id, cx);
             }
         }
+        self.start_headers(cx);
     }
 
     /// The extensions `ids` are not as they were. The one on screen starts again, which asks
@@ -761,8 +885,9 @@ impl ReviewView {
         }
     }
 
-    fn surface_act(&mut self, place: Place, id: &str, action: Action, cx: &mut Context<Self>) {
-        let Some(surface) = self.surface_mut() else {
+    fn surface_act(&mut self, spot: Spot, id: &str, action: Action, cx: &mut Context<Self>) {
+        let place = spot.place;
+        let Some(surface) = self.surface_at(spot.panel) else {
             return;
         };
         surface.confirming = None;
@@ -777,7 +902,9 @@ impl ReviewView {
             action,
             fields: surface.fields(place, cx),
         });
-        surface.asked = true;
+        let closing = id.is_empty();
+        (surface.asked, surface.asked_below) = (!closing, !closing);
+        surface.outside = matches!(place, Place::Bottom | Place::Header);
         if let Err(problem) = sent {
             self.notice = Some(problem);
         }
@@ -785,9 +912,8 @@ impl ReviewView {
     }
 
     pub(super) fn close_surface(&mut self, cx: &mut Context<Self>) {
-        self.surface_act(Place::Main, "", Action::Close, cx);
-        if let Some(surface) = self.surface_mut() {
-            surface.asked = false;
+        if let Some(spot) = self.spot(Place::Main) {
+            self.surface_act(spot, "", Action::Close, cx);
         }
         self.surfaces.front = false;
         self.refocus = true;
@@ -795,14 +921,22 @@ impl ReviewView {
     }
 
     /// The field that has the keyboard.
-    fn surface_field(&self, window: &Window, cx: &App) -> Option<(Place, String)> {
-        let surface = self.surface()?;
-        let mut fields = surface.fields.iter();
-        fields.find_map(|(key, field)| match field {
-            Field::Text(_, editor) if editor.focus_handle(cx).is_focused(window) => {
-                Some(key.clone())
-            }
-            _ => None,
+    fn surface_field(&self, window: &Window, cx: &App) -> Option<(Spot, String)> {
+        let spots = [
+            self.spot(Place::Side),
+            self.spot(Place::Main),
+            self.spot_below(),
+        ];
+        spots.into_iter().flatten().find_map(|spot| {
+            let mut fields = self.surface_of(spot.panel)?.fields.iter();
+            fields.find_map(|((place, id), field)| match field {
+                Field::Text(_, editor)
+                    if *place == spot.place && editor.focus_handle(cx).is_focused(window) =>
+                {
+                    Some((spot, id.clone()))
+                }
+                _ => None,
+            })
         })
     }
 
@@ -818,7 +952,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
-        let Some((place, id)) = self.surface_field(window, cx) else {
+        let Some((spot, id)) = self.surface_field(window, cx) else {
             let closes = key == "escape"
                 && modifiers == Modifiers::default()
                 && self.surface_shown()
@@ -830,7 +964,8 @@ impl ReviewView {
             }
             return closes.then_some(true);
         };
-        let Some(shown) = self.surface().and_then(|s| s.shown(place)) else {
+        let here = self.surface_of(spot.panel);
+        let Some(shown) = here.and_then(|s| s.shown(spot.place)) else {
             return Some(false);
         };
         let inputs = shown.view.each().filter_map(|block| match block {
@@ -847,14 +982,14 @@ impl ReviewView {
             _ if keys::pressed(Command::Submit, &event.keystroke)
                 || key == "enter" && !several && !modifiers.modified() =>
             {
-                self.surface_act(place, &id, Action::Submit, cx);
+                self.surface_act(spot, &id, Action::Submit, cx);
             }
             "tab" if !several && (!modifiers.modified() || modifiers == Modifiers::shift()) => {
                 let step = if modifiers.shift { inputs.len() - 1 } else { 1 };
                 let next = &inputs[(at + step) % inputs.len()].0;
                 let field = self
-                    .surface()
-                    .and_then(|s| s.fields.get(&(place, next.clone())));
+                    .surface_of(spot.panel)
+                    .and_then(|s| s.fields.get(&(spot.place, next.clone())));
                 if let Some(Field::Text(_, editor)) = field {
                     let editor = editor.clone();
                     window.focus(&editor.focus_handle(cx), cx);
@@ -954,7 +1089,13 @@ impl ReviewView {
                 )
             }
             Some(State::Running(_)) => match surface.filter(|s| s.side.is_some()) {
-                Some(surface) => body.child(self.surface_blocks(surface, Place::Side, cx)),
+                Some(surface) => {
+                    let spot = Spot {
+                        panel: at,
+                        place: Place::Side,
+                    };
+                    body.child(self.surface_blocks(surface, spot, cx))
+                }
                 None => body.child(wait(tr("Abriendo…", "Opening…"))),
             },
         }
@@ -969,8 +1110,8 @@ impl ReviewView {
             .min_w_0()
             .min_h_0()
             .bg(rgb(ink::panel()));
-        let Some((surface, shown)) = self.surface().and_then(|s| Some((s, s.main.as_ref()?)))
-        else {
+        let shown = self.surface().and_then(|s| Some((s, s.main.as_ref()?)));
+        let (Some((surface, shown)), Some(spot)) = (shown, self.spot(Place::Main)) else {
             return body;
         };
         let bar = row()
@@ -988,7 +1129,7 @@ impl ReviewView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(shown.view.title.clone()),
             )
-            .children(self.surface_actions(Place::Main, cx))
+            .children(self.surface_actions(spot, cx))
             .child(
                 tool_button(
                     "surface-close",
@@ -1000,21 +1141,23 @@ impl ReviewView {
                 .on_click(cx.listener(|v, _, _, cx| v.close_surface(cx))),
             );
         body.child(bar)
-            .child(self.surface_blocks(surface, Place::Main, cx))
+            .child(self.surface_blocks(surface, spot, cx))
     }
 
-    fn surface_blocks(&self, surface: &Surface, place: Place, cx: &mut Context<Self>) -> Div {
+    fn surface_blocks(&self, surface: &Surface, spot: Spot, cx: &mut Context<Self>) -> Div {
         let room = div().relative().flex().flex_col().flex_1().min_h_0();
-        let Some(shown) = surface.shown(place) else {
+        let Some(shown) = surface.shown(spot.place) else {
             return room;
         };
-        let name = match place {
+        let name = match spot.place {
             Place::Side => "surface-side",
             Place::Main => "surface-main",
+            Place::Bottom => "surface-bottom",
+            Place::Header => "surface-header",
         };
         let blocks = shown.view.blocks.iter().enumerate();
         let blocks: Vec<AnyElement> = blocks
-            .map(|(at, block)| self.surface_block(surface, shown, place, (at, 0), block, cx))
+            .map(|(at, block)| self.surface_block(surface, shown, spot, (at, 0), block, cx))
             .collect();
         room.child(
             div()
@@ -1026,7 +1169,7 @@ impl ReviewView {
                 .gap(zpx(8.))
                 .px(zpx(12.))
                 .pb(zpx(12.))
-                .when(place == Place::Main, |el| el.pt(zpx(12.)))
+                .when(spot.place == Place::Main, |el| el.pt(zpx(12.)))
                 .overflow_y_scroll()
                 .track_scroll(&shown.scroll)
                 .children(blocks),
@@ -1041,7 +1184,7 @@ impl ReviewView {
         &self,
         surface: &Surface,
         shown: &Shown,
-        place: Place,
+        spot: Spot,
         at: (usize, usize),
         block: &Block,
         cx: &mut Context<Self>,
@@ -1060,11 +1203,12 @@ impl ReviewView {
                     Tone::Normal => ink::text(),
                     Tone::Muted => ink::muted(),
                     Tone::Good => ink::green(),
+                    Tone::Warning => ink::amber(),
                     Tone::Bad => ink::red(),
                 };
                 let color = super::theme::legible(color, super::theme::surface(ink::panel()));
                 match code {
-                    true => self.surface_code(place, at, text, color, cx),
+                    true => self.surface_code(spot, at, text, color, cx),
                     false => div()
                         .flex_none()
                         .min_w_0()
@@ -1075,50 +1219,50 @@ impl ReviewView {
                         .into_any_element(),
                 }
             }
-            Block::Input(input) => self.surface_input(surface, place, input, at.1 > 0, cx),
+            Block::Input(input) => self.surface_input(surface, spot, input, at.1 > 0, cx),
             Block::Toggle { id, label, .. } => row()
                 .flex_none()
                 .gap(zpx(8.))
                 .when(at.1 > 0, |el| el.h(zpx(28.)))
                 .text_size(zpx(12.))
-                .child(self.surface_switch(surface, place, id, cx))
+                .child(self.surface_switch(surface, spot, id, cx))
                 .child(label.clone())
                 .into_any_element(),
             Block::Select {
                 id, label, options, ..
             } => {
                 // In the column of a form it is as wide as the fields, and at the side as all of it.
-                let wide = at.0 >= 1_000 || (place == Place::Side && at.1 == 0);
+                let wide = at.0 >= 1_000 || (spot.place == Place::Side && at.1 == 0);
                 let shape = if wide { Shape::Wide } else { Shape::Boxed };
-                self.surface_select(surface, place, (id, label), options, shape, cx)
+                self.surface_select(surface, spot, (id, label), options, shape, cx)
             }
             // As tall as the fields it is beside.
             Block::Button(button) if button.compact && at.1 > 0 => row()
                 .h(zpx(28.))
-                .child(self.surface_press(surface, place, button, None, cx))
+                .child(self.surface_press(surface, spot, button, None, cx))
                 .into_any_element(),
-            Block::Button(button) => self.surface_press(surface, place, button, None, cx),
+            Block::Button(button) => self.surface_press(surface, spot, button, None, cx),
             Block::Group(layout, inside) => {
                 let inside = inside.iter().enumerate().map(|(i, block)| match block {
                     Block::Button(button) => {
-                        self.surface_press(surface, place, button, Some(*layout), cx)
+                        self.surface_press(surface, spot, button, Some(*layout), cx)
                     }
                     Block::Select {
                         id, label, options, ..
                     } if *layout == Layout::Fields => {
                         let named = (id.as_str(), label.as_str());
-                        self.surface_select(surface, place, named, options, Shape::Line, cx)
+                        self.surface_select(surface, spot, named, options, Shape::Line, cx)
                     }
                     Block::Toggle { id, label, .. } if *layout == Layout::Fields => {
                         settings_line(label.clone())
                             .child(div().flex_1())
-                            .child(self.surface_switch(surface, place, id, cx))
+                            .child(self.surface_switch(surface, spot, id, cx))
                             .into_any_element()
                     }
                     block => div()
                         // As far from its neighbors as the text of a button without a box.
                         .when(*layout == Layout::Quiet, |el| el.px(zpx(6.)))
-                        .child(self.surface_block(surface, shown, place, (at.0, i + 1), block, cx))
+                        .child(self.surface_block(surface, shown, spot, (at.0, i + 1), block, cx))
                         .into_any_element(),
                 });
                 let inside: Vec<AnyElement> = inside.collect();
@@ -1136,7 +1280,7 @@ impl ReviewView {
                 let inside = inside.iter().enumerate();
                 let inside: Vec<AnyElement> = inside
                     .map(|(i, block)| {
-                        self.surface_block(surface, shown, place, (at.0, i + 1), block, cx)
+                        self.surface_block(surface, shown, spot, (at.0, i + 1), block, cx)
                     })
                     .collect();
                 div()
@@ -1156,7 +1300,7 @@ impl ReviewView {
                 let inside = inside.iter().enumerate().map(|(i, block)| {
                     // Apart from the numbers of the blocks outside.
                     let at = ((at.0 + 1) * 1_000 + i, 0);
-                    let drawn = self.surface_block(surface, shown, place, at, block, cx);
+                    let drawn = self.surface_block(surface, shown, spot, at, block, cx);
                     match block {
                         Block::Button(_) => row().flex_none().justify_center().child(drawn),
                         Block::Text { code: false, .. } if !form => {
@@ -1184,30 +1328,33 @@ impl ReviewView {
                     )
                     .into_any_element()
             }
-            Block::List { id, .. } => self.surface_list(surface, shown, place, id, cx),
-            Block::Table(table) => self.surface_table(shown, place, &table.id, cx),
+            Block::List { id, .. } => self.surface_list(surface, shown, spot, id, cx),
+            // The header draws its menus by itself, among those of the bar.
+            Block::Menu { .. } => div().into_any_element(),
+            Block::Table(table) => self.surface_table(shown, spot, &table.id, cx),
         }
     }
 
     fn surface_switch(
         &self,
         surface: &Surface,
-        place: Place,
+        spot: Spot,
         id: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let on = matches!(
-            surface.fields.get(&(place, id.to_owned())),
+            surface.fields.get(&(spot.place, id.to_owned())),
             Some(Field::On(_, true))
         );
         let id = id.to_owned();
-        switch(SharedString::from(format!("{place:?}-{id}")), on).on_click(cx.listener(
+        switch(SharedString::from(format!("{spot:?}-{id}")), on).on_click(cx.listener(
             move |v, _, _, cx| {
-                if let Some(surface) = v.surface_mut()
-                    && let Some(Field::On(_, now)) = surface.fields.get_mut(&(place, id.clone()))
+                if let Some(surface) = v.surface_at(spot.panel)
+                    && let Some(Field::On(_, now)) =
+                        surface.fields.get_mut(&(spot.place, id.clone()))
                 {
                     *now = !on;
-                    v.surface_act(place, &id, Action::Turn(!on), cx);
+                    v.surface_act(spot, &id, Action::Turn(!on), cx);
                 }
             },
         ))
@@ -1216,14 +1363,28 @@ impl ReviewView {
     /// Text to be read as it is, with a button to copy it.
     fn surface_code(
         &self,
-        place: Place,
+        spot: Spot,
         at: (usize, usize),
         text: &str,
         color: u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // All of the room is its own there, and the bar has the button to copy it.
+        if spot.place == Place::Bottom {
+            return div()
+                .flex_none()
+                .min_w_0()
+                .font_family(self.mono)
+                .text_size(zpx(12.))
+                .text_color(rgb(color))
+                .children(text.lines().map(|line| match line {
+                    "" => div().child(" "),
+                    line => div().child(line.to_owned()),
+                }))
+                .into_any_element();
+        }
         let copied = text.to_owned();
-        let name = format!("{place:?}-code-{}-{}", at.0, at.1);
+        let name = format!("{spot:?}-code-{}-{}", at.0, at.1);
         div()
             .flex_none()
             .min_w_0()
@@ -1265,12 +1426,13 @@ impl ReviewView {
     fn surface_input(
         &self,
         surface: &Surface,
-        place: Place,
+        spot: Spot,
         input: &Input,
         in_row: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(Field::Text(_, editor)) = surface.fields.get(&(place, input.id.clone())) else {
+        let Some(Field::Text(_, editor)) = surface.fields.get(&(spot.place, input.id.clone()))
+        else {
             return div().into_any_element();
         };
         let several = several_lines(input);
@@ -1299,7 +1461,7 @@ impl ReviewView {
             })
             .child(
                 div()
-                    .id(SharedString::from(format!("{place:?}-{}", input.id)))
+                    .id(SharedString::from(format!("{spot:?}-{}", input.id)))
                     .relative()
                     .flex()
                     .h(zpx(height))
@@ -1338,13 +1500,13 @@ impl ReviewView {
     fn surface_select(
         &self,
         surface: &Surface,
-        place: Place,
+        spot: Spot,
         (id, label): (&str, &str),
         options: &[(String, String)],
         shape: Shape,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = (place, id.to_owned());
+        let key = (spot.place, id.to_owned());
         let Some(Field::Choice(_, value, handle)) = surface.fields.get(&key) else {
             return div().into_any_element();
         };
@@ -1354,11 +1516,11 @@ impl ReviewView {
             let each = options.iter().map(|(option, label)| {
                 let (key, picked) = (key.clone(), option.clone());
                 let pick = cx.listener(move |v, _: &gpui::ClickEvent, _, cx| {
-                    if let Some(surface) = v.surface_mut()
+                    if let Some(surface) = v.surface_at(spot.panel)
                         && let Some(Field::Choice(_, now, _)) = surface.fields.get_mut(&key)
                     {
                         now.clone_from(&picked);
-                        v.surface_act(place, &key.1, Action::Choose(picked.clone()), cx);
+                        v.surface_act(spot, &key.1, Action::Choose(picked.clone()), cx);
                     }
                 });
                 (label.clone(), option == value, Box::new(pick) as Press)
@@ -1366,7 +1528,7 @@ impl ReviewView {
             each.collect()
         });
         let toggle = cx.listener(move |v, _: &gpui::ClickEvent, _, cx| {
-            if let Some(surface) = v.surface_mut() {
+            if let Some(surface) = v.surface_at(spot.panel) {
                 surface.picking = match surface.picking.as_ref() == Some(&key) {
                     true => None,
                     false => Some(key.clone()),
@@ -1377,14 +1539,14 @@ impl ReviewView {
         let me = cx.entity().downgrade();
         let dismiss: Dismiss = Box::new(move |_, cx| {
             me.update(cx, |v, cx| {
-                if let Some(surface) = v.surface_mut() {
+                if let Some(surface) = v.surface_at(spot.panel) {
                     surface.picking = None;
                 }
                 cx.notify();
             })
             .ok();
         });
-        let name = SharedString::from(format!("{place:?}-{id}"));
+        let name = SharedString::from(format!("{spot:?}-{id}"));
         if shape == Shape::Line {
             let label = label.to_owned();
             let toggle = Box::new(toggle);
@@ -1417,6 +1579,8 @@ impl ReviewView {
                     dismiss,
                 )
                 .when(shape == Shape::Wide, |el| el.w_full())
+                // A bar has no room to spare.
+                .when(spot.place == Place::Header, |el| el.w(zpx(112.)))
                 .max_w_full(),
             )
             .into_any_element()
@@ -1425,7 +1589,7 @@ impl ReviewView {
     fn surface_press(
         &self,
         surface: &Surface,
-        place: Place,
+        spot: Spot,
         button: &Button,
         layout: Option<Layout>,
         cx: &mut Context<Self>,
@@ -1433,14 +1597,14 @@ impl ReviewView {
         let fill = layout == Some(Layout::Fill);
         let quiet = layout == Some(Layout::Quiet);
         if button.compact && button.icon.is_some() {
-            return self.surface_tool(surface, place, button, cx);
+            return self.surface_tool(surface, spot, button, cx);
         }
-        let key = (place, button.id.clone());
+        let key = (spot.place, button.id.clone());
         let press = |name: &str, label: String, strong: bool| {
             let color = match (button.enabled, button.on || strong) {
                 (false, _) => ink::disabled(),
                 (_, true) => ink::white(),
-                _ if quiet => ink::muted(),
+                _ if quiet && spot.place != Place::Header => ink::muted(),
                 _ => ink::text(),
             };
             let edge = if button.enabled && strong {
@@ -1451,14 +1615,13 @@ impl ReviewView {
             let mark = button.icon.filter(|_| name != "no");
             // The main actions have the colors of those of the footer.
             let mark_color = match mark {
-                Some(Glyph::Play) if fill && button.enabled => ink::green(),
+                Some(Glyph::Play) if (fill || spot.place == Place::Header) && button.enabled => {
+                    ink::green()
+                }
                 _ => color,
             };
             row()
-                .id(SharedString::from(format!(
-                    "{place:?}-{}-{name}",
-                    button.id
-                )))
+                .id(SharedString::from(format!("{spot:?}-{}-{name}", button.id)))
                 .flex_none()
                 .when(!quiet, |el| el.self_start())
                 .h(zpx(28.))
@@ -1479,7 +1642,7 @@ impl ReviewView {
         };
         let send = cx.listener({
             let id = button.id.clone();
-            move |v, _: &gpui::ClickEvent, _, cx| v.surface_act(place, &id, Action::Press, cx)
+            move |v, _: &gpui::ClickEvent, _, cx| v.surface_act(spot, &id, Action::Press, cx)
         });
         let question = button.confirm.as_ref().filter(|_| button.enabled);
         let Some(question) = question else {
@@ -1490,7 +1653,7 @@ impl ReviewView {
         if surface.confirming.as_ref() != Some(&key) {
             return press("ask", button.label.clone(), button.primary)
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Some(surface) = v.surface_mut() {
+                    if let Some(surface) = v.surface_at(spot.panel) {
                         surface.confirming = Some(key.clone());
                         cx.notify();
                     }
@@ -1505,8 +1668,8 @@ impl ReviewView {
             .child(press("sure", button.label.clone(), true).on_click(send))
             .child(
                 press("no", tr("Cancelar", "Cancel").into(), false).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        if let Some(surface) = v.surface_mut() {
+                    move |v, _, _, cx| {
+                        if let Some(surface) = v.surface_at(spot.panel) {
                             surface.confirming = None;
                             cx.notify();
                         }
@@ -1520,11 +1683,11 @@ impl ReviewView {
     fn surface_tool(
         &self,
         surface: &Surface,
-        place: Place,
+        spot: Spot,
         button: &Button,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = (place, button.id.clone());
+        let key = (spot.place, button.id.clone());
         let asking = surface.confirming.as_ref() == Some(&key);
         let hint = SharedString::from(match &button.confirm {
             Some(question) if asking => question.clone(),
@@ -1538,7 +1701,7 @@ impl ReviewView {
         let asks = button.confirm.is_some() && !asking;
         let id = button.id.clone();
         row()
-            .id(SharedString::from(format!("{place:?}-{id}-tool")))
+            .id(SharedString::from(format!("{spot:?}-{id}-tool")))
             .flex_none()
             .justify_center()
             .h(zpx(22.))
@@ -1562,18 +1725,18 @@ impl ReviewView {
                     .on_click(cx.listener(move |v, _, _, cx| {
                         // What it stands on is not pressed too.
                         cx.stop_propagation();
-                        match v.surface_mut() {
+                        match v.surface_at(spot.panel) {
                             Some(surface) if asks => {
-                                surface.confirming = Some((place, id.clone()));
+                                surface.confirming = Some((spot.place, id.clone()));
                                 cx.notify();
                             }
-                            _ => v.surface_act(place, &id, Action::Press, cx),
+                            _ => v.surface_act(spot, &id, Action::Press, cx),
                         }
                     }))
             })
             .when(asking, |el| {
                 el.on_hover(cx.listener(move |v, inside: &bool, _, cx| {
-                    if !inside && let Some(surface) = v.surface_mut() {
+                    if !inside && let Some(surface) = v.surface_at(spot.panel) {
                         surface.confirming = None;
                         cx.notify();
                     }
@@ -1583,14 +1746,15 @@ impl ReviewView {
     }
 
     /// The buttons beside the title of a place.
-    pub(super) fn surface_actions(&self, place: Place, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let shown = self.surface().and_then(|s| Some((s, s.shown(place)?)));
+    pub(super) fn surface_actions(&self, spot: Spot, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown = self.surface_of(spot.panel);
+        let shown = shown.and_then(|s| Some((s, s.shown(spot.place)?)));
         let Some((surface, shown)) = shown else {
             return Vec::new();
         };
         let actions = shown.view.actions.iter();
         actions
-            .map(|button| self.surface_tool(surface, place, button, cx))
+            .map(|button| self.surface_tool(surface, spot, button, cx))
             .collect()
     }
 
@@ -1612,7 +1776,7 @@ impl ReviewView {
         &self,
         surface: &Surface,
         shown: &Shown,
-        place: Place,
+        spot: Spot,
         id: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1621,7 +1785,7 @@ impl ReviewView {
         };
         let filter = shown.view.each().find_map(|block| match block {
             Block::Input(input) if input.filters == id => {
-                match surface.fields.get(&(place, input.id.clone()))? {
+                match surface.fields.get(&(spot.place, input.id.clone()))? {
                     Field::Text(_, editor) => Some(editor.read(cx).text().trim().to_owned()),
                     _ => None,
                 }
@@ -1645,10 +1809,10 @@ impl ReviewView {
         let folds = items.iter().any(|item| item.open.is_some());
         let draw = cx.processor(move |v: &mut Self, range: Range<usize>, _, cx| {
             range
-                .map(|at| v.surface_item(place, &list, &rows[at], (at, folds), cx))
+                .map(|at| v.surface_item(spot, &list, &rows[at], (at, folds), cx))
                 .collect()
         });
-        let name = SharedString::from(format!("{place:?}-{id}"));
+        let name = SharedString::from(format!("{spot:?}-{id}"));
         Self::surface_rows(items.len(), ITEM, 0.)
             // The mark of the chosen one goes almost to the edges.
             .mx(zpx(-6.))
@@ -1668,7 +1832,7 @@ impl ReviewView {
 
     fn surface_item(
         &self,
-        place: Place,
+        spot: Spot,
         list: &str,
         item: &Item,
         (at, folds): (usize, bool),
@@ -1676,19 +1840,19 @@ impl ReviewView {
     ) -> AnyElement {
         const STEP: f32 = 14.;
         const EDGE: f32 = 6.;
-        let group = SharedString::from(format!("{place:?}-{list}-{at}"));
+        let group = SharedString::from(format!("{spot:?}-{list}-{at}"));
         let color = match (item.dim, item.selected) {
             (true, _) => ink::muted(),
             (_, true) => ink::white(),
             _ => ink::text(),
         };
-        let surface = self.surface();
+        let surface = self.surface_of(spot.panel);
         let asking = surface.and_then(|s| s.confirming.as_ref());
         let asking =
-            asking.is_some_and(|c| c.0 == place && item.actions.iter().any(|a| a.id == c.1));
+            asking.is_some_and(|c| c.0 == spot.place && item.actions.iter().any(|a| a.id == c.1));
         let actions: Vec<AnyElement> = surface.map_or_else(Vec::new, |surface| {
             let each = item.actions.iter();
-            each.map(|button| self.surface_tool(surface, place, button, cx))
+            each.map(|button| self.surface_tool(surface, spot, button, cx))
                 .collect()
         });
         let guides = (0..item.depth).map(|depth| {
@@ -1705,6 +1869,7 @@ impl ReviewView {
             sized_icon(mark, ink::muted(), 0.85)
         });
         let (list, id) = (list.to_owned(), item.id.clone());
+        let menu = item.menu.is_some().then(|| (list.clone(), id.clone()));
         row()
             .id(at)
             .group(group.clone())
@@ -1724,7 +1889,14 @@ impl ReviewView {
                 el.child(row().flex_none().w(zpx(14.)).children(fold))
             })
             .children(item.icon.map(|glyph| {
-                let tint = if item.dim { ink::muted() } else { tint(glyph) };
+                let tint = match item.tone {
+                    _ if item.dim => ink::muted(),
+                    Tone::Bad => ink::red(),
+                    Tone::Warning => ink::amber(),
+                    Tone::Good => ink::green(),
+                    Tone::Muted => ink::muted(),
+                    Tone::Normal => tint(glyph),
+                };
                 sized_icon(drawn(glyph), tint, 0.9)
             }))
             .child(
@@ -1732,6 +1904,10 @@ impl ReviewView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
+                    .when(item.strong, |el| {
+                        el.font_weight(FontWeight::BOLD)
+                            .text_color(rgb(ink::white()))
+                    })
                     .child(item.label.clone()),
             )
             .when(!item.detail.is_empty(), |el| {
@@ -1758,8 +1934,18 @@ impl ReviewView {
                         .children(actions),
                 )
             })
+            .when_some(menu, |el, (list, id)| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &MouseDownEvent, window, cx| {
+                        let item = Some(id.clone());
+                        v.open_added_menu(spot, list.clone(), item, e.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
             .on_click(cx.listener(move |v, _, _, cx| {
-                v.surface_act(place, &list, Action::Item(id.clone()), cx);
+                v.surface_act(spot, &list, Action::Item(id.clone()), cx);
             }))
             .into_any_element()
     }
@@ -1768,7 +1954,7 @@ impl ReviewView {
     fn surface_table(
         &self,
         shown: &Shown,
-        place: Place,
+        spot: Spot,
         id: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1800,7 +1986,7 @@ impl ReviewView {
                 .hover(|s| s.bg(rgb(ink::selected())))
                 .child(title.clone())
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    v.surface_act(place, &table, Action::Column(at), cx);
+                    v.surface_act(spot, &table, Action::Column(at), cx);
                 }))
         });
         let head = div()
@@ -1829,7 +2015,7 @@ impl ReviewView {
                             .child(line.unwrap_or("NULL").to_owned())
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 let cell = Action::Cell { row: at, column };
-                                v.surface_act(place, &table, cell, cx);
+                                v.surface_act(spot, &table, cell, cx);
                             }))
                     });
                     let cells: Vec<_> = cells.collect();
@@ -1857,7 +2043,7 @@ impl ReviewView {
                 })
                 .collect()
         });
-        let name = SharedString::from(format!("{place:?}-{id}"));
+        let name = SharedString::from(format!("{spot:?}-{id}"));
         let pan = Rc::new(Cell::new(Pan {
             offset: -f32::from(across.offset().x),
             max: across.max_offset().x.into(),
@@ -1919,6 +2105,7 @@ mod tests {
 
     use pr00fview_core::{
         domain::activation::{Activation, Scope, data_id},
+        domain::surface::{Entry, Menu},
         ports::surface::Woken,
     };
 
@@ -1983,6 +2170,19 @@ mod tests {
         })
     }
 
+    fn menu() -> Menu {
+        let entry = |id: &str, confirm: Option<&str>, enabled| Entry {
+            id: id.into(),
+            label: id.into(),
+            enabled,
+            confirm: confirm.map(Into::into),
+        };
+        vec![
+            vec![entry("rows", None, true), entry("off", None, false)],
+            vec![entry("drop", Some("Sure?"), true)],
+        ]
+    }
+
     fn form(host: &str) -> View {
         View {
             title: "Demo".into(),
@@ -2020,6 +2220,8 @@ mod tests {
                             open: Some(true),
                             selected: at == 2,
                             icon: Some(Glyph::Table),
+                            menu: Some("table".into()),
+                            strong: at == 0,
                             actions: vec![Button {
                                 id: format!("drop-{at}"),
                                 label: "Drop".into(),
@@ -2031,6 +2233,7 @@ mod tests {
                             ..Item::default()
                         })
                         .collect(),
+                    menus: BTreeMap::from([("table".into(), menu())]),
                 },
             ],
             ..View::default()
@@ -2060,6 +2263,13 @@ mod tests {
         }
     }
 
+    fn side() -> Spot {
+        Spot {
+            panel: 0,
+            place: Place::Side,
+        }
+    }
+
     type Step = Box<dyn FnMut(&mut ReviewView, &mut Window, &mut Context<ReviewView>) -> bool>;
 
     /// Runs `steps` on a window with the panel of `fake`, each repeated until it is true.
@@ -2081,6 +2291,7 @@ mod tests {
                             spanish: None,
                             beside: vec![".csproj".into()],
                         }],
+                        header: false,
                         built_in,
                     }];
                     let program = fake.clone();
@@ -2180,7 +2391,7 @@ mod tests {
                     });
                     let kept = cx.read_from_clipboard().and_then(|c| c.text());
                     assert_ne!(kept.as_deref(), Some("ñ1"));
-                    v.surface_act(Place::Side, "go", Action::Press, cx);
+                    v.surface_act(side(), "go", Action::Press, cx);
                 }),
                 once(move |_, _, _| {
                     let heard = hearing.heard.lock().unwrap();
@@ -2209,7 +2420,7 @@ mod tests {
                     view.blocks[0] = input("host-2", "", false, 1);
                     renaming.say(Update::Show(Place::Side, Some(view)));
                 }),
-                Box::new(|v, w, cx| v.surface_field(w, cx) == Some((Place::Side, "host-2".into()))),
+                Box::new(|v, w, cx| v.surface_field(w, cx) == Some((side(), "host-2".into()))),
             ],
         );
     }
@@ -2225,7 +2436,7 @@ mod tests {
                 once(open),
                 Box::new(|v, _, _| shows(v, Place::Side)),
                 once(move |v, _, cx| {
-                    v.surface_act(Place::Side, "tree", Action::Item("3".into()), cx);
+                    v.surface_act(side(), "tree", Action::Item("3".into()), cx);
                     saying.say(Update::Show(Place::Main, Some(grid())));
                 }),
                 Box::new(|v, _, _| v.surface_shown()),
@@ -2250,7 +2461,7 @@ mod tests {
                     assert!(!v.surface_shown() && shows(v, Place::Main));
                 }),
                 once(move |v, _, cx| {
-                    v.surface_act(Place::Side, "tree", Action::Item("4".into()), cx);
+                    v.surface_act(side(), "tree", Action::Item("4".into()), cx);
                     again.say(Update::Show(Place::Main, Some(grid())));
                 }),
                 Box::new(|v, _, _| v.surface_shown()),
@@ -2402,6 +2613,217 @@ mod tests {
                     let listed = v.nav.files.is_empty();
                     v.nav.explorer.naming.is_none() && opened == Some(true) && listed
                 }),
+            ],
+        );
+    }
+
+    fn at(place: Place) -> Spot {
+        Spot { panel: 0, place }
+    }
+
+    fn strip(text: &str) -> View {
+        View {
+            title: "Output".into(),
+            revision: 2,
+            actions: vec![Button {
+                id: "errors".into(),
+                label: "Error List".into(),
+                enabled: true,
+                icon: Some(Glyph::Check),
+                on: true,
+                ..Button::default()
+            }],
+            blocks: vec![Block::Text {
+                text: text.into(),
+                tone: Tone::Normal,
+                code: true,
+            }],
+        }
+    }
+
+    fn header() -> View {
+        View {
+            revision: 3,
+            blocks: vec![
+                Block::Menu {
+                    id: "build".into(),
+                    label: "Build".into(),
+                    menu: menu(),
+                },
+                Block::Select {
+                    id: "configuration".into(),
+                    label: String::new(),
+                    options: vec![("Debug".into(), "Debug".into())],
+                    value: "Debug".into(),
+                },
+                Block::Button(Button {
+                    id: "start".into(),
+                    label: "Shop.Api".into(),
+                    enabled: true,
+                    icon: Some(Glyph::Play),
+                    ..Button::default()
+                }),
+            ],
+            ..View::default()
+        }
+    }
+
+    #[test]
+    fn a_right_click_opens_the_menu_of_an_item_and_a_question_is_answered_first() {
+        let fake = Arc::new(Fake::default());
+        let hearing = fake.clone();
+        let heard = move || hearing.heard.lock().unwrap().clone();
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |v, w, cx| {
+                    let place = point(px(9.), px(90.));
+                    let mut opens = |v: &mut ReviewView, item: &str| {
+                        let item = Some(item.to_owned());
+                        v.open_added_menu(side(), "tree".into(), item, place, w, cx);
+                    };
+                    opens(v, "gone");
+                    assert!(!v.added_menu_open());
+                    opens(v, "4");
+                    assert!(v.menus_open() && v.added_title_open().is_none());
+                    // Another place of the bar closes it, and so does Escape.
+                    v.close_added_menu();
+                    opens(v, "4");
+                    v.choose_added(1, cx);
+                    assert!(v.added_menu_open() && heard().is_empty());
+                    v.choose_added(2, cx);
+                    assert!(v.added_menu_open() && heard().is_empty());
+                    v.choose_added(2, cx);
+                    assert!(!v.added_menu_open());
+                    let event = heard().pop().unwrap();
+                    assert_eq!((event.id.as_str(), event.revision), ("tree", 4));
+                    let entry = "drop".into();
+                    let item = Some("4".into());
+                    assert_eq!(event.action, Action::Menu { item, entry });
+                }),
+                once(|v, w, cx| {
+                    let place = point(px(9.), px(90.));
+                    v.open_added_menu(side(), "tree".into(), Some("5".into()), place, w, cx);
+                }),
+                once(|v, w, cx| {
+                    for key in ["down", "down", "right", "x"] {
+                        v.added_menu_key(key, false, w, cx);
+                    }
+                    assert!(v.added_menu_open());
+                    v.added_menu_key("escape", false, w, cx);
+                    assert!(!v.menus_open());
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn what_is_under_the_code_leaves_it_in_view_and_shares_its_room_with_a_terminal() {
+        let fake = Arc::new(Fake::default());
+        let (first, again, asked, gone) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |_, _, _| first.say(Update::Show(Place::Bottom, Some(strip("a"))))),
+                Box::new(|v, _, _| v.spot_below() == Some(at(Place::Bottom))),
+                once(move |v, _, _| {
+                    assert!(!v.surface_shown() && !v.code_covered());
+                    v.nav.show_files();
+                    assert!(v.spot_below().is_some());
+                    // More of the same does not take the room from a terminal.
+                    v.terminals.docked = true;
+                    assert!(v.spot_below().is_none());
+                    again.say(Update::Show(Place::Bottom, Some(strip("a\nb"))));
+                }),
+                Box::new(|v, _, _| {
+                    let shown = v.surface_of(0).unwrap().bottom.as_ref().unwrap();
+                    shown.view == strip("a\nb") && v.terminals.docked
+                }),
+                once(move |v, _, cx| {
+                    v.surface_act(side(), "go", Action::Press, cx);
+                    asked.say(Update::Show(Place::Bottom, Some(strip("c"))));
+                }),
+                Box::new(|v, _, _| v.spot_below().is_some() && !v.terminals.docked),
+                once(move |v, _, cx| {
+                    v.close_below(cx);
+                    let heard = gone.heard.lock().unwrap();
+                    let last = heard.last().unwrap();
+                    assert_eq!((last.place, &last.action), (Place::Bottom, &Action::Close));
+                    assert!(v.spot_below().is_none());
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_panel_with_a_header_starts_with_the_project_and_adds_to_the_bar() {
+        use crate::ui::menubar::{Menu as Own, Title};
+        let fake = Arc::new(Fake::default());
+        let (saying, hearing, opening, ending) =
+            (fake.clone(), fake.clone(), fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            false,
+            vec![
+                once(|v, _, cx| {
+                    let services = Arc::get_mut(&mut v.services).unwrap();
+                    services.external.panels[0].header = true;
+                    services.external.allowed = Arc::new(|_| ["demo".to_owned()].into());
+                    v.start_headers(cx);
+                    // Nothing runs before it is allowed to.
+                    assert!(v.surfaces.open.is_empty() && v.starts_with_project("demo"));
+                    v.ext.allowed.insert("demo".into());
+                    v.start_headers(cx);
+                    v.nav.show_files();
+                }),
+                Box::new(|v, _, _| {
+                    let state = v.surface_of(0).map(|s| &s.state);
+                    matches!(state, Some(State::Running(_)))
+                }),
+                once(move |_, _, _| saying.say(Update::Show(Place::Header, Some(header())))),
+                Box::new(|v, _, cx| {
+                    v.added_menus() == [(at(Place::Header), "build".into(), "Build".into())]
+                        && v.header_tools(cx).len() == 1
+                }),
+                once(move |v, w, cx| {
+                    // It goes before Help, with the mouse and with the keyboard.
+                    v.step_title(&Title::Own(Own::Help), -1, w, cx);
+                    assert_eq!(v.added_title_open(), Some((at(Place::Header), "build")));
+                    v.added_menu_key("right", false, w, cx);
+                    assert!(v.added_title_open().is_none() && v.menus_open());
+                    v.step_title(&Title::Own(Own::Terminal), 1, w, cx);
+                    v.added_menu_key("down", false, w, cx);
+                    v.added_menu_key("enter", false, w, cx);
+                    assert!(!v.menus_open());
+                    let event = hearing.heard.lock().unwrap().pop().unwrap();
+                    assert_eq!((event.place, event.revision), (Place::Header, 3));
+                    let entry = "rows".into();
+                    assert_eq!(event.action, Action::Menu { item: None, entry });
+                    // What it asked for over the code brings its panel along.
+                    assert!(v.nav.shows(Panel::Files));
+                    hearing.say(Update::Show(Place::Main, Some(grid())));
+                }),
+                Box::new(|v, _, _| v.surface_shown() && v.nav.shows(Panel::Extension(0))),
+                once(move |v, _, cx| {
+                    v.surface_act(side(), "tree", Action::Item("1".into()), cx);
+                    opening.say(Update::Open("src/Other.cs".into(), Some((1, 2))));
+                    opening.say(Update::Show(Place::Side, Some(form("a"))));
+                }),
+                Box::new(|v, _, _| {
+                    let opened = v.editor.as_ref().map(|d| d.path.ends_with("src/Other.cs"));
+                    opened == Some(true) && !v.surface_shown()
+                }),
+                once(move |_, _, _| {
+                    *ending.problem.lock().unwrap() = Some("it exited".into());
+                    ending.say(Update::Notice("bye".into()));
+                }),
+                Box::new(|v, _, _| v.added_menus().is_empty()),
             ],
         );
     }

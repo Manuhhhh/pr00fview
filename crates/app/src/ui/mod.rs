@@ -2588,6 +2588,7 @@ impl ReviewView {
             )
             .child(self.menu_titles(cx))
             .child(self.workspace_selector(cx))
+            .children(self.header_tools(cx))
             .child(
                 div()
                     .min_w_0()
@@ -3039,6 +3040,7 @@ impl Render for ReviewView {
             .on_mouse_move(cx.listener(Self::resize))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_move(cx.listener(Self::drag_dock))
+            .on_mouse_move(cx.listener(Self::drag_below))
             .on_mouse_move(cx.listener(Self::slide_switch))
             .on_mouse_move(cx.listener(Self::drag_slider))
             .on_mouse_move(cx.listener(Self::drag_frame))
@@ -3050,6 +3052,7 @@ impl Render for ReviewView {
                     v.release_slider(cx);
                     v.release_frame(cx);
                     v.terminals.dock_grab = None;
+                    v.release_below();
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
@@ -3063,6 +3066,7 @@ impl Render for ReviewView {
                     v.release_slider(cx);
                     v.release_frame(cx);
                     v.terminals.dock_grab = None;
+                    v.release_below();
                     if v.layout.drag.take().is_some() | v.terminals.grabbed.take().is_some() {
                         cx.notify()
                     }
@@ -3126,6 +3130,7 @@ impl Render for ReviewView {
                                 }
                                 None => self.without_file(view, stacked, widths.lean, cx),
                             })
+                            .children(self.surface_below(cx))
                             .children(self.terminal_dock(window, cx)),
                     )
                     .when(widths.side > 0. && width < zpx(620.), |el| {
@@ -3135,6 +3140,7 @@ impl Render for ReviewView {
             .child(self.footer(width >= zpx(720.), &verdicts, cx))
             .children(self.file_menu(cx))
             .children(self.explorer_menu(cx))
+            .children(self.item_menu(cx))
             .children(self.editor_menu(cx))
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))

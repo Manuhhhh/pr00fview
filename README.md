@@ -191,6 +191,8 @@ The top bar holds the logo, the menus, the [workspace selector](#recent-workspac
 
 Click a title, or press **F10** (not while a terminal has the keyboard); with a menu open, point at another title to switch. **←/→** change menu, **↑/↓** choose, **Enter** or **Space** run, **Escape** or a press outside close. While a menu is open no key reaches the editor or a terminal. With a terminal shown, entries that would act on the hidden code are dimmed; the view choices and the function arrows go back to the code. Nothing in the bar starts a verification except **Verify**.
 
+An extension that is allowed to run may [add to the bar](#what-goes-around-the-code): its menus go before **Help**, and its selectors and buttons beside the workspace.
+
 ## Workspace navigation
 
 The icons on the left toggle **Explorer**, **Git changes**, **Search** and **Extensions**; an
@@ -761,16 +763,18 @@ is no HTML. `extensions/panel-example` is a complete one, in Node.
      "icon":[[[2,4],[3,5],[5,2]],[[8,4],[14,4]]],"command":["panel.mjs"]}
 
 `icon` is a list of lines, each a list of points of a 16 by 16 grid (0 to 16).
-`detect.file_suffixes` is optional and not used to open it.
+`detect.file_suffixes` is optional and not used to open it. `"header": true` says that it fills part of
+the top bar.
 
 Installing and **Allow…** work as above. The program starts, in the workspace, when you open its
-panel, and stays running while the panel is hidden: one per workspace, until you change workspace,
+panel or, with `header`, each time the project opens, and stays running while the panel is hidden: one per workspace, until you change workspace,
 switch it off, revoke the permission or quit. **It runs with your permissions and is not a
 sandbox.**
 
 Protocol 1 is one JSON message per line. Pr00fview writes to stdin:
 
-    {"protocol":1,"type":"open","workspace":"/path","language":"en"}
+    {"protocol":1,"type":"open","workspace":"/path","language":"en",
+     "features":["menu","open","bottom","header"]}
     {"type":"event","place":"side","revision":3,"id":"add","action":"press",
      "fields":{"name":"what is written","all":true}}
 
@@ -778,9 +782,13 @@ and the program writes to stdout, whenever it wants:
 
     {"type":"render","place":"side","title":"Checklist","revision":3,"blocks":[…]}
     {"type":"notice","text":"Saved"}
+    {"type":"open","path":"src/Api/Program.cs","line":12,"column":5}
 
-- `place` is `side` (the panel) or `main` (over the code, until the user closes it). A `render`
-  replaces all of its place; `"blocks": null` empties it.
+- `place` is `side` (the panel), `main` (over the code, until the user closes it), `bottom` or
+  [`header`](#what-goes-around-the-code). A `render` replaces all of its place; `"blocks": null` empties it.
+- `open` shows a file of the project in the editor. `line` and `column` count from 1 and are optional.
+- `features` is what this Pr00fview has beyond the first version of the protocol. Without one of them, do not
+  send it: an older Pr00fview would stop the program.
 - `revision` is a number of the program's. It comes back in each event, to drop those about a view
   that is no longer there.
 - `fields` holds what every input, toggle and select of that place has. A field keeps what the
@@ -791,20 +799,39 @@ and the program writes to stdout, whenever it wants:
 | `kind` | Fields | `action` and what it adds |
 | --- | --- | --- |
 | `heading` | `text` | |
-| `text` | `text`, `tone` (`normal`, `muted`, `good`, `bad`), `code` | |
+| `text` | `text`, `tone` (`normal`, `muted`, `good`, `warning`, `bad`), `code` | |
 | `input` | `id`, `label`, `value`, `placeholder`, `secret`, `lines`, `filters` (the `id` of a list that shows only what matches it as it is written) | `submit` on **Enter**, or **Ctrl+Enter** with several `lines` |
 | `toggle` | `id`, `label`, `on` | `turn`: `value` |
 | `select` | `id`, `label`, `options` (`value`, `label`), `value` | `choose`: `value` |
 | `button` | `id`, `label`, `enabled`, `primary`, `confirm` (a question asked first), `icon`, `compact` (only the icon, with the label on hover), `on` (the choice in force, as a tab) | `press` |
 | `row` | `blocks`, side by side; no rows or centers inside. `layout` is optional: `fill` (they share the width, for the main actions), `quiet` (buttons without a box, for the secondary ones) or `fields` (one under another, with the name of each select and toggle at the left and its value at the right) | |
 | `center` | `blocks`, in a narrow column in the middle; no centers inside | |
-| `list` | `id`, `items` (`id`, `label`, `detail`, `depth`, `open`, `selected`, `icon`, `dim`, `actions`) | `item`: `item` |
+| `list` | `id`, `items` (`id`, `label`, `detail`, `depth`, `open`, `selected`, `icon`, `tone`, `dim`, `strong`, `actions`, `menu`), `menus` | `item`: `item`; `menu`: `item`, `entry` |
+| `menu` | `id`, `label`, `menu`; only in the header | `menu`: `entry` |
 | `table` | `id`, `columns`, `rows` (text or `null`), `selected` | `cell`: `row`, `column`; `column`: `column` |
 
 `actions`, in a view (beside its title) or in an item (seen under the pointer), are up to 8
 buttons that show only their `icon`. The icons are `add`, `close`, `refresh`, `search`, `edit`, `trash`,
 `power`, `play`, `history`, `previous`, `next`, `file`, `folder`, `server`, `database`, `table`, `view`,
 `key`, `console` and `check`. The `id` of every block and button of a view is its own.
+
+A right click on an item opens the menu that its `menu` names among the `menus` of the list, so that many
+items share one. A menu is a list of groups, up to 40 entries in all; one with `confirm` asks before it is
+sent:
+
+    {"kind":"list","id":"tree","items":[{"id":"api","label":"Shop.Api","menu":"project"}],
+     "menus":{"project":[[{"id":"build","label":"Build"}],
+                         [{"id":"remove","label":"Remove","enabled":true,"confirm":"Remove it?"}]]}}
+    {"type":"event","place":"side","revision":3,"id":"tree","action":"menu","item":"api","entry":"build","fields":{}}
+
+#### What goes around the code
+
+- `header` holds, in one row, `menu`, `select`, `button` and `text`. It needs `"header": true` in the manifest.
+  When what is done there is answered with the main place, the panel opens with it.
+- `bottom` is a strip under the code, which stays in view: output, or a list of errors whose items `open` their
+  line. Its `actions` with a label are its tabs, and the `compact` ones go at the right. A `text` with `code` fills
+  it and follows its end while that is in view. It shares its room with the terminal panel: the last one asked
+  for is seen. Drag its top border to give it another height.
 
 `creates` in the manifest is optional: up to 8 kinds of file for the right-click menu of the explorer.
 
@@ -823,7 +850,7 @@ not, which is shown under the name:
 `folder` and `path` are from the workspace, with `/`; an empty `folder` is the workspace itself. Without
 an answer in 10 seconds, the user is told.
 
-Closing the main place sends `close`. Right-clicking a row of a table copies it. A message has 8 MiB, a
+Closing the main place or the strip under the code sends `close`. Right-clicking a row of a table copies it. A message has 8 MiB, a
 view 1,000 blocks, a list 10,000 items and a table 5,000 rows of 500 columns; A program that sends anything invalid, or ends, is stopped and the panel says why, with
 the end of its stderr.
 

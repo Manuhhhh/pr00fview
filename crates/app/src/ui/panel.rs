@@ -847,6 +847,7 @@ impl ReviewView {
                 v.ext.suffixes = suffixes;
                 v.ext.tools = tools;
                 v.ext.allowed = allowed;
+                v.start_headers(cx);
                 v.gathered = gathered;
                 v.refresh_execution(cx);
                 v.sync_search(cx);

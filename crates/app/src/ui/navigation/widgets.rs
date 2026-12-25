@@ -320,9 +320,10 @@ impl ReviewView {
                         )
                     })
                     .children(match panel {
-                        Panel::Extension(_) => {
-                            self.surface_actions(pr00fview_core::domain::surface::Place::Side, cx)
-                        }
+                        Panel::Extension(_) => self
+                            .spot(pr00fview_core::domain::surface::Place::Side)
+                            .map(|spot| self.surface_actions(spot, cx))
+                            .unwrap_or_default(),
                         _ => Vec::new(),
                     })
                     .when_some(

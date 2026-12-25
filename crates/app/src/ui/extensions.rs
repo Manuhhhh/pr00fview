@@ -905,6 +905,10 @@ impl ReviewView {
                         "Correrá con tus permisos al abrir un archivo suyo, sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación, y puede ejecutar código del proyecto (scripts de compilación, macros); no es un sandbox",
                         "It will run with your permissions once you open a file it serves, keeps running until you switch projects, revoke it or quit, and may execute code of the project (build scripts, macros); it is not a sandbox",
                     ),
+                    Runs::Panel if self.starts_with_project(id) => tr(
+                        "Correrá con tus permisos cada vez que abras este proyecto, porque agrega opciones a la barra de arriba, y sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación; no es un sandbox",
+                        "It will run with your permissions each time you open this project, because it adds to the bar at the top, and keeps running until you switch projects, revoke it or quit; it is not a sandbox",
+                    ),
                     Runs::Panel => tr(
                         "Correrá con tus permisos al abrir su panel y sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación; no es un sandbox",
                         "It will run with your permissions once you open its panel and keeps running until you switch projects, revoke it or quit; it is not a sandbox",
@@ -1694,6 +1698,7 @@ impl ReviewView {
                 if v.workspace == ws {
                     v.ext.missing = missing;
                     v.ext.allowed = allowed;
+                    v.start_headers(cx);
                     cx.notify();
                 }
             })

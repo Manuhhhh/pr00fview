@@ -541,21 +541,30 @@ fn external_services(
         })
         .collect();
     let shipped = external::natives().into_iter();
-    let shipped = shipped.filter_map(|n| Some((n.id, n.name, n.panel?, Vec::new(), true)));
+    let shipped = shipped.filter_map(|n| Some((n.id, n.name, n.panel?, Vec::new(), (false, true))));
     let added = installed.iter();
     let added = added.filter_map(|i| {
         let (panel, creates) = (i.panel.clone()?, i.creates.clone());
-        Some((i.id.clone(), i.name.clone(), panel, creates, false))
+        Some((
+            i.id.clone(),
+            i.name.clone(),
+            panel,
+            creates,
+            (i.header, false),
+        ))
     });
     let panels = shipped
         .chain(added)
-        .map(|(id, name, icon, creates, built_in)| ui::PanelInfo {
-            id,
-            name,
-            icon,
-            creates,
-            built_in,
-        })
+        .map(
+            |(id, name, icon, creates, (header, built_in))| ui::PanelInfo {
+                id,
+                name,
+                icon,
+                creates,
+                header,
+                built_in,
+            },
+        )
         .collect();
     // An installed program keeps its id: the built-in tool of that id steps aside.
     let free = |tools: &'static [NativeTool]| -> Vec<&'static NativeTool> {

@@ -2,13 +2,17 @@
 //! user does there. Pure: no I/O. Nothing here is ever verification evidence.
 use std::{collections::BTreeMap, path::Path};
 
-/// The two places a panel can fill.
+/// The places a panel can fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Place {
     /// The sidebar.
     Side,
     /// The place of the code, while the panel is open.
     Main,
+    /// Under the code, which stays in view: output, a list of errors.
+    Bottom,
+    /// The bar at the top of the window: menus, and what is chosen for the whole project.
+    Header,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -17,6 +21,7 @@ pub enum Tone {
     Normal,
     Muted,
     Good,
+    Warning,
     Bad,
 }
 
@@ -76,8 +81,29 @@ pub enum Block {
     List {
         id: String,
         items: Vec<Item>,
+        /// Those its items open, each under the name they give.
+        menus: BTreeMap<String, Menu>,
     },
     Table(Table),
+    /// A title with a menu below it, in [`Place::Header`] only.
+    Menu {
+        id: String,
+        label: String,
+        menu: Menu,
+    },
+}
+
+/// Groups of entries, a line between each two.
+pub type Menu = Vec<Vec<Entry>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Entry {
+    /// Unique in its menu.
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    /// A question that a second press answers before anything is sent.
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -179,6 +205,12 @@ pub struct Item {
     pub dim: bool,
     /// Seen while the pointer is on it.
     pub actions: Vec<Button>,
+    /// The menu of its list that a right click opens.
+    pub menu: Option<String>,
+    /// What its drawing says: an error is not one more file.
+    pub tone: Tone,
+    /// In bold: the one that stands out, such as the project that runs.
+    pub strong: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -211,6 +243,8 @@ pub enum Update {
     /// The answer to the [`Action::Create`] of that revision: the new file, from the project,
     /// or why there is none.
     Created(u64, Result<String, String>),
+    /// Opens a file of the project, given from its root, at a line and column counted from 1.
+    Open(String, Option<(usize, usize)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,8 +270,13 @@ pub enum Action {
     },
     /// The title of a table's column.
     Column(usize),
-    /// The main place was closed by the user; the extension need not close it.
+    /// The main or the bottom place was closed by the user; the extension need not close it.
     Close,
+    /// An entry of a menu: that of an item of a list, or of the header without one.
+    Menu {
+        item: Option<String>,
+        entry: String,
+    },
     /// A name was given in the explorer to one of its [`Creation`]s, whose id the event has.
     /// It is about no view: its revision is a number of its own, that the answer brings back.
     Create {

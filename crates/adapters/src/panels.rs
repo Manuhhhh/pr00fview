@@ -2,7 +2,7 @@
 //! group. The caller owns permission; a process group is not a sandbox. Everything read is
 //! bounded, and a malformed line ends the program with a reported problem.
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -17,8 +17,8 @@ use std::{
 
 use pr00fview_core::{
     domain::surface::{
-        Action, Block, Button, Creation, Event, Glyph, Input, Item, Layout, Place, Strokes, Table,
-        Tone, Update, Value as Held, View,
+        Action, Block, Button, Creation, Entry, Event, Glyph, Input, Item, Layout, Menu, Place,
+        Strokes, Table, Tone, Update, Value as Held, View,
     },
     ports::surface::{PanelSession, Woken},
 };
@@ -38,6 +38,10 @@ const MAX_COLUMNS: usize = 500;
 const MAX_DEPTH: usize = 16;
 /// Small buttons of one title or item.
 const MAX_ACTIONS: usize = 8;
+/// Entries of one menu, and menus of one list.
+const MAX_ENTRIES: usize = 40;
+/// What this version adds to the first protocol: a program told of none keeps to the rest.
+const FEATURES: [&str; 4] = ["menu", "open", "bottom", "header"];
 /// Characters of an entry of the menu of the explorer.
 pub(crate) const MAX_LABEL: usize = 60;
 pub(crate) const MAX_CREATIONS: usize = 8;
@@ -66,6 +70,8 @@ impl Mailbox {
                 Update::Show(place, _) => {
                     waiting.retain(|u| !matches!(u, Update::Show(p, _) if p == place));
                 }
+                // One file is in view: the last one asked for.
+                Update::Open(..) => waiting.retain(|u| !matches!(u, Update::Open(..))),
                 Update::Notice(_) if waiting.len() >= MAX_NOTICES => continue,
                 Update::Notice(_) => {}
                 // Someone waits for the last one: only older answers make room.
@@ -229,6 +235,7 @@ impl Session {
             "type": "open",
             "workspace": launch.workspace,
             "language": launch.language,
+            "features": FEATURES,
         });
         session.outbox.try_send(line_of(&opened)).ok();
         thread::Builder::new()
@@ -318,7 +325,12 @@ impl Drop for Session {
 fn written(event: Event) -> Value {
     let mut out = json!({
         "type": "event",
-        "place": match event.place { Place::Side => "side", Place::Main => "main" },
+        "place": match event.place {
+            Place::Side => "side",
+            Place::Main => "main",
+            Place::Bottom => "bottom",
+            Place::Header => "header",
+        },
         "revision": event.revision,
         "id": event.id,
     });
@@ -347,6 +359,13 @@ fn written(event: Event) -> Value {
             "column"
         }
         Action::Close => "close",
+        Action::Menu { item, entry } => {
+            if let Some(item) = item {
+                out["item"] = item.into();
+            }
+            out["entry"] = entry.into();
+            "menu"
+        }
         Action::Create { folder, name } => {
             out["folder"] = folder.into();
             out["name"] = name.into();
@@ -375,26 +394,40 @@ fn read(line: &[u8]) -> Result<Update, String> {
             if !value["problem"].is_null() {
                 return Ok(Update::Created(revision, Err(needed(&value, "problem")?)));
             }
-            let path = needed(&value, "path")?;
-            // It is opened: only a file of the project can be named.
-            let inside = |part| matches!(part, Component::Normal(_));
-            if path.is_empty() || !Path::new(&path).components().all(inside) {
-                return Err("path must be a file inside the project".into());
-            }
-            Ok(Update::Created(revision, Ok(path)))
+            Ok(Update::Created(revision, Ok(project_file(&value)?)))
+        }
+        Some("open") => {
+            let counted = |field: &str| match &value[field] {
+                Value::Null => Ok(None),
+                number => {
+                    let number = number.as_u64().and_then(|n| usize::try_from(n).ok());
+                    let number = number.filter(|n| *n > 0);
+                    let wrong = || format!("{field} must be a number from 1");
+                    number.map(Some).ok_or_else(wrong)
+                }
+            };
+            let (line, column) = (counted("line")?, counted("column")?);
+            let at = line.map(|line| (line, column.unwrap_or(1)));
+            Ok(Update::Open(project_file(&value)?, at))
         }
         Some("render") => {
             let place = match value["place"].as_str() {
                 Some("side") => Place::Side,
                 Some("main") => Place::Main,
-                _ => return Err("place must be side or main".into()),
+                Some("bottom") => Place::Bottom,
+                Some("header") => Place::Header,
+                _ => return Err("place must be side, main, bottom or header".into()),
             };
             if value["blocks"].is_null() {
                 return Ok(Update::Show(place, None));
             }
             let mut seen = HashSet::new();
             let mut left = MAX_BLOCKS;
-            let blocks = blocks(&value["blocks"], Inside::View, &mut seen, &mut left)?;
+            let inside = match place {
+                Place::Header => Inside::Header,
+                _ => Inside::View,
+            };
+            let blocks = blocks(&value["blocks"], inside, &mut seen, &mut left)?;
             let actions = actions(&value, &mut seen)?;
             Ok(Update::Show(
                 place,
@@ -406,7 +439,17 @@ fn read(line: &[u8]) -> Result<Update, String> {
                 }),
             ))
         }
-        _ => Err("type must be render or notice".into()),
+        _ => Err("type must be render, notice, open or created".into()),
+    }
+}
+
+/// The path of a message. It is opened: only a file of the project can be named.
+fn project_file(value: &Value) -> Result<String, String> {
+    let path = needed(value, "path")?;
+    let inside = |part| matches!(part, Component::Normal(_));
+    match !path.is_empty() && Path::new(&path).components().all(inside) {
+        true => Ok(path),
+        false => Err("path must be a file inside the project".into()),
     }
 }
 
@@ -446,6 +489,17 @@ fn glyph(value: &Value) -> Result<Option<Glyph>, String> {
         .transpose()
 }
 
+fn tone(value: &Value) -> Result<Tone, String> {
+    Ok(match value["tone"].as_str() {
+        None | Some("normal") => Tone::Normal,
+        Some("muted") => Tone::Muted,
+        Some("good") => Tone::Good,
+        Some("warning") => Tone::Warning,
+        Some("bad") => Tone::Bad,
+        Some(other) => return Err(format!("unknown tone {other:?}")),
+    })
+}
+
 fn button(value: &Value, seen: &mut HashSet<String>) -> Result<Button, String> {
     let flag = |field: &str| value[field].as_bool().unwrap_or(false);
     let icon = glyph(value)?;
@@ -474,10 +528,47 @@ fn actions(value: &Value, seen: &mut HashSet<String>) -> Result<Vec<Button>, Str
     made.collect()
 }
 
-/// Where a block is: a row holds no other, and a center only rows.
+/// The groups of a menu, whose entries have an id of their own in it.
+fn menu(value: &Value) -> Result<Menu, String> {
+    let groups = value.as_array().ok_or("a menu must be a list of groups")?;
+    let (mut seen, mut left) = (HashSet::new(), MAX_ENTRIES);
+    let groups = groups.iter().map(|group| {
+        let entries = group.as_array().ok_or("a group of a menu must be a list")?;
+        left = left
+            .checked_sub(entries.len().max(1))
+            .ok_or_else(|| format!("more than {MAX_ENTRIES} entries in a menu"))?;
+        let entries = entries.iter().map(|value| {
+            Ok(Entry {
+                id: named(value, &mut seen)?,
+                label: needed(value, "label")?,
+                enabled: value["enabled"].as_bool().unwrap_or(true),
+                confirm: value["confirm"].as_str().map(str::to_owned),
+            })
+        });
+        entries.collect::<Result<Vec<_>, String>>()
+    });
+    groups.collect()
+}
+
+/// The menus of a list, by the name its items call them.
+fn menus(value: &Value) -> Result<BTreeMap<String, Menu>, String> {
+    let named = match &value["menus"] {
+        Value::Null => return Ok(BTreeMap::new()),
+        named => named.as_object().ok_or("menus must be an object")?,
+    };
+    if named.len() > MAX_ENTRIES {
+        return Err(format!("more than {MAX_ENTRIES} menus"));
+    }
+    let each = named.iter();
+    each.map(|(name, value)| Ok((name.clone(), menu(value)?)))
+        .collect()
+}
+
+/// Where a block is: a row holds no other, and a center only rows. The header is one row.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Inside {
     View,
+    Header,
     Center,
     Row,
 }
@@ -507,17 +598,21 @@ fn block(
 ) -> Result<Block, String> {
     let kind = value["kind"].as_str().ok_or("a block without kind")?;
     let flag = |field: &str| value[field].as_bool().unwrap_or(false);
+    let fits = matches!(kind, "menu" | "select" | "button" | "text");
+    if inside == Inside::Header && !fits {
+        return Err(format!("the header holds no {kind:?}"));
+    }
     Ok(match kind {
+        "menu" if inside == Inside::Header => Block::Menu {
+            id: named(value, seen)?,
+            label: needed(value, "label")?,
+            menu: menu(&value["menu"])?,
+        },
+        "menu" => return Err("a menu goes in the header or in a list".into()),
         "heading" => Block::Heading(needed(value, "text")?),
         "text" => Block::Text {
             text: needed(value, "text")?,
-            tone: match value["tone"].as_str() {
-                None | Some("normal") => Tone::Normal,
-                Some("muted") => Tone::Muted,
-                Some("good") => Tone::Good,
-                Some("bad") => Tone::Bad,
-                Some(other) => return Err(format!("unknown tone {other:?}")),
-            },
+            tone: tone(value)?,
             code: flag("code"),
         },
         "input" => Block::Input(Input {
@@ -567,26 +662,34 @@ fn block(
         }
         "row" => return Err("a row inside a row".into()),
         "center" => return Err("a center inside another block".into()),
-        "list" => Block::List {
-            id: named(value, seen)?,
-            items: listed(value, "items", MAX_ITEMS)?
-                .iter()
-                .map(|item| {
-                    Ok(Item {
-                        icon: glyph(item)?,
-                        dim: item["dim"].as_bool().unwrap_or(false),
-                        actions: actions(item, seen)?,
-                        id: needed(item, "id")?,
-                        label: needed(item, "label")?,
-                        detail: optional(item, "detail"),
-                        depth: usize::try_from(item["depth"].as_u64().unwrap_or(0))
-                            .map_or(MAX_DEPTH, |n| n.min(MAX_DEPTH)),
-                        open: item["open"].as_bool(),
-                        selected: item["selected"].as_bool().unwrap_or(false),
-                    })
+        "list" => {
+            let id = named(value, seen)?;
+            let menus = menus(value)?;
+            let item = |item: &Value| {
+                let menu = item["menu"].as_str().map(str::to_owned);
+                if let Some(name) = menu.as_ref().filter(|name| !menus.contains_key(*name)) {
+                    return Err(format!("unknown menu {name:?}"));
+                }
+                Ok(Item {
+                    icon: glyph(item)?,
+                    tone: tone(item)?,
+                    dim: item["dim"].as_bool().unwrap_or(false),
+                    strong: item["strong"].as_bool().unwrap_or(false),
+                    menu,
+                    actions: actions(item, seen)?,
+                    id: needed(item, "id")?,
+                    label: needed(item, "label")?,
+                    detail: optional(item, "detail"),
+                    depth: usize::try_from(item["depth"].as_u64().unwrap_or(0))
+                        .map_or(MAX_DEPTH, |n| n.min(MAX_DEPTH)),
+                    open: item["open"].as_bool(),
+                    selected: item["selected"].as_bool().unwrap_or(false),
                 })
-                .collect::<Result<_, String>>()?,
-        },
+            };
+            let items = listed(value, "items", MAX_ITEMS)?.iter().map(item);
+            let items = items.collect::<Result<_, String>>()?;
+            Block::List { id, items, menus }
+        }
         "table" => {
             let columns = listed(value, "columns", MAX_COLUMNS)?;
             let columns: Vec<String> = columns
