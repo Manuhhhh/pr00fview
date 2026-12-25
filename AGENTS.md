@@ -1,6 +1,6 @@
 # Working on Pr00fview
 
-Pr00fview helps people compare Rust code with Lean contracts. Preserve the distinction between **finding a contract**, **checking its proof** and **reviewing whether it is sufficient**.
+Pr00fview helps people review code in any language beside what checks it: tests, properties, contracts, theorems or whatever that language has. Extensions add each integration. Preserve the distinction between **finding a check**, **running it** and **reviewing whether it is sufficient**.
 
 ## Default local compiler: Flint
 

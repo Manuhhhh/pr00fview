@@ -1,10 +1,10 @@
 ---
 name: pr00fview-extension
-description: "Trigger: create extension, nueva extensión, provider, linter, LSP, panel, side bar, grammar, palette, icons. Build Pr00fview extensions."
+description: "Trigger: create extension, nueva extensión, provider, linter, LSP, panel, side bar, grammar, palette, icons, publish or release an extension. Build Pr00fview extensions."
 license: Apache-2.0
 metadata:
   author: "Manuhhhh"
-  version: "1.4"
+  version: "1.5"
 ---
 
 ## Activation Contract
@@ -25,11 +25,11 @@ Ask these one at a time, wait for each answer and skip those already answered. W
 1. What should the extension do? List tests or properties, lint, serve a language (LSP), run, check, test or lint commands, add a panel of its own to the side bar, color syntax, give files icons, or add a color palette.
 2. Which files is it for? Suffixes or whole names, such as `.py` or `Makefile`. Skip it for a panel.
 3. Which tool does it rely on, if any, and is it installed? Programs only.
-4. Install it for yourself, or ship it built into Pr00fview?
+4. Install it for yourself, share it on GitHub, or ship it built into Pr00fview?
 5. What id and display name? Offer one from the answers.
 6. For colors or icons: which colors or art, and is any of it third party? Ask for its license.
-
 7. For a panel: what is listed at the side, what opens over the code, and which actions change something outside the panel? Those need a `confirm`.
+8. To share it: which repository, new or existing? Creating it, pushing and publishing a release each need a yes.
 
 Then summarize the kind, files and behavior and get a yes.
 
@@ -59,7 +59,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
 1. Read the matching README section: "Installed providers", "Linters", "Language servers", "Panels" or "Extensions". It defines protocol, formats and limits.
 2. Installable provider: copy `extensions/node-test/`, or `extensions/panel-example/` for a panel.
    - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
-   - Give it a logo for the list: an `icons.json` with `{"logo": "logo.svg"}` and the file beside it, drawn for 32 pixels. A label has room for two letters in a file icon; draw anything longer.
+   - Give it a logo: an `icons.json` with `{"logo": "logo.svg"}` and the file beside it, drawn for 32 pixels in the list and 64 in the install window. A label has room for two letters in a file icon; draw anything longer.
    - `command[0]` is an executable file of the folder. For Windows add a `.cmd` with the same name next to it: `@node "%~dp0provider.mjs" %*`.
    - A provider that runs tests gives one result per requested key and exits with 0 even when a test fails. Leave out a test whose result is unknown: never report it as passed. Say `"failed": true` when a hook or an unlisted test failed.
    - Paths in the messages use `/` on every system.
@@ -74,6 +74,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
      - Show `en` or `es` as `language` says.
    - Flat folder: regular files only, max 64 files, 2 MiB each. The install folder name equals `id`.
 3. Data extension: put the files at the folder top level. `extensions/lean4` is the grammar example.
+   - Give it a logo too, as in step 2. The list and the install window name it by its folder.
    - `actions.json`: see README "Commands"; `extensions/native/rust-tests/actions.json` is the example. Show the user every command line before installing.
    - Leave `in_package` out: nothing detects packages for an extension that only has data, so the command would never be offered, with no warning.
 4. Built-in: create the manifest (no `command`) and `icons.json`, then wire:
@@ -87,14 +88,19 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - expected list in `crates/adapters/tests/native.rs`
    - attribution in `extensions/native/NOTICE.md` for third-party art
 5. Try an installable one with disposable config: `env -u PR00FVIEW_EXTENSIONS XDG_CONFIG_HOME="$(mktemp -d)" ./flint run -p pr00fview -- --install <folder>`. Installing runs nothing. For a panel, switch it on, press its button, allow it and use every action once.
-   To share it, publish a GitHub repository with one folder per extension; `--install <link>` installs them all.
-6. Built-in: run `./flint test --locked -p verify-core --test native`. It changes a public contract or compiled code, so follow the risk table in `AGENTS.md`.
-7. Check that it stands alone: with every other extension off, open one of its files and confirm that all it offers appears. For a built-in with commands, pin it with a test like `flint_alone_offers_its_commands_even_when_cargo_is_the_compiler`.
-8. Update the README when behavior, ids or formats change.
+6. Share it, if asked: one GitHub repository with a folder per extension, up to 32, or a single one at its top level. See README "Installing from GitHub".
+   - **+ → Install from GitHub…** shows it before installing: the `# Title` and first paragraph of the README beside the extensions (up to 400 characters each), the first logo found, the release, and what each extension brings. Write that paragraph as its description; badges and images are skipped.
+   - One extension that would be refused, such as an invalid manifest, keeps all of them from being installed.
+   - Publish a GitHub release tagged `vX.Y.Z` for each version, raising it every time: `gh release create vX.Y.Z --generate-notes`. A tag alone is not a release. The link installs the latest release, not later commits, and who installed from it is offered the next one.
+   - The manifest has no version: the release is the version. An update replaces every extension installed from that repository, and a program that changed needs **Allow…** again.
+   - Once published, paste the link in that window and check what it shows; `--install <link>` with the disposable config of step 5 installs it.
+7. Built-in: run `./flint test --locked -p verify-core --test native`. It changes a public contract or compiled code, so follow the risk table in `AGENTS.md`.
+8. Check that it stands alone: with every other extension off, open one of its files and confirm that all it offers appears. For a built-in with commands, pin it with a test like `flint_alone_offers_its_commands_even_when_cargo_is_the_compiler`.
+9. Update the README when behavior, ids or formats change.
 
 ## Output Contract
 
-Return the extension kind, files changed, checks run and checks skipped.
+Return the extension kind, files changed, checks run and checks skipped. When shared, also the repository link and the release tag.
 
 ## References
 
