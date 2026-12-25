@@ -1,5 +1,8 @@
 //! Worktrees, against disposable repositories.
-use pr00fview_core::ports::worktree::{CreateError, Plan, RemoveError, Worktrees};
+use pr00fview_core::{
+    domain::files::plain,
+    ports::worktree::{CreateError, Plan, RemoveError, Worktrees},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -21,12 +24,17 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// The folder as Git and people write it: the temporary one may be behind a link, and Git takes
+/// no `\\?\` path of Windows.
+fn resolved(folder: &Path) -> PathBuf {
+    plain(folder.canonicalize().unwrap())
+}
+
 /// A repository in a folder whose name has a space and a letter outside ASCII, with room of
 /// its own beside it.
 fn repository() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    // As Git spells it: the temporary folder may be behind a link.
-    let root = dir.path().canonicalize().unwrap().join("mi código");
+    let root = resolved(dir.path()).join("mi código");
     fs::create_dir(&root).unwrap();
     git(&root, &["init", "--quiet", "-b", "main"]);
     for (key, value) in [
@@ -77,7 +85,7 @@ fn a_new_worktree_has_its_branch_and_files_beside_the_repository() {
     commit(&root, "second");
 
     let plan = Project.plan(&root, "feature/ñu", None).unwrap();
-    let beside = dir.path().canonicalize().unwrap();
+    let beside = resolved(dir.path());
     let expected = beside.join("mi código-worktrees").join("feature-ñu");
     assert_eq!(plan.folder, expected);
     assert_eq!(plan.start, git(&root, &["rev-parse", "HEAD"]));
@@ -160,7 +168,7 @@ fn a_repository_without_commits_has_nothing_to_start_from() {
 fn every_worktree_is_listed_with_its_branch_also_the_ones_made_by_hand() {
     let (dir, root) = repository();
     let plan = create(&root, "agent");
-    let hand = dir.path().canonicalize().unwrap().join("by hand");
+    let hand = resolved(dir.path()).join("by hand");
     let hand_text = hand.to_str().unwrap();
     git(&root, &["worktree", "add", "-q", "--detach", hand_text]);
     git(&root, &["worktree", "lock", hand_text]);
@@ -659,7 +667,7 @@ fn a_hook_that_only_the_start_has_is_announced() {
 #[test]
 fn in_a_submodule_the_folder_is_beside_it_and_not_among_the_files_of_git() {
     let (dir, root) = repository();
-    let outer = dir.path().canonicalize().unwrap().join("outer");
+    let outer = resolved(dir.path()).join("outer");
     fs::create_dir(&outer).unwrap();
     git(&outer, &["init", "--quiet"]);
     git(
