@@ -8,6 +8,7 @@ use pr00fview_core::{
 };
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    path::Component,
     sync::PoisonError,
 };
 
@@ -59,7 +60,26 @@ fn entries(root: &Path) -> io::Result<Vec<(Worktree, bool)>> {
             _ => {}
         }
     }
+    if let Some((main, false)) = all.first_mut()
+        && let Some(files) = files_beside_git(root, &main.folder)
+    {
+        main.folder = files;
+    }
     Ok(all)
+}
+
+/// Where the files are when Git gives, as the main folder, the one it keeps its own data in:
+/// that is what it does in a submodule.
+fn files_beside_git(root: &Path, main: &Path) -> Option<PathBuf> {
+    let common = output(git(root).args(["rev-parse", "--git-common-dir"])).ok()?;
+    let common = root.join(common.trim_end_matches(['\n', '\r']));
+    if real(&common) != real(main) {
+        return None;
+    }
+    let mut asked = git(root);
+    asked.args(["config", "--file"]).arg(common.join("config"));
+    let there = output(asked.args(["--get", "core.worktree"])).ok()?;
+    write::top(&common.join(there.trim_end_matches(['\n', '\r']))).ok()
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -97,12 +117,37 @@ fn branch_ref(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
-fn has_hook(root: &Path) -> bool {
+/// Whether a worktree that starts at the commit `start` would have a `post-checkout` hook.
+fn has_hook(root: &Path, start: &str) -> bool {
     // Not with `git`, which looks for hooks nowhere.
+    let set = output(writer(root).args(["config", "--type=path", "--get", "core.hooksPath"]));
+    let set = PathBuf::from(set.unwrap_or_default().trim_end_matches(['\n', '\r']));
+    if !set.as_os_str().is_empty() && set.is_relative() {
+        // Looked for in each worktree: the new one has the files of its start.
+        let mut names = Vec::new();
+        for part in set.components() {
+            match part {
+                Component::CurDir => {}
+                Component::Normal(name) => names.push(name.to_string_lossy()),
+                // Out of the worktree: it cannot be told from here.
+                _ => return true,
+            }
+        }
+        names.push("post-checkout".into());
+        let file = format!("{start}:{}", names.join("/"));
+        if output(git(root).args(["cat-file", "-e", &file])).is_ok() {
+            return true;
+        }
+        return configured_hook(root);
+    }
     let file = output(writer(root).args(["rev-parse", "--git-path", "hooks/post-checkout"]));
     if file.is_ok_and(|p| root.join(p.trim_end_matches(['\n', '\r'])).exists()) {
         return true;
     }
+    configured_hook(root)
+}
+
+fn configured_hook(root: &Path) -> bool {
     let asked = output(git(root).args(["config", "--get-regexp", HOOKS]));
     asked.is_ok_and(|all| all.lines().any(|line| line.ends_with(" post-checkout")))
 }
@@ -110,25 +155,37 @@ fn has_hook(root: &Path) -> bool {
 /// Stands for the files under `folder`: their names, sizes and times.
 fn files_of(folder: &Path) -> io::Result<u64> {
     let mut hasher = DefaultHasher::new();
-    walk(folder, &mut hasher)?;
+    walk(folder, &mut hasher, &mut Vec::new())?;
     Ok(hasher.finish())
 }
 
-fn walk(folder: &Path, hasher: &mut DefaultHasher) -> io::Result<()> {
+/// Adds to `hasher` what is in `folder`, and to `repositories` those found on the way.
+fn walk(
+    folder: &Path,
+    hasher: &mut DefaultHasher,
+    repositories: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     let mut entries = std::fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         entry.file_name().hash(hasher);
-        stamp(&entry.path(), hasher)?;
+        if entry.file_name() == ".git" {
+            repositories.push(folder.to_owned());
+        }
+        stamp(&entry.path(), hasher, repositories)?;
     }
     Ok(())
 }
 
 /// One entry, with all that is in it when it is a folder.
-fn stamp(path: &Path, hasher: &mut DefaultHasher) -> io::Result<()> {
+fn stamp(
+    path: &Path,
+    hasher: &mut DefaultHasher,
+    repositories: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     let meta = path.symlink_metadata()?;
     if meta.is_dir() {
-        walk(path, hasher)?;
+        walk(path, hasher, repositories)?;
         ")".hash(hasher);
     } else {
         (meta.len(), meta.modified()?).hash(hasher);
@@ -207,7 +264,23 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
             ignored.push(path);
         }
     }
+    // Git does not look into the folder of a submodule that was not fetched, and takes it away
+    // with whatever was written there. One that was fetched it refuses to remove by itself.
+    let listed = raw(git(folder).args(["ls-files", "--stage", "-z"]))?;
+    for record in records(&listed).filter(|r| r.starts_with(b"160000 ")) {
+        let Some(tab) = record.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let link = path_of(&record[tab + 1..]);
+        let there = folder.join(&link);
+        if there.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            for entry in std::fs::read_dir(there)? {
+                changed.push(link.join(entry?.file_name()));
+            }
+        }
+    }
     changed.sort();
+    changed.dedup();
     ignored.sort();
     Ok((changed, ignored))
 }
@@ -216,6 +289,12 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
 fn removable(root: &Path, folder: &Path) -> Result<Worktree, RemoveError> {
     let all = entries(root).map_err(|e| RemoveError::Git(e.to_string()))?;
     let wanted = real(folder);
+    let inside = |w: &Worktree| {
+        let at = real(&w.folder);
+        !w.missing && at != wanted && at.starts_with(&wanted)
+    };
+    let held = all.iter().map(|(w, _)| w).find(|w| inside(w));
+    let held = held.map(|w| w.folder.clone());
     let found = all
         .into_iter()
         .map(|(found, _)| found)
@@ -226,7 +305,7 @@ fn removable(root: &Path, folder: &Path) -> Result<Worktree, RemoveError> {
         () if found.locked => Err(RemoveError::Locked),
         () if real(root).starts_with(&wanted) => Err(RemoveError::Open),
         () if found.missing => Err(RemoveError::Missing),
-        () => Ok(found),
+        () => held.map_or(Ok(found), |other| Err(RemoveError::Holds(other))),
     }
 }
 
@@ -239,9 +318,15 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
     }
     let (changed, ignored) = contents(folder).map_err(failed)?;
     let mut hasher = DefaultHasher::new();
+    let mut repositories = Vec::new();
     for path in &ignored {
-        stamp(&folder.join(path), &mut hasher).map_err(failed)?;
+        stamp(&folder.join(path), &mut hasher, &mut repositories).map_err(failed)?;
     }
+    let within = |path: PathBuf| {
+        path.strip_prefix(folder)
+            .map(Path::to_owned)
+            .unwrap_or(path)
+    };
     let commits = match &found.head {
         None => String::new(),
         Some(head) => {
@@ -267,6 +352,7 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
         head: found.head,
         changed,
         ignored,
+        repositories: repositories.into_iter().map(within).collect(),
         contents: hasher.finish(),
         commits: commits.lines().map(str::to_owned).collect(),
     })
@@ -318,8 +404,8 @@ impl Worktrees for Project {
         Ok(Plan {
             branch: branch.to_owned(),
             folder,
+            hook: has_hook(root, &start),
             start,
-            hook: has_hook(root),
         })
     }
 

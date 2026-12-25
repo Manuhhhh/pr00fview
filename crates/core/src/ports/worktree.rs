@@ -63,6 +63,8 @@ pub struct Loss {
     pub changed: Vec<PathBuf>,
     /// Files and folders Git ignores or was told not to look at.
     pub ignored: Vec<PathBuf>,
+    /// Repositories of their own in those, with work that may be nowhere else.
+    pub repositories: Vec<PathBuf>,
     /// Fingerprint of what those hold.
     pub contents: u64,
     /// Commits on no other branch, remote or tag, newest first: `<short id> <subject>`.
@@ -77,6 +79,8 @@ pub enum RemoveError {
     Locked,
     /// It holds the folder open in the window.
     Open,
+    /// Another worktree is inside it.
+    Holds(PathBuf),
     Missing,
     /// A merge, rebase or cherry-pick is in progress in it.
     Unfinished,

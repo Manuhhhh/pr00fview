@@ -584,3 +584,106 @@ fn a_copy_never_goes_through_a_link() {
     let copied = fs::metadata(plan.folder.join(".env")).unwrap();
     assert_eq!(copied.permissions().mode() & 0o777, 0o600);
 }
+
+fn not_removed(root: &Path, folder: &Path) -> RemoveError {
+    match Project.loss(root, folder) {
+        Ok(seen) => Project.remove(root, folder, &seen).unwrap_err(),
+        Err(why) => why,
+    }
+}
+
+#[test]
+fn a_file_in_the_folder_of_a_submodule_that_was_not_fetched_is_not_lost() {
+    let (_dir, root) = repository();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{head},vendor/lib");
+    git(&root, &["update-index", "--add", "--cacheinfo", &link]);
+    git(&root, &["commit", "-qm", "link"]);
+    // The empty folder itself is no work.
+    let empty = create(&root, "empty");
+    let seen = Project.loss(&root, &empty.folder).unwrap();
+    assert_eq!(Project.remove(&root, &empty.folder, &seen), Ok(()));
+
+    let plan = create(&root, "agent");
+    let file = plan.folder.join("vendor/lib/notes.txt");
+    fs::write(&file, "mine").unwrap();
+    // Git says nothing about it.
+    assert_eq!(git(&plan.folder, &["status", "--porcelain"]), "");
+    assert_eq!(
+        not_removed(&root, &plan.folder),
+        RemoveError::Modified(vec!["vendor/lib/notes.txt".into()])
+    );
+    assert!(file.exists());
+}
+
+#[test]
+fn a_worktree_inside_another_is_not_removed_with_it() {
+    let (_dir, root) = repository();
+    let plan = create(&root, "agent");
+    let inner = plan.folder.join("target/inner");
+    let at = inner.to_str().unwrap();
+    git(&root, &["worktree", "add", "-q", "-b", "inner", at]);
+    fs::write(inner.join("mine.txt"), "mine").unwrap();
+    let RemoveError::Holds(held) = not_removed(&root, &plan.folder) else {
+        panic!("another reason");
+    };
+    assert!(same(&held, &inner) && inner.join("mine.txt").exists());
+}
+
+#[test]
+fn a_repository_of_its_own_in_an_ignored_folder_is_named() {
+    let (_dir, root) = repository();
+    let plan = create(&root, "agent");
+    let clone = plan.folder.join("target/deep/clone");
+    fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "--quiet"]);
+    let seen = Project.loss(&root, &plan.folder).unwrap();
+    assert_eq!(seen.ignored, [PathBuf::from("target/")]);
+    assert_eq!(seen.repositories, [Path::new("target/deep/clone")]);
+}
+
+#[test]
+fn a_hook_that_only_the_start_has_is_announced() {
+    let (_dir, root) = repository();
+    git(&root, &["config", "core.hooksPath", "./tools/hooks"]);
+    git(&root, &["switch", "-qc", "hooked"]);
+    fs::create_dir_all(root.join("tools/hooks")).unwrap();
+    fs::write(root.join("tools/hooks/post-checkout"), "#!/bin/sh\n").unwrap();
+    commit(&root, "hook");
+    git(&root, &["switch", "-q", "main"]);
+    let hook = |start| Project.plan(&root, "new", Some(start)).unwrap().hook;
+    assert!(hook("hooked"));
+    assert!(!hook("main"));
+}
+
+#[test]
+fn in_a_submodule_the_folder_is_beside_it_and_not_among_the_files_of_git() {
+    let (dir, root) = repository();
+    let outer = dir.path().canonicalize().unwrap().join("outer");
+    fs::create_dir(&outer).unwrap();
+    git(&outer, &["init", "--quiet"]);
+    git(
+        &outer,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            root.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    let inside = outer.join("lib");
+    let plan = Project.plan(&inside, "agent", None).unwrap();
+    assert!(same(
+        plan.folder.parent().unwrap().parent().unwrap(),
+        &outer
+    ));
+    assert_eq!(plan.folder.file_name().unwrap(), "agent");
+    let made = create(&inside, "agent");
+    // Also when asked from the new one.
+    for from in [&inside, &made.folder] {
+        assert!(same(&Project.list(from).unwrap()[0].folder, &inside));
+    }
+}

@@ -386,6 +386,13 @@ impl ReviewView {
                 "Files that Git ignores and cannot bring back are deleted: {files}"
             ));
         }
+        if !loss.repositories.is_empty() {
+            let names = some_of(loss.repositories.iter().map(|f| f.display().to_string()));
+            lost.push(localize!(
+                "Entre ellos hay repositorios propios, con sus commits: {names}",
+                "Among them are repositories of their own, with their commits: {names}"
+            ));
+        }
         if !terminals.is_empty() {
             let names = some_of(terminals.into_iter().map(|(_, name)| name));
             lost.push(localize!(

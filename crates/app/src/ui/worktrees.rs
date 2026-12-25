@@ -94,6 +94,11 @@ fn why_not_removed(error: RemoveError) -> String {
             "It is the folder open in this window",
         )
         .into(),
+        RemoveError::Holds(other) => localize!(
+            "No se quita: dentro está el worktree {}. Quitá ese primero",
+            "Not removed: the worktree {} is inside it. Remove that one first",
+            other.display()
+        ),
         RemoveError::Missing => tr(
             "Su carpeta ya no está; `git worktree prune` la quita de la lista",
             "Its folder is gone; `git worktree prune` takes it off the list",
