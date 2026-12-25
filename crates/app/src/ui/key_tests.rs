@@ -141,6 +141,33 @@ fn the_editor_drops_the_keys_it_no_longer_has() {
 }
 
 #[test]
+fn a_hidden_extension_leaves_the_side_panel_and_stays_in_settings() {
+    with_window(|v, w, cx| {
+        let ids = |listed: Vec<crate::ui::extensions::Listed>| -> Vec<String> {
+            listed.into_iter().map(|e| e.id).collect()
+        };
+        let all = ids(v.listed_extensions(""));
+        let id = all[0].clone();
+        assert_eq!(ids(v.shown_extensions("")), all);
+        v.toggle_unlisted(&id, cx);
+        assert!(!ids(v.shown_extensions("")).contains(&id));
+        assert!(!ids(v.shown_extensions(&id)).contains(&id));
+        assert_eq!(ids(v.listed_extensions("")), all);
+        // It is one of this machine, whatever project is open.
+        v.enter_workspace(None, Vec::new(), cx);
+        assert!(!ids(v.shown_extensions("")).contains(&id));
+        assert!(!v.ext.hidden_open && !v.ext.listed_folded);
+        v.toggle_unlisted(&id, cx);
+        assert!(ids(v.shown_extensions("")).contains(&id));
+        let _ = w;
+    });
+    // As it is stored.
+    settings::set_unlisted("rust\n\n stack-lean \n");
+    assert!(settings::unlisted("rust") && settings::unlisted("stack-lean"));
+    assert!(!settings::unlisted("") && !settings::unlisted("bun"));
+}
+
+#[test]
 fn one_list_of_extensions_takes_the_room_and_gives_it_back() {
     with_window(|v, _, cx| {
         assert_eq!(v.ext.expanded(), None);

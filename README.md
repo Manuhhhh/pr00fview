@@ -821,6 +821,8 @@ The **Extensions** button of the activity bar opens the same list in the side pa
 
 Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped and asks for its permission again. A category select filters the list. The **+** beside the title of **Global**, **Project** or **Disabled** gives that list the room of the others, which stay in sight so extensions can still be dragged between them; **−** shares it again.
 
+**Hide**, in the menu of a right click on an extension or on its card in **Settings → Extensions**, takes it out of the side panel in every project. It keeps working as it was: hiding is not disabling. The page of Settings has two folds, **Visible** and **Hidden**; the second starts closed and is the only place where hidden ones are seen, with **Show** to bring them back. A search there looks in both.
+
 **File icons** is built in: it gives common types (text, Markdown, executables, archives, media,
 documents, data) their marks and outlines `dist` and `build`. It is always on and cannot be
 uninstalled. Rust outlines `target`, TypeScript `node_modules`, Lean `.lake` and Blood `.blood`.

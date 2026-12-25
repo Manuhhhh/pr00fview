@@ -1,5 +1,7 @@
 //! The three lists of the side panel (disabled, project, global), moving an extension
 //! between them by dragging or with a right click, and the switch of its card.
+use std::time::Instant;
+
 use gpui::{
     Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
     SharedString, Stateful, Window, div, prelude::*, rgb,
@@ -11,7 +13,7 @@ use pr00fview_core::domain::{
 
 use super::{DOTENV, FLINT, Kind, Listed, MARKDOWN, NATIVE_CONTRACTS};
 use crate::language::tr;
-use crate::ui::{ReviewView, settings::zpx, style::*, theme::ink};
+use crate::ui::{ReviewView, glide::next_frame, settings::zpx, style::*, theme::ink};
 
 /// In the order shown: what is off goes last.
 const SCOPES: [Scope; 3] = [Scope::Global, Scope::Project, Scope::Off];
@@ -346,10 +348,12 @@ impl ReviewView {
             let at = SCOPES.iter().position(|s| *s == self.bucket(&entry));
             buckets[at.unwrap_or(0)].push(entry);
         }
-        let lists = SCOPES.into_iter().zip(buckets).map(|(scope, entries)| {
+        let now = Instant::now();
+        let shrunk = self.ext.shrunk.now(now);
+        let lists = SCOPES.into_iter().zip(buckets).zip(shrunk);
+        let lists = lists.map(|((scope, entries), shrunk)| {
             let count = entries.len().to_string();
             let expanded = self.ext.expanded == Some(scope);
-            let reduced = self.ext.expanded.is_some() && !expanded;
             let (sign, tip) = match expanded {
                 true => (Icon::Minus, tr("Repartir el espacio", "Share the space")),
                 false => (Icon::Plus, tr("Expandir esta lista", "Expand this list")),
@@ -360,11 +364,11 @@ impl ReviewView {
                 .collect();
             div()
                 .id(SharedString::from(format!("scope-list-{}", scope as usize)))
-                .map(|el| match reduced {
-                    // It gives way in a short window, down to its title.
-                    true => el.h(zpx(REDUCED)).min_h(zpx(26.)),
-                    false => el.flex_1().min_h_0(),
-                })
+                // It gives way in a short window, down to its title.
+                .flex_grow(1. - shrunk)
+                .flex_shrink_1()
+                .flex_basis(zpx(REDUCED * shrunk))
+                .min_h(zpx(26. * shrunk))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -424,12 +428,16 @@ impl ReviewView {
             .flex()
             .flex_col()
             .children(lists)
+            .when(self.ext.shrunk.moving(now), |el| el.child(next_frame()))
             .children(self.scope_menu(cx))
     }
 
     /// Gives a list the room of the others, or shares it again.
     pub(in crate::ui) fn toggle_expanded(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.ext.expanded = (self.ext.expanded != Some(scope)).then_some(scope);
+        let expanded = self.ext.expanded;
+        let shrunk = SCOPES.map(|s| f32::from(u8::from(expanded.is_some_and(|e| e != s))));
+        self.ext.shrunk.go(shrunk, Instant::now());
         cx.notify();
     }
 
@@ -502,6 +510,15 @@ impl ReviewView {
                 ));
             }
         }
+        let hidden = id.clone();
+        panel = panel.child(
+            menu_entry("scope-hide", tr("Ocultar", "Hide"), true).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    v.ext.menu = None;
+                    v.toggle_unlisted(&hidden, cx);
+                },
+            )),
+        );
         panel = panel.child(
             menu_entry("scope-configure", tr("Configurar…", "Configure…"), true).on_click(
                 cx.listener(move |v, _, w, cx| {

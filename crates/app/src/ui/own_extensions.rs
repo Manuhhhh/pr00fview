@@ -13,6 +13,7 @@ use pr00fview_core::domain::remote::{
 use super::{
     ReviewView,
     extensions::{InstallOffer, Listed, category_label},
+    glide::Height,
     navigation::Field,
     settings::zpx,
     style::*,
@@ -44,6 +45,8 @@ pub(super) struct Linking {
     /// It was accepted without being a link to GitHub.
     pub bad: bool,
     pub found: Found,
+    /// The room of what is shown below the link.
+    height: Height,
 }
 
 #[derive(Default)]
@@ -430,7 +433,7 @@ impl ReviewView {
                 "https://github.com/owner/repository",
                 cx,
             )))
-            .child(body)
+            .child(linking.height.room(body))
             .child(row().justify_end().gap(zpx(8.)).children(buttons));
         Some(
             div()

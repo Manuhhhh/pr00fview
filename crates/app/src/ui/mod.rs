@@ -21,6 +21,7 @@ mod extensions;
 mod find;
 mod flash;
 mod framing;
+mod glide;
 mod keys;
 mod lint;
 mod lsp;
@@ -3177,6 +3178,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     settings::set_copy_on_select(
         !copies.is_ok_and(|code| code.trim() == settings::wrap_code(false)),
     );
+    settings::set_unlisted(&stored(settings::UNLISTED).unwrap_or_default());
     theme::choose_palette(None);
     // Before the appearance, which is stored as what differs from the palette.
     if let Ok(name) = stored(theme::PALETTE) {

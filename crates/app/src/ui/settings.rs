@@ -19,6 +19,7 @@ use pr00fview_core::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     path::Path,
 };
 
@@ -116,6 +117,7 @@ thread_local! {
     static REDUCED: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
     static ENV_HIDDEN: Cell<bool> = const { Cell::new(true) };
+    static UNLISTED_IDS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static COPY_ON_SELECT: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -311,6 +313,32 @@ pub fn set_wrapped(on: bool) {
     WRAPPED.set(on);
 }
 
+/// Name under which the extensions kept out of the side panel are stored, one per line.
+pub const UNLISTED: &str = "hidden-extensions";
+
+/// Whether the extension `id` is only shown in Settings. It works the same.
+pub fn unlisted(id: &str) -> bool {
+    UNLISTED_IDS.with_borrow(|ids| ids.contains(id))
+}
+
+pub fn set_unlisted(stored: &str) {
+    let ids = stored.lines().map(str::trim).filter(|id| !id.is_empty());
+    UNLISTED_IDS.set(ids.map(str::to_owned).collect());
+}
+
+/// Hides an extension or shows it again, and returns what to store.
+fn toggle_unlisted(id: &str) -> String {
+    UNLISTED_IDS.with_borrow_mut(|ids| {
+        if !ids.remove(id) {
+            ids.insert(id.to_owned());
+        }
+        ids.iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
 /// Whether things move at once instead of sliding, spinning or glowing.
 pub fn reduced_motion() -> bool {
     REDUCED.get()
@@ -398,6 +426,11 @@ impl ReviewView {
     ) {
         let views = remember_git_view(root, tab, filter);
         self.persist(HISTORY, views, cx);
+    }
+
+    /// Takes an extension out of the side panel, or puts it back.
+    pub(super) fn toggle_unlisted(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.persist(UNLISTED, toggle_unlisted(id), cx);
     }
 
     /// Stores a preference off the UI thread. One write runs at a time, so the last value

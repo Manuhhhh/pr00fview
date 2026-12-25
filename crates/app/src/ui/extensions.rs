@@ -2,7 +2,7 @@
 use super::preferences_view::Category as Page;
 use super::surface::{BindPanel, PanelInfo};
 use super::*;
-use crate::ui::theme::ink;
+use crate::ui::{glide::Glide, theme::ink};
 use gpui::{MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful};
 use pr00fview_core::domain::actions::Action;
 use pr00fview_core::domain::activation::{Activation, Scope};
@@ -192,6 +192,14 @@ pub(super) struct Programs {
     pub blood: Vec<(PathBuf, String)>,
 }
 
+type Shrunk = Glide<3>;
+
+impl Default for Shrunk {
+    fn default() -> Self {
+        Self::at([0.; 3])
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Extensions {
     pub settings: Prefs,
@@ -233,6 +241,12 @@ pub(super) struct Extensions {
     pub category: Option<String>,
     /// The list of the side panel that takes the room of the others.
     expanded: Option<Scope>,
+    /// How much each list has given way to it, from 0 to 1.
+    shrunk: Shrunk,
+    /// The extensions of the side panel are folded in Settings.
+    pub listed_folded: bool,
+    /// Those hidden from it are unfolded there.
+    pub hidden_open: bool,
     /// The list of categories is open.
     pub picking_category: bool,
     /// Where the select is: a press there is not a press outside its list.
@@ -274,6 +288,8 @@ impl Extensions {
         let old = std::mem::take(self);
         *self = Self {
             linking: old.linking,
+            listed_folded: old.listed_folded,
+            hidden_open: old.hidden_open,
             link_epoch: old.link_epoch,
             downloading: old.downloading,
             newer: old.newer,
@@ -1193,10 +1209,17 @@ impl ReviewView {
         listed
     }
 
+    /// Those that were not hidden from the side panel.
+    pub(super) fn shown_extensions(&self, query: &str) -> Vec<Listed> {
+        let mut listed = self.listed_extensions(query);
+        listed.retain(|e| !settings::unlisted(&e.id));
+        listed
+    }
+
     /// The categories that have something listed, each once, in listing order.
     pub(super) fn listed_categories(&self) -> Vec<String> {
         let mut categories: Vec<String> = Vec::new();
-        for entry in self.listed_extensions("") {
+        for entry in self.shown_extensions("") {
             for category in entry.categories() {
                 if !categories.iter().any(|c| c == category) {
                     categories.push(category.to_owned());
@@ -1297,7 +1320,7 @@ impl ReviewView {
     /// The side panel: a foldable list, each extension with a gear for its choices.
     pub(super) fn extensions_panel(&self, cx: &mut Context<Self>) -> Div {
         let query = self.nav.field(Field::Extensions).read(cx).text().to_owned();
-        let mut listed = self.listed_extensions(&query);
+        let mut listed = self.shown_extensions(&query);
         if let Some(category) = &self.ext.category {
             listed.retain(|e| e.categories().contains(&category.as_str()));
         }
@@ -1384,9 +1407,13 @@ impl ReviewView {
         // The card is looked for among all of them.
         let search = self.nav.field(Field::ExtensionSettings).clone();
         search.update(cx, |input, cx| input.clear_query(cx));
-        let at = self.listed_extensions("").iter().position(|e| e.id == id);
+        self.ext.listed_folded = false;
+        let at = self.shown_extensions("").iter().position(|e| e.id == id);
         if let Some(at) = at {
-            self.ext.page.scroll_to_top_of_item(at);
+            // Their title is the item before them, and stays in sight over the first one.
+            self.ext
+                .page
+                .scroll_to_top_of_item(if at == 0 { 0 } else { at + 1 });
         }
         self.ext.marked = Some(id);
         self.ext.confirming = None;
@@ -1400,7 +1427,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The page of extensions: a search over one card for each.
+    /// The page of extensions: a search over one card for each, in two folds.
     pub(super) fn extension_cards(&self, cx: &mut Context<Self>) -> Div {
         let query = self
             .nav
@@ -1408,12 +1435,29 @@ impl ReviewView {
             .read(cx)
             .text()
             .to_owned();
-        let cards: Vec<Div> = self
+        let (hidden, listed): (Vec<_>, Vec<_>) = self
             .listed_extensions(&query)
             .into_iter()
-            .map(|e| self.listed_entry(e, true, cx))
-            .collect();
-        let nothing = cards.is_empty();
+            .partition(|e| settings::unlisted(&e.id));
+        let nothing = hidden.is_empty() && listed.is_empty();
+        // What is looked for is never left folded.
+        let searched = !query.trim().is_empty();
+        let mut cards: Vec<gpui::AnyElement> = Vec::new();
+        let folds = [
+            (false, listed, !self.ext.listed_folded),
+            (true, hidden, self.ext.hidden_open),
+        ];
+        for (hidden, entries, open) in folds {
+            if searched && entries.is_empty() {
+                continue;
+            }
+            let open = open || searched;
+            cards.push(self.fold_title(hidden, entries.len(), open, cx));
+            if open {
+                let entries = entries.into_iter();
+                cards.extend(entries.map(|e| self.listed_entry(e, true, cx).into_any_element()));
+            }
+        }
         div()
             .flex_1()
             .min_h_0()
@@ -1444,6 +1488,41 @@ impl ReviewView {
                     .track_scroll(&self.ext.page)
                     .children(cards),
             )
+    }
+
+    /// The title of the extensions of the side panel, or of the hidden ones, which folds them.
+    fn fold_title(
+        &self,
+        hidden: bool,
+        count: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (id, label) = match hidden {
+            true => ("ext-fold-hidden", tr("Ocultas", "Hidden")),
+            false => ("ext-fold-visible", tr("Visibles", "Visible")),
+        };
+        let sign = if open { Icon::Down } else { Icon::Right };
+        row()
+            .id(id)
+            .flex_none()
+            .h(zpx(28.))
+            .gap(zpx(6.))
+            .rounded(zpx(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .child(icon(sign, ink::muted()))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(div().text_color(rgb(ink::muted())).child(count.to_string()))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                let fold = match hidden {
+                    true => &mut v.ext.hidden_open,
+                    false => &mut v.ext.listed_folded,
+                };
+                *fold = !*fold;
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     /// One extension: in the side panel, or as a card with its choices in Settings.
@@ -1501,6 +1580,15 @@ impl ReviewView {
                     }))
                     .child(icon(Icon::Settings, ink::text()))
             });
+        let hide = card.then(|| {
+            let hidden = id.clone();
+            let label = match settings::unlisted(&id) {
+                true => tr("Mostrar", "Show"),
+                false => tr("Ocultar", "Hide"),
+            };
+            self.small_button(SharedString::from(format!("ext-hide-{id}")), label)
+                .on_click(cx.listener(move |v, _, _, cx| v.toggle_unlisted(&hidden, cx)))
+        });
         let choices = card.then(|| self.card_choices(&id, kind, cx)).flatten();
         div()
             .flex_none()
@@ -1530,7 +1618,8 @@ impl ReviewView {
                         row()
                             .child(div().flex_1().min_w_0().child(origin))
                             .children(lock)
-                            .children(gear),
+                            .children(gear)
+                            .children(hide),
                     )
                     .children(choices),
             )
