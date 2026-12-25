@@ -749,7 +749,7 @@ impl ReviewView {
                 .and_then(|id| self.terminals.sessions.get(id))
                 .is_some_and(|s| s.tabs.iter().any(|t| self.busy(t.id)));
         if about_agent {
-            &[CloseAnswer::Accept, CloseAnswer::Cancel]
+            &[CloseAnswer::Cancel, CloseAnswer::Accept]
         } else {
             &[
                 CloseAnswer::Accept,
@@ -760,12 +760,15 @@ impl ReviewView {
     }
 
     /// Where the chosen answer is now: the ones offered change when an agent stops or starts.
-    /// One that is not offered any more gives way to «Cancel», the last.
+    /// One that is not offered any more gives way to «Cancel».
     pub(super) fn close_place(&self) -> usize {
         let answers = self.close_answers();
         let chosen = self.terminals.closing_choice;
         let place = answers.iter().position(|answer| *answer == chosen);
-        place.unwrap_or(answers.len() - 1)
+        place.unwrap_or_else(|| {
+            let cancel = answers.iter().position(|a| *a == CloseAnswer::Cancel);
+            cancel.unwrap_or_default()
+        })
     }
 
     /// Without a connection a process could not be ended.

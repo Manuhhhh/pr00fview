@@ -908,7 +908,7 @@ fn closing_a_tab_with_an_agent_in_progress_always_asks() {
             assert_eq!(v.terminals.closing, Some(id));
             assert_eq!(
                 v.close_answers(),
-                [CloseAnswer::Accept, CloseAnswer::Cancel]
+                [CloseAnswer::Cancel, CloseAnswer::Accept]
             );
             v.answer_close(CloseAnswer::Cancel, cx);
             assert!(tabs_of(v, id).contains(&tab));
