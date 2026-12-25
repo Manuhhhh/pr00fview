@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::terminals::ABOVE_WORKSPACES;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use gpui::{AnyElement, relative};
@@ -452,16 +453,28 @@ impl ReviewView {
                     )
                 },
             )
-            .child(match panel {
-                Panel::Projects => self.projects_panel(cx),
-                Panel::Terminals => self.terminals_panel(cx),
-                Panel::Files => self.file_tree(cx),
-                Panel::Git => self.changes(cx),
-                Panel::Search => self.hits(cx),
-                Panel::Extensions => self.extensions_panel(cx),
-                Panel::Settings => self.settings_categories(cx),
-                Panel::Extension(at) => self.surface_panel(at, cx),
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    // The terminals panel has no block below to make way for.
+                    .map(|el| match panel {
+                        Panel::Terminals => el.min_h_0(),
+                        _ => el.min_h(zpx(ABOVE_WORKSPACES)),
+                    })
+                    .child(match panel {
+                        Panel::Projects => self.projects_panel(cx),
+                        Panel::Terminals => self.terminals_panel(cx),
+                        Panel::Files => self.file_tree(cx),
+                        Panel::Git => self.changes(cx),
+                        Panel::Search => self.hits(cx),
+                        Panel::Extensions => self.extensions_panel(cx),
+                        Panel::Settings => self.settings_categories(cx),
+                        Panel::Extension(at) => self.surface_panel(at, cx),
+                    }),
+            )
             // The terminals panel lists them all already.
             .when(panel != Panel::Terminals, |el| {
                 el.child(self.terminal_block(cx))

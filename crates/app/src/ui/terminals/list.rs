@@ -140,6 +140,11 @@ fn initial(name: &str) -> String {
 }
 
 /// How much further in each level of workers goes.
+/// Designed height the side bar panel above the Workspaces block never goes below.
+pub(in crate::ui) const ABOVE_WORKSPACES: f32 = 220.;
+/// Designed height of the block's header, filter and a row, kept in the shortest window.
+const LEAST_SHOWN: f32 = 110.;
+
 const INDENT: f32 = 14.;
 
 /// The lines that join a worker to its orchestrator, drawn in the indent of its row: the
@@ -313,10 +318,16 @@ impl ReviewView {
                 ),
             );
         let block = div()
-            .flex_none()
             .flex()
             .flex_col()
-            .when(!collapsed, |el| el.h(px(terminals.height)))
+            // Gives way to the panel above, so its sections are never squeezed.
+            .map(|el| match collapsed {
+                true => el.flex_none(),
+                false => el
+                    .h(px(terminals.height))
+                    .flex_shrink_1()
+                    .min_h(zpx(LEAST_SHOWN)),
+            })
             .child(
                 div()
                     .id("resize-terminals")
@@ -329,7 +340,12 @@ impl ReviewView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|v, e: &gpui::MouseDownEvent, _, cx| {
-                            v.terminals.grabbed = Some((e.position.y.into(), v.terminals.height));
+                            // From what is on screen, which may be less than asked for.
+                            let shown = match v.terminals.collapsed {
+                                true => v.terminals.height,
+                                false => v.terminals.block_height.get(),
+                            };
+                            v.terminals.grabbed = Some((e.position.y.into(), shown));
                             cx.stop_propagation();
                         }),
                     ),
@@ -339,6 +355,11 @@ impl ReviewView {
         if collapsed {
             return block;
         }
+        let seen = terminals.block_height.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| seen.set(bounds.size.height.into()),
+            |_, _, _, _| {},
+        );
         let query = terminals.query(cx).to_string();
         let mut rows = Vec::new();
         let workers = self.worker_summaries();
@@ -347,6 +368,8 @@ impl ReviewView {
         }
         let focus = terminals.filter.focus_handle(cx);
         block
+            .relative()
+            .child(measure.absolute().top_0().left_0().size_full())
             .child(
                 row()
                     .id("terminal-filter")
@@ -551,5 +574,62 @@ impl ReviewView {
                             )
                     }))
             }))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod layout_tests {
+    use super::*;
+    use crate::ui::{editor_regressions::plain_view, settings::set_zoom};
+    use gpui::{AppContext, Render, Window};
+    use std::{cell::Cell, path::Path, rc::Rc};
+
+    const WINDOW: f32 = 700.;
+
+    struct SideBar(gpui::Entity<ReviewView>);
+
+    impl Render for SideBar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let bar = self.0.update(cx, |v, cx| v.sidebar(300., cx));
+            div().flex().h(px(WINDOW)).child(bar)
+        }
+    }
+
+    /// The height the Workspaces block is given when `wanted` is asked for.
+    fn block_height(zoom: u16, wanted: f32) -> f32 {
+        let height = Rc::new(Cell::new(None));
+        let kept = height.clone();
+        gpui_platform::headless().run(move |cx| {
+            set_zoom(zoom);
+            let view = cx.new(|cx| plain_view(Path::new("demo"), "x", cx));
+            let seen = view.update(cx, |v, _| {
+                v.terminals.height = wanted;
+                v.terminals.block_height.clone()
+            });
+            kept.set(Some(seen));
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| SideBar(view)));
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        set_zoom(100);
+        height.take().expect("view").get()
+    }
+
+    #[test]
+    fn the_workspaces_block_leaves_room_for_the_panel_above() {
+        for zoom in [100, 150] {
+            let scale = f32::from(zoom) / 100.;
+            let shown = block_height(zoom, 2000.);
+            let most = WINDOW - (44. + ABOVE_WORKSPACES) * scale;
+            assert!(shown > 0. && shown <= most, "{zoom}%: {shown} > {most}");
+        }
+    }
+
+    #[test]
+    fn a_workspaces_block_that_fits_keeps_its_height() {
+        assert_eq!(block_height(100, 220.), 220.);
     }
 }

@@ -8,7 +8,7 @@ mod host;
 mod links;
 mod list;
 mod overview;
-pub(in crate::ui) use list::activity_text;
+pub(in crate::ui) use list::{ABOVE_WORKSPACES, activity_text};
 mod screen;
 mod view;
 
@@ -178,6 +178,8 @@ pub(super) struct Terminals {
     pub(super) height: f32,
     /// Pointer height and block height when the separator was grabbed.
     pub(super) grabbed: Option<(f32, f32)>,
+    /// The block height as last laid out, which may be less than `height`.
+    pub(super) block_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// The user chose not to be asked before closing a terminal.
     pub(super) close_without_asking: bool,
     /// Absent in tests and until the window connects it.
@@ -236,6 +238,7 @@ impl Terminals {
             scroll: ScrollHandle::new(),
             height: zf(220.),
             grabbed: None,
+            block_height: Default::default(),
             close_without_asking: false,
             host: None,
             link: Link::Idle,
