@@ -1,0 +1,649 @@
+//! The worktrees of a repository: creating one with its branch and a terminal in it, going to
+//! one and removing it without losing work.
+use super::navigation::git_error;
+use super::terminals::Typed;
+use super::*;
+use pr00fview_core::{
+    domain::agent::Agent,
+    ports::worktree::{CreateError, Left, Loss, Plan, RemoveError, Worktree},
+};
+use std::time::Duration;
+
+/// Nobody is typing any more.
+const TYPING: Duration = Duration::from_millis(150);
+/// What the programs of a closed terminal get to end before their folder goes.
+const ENDING: Duration = Duration::from_millis(800);
+
+#[derive(Default)]
+pub(super) struct Worktrees {
+    pub(super) open: Option<Sheet>,
+    /// Sheets opened so far: what an earlier one asked for is dropped.
+    sheets: u64,
+}
+
+/// One worktree of the list.
+pub(super) struct Row {
+    pub(super) tree: Worktree,
+    /// Changed files; `None` until they are counted.
+    pub(super) changed: Option<Result<usize, String>>,
+}
+
+pub(super) struct Removal {
+    pub(super) tree: Worktree,
+    pub(super) loss: Loss,
+}
+
+pub(super) struct Sheet {
+    number: u64,
+    /// The folder whose repository it is about.
+    pub(super) base: PathBuf,
+    /// `None` until read.
+    pub(super) rows: Option<Result<Vec<Row>, String>>,
+    pub(super) starts: Vec<String>,
+    /// Full name of the branch to start from; the current commit when `None`.
+    pub(super) start: Option<String>,
+    pub(super) choosing: bool,
+    pub(super) agent: Option<Agent>,
+    /// Ignored files, and whether each one is to be copied.
+    pub(super) private: Vec<(PathBuf, bool)>,
+    pub(super) plan: Option<Result<Plan, String>>,
+    plans: u64,
+    /// Something is being created or removed.
+    pub(super) busy: bool,
+    pub(super) error: Option<String>,
+    pub(super) left: Option<Left>,
+    pub(super) removing: Option<Removal>,
+    back: Option<gpui::FocusHandle>,
+}
+
+fn why_not_created(error: CreateError) -> (String, Option<Left>) {
+    let said = match error {
+        CreateError::BranchTaken(name) => {
+            localize!(
+                "La rama {name} ya existe",
+                "The branch {name} already exists"
+            )
+        }
+        CreateError::FolderTaken(folder) => localize!(
+            "La carpeta {} ya existe",
+            "The folder {} already exists",
+            folder.display()
+        ),
+        CreateError::NoStart => tr(
+            "No hay un commit desde el que empezar",
+            "There is no commit to start from",
+        )
+        .into(),
+        CreateError::Git(said) => said,
+        CreateError::Halfway { reason, left } => return (reason, Some(left)),
+    };
+    (said, None)
+}
+
+fn why_not_removed(error: RemoveError) -> String {
+    match error {
+        RemoveError::Unknown => tr("Git ya no la conoce", "Git no longer knows it").into(),
+        RemoveError::Main => tr(
+            "Es la carpeta principal del repositorio",
+            "It is the main folder of the repository",
+        )
+        .into(),
+        RemoveError::Locked => tr("Está bloqueada en Git", "It is locked in Git").into(),
+        RemoveError::Open => tr(
+            "Es la carpeta abierta en esta ventana",
+            "It is the folder open in this window",
+        )
+        .into(),
+        RemoveError::Missing => tr(
+            "Su carpeta ya no está; `git worktree prune` la quita de la lista",
+            "Its folder is gone; `git worktree prune` takes it off the list",
+        )
+        .into(),
+        RemoveError::Unfinished => tr(
+            "Tiene un merge, rebase o cherry-pick sin terminar",
+            "A merge, rebase or cherry-pick is not finished in it",
+        )
+        .into(),
+        RemoveError::Modified(files) => localize!(
+            "No se quita: tiene cambios sin commitear en {}",
+            "Not removed: it has uncommitted changes in {}",
+            some_of(files.iter().map(|f| f.display().to_string()))
+        ),
+        RemoveError::Unreachable(commits) => localize!(
+            "No se quita: ninguna rama guarda {}. Creá una rama ahí primero",
+            "Not removed: no branch keeps {}. Create a branch there first",
+            some_of(commits.into_iter())
+        ),
+        RemoveError::Changed => tr(
+            "Cambió desde que se miró; revisala de nuevo",
+            "It changed since it was looked at; review it again",
+        )
+        .into(),
+        RemoveError::Git(said) => said,
+    }
+}
+
+/// The first ones by name, and how many more there are.
+pub(super) fn some_of(names: impl ExactSizeIterator<Item = String>) -> String {
+    const SHOWN: usize = 6;
+    let more = names.len().saturating_sub(SHOWN);
+    let shown = names.take(SHOWN).collect::<Vec<_>>().join(", ");
+    match more {
+        0 => shown,
+        _ => localize!("{shown} y {more} más", "{shown} and {more} more"),
+    }
+}
+
+/// A branch as it is written by hand.
+pub(super) fn short(name: &str) -> &str {
+    name.strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("refs/remotes/"))
+        .unwrap_or(name)
+}
+
+impl ReviewView {
+    /// The folder on screen: that of the terminal, else the open one.
+    fn worktrees_base(&self) -> Option<PathBuf> {
+        let terminals = &self.terminals;
+        let selected = terminals.selected.and_then(|id| terminals.sessions.get(id));
+        let there = selected.map(|s| s.cwd.clone());
+        match terminals.shown {
+            true => there.or_else(|| self.root.clone()),
+            false => self.root.clone().or(there),
+        }
+    }
+
+    pub(super) fn open_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(base) = self.worktrees_base() else {
+            self.notice = Some(tr("Abrí un proyecto primero", "Open a project first").into());
+            cx.notify();
+            return;
+        };
+        let back = window.focused(cx);
+        self.take_keys(window, cx);
+        for field in [Field::Worktree, Field::WorktreeStart] {
+            self.nav.clear(field, cx);
+        }
+        self.worktrees.sheets += 1;
+        self.worktrees.open = Some(Sheet {
+            number: self.worktrees.sheets,
+            base,
+            rows: None,
+            starts: Vec::new(),
+            start: None,
+            choosing: false,
+            agent: None,
+            private: Vec::new(),
+            plan: None,
+            plans: 0,
+            busy: false,
+            error: None,
+            left: None,
+            removing: None,
+            back,
+        });
+        window.focus(&self.nav.field(Field::Worktree).focus_handle(cx), cx);
+        self.read_worktrees(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sheet) = self.worktrees.open.take() {
+            window.focus(sheet.back.as_ref().unwrap_or(&self.focus), cx);
+        }
+        cx.notify();
+    }
+
+    /// Runs `job` off the GPUI thread and hands its answer to the sheet that asked, while it
+    /// is still the one on screen.
+    fn ask_worktrees<T: Send + 'static>(
+        &mut self,
+        job: impl FnOnce(&Services) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(number) = self.worktrees.open.as_ref().map(|s| s.number) else {
+            return;
+        };
+        let services = self.services.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { job(&services) });
+        cx.spawn(async move |this, cx| {
+            let answer = job.await;
+            this.update(cx, |v, cx| {
+                if v.worktrees.open.as_ref().map(|s| s.number) == Some(number) {
+                    then(v, answer, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the list, what one can start from and the files that Git ignores.
+    fn read_worktrees(&mut self, cx: &mut Context<Self>) {
+        let Some(base) = self.worktrees.open.as_ref().map(|s| s.base.clone()) else {
+            return;
+        };
+        self.ask_worktrees(
+            move |services| {
+                let trees = &services.worktrees;
+                let list = trees.list(&base);
+                // Without them there is still the current commit, and nothing to copy.
+                let starts = trees.starts(&base).unwrap_or_default();
+                (list, starts, trees.private_files(&base).unwrap_or_default())
+            },
+            |v, (list, starts, private), cx| {
+                let Some(sheet) = &mut v.worktrees.open else {
+                    return;
+                };
+                let row = |tree| Row {
+                    tree,
+                    changed: None,
+                };
+                let list = list.map_err(|e| git_error(&e));
+                sheet.rows = Some(list.map(|all| all.into_iter().map(row).collect()));
+                sheet.starts = starts;
+                let chosen = std::mem::take(&mut sheet.private);
+                let kept = |file: &PathBuf| chosen.iter().any(|(f, on)| f == file && *on);
+                sheet.private = private.into_iter().map(|f| (f.clone(), kept(&f))).collect();
+                v.count_worktrees(cx);
+            },
+            cx,
+        );
+    }
+
+    /// Counts the changed files of each one, one after another.
+    fn count_worktrees(&mut self, cx: &mut Context<Self>) {
+        let Some(Some(Ok(rows))) = self.worktrees.open.as_ref().map(|s| &s.rows) else {
+            return;
+        };
+        let next = rows.iter().find(|r| r.changed.is_none() && !r.tree.missing);
+        let Some(folder) = next.map(|r| r.tree.folder.clone()) else {
+            return;
+        };
+        let asked = folder.clone();
+        self.ask_worktrees(
+            move |services| {
+                // One with staged and unstaged changes counts once.
+                services.git.status(&asked).map(|status| {
+                    let files = status.entries.into_iter().map(|e| e.path);
+                    files.collect::<std::collections::HashSet<_>>().len()
+                })
+            },
+            move |v, count, cx| {
+                if let Some(Some(Ok(rows))) = v.worktrees.open.as_mut().map(|s| &mut s.rows)
+                    && let Some(row) = rows.iter_mut().find(|r| r.tree.folder == folder)
+                {
+                    row.changed = Some(count.map_err(|e| git_error(&e)));
+                    v.count_worktrees(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Looks at what the written name would create, once nobody types.
+    pub(super) fn plan_worktree(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .nav
+            .field(Field::Worktree)
+            .read(cx)
+            .text()
+            .trim()
+            .to_owned();
+        let Some(sheet) = &mut self.worktrees.open else {
+            return;
+        };
+        sheet.plans += 1;
+        sheet.plan = None;
+        cx.notify();
+        if name.is_empty() {
+            return;
+        }
+        let (plans, number) = (sheet.plans, sheet.number);
+        let typed = cx.background_executor().timer(TYPING);
+        cx.spawn(async move |this, cx| {
+            typed.await;
+            this.update(cx, |v, cx| {
+                let current = move |v: &Self| {
+                    let sheet = v.worktrees.open.as_ref();
+                    sheet
+                        .filter(|s| (s.number, s.plans) == (number, plans))
+                        .is_some()
+                };
+                if !current(v) {
+                    return;
+                }
+                let Some(sheet) = &v.worktrees.open else {
+                    return;
+                };
+                let (base, start) = (sheet.base.clone(), sheet.start.clone());
+                v.ask_worktrees(
+                    move |services| services.worktrees.plan(&base, &name, start.as_deref()),
+                    move |v, plan, _| {
+                        if current(v)
+                            && let Some(sheet) = &mut v.worktrees.open
+                        {
+                            sheet.plan = Some(plan.map_err(|e| why_not_created(e).0));
+                        }
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn start_worktree_at(&mut self, start: Option<String>, cx: &mut Context<Self>) {
+        if let Some(sheet) = &mut self.worktrees.open {
+            (sheet.start, sheet.choosing) = (start, false);
+        }
+        self.plan_worktree(cx);
+    }
+
+    /// Whether a hook of the repository may run: only in the open folder, once trusted.
+    pub(super) fn worktree_hooks(&self, base: &Path) -> bool {
+        self.folder_trusted && self.root.as_deref() == Some(base)
+    }
+
+    /// Creates what the form shows, and opens a terminal in it.
+    pub(super) fn create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hooks = |v: &Self| {
+            let sheet = v.worktrees.open.as_ref();
+            sheet.is_some_and(|s| v.worktree_hooks(&s.base))
+        };
+        let hooks = hooks(self);
+        let Some(sheet) = self.worktrees.open.as_mut().filter(|s| !s.busy) else {
+            return;
+        };
+        let Some(Ok(plan)) = sheet.plan.clone() else {
+            return;
+        };
+        (sheet.busy, sheet.error, sheet.left) = (true, None, None);
+        let (number, base, agent) = (sheet.number, sheet.base.clone(), sheet.agent);
+        let chosen = sheet.private.iter().filter(|(_, on)| *on);
+        let files: Vec<PathBuf> = chosen.map(|(file, _)| file.clone()).collect();
+        let trees = self.services.worktrees.clone();
+        let job = cx.background_executor().spawn({
+            let plan = plan.clone();
+            async move {
+                let hook = trees.create(&base, &plan, hooks)?;
+                let copy = |file: PathBuf| {
+                    let failed = trees.copy(&base, &plan.folder, &file).err()?;
+                    Some((file, failed.to_string()))
+                };
+                Ok((hook, files.into_iter().filter_map(copy).collect::<Vec<_>>()))
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = job.await;
+            this.update_in(cx, |v, window, cx| {
+                let here = v.worktrees.open.as_ref().map(|s| s.number) == Some(number);
+                match done {
+                    Ok((hook, uncopied)) => {
+                        let copies = uncopied.into_iter().map(|(file, why)| {
+                            let file = file.display();
+                            localize!("No se copió {file}: {why}", "{file} was not copied: {why}")
+                        });
+                        let told: Vec<String> = hook.into_iter().chain(copies).collect();
+                        if !told.is_empty() {
+                            v.notice = Some(told.join(" · "));
+                        }
+                        // Closed meanwhile: it is in the list, and nothing moves by itself.
+                        if here {
+                            v.worktrees.open = None;
+                            v.enter_worktree(&plan, agent, window, cx);
+                        }
+                    }
+                    Err(e) => {
+                        let (why, left) = why_not_created(e);
+                        match v.worktrees.open.as_mut().filter(|_| here) {
+                            Some(sheet) => {
+                                (sheet.busy, sheet.error, sheet.left) = (false, Some(why), left);
+                                v.read_worktrees(cx);
+                            }
+                            None => v.notice = Some(why),
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A terminal in the new folder, named after its branch, with the agent started.
+    fn enter_worktree(
+        &mut self,
+        plan: &Plan,
+        agent: Option<Agent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.add_terminal_in(&plan.folder, cx);
+        self.terminals.sessions.rename(id, &plan.branch);
+        self.terminals.diff.open = true;
+        self.open_terminal(id, window, cx);
+        if let Some(agent) = agent {
+            self.type_line(Typed {
+                line: agent.command().into(),
+                reused: false,
+            });
+        }
+    }
+
+    /// Removes what the failed attempt created.
+    pub(super) fn undo_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.worktrees.open.as_mut().filter(|s| !s.busy) else {
+            return;
+        };
+        let Some(left) = sheet.left.clone() else {
+            return;
+        };
+        sheet.busy = true;
+        let base = sheet.base.clone();
+        self.ask_worktrees(
+            move |services| services.worktrees.undo(&base, &left),
+            |v, done, cx| {
+                if let Some(sheet) = &mut v.worktrees.open {
+                    sheet.busy = false;
+                    match done {
+                        Ok(()) => (sheet.error, sheet.left) = (None, None),
+                        Err(e) => sheet.error = Some(why_not_removed(e)),
+                    }
+                }
+                v.read_worktrees(cx);
+                v.plan_worktree(cx);
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The terminal and the diff of a worktree.
+    pub(super) fn visit_worktree(
+        &mut self,
+        tree: &Worktree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if tree.missing {
+            return;
+        }
+        self.worktrees.open = None;
+        let all = self.terminals.sessions.all();
+        let id = match all.iter().find(|s| s.cwd == tree.folder).map(|s| s.id) {
+            Some(id) => id,
+            None => {
+                let id = self.add_terminal_in(&tree.folder, cx);
+                if let Some(branch) = &tree.branch {
+                    self.terminals.sessions.rename(id, branch);
+                }
+                id
+            }
+        };
+        self.terminals.diff.open = true;
+        self.open_terminal(id, window, cx);
+    }
+
+    /// The workspaces whose folder is in `folder`.
+    pub(super) fn sessions_in(&self, folder: &Path) -> Vec<(u64, String)> {
+        let all = self.terminals.sessions.all().iter();
+        all.filter(|s| s.cwd.starts_with(folder))
+            .map(|s| (s.id, s.name.clone()))
+            .collect()
+    }
+
+    /// Where Git is asked from to remove `folder`: another worktree, as Git asks.
+    fn removal_from(&self, folder: &Path) -> Option<PathBuf> {
+        let sheet = self.worktrees.open.as_ref()?;
+        let rows = sheet.rows.as_ref().and_then(|r| r.as_ref().ok());
+        let mut others = rows.into_iter().flatten().map(|r| &r.tree);
+        let other = others.find(|t| t.folder != folder && !t.missing);
+        Some(other.map_or_else(|| sheet.base.clone(), |t| t.folder.clone()))
+    }
+
+    /// Looks at what removing a worktree would lose, to ask about it.
+    pub(super) fn ask_remove_worktree(&mut self, tree: Worktree, cx: &mut Context<Self>) {
+        let Some(from) = self.removal_from(&tree.folder) else {
+            return;
+        };
+        let Some(sheet) = self.worktrees.open.as_mut().filter(|s| !s.busy) else {
+            return;
+        };
+        (sheet.busy, sheet.error, sheet.left, sheet.removing) = (true, None, None, None);
+        let (root, folder) = (self.root.clone(), tree.folder.clone());
+        self.ask_worktrees(
+            move |services| {
+                // The one of the window stays, whatever folder the list was opened from.
+                if let Some(root) = root
+                    && let Err(RemoveError::Open) = services.worktrees.loss(&root, &folder)
+                {
+                    return Err(RemoveError::Open);
+                }
+                services.worktrees.loss(&from, &folder)
+            },
+            move |v, loss, _| {
+                let Some(sheet) = &mut v.worktrees.open else {
+                    return;
+                };
+                sheet.busy = false;
+                match loss {
+                    Ok(loss) if !loss.changed.is_empty() => {
+                        sheet.error = Some(why_not_removed(RemoveError::Modified(loss.changed)));
+                    }
+                    Ok(loss) if loss.branch.is_none() && !loss.commits.is_empty() => {
+                        sheet.error = Some(why_not_removed(RemoveError::Unreachable(loss.commits)));
+                    }
+                    Ok(loss) => sheet.removing = Some(Removal { tree, loss }),
+                    Err(e) => sheet.error = Some(why_not_removed(e)),
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The confirmed removal: its terminals end first, unless it is not what was shown.
+    pub(super) fn remove_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.worktrees.open.as_mut().filter(|s| !s.busy) else {
+            return;
+        };
+        let Some(Removal { tree, loss }) = sheet.removing.take() else {
+            return;
+        };
+        sheet.busy = true;
+        let folder = tree.folder;
+        let Some(from) = self.removal_from(&folder) else {
+            return;
+        };
+        let (look, at) = (from.clone(), folder.clone());
+        self.ask_worktrees(
+            move |services| services.worktrees.loss(&look, &at),
+            move |v, now, cx| {
+                let refused = match now {
+                    Ok(now) if now == loss => None,
+                    Ok(_) => Some(RemoveError::Changed),
+                    Err(e) => Some(e),
+                };
+                let sessions = v.sessions_in(&folder);
+                if let Some(why) = refused {
+                    v.worktree_removed(Err(why), cx);
+                } else if !sessions.is_empty() && v.cannot_end() {
+                    let why = tr(
+                        "No hay conexión con las terminales para cerrar las de esa carpeta",
+                        "The terminals are not connected, so those of that folder cannot be closed",
+                    );
+                    v.worktree_removed(Err(RemoveError::Git(why.into())), cx);
+                } else {
+                    let wait = match sessions.is_empty() {
+                        true => Duration::ZERO,
+                        false => ENDING,
+                    };
+                    for (id, _) in sessions {
+                        v.close_terminal(id, cx);
+                    }
+                    v.ask_worktrees(
+                        move |services| {
+                            std::thread::sleep(wait);
+                            services.worktrees.remove(&from, &folder, &loss)
+                        },
+                        |v, done, cx| v.worktree_removed(done, cx),
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn worktree_removed(&mut self, done: Result<(), RemoveError>, cx: &mut Context<Self>) {
+        if let Some(sheet) = &mut self.worktrees.open {
+            sheet.busy = false;
+            sheet.error = done.err().map(why_not_removed);
+        }
+        self.read_worktrees(cx);
+        self.plan_worktree(cx);
+    }
+
+    /// The keys while the sheet is open: nothing behind it may act. `false` leaves the key to
+    /// the field that is being written.
+    pub(super) fn worktrees_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let field = self.nav.focused(window, cx);
+        let ours = matches!(field, Some(Field::Worktree | Field::WorktreeStart));
+        let Some(sheet) = &mut self.worktrees.open else {
+            return false;
+        };
+        match key {
+            "escape" if sheet.removing.take().is_some() => {}
+            "escape" if std::mem::take(&mut sheet.choosing) => {
+                window.focus(&self.nav.field(Field::Worktree).focus_handle(cx), cx);
+            }
+            "escape" => self.close_worktrees(window, cx),
+            // A removal is confirmed with its button, never by a key meant for the form.
+            "enter" if sheet.removing.is_some() => {}
+            "enter" if field == Some(Field::Worktree) => self.create_worktree(window, cx),
+            "enter" => {}
+            _ => return !ours,
+        }
+        cx.notify();
+        true
+    }
+}
+
+// Only Linux opens windows without a screen.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "worktrees_tests.rs"]
+mod tests;

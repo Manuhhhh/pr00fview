@@ -74,6 +74,10 @@ pub(super) enum Field {
     ExtensionSettings,
     /// The link of a repository to install extensions from.
     ExtensionLink,
+    /// The name of the branch of a new worktree.
+    Worktree,
+    /// The search over the branches it can start from.
+    WorktreeStart,
 }
 
 pub(super) fn git_missing_text() -> &'static str {
@@ -98,7 +102,7 @@ fn is_space(typed: &Keystroke) -> bool {
 }
 
 impl Field {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 23] = [
         Self::Files,
         Self::Code,
         Self::Theorems,
@@ -120,6 +124,8 @@ impl Field {
         Self::SliderValue,
         Self::ExtensionSettings,
         Self::ExtensionLink,
+        Self::Worktree,
+        Self::WorktreeStart,
     ];
 }
 
@@ -191,7 +197,7 @@ pub(super) struct Navigator {
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
     pub(in crate::ui) banners: u64,
-    inputs: [Entity<Editor>; 21],
+    inputs: [Entity<Editor>; 23],
     pub(super) files: Arc<Vec<PathBuf>>,
     pub(super) catalog: catalog::Catalog,
     pub(super) has_lean: bool,
@@ -276,6 +282,7 @@ impl Navigator {
                     | Field::SliderValue
                     | Field::ExtensionSettings => cx.notify(),
                     Field::ExtensionLink => view.link_changed(cx),
+                    Field::Worktree => view.plan_worktree(cx),
                     Field::PrBase => view.pull_base_changed(cx),
                     Field::History | Field::HistoryFile => view.search_history(cx),
                     Field::Code => view.search_code(query, cx),
@@ -363,7 +370,7 @@ impl Navigator {
             .into_iter()
             .find(|f| self.field(*f).focus_handle(cx).is_focused(window))
     }
-    fn clear(&mut self, field: Field, cx: &mut App) {
+    pub(super) fn clear(&mut self, field: Field, cx: &mut App) {
         self.field(field)
             .update(cx, |input, cx| input.clear_query(cx));
     }
@@ -975,6 +982,7 @@ impl ReviewView {
             .is_some_and(|d| d.editor.focus_handle(cx).is_focused(window));
         let covered = self.discard.is_some()
             || self.terminals.closing.is_some()
+            || self.worktrees.open.is_some()
             || self.menus_open()
             || self.nav.quick.is_some()
             || self.nav.preview.is_some()
@@ -1014,6 +1022,13 @@ impl ReviewView {
             self.modal_keystroke(&event.keystroke, window, cx);
             window.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if self.worktrees.open.is_some() {
+            if self.worktrees_key(key, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         // The field of a rename takes what is typed: Enter and Escape decide.
@@ -1247,7 +1262,9 @@ impl ReviewView {
                     | Field::SoundName
                     | Field::ImageName
                     | Field::SliderValue
-                    | Field::ExtensionSettings => {}
+                    | Field::ExtensionSettings
+                    | Field::Worktree
+                    | Field::WorktreeStart => {}
                 },
                 _ => return,
             }

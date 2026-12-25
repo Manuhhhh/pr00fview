@@ -1,7 +1,7 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
 mod dock;
-pub(in crate::ui) use dock::{footer_button, quoted};
+pub(in crate::ui) use dock::{Typed, footer_button, quoted};
 mod energy;
 mod grid;
 mod host;

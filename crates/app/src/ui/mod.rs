@@ -69,6 +69,8 @@ mod update;
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
 mod windows;
 mod workspaces;
+mod worktrees;
+mod worktrees_view;
 
 use std::{
     borrow::Cow,
@@ -143,6 +145,8 @@ pub struct Services {
     /// Blocking; never called on the GPUI thread.
     pub git: Arc<dyn pr00fview_core::ports::git::GitRead>,
     pub git_write: Arc<dyn pr00fview_core::ports::git::GitWrite>,
+    /// Blocking; never called on the GPUI thread.
+    pub worktrees: Arc<dyn pr00fview_core::ports::worktree::Worktrees>,
     /// Pull requests of the hosting service. Blocking; never called on the GPUI thread.
     pub pulls: Arc<dyn pr00fview_core::ports::pull_request::PullRequests>,
     /// The file operations of the explorer. Blocking; never called on the GPUI thread.
@@ -772,6 +776,7 @@ struct ReviewView {
     windows: windows::Windows,
     kept: drafts::Kept,
     notes: notes::Notes,
+    worktrees: worktrees::Worktrees,
     /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
     statement_filter: StatementFilter,
     /// Function index shown at each position of the Lean list. Recomputed only when the filter,
@@ -3049,6 +3054,7 @@ impl Render for ReviewView {
             .children(self.window_menu(cx))
             .children(self.sound_modal(window, cx))
             .children(self.link_modal(cx))
+            .children(self.worktrees_modal(cx))
             .children(self.toasts(cx))
             .children(self.flash_message())
             .children(self.font_warning(cx))
@@ -3207,6 +3213,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         nav: Navigator::new(cx),
                         terminals: terminals::Terminals::new(cx),
                         notes: notes::Notes::new(cx),
+                        worktrees: Default::default(),
                         find: find::Find::new(cx),
                         menus: Default::default(),
                         selector: Default::default(),
