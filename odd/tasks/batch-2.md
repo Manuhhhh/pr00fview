@@ -16,6 +16,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S8.** Integrated agent mode (docs/agent-integrations.md), then a resource monitor that postpones commands, in that mode only.
 - **S9.** Follow-ups of the review of batch 1: `close` acts on a worker with no reported state and selects by folder; `Dismiss` is lost with no window; a report line can stall after some Enter or wheel input; a flaky 200 ms wait test.
 - **S10.** "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos": an orchestrator's workers can be collapsed in the terminal lists.
+- **S11.** Advisories of the wave A review: an unreadable task list renews the notice every 2 s and drops the last list read; a failed worktree listing looks like a folder outside Git; no process test covers `report` marking a task.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -27,11 +28,13 @@ Decisions (2026-12-25, user):
 ## Tasks
 
 Wave A (independent):
-- T1 (S1) worker. running on feat/workspaces-max-height
-- T2 (S2) worker. running on feat/scrollbar-track
-- T3 (S3) worker. running on feat/task-list
+- T1 (S1) worker. done, 1ba2ad0
+- T2 (S2) worker. done, be8b533
+- T3 (S3) worker. done, 3bc215e
 - T8 (S9) worker. running on fix/orchestration-follow-ups
 - T9 (S10) worker. running on feat/collapse-workers
+
+- T10 (S11) pending; with wave B
 
 Wave B:
 - T4 (S4) pending
@@ -49,3 +52,4 @@ Wave C:
 - 2026-12-25 (user, verbatim): "Encargate de las otras olas. Preguntame ahora todo lo que esté pendiente y encargate del resto vos". Answers recorded under Specs.
 - 2026-12-25 (user, verbatim): "Podes detenerte si algo requiere reiniciar el ide".
 - 2026-12-25 (user, verbatim): "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos".
+- 2026-12-25: wave A integrated. Conflict in ui/terminals.rs solved by keeping both exports. Verifier found the task list errors blamed on the terminal service and an overflow; both fixed. Native review of 433c570..HEAD (risk, resilience, reliability) approved, advisories in S11. Nothing of wave A was seen on a screen.
