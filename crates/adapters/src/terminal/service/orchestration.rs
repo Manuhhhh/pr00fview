@@ -507,6 +507,7 @@ impl Service {
                 continue;
             };
             self.close(&(list.to_owned(), tab));
+            self.dismissed.push((list.to_owned(), tab));
             self.announce(list, &Update::Dismiss(tab));
         }
         let unread = self

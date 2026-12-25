@@ -1531,17 +1531,25 @@ struct Orchestrator {
 
 impl Orchestrator {
     fn new(sandbox: &mut Sandbox) -> Self {
+        Self::printing(sandbox, "")
+    }
+
+    /// One whose agent also writes `setup` to its terminal when it starts.
+    fn printing(sandbox: &mut Sandbox, setup: &str) -> Self {
         let (host, mut seen, inside) = boss(sandbox, "#!/bin/sh\nsleep 30\n");
         let work = sandbox.work();
         let script = work.join("codex");
         fs::write(
             &script,
-            "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\n\
+            format!(
+                "#!/bin/sh\nstty raw -echo\nprintf '{setup}'\n{}",
+                "printf '\\033[?2004h'\n\
              exec 3<&0\ncat <&3 >\"$0.got\" &\n\
              i=1\nwhile :; do\n\
              if [ -e \"$0.$i\" ]; then\n\
              printf '\\033]7501;state=%s\\033\\\\' \"$(cat \"$0.$i\")\"\n\
              i=$((i+1))\nfi\nsleep 0.02\ndone\n",
+            ),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1649,6 +1657,73 @@ fn a_report_waits_while_what_was_typed_at_a_question_may_be_unsent() {
     it.says("working", Activity::Working);
     it.says("done", Activity::Done);
     it.holds(&format!("x\r{}", it.told()));
+}
+
+#[test]
+fn enter_on_an_untouched_prompt_does_not_hold_a_report_back() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    // It sends nothing, so no turn follows it.
+    press(&it.host, "enter", false);
+    it.holds("\r");
+    agents::report(&it.worker, "done").unwrap();
+    it.holds(&format!("\r{}", it.told()));
+}
+
+#[test]
+fn the_wheel_holds_a_report_back_only_when_it_may_bring_back_a_prompt() {
+    let mut sandbox = Sandbox::new();
+    // A full screen, where the wheel is sent as arrows.
+    let mut it = Orchestrator::printing(&mut sandbox, "\\033[?1049h");
+    let wheel = |it: &Orchestrator, lines| {
+        let at = SelectPoint {
+            column: 0,
+            row: 0,
+            right_half: false,
+        };
+        it.host.send(Command::Wheel { lines, at });
+    };
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    // Down from an empty prompt leaves it empty.
+    wheel(&it, -1);
+    it.holds("\x1b[B");
+    agents::report(&it.worker, "done").unwrap();
+    let told = format!("\x1b[B{}", it.told());
+    it.holds(&told);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    // Up may recall one.
+    wheel(&it, 1);
+    it.holds(&format!("{told}\x1b[A"));
+    agents::report(&it.worker, "again").unwrap();
+    it.holds(&format!("{told}\x1b[A"));
+}
+
+#[test]
+fn a_worker_closed_with_no_window_loses_its_row_when_one_opens() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    seen.until(&host, "the worker", |s| s.state(2) == Some(TabState::Live));
+    drop(host);
+    agents::close(&inside(1), Some(&folder)).unwrap();
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "the row going", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::Dismiss(2)))
+    });
+    host.send(Command::Close { tab: 1 });
 }
 
 #[test]

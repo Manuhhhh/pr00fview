@@ -137,8 +137,10 @@ impl Terminal {
     /// Something was typed for its program. What answers a question stays out of the prompt.
     fn wrote(&mut self, draft: Draft) {
         let asked = self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply);
+        // Enter where nothing was typed sends nothing, so no turn would follow to clear it.
+        let empty = draft == Draft::Submitted && self.draft.is_none() && !self.answering;
         self.answering = asked && draft == Draft::Unsent;
-        if !asked {
+        if !asked && !empty {
             self.draft = Some(draft);
         }
     }
@@ -211,6 +213,9 @@ struct Service {
     probed: Instant,
     spawned: Vec<orchestration::Spawned>,
     reports: Vec<orchestration::Report>,
+    /// Workers that were closed. A window that was not there to hear of it is told when it
+    /// connects, or it would keep their rows.
+    dismissed: Vec<Name>,
 }
 
 /// Writes a window's mail until it is closed.
@@ -370,6 +375,15 @@ impl Service {
                     .map(|(name, t)| (name.1, t.state))
                     .collect();
                 self.send(id, &Update::Snapshot(records));
+                let gone: Vec<u64> = self
+                    .dismissed
+                    .iter()
+                    .filter(|name| name.0 == list)
+                    .map(|name| name.1)
+                    .collect();
+                for tab in gone {
+                    self.send(id, &Update::Dismiss(tab));
+                }
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -671,6 +685,8 @@ impl Service {
     }
 
     fn launch(&mut self, id: u64, name: Name, cwd: &Path) {
+        // A tab asked for again is not the one that was dismissed.
+        self.dismissed.retain(|gone| *gone != name);
         // Already running: never start a second process for a tab.
         if self
             .terminals
@@ -796,8 +812,10 @@ impl Service {
                 key: if lines > 0 { "up" } else { "down" }.into(),
                 ..KeyPress::default()
             };
-            // Arrows may bring back an old prompt.
-            terminal.wrote(Draft::Unsent);
+            // Arrows may bring back an old prompt, though not downwards from an empty one.
+            if lines > 0 || terminal.draft.is_some() {
+                terminal.wrote(Draft::Unsent);
+            }
             encode_key(&press, terminal.emulator.app_cursor()).map(|arrow| arrow.repeat(steps))
         } else {
             None
@@ -993,6 +1011,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
         spawned: Vec::new(),
         reports: Vec::new(),
+        dismissed: Vec::new(),
     };
     service.run(received, grace);
     serving.finish()

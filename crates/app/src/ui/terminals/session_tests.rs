@@ -1314,16 +1314,20 @@ fn the_extensions_and_the_commands_stay_the_projects_beside_a_terminal_of_anothe
                 let mut listed = v.listed_extensions("").into_iter();
                 v.bucket(&listed.find(|e| e.id == id).unwrap())
             };
+            // Read in the background, however long that takes.
+            while !view.update(cx, |v, _| v.active("bun")) {
+                wait().await;
+            }
+            view.update(cx, |v, cx| {
+                v.show_terminal(ids[1].0, cx);
+            });
+            // Gives a wrong reload time to happen: a slow machine cannot fail here.
             wait().await;
             view.update(cx, |v, cx| {
-                // As found by the gather that the activation started.
+                // What a gather finds, set here so that none still running replaces it.
                 for id in ["bun", "rust-tests"] {
                     v.ext.folders.insert(id.into(), vec![PathBuf::new()]);
                 }
-                v.show_terminal(ids[1].0, cx);
-            });
-            wait().await;
-            view.update(cx, |v, cx| {
                 assert!(v.active("bun") && !v.active("rust-tests"));
                 assert_eq!(list_of(v, "bun"), Scope::Project);
                 assert_eq!(list_of(v, "rust-tests"), Scope::Off);
@@ -1354,7 +1358,9 @@ fn the_extensions_and_the_commands_stay_the_projects_beside_a_terminal_of_anothe
                 v.place(vec!["rust-tests".into()], Scope::Project, cx);
                 assert!(v.active("rust-tests"));
             });
-            wait().await;
+            while stored.lock().unwrap().is_empty() {
+                wait().await;
+            }
             assert_eq!(
                 *stored.lock().unwrap(),
                 [(
@@ -1367,7 +1373,7 @@ fn the_extensions_and_the_commands_stay_the_projects_beside_a_terminal_of_anothe
             cx.update(|cx| cx.quit());
         })
         .detach();
-        stop_after(cx, 5000, |_| {});
+        stop_after(cx, 30_000, |_| {});
     });
     assert!(done.get(), "the script did not finish");
 }
