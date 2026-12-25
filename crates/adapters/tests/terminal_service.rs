@@ -1315,3 +1315,42 @@ fn a_turn_that_ends_after_its_report_says_nothing_new() {
         host.send(Command::Close { tab });
     }
 }
+
+#[test]
+fn the_turn_after_a_report_is_news_even_if_nobody_saw_the_first_one_end() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(
+        &mut sandbox,
+        "#!/bin/sh\nsay() { printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }\n\
+         after() { while [ ! -e \"$1\" ]; do sleep 0.05; done; }\n\
+         say working\nafter end\nsay done\nafter again\nsay working\nsleep 1\nsay done\n\
+         sleep 30\n",
+    );
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    // Only the window watches: the orchestrator does not ask while the turns end.
+    let ends = |seen: &Seen| {
+        seen.updates
+            .iter()
+            .filter(
+                |u| matches!(u, Update::Agent(2, Some(p)) if p.activity == Some(Activity::Done)),
+            )
+            .count()
+    };
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
+    agents::report(&inside(2), "done").unwrap();
+    assert_eq!(agents::news(&inside(1)).unwrap().reports.len(), 1);
+    fs::write(folder.join("end"), "").unwrap();
+    seen.until(&host, "the reported turn ending", |s| ends(s) == 1);
+    fs::write(folder.join("again"), "").unwrap();
+    seen.until(&host, "the next turn ending", |s| ends(s) == 2);
+    assert!(agents::news(&inside(1)).unwrap().workers[0].fresh);
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}

@@ -17,8 +17,8 @@ pub(super) struct Spawned {
     /// The end of its turn says nothing its report did not.
     reported: bool,
     tab: Option<u64>,
-    /// Whether what it does now was already told to who spawned it.
-    told: Option<WorkerState>,
+    /// It came to need attention and who spawned it was not told yet.
+    unheard: bool,
 }
 
 impl Spawned {
@@ -96,7 +96,7 @@ impl Service {
             asked: Instant::now(),
             reported: false,
             tab: None,
-            told: None,
+            unheard: false,
         });
         self.announce(list, &Update::Spawn { folder, name });
         Ok(())
@@ -148,6 +148,27 @@ impl Service {
         }
     }
 
+    /// The agent of a terminal came to do something else. Noted when it happens, not when
+    /// somebody asks: what nobody saw must not be told as something else.
+    pub(super) fn note_worker(&mut self, name: &Name, activity: Option<Activity>) {
+        let worker = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.list == name.0 && s.tab == Some(name.1));
+        let Some(worker) = worker else {
+            return;
+        };
+        match activity {
+            // The end of the turn that reported says nothing new.
+            Some(Activity::Done) => {
+                worker.unheard = !worker.reported;
+                worker.reported = false;
+            }
+            Some(Activity::AwaitingReply | Activity::Error) => worker.unheard = true,
+            Some(Activity::Working) | None => worker.unheard = false,
+        }
+    }
+
     pub(super) fn report(
         &mut self,
         list: &str,
@@ -195,18 +216,8 @@ impl Service {
                         WorkerState::Running(t.presence.and_then(|p| p.activity))
                     }),
             };
-            let waits = matches!(
-                state,
-                WorkerState::Gone
-                    | WorkerState::Running(Some(
-                        Activity::AwaitingReply | Activity::Error | Activity::Done
-                    ))
-            );
-            let ended = state == WorkerState::Running(Some(Activity::Done));
-            let fresh = waits && spawned.told != Some(state) && !(ended && spawned.reported);
-            // A turn it takes after this one is news again.
-            spawned.reported &= !ended;
-            spawned.told = Some(state);
+            // One that is gone is listed once, so it is always news.
+            let fresh = std::mem::take(&mut spawned.unheard) || state == WorkerState::Gone;
             workers.push(Worker {
                 folder: spawned.folder.clone(),
                 tab: spawned.tab,
@@ -237,7 +248,7 @@ mod tests {
             asked,
             reported: false,
             tab: None,
-            told: None,
+            unheard: false,
         };
         spawned.give_up(asked + START_WITHIN);
         assert!(spawned.line.is_some());
