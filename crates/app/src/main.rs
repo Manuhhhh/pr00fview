@@ -660,14 +660,17 @@ fn external_services(
             });
             checked
                 .iter()
-                .filter(|i| grants.get(&i.id) == external::digest(i).ok().as_ref())
+                .filter(|i| {
+                    let grant = grants.get(&i.id).map(String::as_str);
+                    external::permits(i, grant).unwrap_or(false)
+                })
                 .map(|i| i.id.clone())
                 .chain(native.map(|n| n.id.to_owned()))
                 .collect()
         }),
         allow: Arc::new(move |root, id, allow| {
             let native = allowing.iter().find(|n| n.id == id && allow);
-            let digest = match native {
+            let grant = match native {
                 Some(n) => {
                     let path = native_lsp::search_path();
                     let program = n
@@ -678,10 +681,9 @@ fn external_services(
                 None => granted
                     .iter()
                     .find(|i| i.id == id && allow)
-                    .map(external::digest)
-                    .transpose()?,
+                    .map(|_| external::ALLOWED.to_owned()),
             };
-            external::set_grant(root, id, digest.as_deref())
+            external::set_grant(root, id, grant.as_deref())
         }),
         trust: Arc::new(verify_core::trust::answer),
         remember_trust: Arc::new(verify_core::trust::remember),

@@ -2,7 +2,7 @@
 //! program. Providers and linters speak a versioned line of JSON over stdin and stdout; language
 //! servers speak LSP and panels exchange lines of JSON while they are open. Installing, compatibility and permission to run are
 //! separate: installing only copies, the manifest decides compatibility and detection, and
-//! the program starts only with a per-project grant for its exact installed files.
+//! the program starts only with a per-project grant, which lasts until the user takes it back.
 //!
 //! The program runs with the user's permissions. This is not a sandbox.
 use std::{
@@ -366,8 +366,21 @@ pub fn installed(providers: &Path) -> (Vec<Installed>, Vec<String>) {
     (found, problems)
 }
 
-/// Identifies the installed bytes a permission is given to. It does not cover what the
-/// program loads from elsewhere.
+/// What is stored for an extension the user allowed: updating it does not ask again. Never what
+/// allows a tool found in the project, which stores the digest of its program.
+pub const ALLOWED: &str = "installed";
+
+/// Whether the stored permission `grant` lets `installed` run.
+pub fn permits(installed: &Installed, grant: Option<&str>) -> io::Result<bool> {
+    match grant {
+        None => Ok(false),
+        Some(ALLOWED) => Ok(true),
+        // Up to 0.7.0 it was given to exact files, and is worth no more than that.
+        Some(files) => Ok(digest(installed)? == files),
+    }
+}
+
+/// Identifies the installed bytes. It does not cover what the program loads from elsewhere.
 pub fn digest(installed: &Installed) -> io::Result<String> {
     let mut hash = Sha256::new();
     for (name, meta) in files(&installed.folder)? {
@@ -390,7 +403,7 @@ fn grant_path(config: &Path, root: &Path) -> PathBuf {
     config.join("pr00fview/grants").join(format!("{key}.txt"))
 }
 
-/// Provider ids allowed to run in `root`, with the digest each permission was given to.
+/// Provider ids allowed to run in `root`, each with what [`permits`] or a native tool compares.
 pub fn grants_in(config: &Path, root: &Path) -> HashMap<String, String> {
     parse_grants(&fs::read_to_string(grant_path(config, root)).unwrap_or_default())
 }
@@ -786,15 +799,15 @@ impl Program {
             .any(|s| pr00fview_core::domain::files::claims(s, path))
     }
 
-    /// Refuses unless the files on disk are the ones permission was given to.
     fn permitted(&self) -> Result<(), String> {
         let name = &self.installed.name;
-        let grant = self.grant.as_deref().ok_or_else(|| {
-            format!(
+        let grant = self.grant.as_deref();
+        if grant.is_none() {
+            return Err(format!(
                 "{name} is not allowed to run in this project. Allow it in Settings → Extensions."
-            )
-        })?;
-        if digest(&self.installed).map_err(|e| format!("{name}: {e}"))? != grant {
+            ));
+        }
+        if !permits(&self.installed, grant).map_err(|e| format!("{name}: {e}"))? {
             return Err(format!(
                 "{name} changed since it was allowed. Allow it again in Settings → Extensions."
             ));

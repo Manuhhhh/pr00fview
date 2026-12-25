@@ -663,9 +663,8 @@ folder with `pr00fview-extension.json` and an executable:
 Installing copies the folder into `$CONFIG/pr00fview/providers/<id>/` and runs
 nothing. An open Pr00fview lists it within a few seconds; use **Settings → Extensions** to **Allow…** it
 and confirm, once per project. **From then on it runs, with your permissions,
-when you open files. It is not a sandbox.** Changing its installed files takes the
-permission away; code it loads from elsewhere is not covered. To remove it, delete
-its folder.
+when you open files. It is not a sandbox.** It stays allowed when
+you update it, until you press **Revoke**. To remove it, delete its folder.
 
 The manifest (version 1) has `manifest`, `protocol`, `id`, `name`, `category`
 (`tests` or `properties`), `detect.file_suffixes` and `command` (an executable
@@ -711,7 +710,7 @@ ends in one of `detect.file_suffixes`. Findings are listed under the editor, wit
 line, severity, message and linter, and marked in the margin; pressing one goes to its
 line. Nothing is fixed automatically. The program runs in the workspace and may call tools
 installed on the system, which may in turn run code of the project (build scripts,
-macros): the permission covers only the files of the folder.
+macros): the permission is for the extension, not for what that tool is.
 
     {"protocol":1,"method":"lint","file":"src/lib.rs","text":"…"}
     {"protocol":1,"diagnostics":[{"line":3,"severity":"warning","message":"…"}]}
@@ -737,7 +736,7 @@ Installing and **Allow…** work as above. An allowed server starts, in the work
 you open a file it serves, and stays running: one per server and workspace, until you
 change workspace, revoke the permission or quit. **It runs with your permissions and may
 execute code of the project (build scripts, macros). It is not a sandbox**, and the
-permission covers only the files of the folder.
+permission is for the extension, not for what it loads from elsewhere.
 
 - **Diagnostics** are marked in the margin and listed under the editor with file, line,
   severity, message and server. They follow the unsaved draft, shortly after you stop
@@ -858,7 +857,7 @@ What ships with Pr00fview is declared the same way, in `extensions/native/<id>/p
 
 The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Installed extensions of data (palettes, icons, grammars or commands) are on in every project until you drag them to **Project** or **Disabled**: then their colors, icons and commands count only there. Uninstalling one deletes its folder after a second press. The built-in palettes are always on.
 
-Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped and asks for its permission again. A category select filters the list. The **+** beside the title of **Global**, **Project** or **Disabled** gives that list the room of the others, which stay in sight so extensions can still be dragged between them; **−** shares it again.
+Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped, and starts again only where it was allowed. A category select filters the list. The **+** beside the title of **Global**, **Project** or **Disabled** gives that list the room of the others, which stay in sight so extensions can still be dragged between them; **−** shares it again.
 
 **Hide**, in the menu of a right click on an extension or on its card in **Settings → Extensions**, takes it out of the side panel in every project. It keeps working as it was: hiding is not disabling. The page of Settings has two folds, **Visible** and **Hidden**; the second starts closed and is the only place where hidden ones are seen, with **Show** to bring them back. A search there looks in both.
 
@@ -998,13 +997,13 @@ installed; otherwise, every extension directly inside it is, up to 32. If one is
 already installed, none is. Git downloads the latest release or, when the repository has none, the last commit of its
 default branch, to a temporary folder. A link with a branch or tag (one whose name has no `/`) gets that one instead.
 Private repositories need Git to have access to them already, and count as having no releases.
-**Nothing downloaded runs when it is installed**, and a program still needs **Allow…** in each project. Nothing
+**Nothing downloaded runs when it is installed**, and a program still needs **Allow…**, once in each project. Nothing
 checks who wrote it: read an extension before allowing it.
 
 **Updates.** Pr00fview asks GitHub for the latest release of the repositories you installed from when it starts, and
 when you press **Check for updates**, the circular arrow above the list. An extension with a later one shows **Update to
 v1.2.0**, which replaces every extension you installed from that repository, or none if one fails. Nothing is updated by
-itself, and a program that changed needs **Allow…** again. Extensions installed from a folder, from a link to a branch,
+itself, and what you allowed stays allowed. Extensions installed from a folder, from a link to a branch,
 or before this existed are not followed: delete their folder and install them from the link of the repository. One whose
 files you changed is not replaced. `extension-releases.json`, beside the `extensions` folder of your configuration,
 keeps where each one came from.

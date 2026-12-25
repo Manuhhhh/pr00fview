@@ -94,7 +94,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
    - **+ → Install from GitHub…** shows it before installing: the `# Title` and first paragraph of the README beside the extensions (up to 400 characters each), the first logo found, the release, and what each extension brings. Write that paragraph as its description; badges and images are skipped.
    - One extension that would be refused, such as an invalid manifest, keeps all of them from being installed.
    - Publish a GitHub release tagged `vX.Y.Z` for each version, raising it every time: `gh release create vX.Y.Z --generate-notes`. A tag alone is not a release. The link installs the latest release, not later commits, and who installed from it is offered the next one.
-   - The manifest has no version: the release is the version. An update replaces every extension installed from that repository, and a program that changed needs **Allow…** again.
+   - The manifest has no version: the release is the version. An update replaces every extension installed from that repository. What the user allowed in a project stays allowed.
    - Once published, paste the link in that window and check what it shows; `--install <link>` with the disposable config of step 5 installs it.
 7. Built-in: run `./flint test --locked -p verify-core --test native`. It changes a public contract or compiled code, so follow the risk table in `AGENTS.md`.
 8. Check that it stands alone: with every other extension off, open one of its files and confirm that all it offers appears. For a built-in with commands, pin it with a test like `flint_alone_offers_its_commands_even_when_cargo_is_the_compiler`.

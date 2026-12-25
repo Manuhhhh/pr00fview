@@ -541,10 +541,7 @@ impl ReviewView {
                     Ok(()) => {
                         v.ext.newer.retain(|other| *other != newer);
                         v.reload_extensions(cx);
-                        localize!(
-                            "{repository} está en {tag}. Los programas que cambiaron vuelven a pedir permiso.",
-                            "{repository} is at {tag}. Programs that changed ask for permission again."
-                        )
+                        localize!("{repository} está en {tag}.", "{repository} is at {tag}.")
                     }
                     Err(e) => localize!(
                         "No se pudo actualizar {repository}: {e}",

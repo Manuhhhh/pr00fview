@@ -2477,7 +2477,7 @@ mod tests {
     #[test]
     fn a_program_that_changed_stops_and_asks_again_and_one_removed_leaves_the_bar() {
         let fake = Arc::new(Fake::default());
-        let (first, last) = (fake.clone(), fake.clone());
+        let (again, first, last) = (fake.clone(), fake.clone(), fake.clone());
         with_panel(
             &fake,
             false,
@@ -2490,9 +2490,17 @@ mod tests {
                 Box::new(|v, _, _| shows(v, Place::Side)),
                 once(|v, _, cx| {
                     v.ext.seen = [("installed/demo".into(), 1)].into();
+                    // Updated and still allowed: the new one takes its place.
+                    reloading(v, &[("demo", 2)], |_| {});
+                    v.reload_extensions(cx);
+                }),
+                Box::new(move |v, _, _| {
+                    *again.stopped.lock().unwrap() == 1 && shows(v, Place::Side)
+                }),
+                once(|v, _, cx| {
                     v.ext.confirming = Some("demo".into());
-                    // Its files are others, so what was allowed no longer is.
-                    reloading(v, &[("demo", 2)], |external| {
+                    // A permission for exact files does not cover others.
+                    reloading(v, &[("demo", 3)], |external| {
                         external.allowed = Arc::new(|_| Default::default());
                     });
                     v.reload_extensions(cx);
@@ -2501,7 +2509,7 @@ mod tests {
                     let denied = v.surface().map(|s| matches!(s.state, State::Denied));
                     denied == Some(true)
                 }),
-                Box::new(move |_, _, _| *first.stopped.lock().unwrap() == 1),
+                Box::new(move |_, _, _| *first.stopped.lock().unwrap() == 2),
                 once(|v, _, cx| {
                     assert_eq!(v.ext.confirming, None);
                     reloading(v, &[], |external| external.panels.clear());
@@ -2510,7 +2518,7 @@ mod tests {
                 Box::new(|v, _, _| demo_in(v).is_none()),
                 once(move |v, _, _| {
                     assert!(v.nav.shows(Panel::Files) && v.surfaces.open.is_empty());
-                    assert_eq!(*last.stopped.lock().unwrap(), 1);
+                    assert_eq!(*last.stopped.lock().unwrap(), 2);
                 }),
             ],
         );

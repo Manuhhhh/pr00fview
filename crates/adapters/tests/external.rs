@@ -153,11 +153,27 @@ fn a_permitted_provider_receives_saved_text_and_lists_declarations() {
 }
 
 #[test]
-fn changing_the_installed_files_revokes_the_permission() {
+fn an_allowed_extension_stays_allowed_when_it_is_updated() {
+    let setup = Setup::answering(ANSWER);
+    let installed = setup.installed();
+    fs::write(installed.folder.join("extra"), "x").unwrap();
+    assert!(external::permits(&installed, Some(external::ALLOWED)).unwrap());
+    setup
+        .discover(&*setup.bound(&installed, Some(external::ALLOWED)))
+        .unwrap();
+    assert!(setup.launched());
+    assert!(!external::permits(&installed, None).unwrap());
+}
+
+/// Versions up to 0.7.0 stored what the files were.
+#[test]
+fn a_permission_for_exact_files_is_not_widened_to_others() {
     let setup = Setup::answering(ANSWER);
     let installed = setup.installed();
     let grant = external::digest(&installed).unwrap();
+    assert!(external::permits(&installed, Some(&grant)).unwrap());
     fs::write(installed.folder.join("extra"), "x").unwrap();
+    assert!(!external::permits(&installed, Some(&grant)).unwrap());
     let error = setup
         .discover(&*setup.bound(&installed, Some(&grant)))
         .unwrap_err();

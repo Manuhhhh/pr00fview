@@ -1,5 +1,5 @@
 //! Extensions installed, changed or removed while the window is open are taken up without
-//! starting again. A program that changed loses its permission: it stops, and asks for it.
+//! starting again. A program that changed stops: the one on screen starts again.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -156,7 +156,7 @@ impl ReviewView {
             self.ext.confirming = None;
         }
 
-        // What runs is the old program, and the permission was for its old files.
+        // What runs is the old program.
         for id in &changed {
             self.stop_server(id, cx);
             self.stop_surface(id, cx);
