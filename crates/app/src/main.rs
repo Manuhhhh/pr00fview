@@ -18,7 +18,7 @@ use std::{
 
 use pr00fview_core::application::{
     review::load_review,
-    standing::{CacheNote, RunSummary, missing_input},
+    standing::{CacheNote, RunSummary},
     statements::{
         StatementCheck, accept_statement, accept_statements, check_statements, clear_statements,
         revoke_statement, undo_statements,
@@ -42,23 +42,11 @@ use verify_core::{
     native_lsp::{self, NativeTool},
     project_prefs,
     rust::RustScanner,
-    verify::{
-        CHECK_SCRIPT, CacheOutcome, EXTRACT_SCRIPT, LEAN_SPEC, RUST_SOURCE, Run,
-        check_blocking_cached,
-    },
+    verify::{self, CacheOutcome, Run, check_blocking_cached},
 };
 
 /// A run that takes longer is killed and every theorem fails.
 const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-
-/// What `verify` reads: its four inputs and the trusted toolchain.
-const REQUIRED: [&str; 5] = [
-    RUST_SOURCE,
-    LEAN_SPEC,
-    CHECK_SCRIPT,
-    EXTRACT_SCRIPT,
-    ".aeneas",
-];
 
 /// Lines of Rust source colored before a file is shown; the window colors the rest afterwards.
 /// A screenful and some margin: the file opens at its top.
@@ -258,7 +246,7 @@ fn main() {
             };
             load_review(&FsFiles, &RustScanner, &LeanScanner, &top, target)
         }),
-        availability: Arc::new(|root| missing_input(&REQUIRED, |rel| root.join(rel).exists())),
+        availability: Arc::new(verify::missing),
         verify: Arc::new(move |root| {
             let run = check_blocking_cached(root, Some(RUN_TIMEOUT));
             let summary = RunSummary {
@@ -742,6 +730,7 @@ fn install_extension(folder: &std::path::Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verify::{LEAN_SPEC, REQUIRED, RUST_SOURCE};
 
     #[test]
     fn verification_needs_the_four_inputs_and_the_toolchain() {
@@ -948,7 +937,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pr00fview-avail-{}", process::id()));
         std::fs::create_dir_all(root.join("src/sim")).unwrap();
         std::fs::write(root.join(RUST_SOURCE), "").unwrap();
-        let missing = missing_input(&REQUIRED, |rel| root.join(rel).exists());
+        let missing = verify::missing(&root);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(missing.as_deref(), Some(LEAN_SPEC));
     }

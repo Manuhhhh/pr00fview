@@ -15,7 +15,10 @@ use std::{
 
 pub use pr00fview_core::domain::verdict::{Diagnostics, Status, Verdict};
 use pr00fview_core::{
-    application::verify::{CheckPorts, ContractSpec, check_contracts},
+    application::{
+        standing::missing_input,
+        verify::{CheckPorts, ContractSpec, check_contracts},
+    },
     domain::freshness::{Freshness, Snapshot},
     ports::{analysis::TheoremScanner, files::FileReader},
 };
@@ -32,8 +35,29 @@ pub const LEAN_SPEC: &str = "verification/GridBounds.lean";
 pub const CHECK_SCRIPT: &str = "verification/check.sh";
 pub const EXTRACT_SCRIPT: &str = "verification/extract.sh";
 
+/// What a project needs to be checked: the four inputs and the trusted toolchain.
+pub const REQUIRED: [&str; 5] = [
+    RUST_SOURCE,
+    LEAN_SPEC,
+    CHECK_SCRIPT,
+    EXTRACT_SCRIPT,
+    TOOLCHAIN,
+];
+
+/// The folder of the trusted toolchain, or a link to it.
+const TOOLCHAIN: &str = ".aeneas";
+
 /// Every file the check reads; changing any of them makes a run stale.
 const INPUTS: [&str; 4] = [RUST_SOURCE, LEAN_SPEC, CHECK_SCRIPT, EXTRACT_SCRIPT];
+
+/// The first of [`REQUIRED`] that `project` does not have.
+pub fn missing(project: &Path) -> Option<String> {
+    missing_input(&REQUIRED, |rel| {
+        let path = project.join(rel);
+        // A link of Linux to the toolchain cannot be followed from Windows; the check does.
+        path.exists() || (cfg!(windows) && rel == TOOLCHAIN && path.is_symlink())
+    })
+}
 
 /// A finished run. `verdicts` and `diagnostics` are owned public fields, as before the
 /// core split; the freshness snapshot is private and stored once.
@@ -164,8 +188,16 @@ pub async fn check_cached(project: PathBuf, timeout: Option<Duration>) -> Run {
 ///
 /// Nothing is ever read from the project: a checkout could bring a result nobody checked.
 /// Clear the cache by deleting `<cache home>/pr00fview/verify`.
+///
+/// On Windows it is always [`CacheOutcome::Disabled`]: the toolchain is inside Linux, where its
+/// files do not tell every change to Windows.
 pub fn check_blocking_cached(project: &Path, timeout: Option<Duration>) -> Run {
-    match cache::home() {
+    let home = if cfg!(windows) {
+        Err("not available on Windows".into())
+    } else {
+        cache::home()
+    };
+    match home {
         Ok(home) => check_blocking_cached_in(&home, project, timeout),
         Err(reason) => run_check(
             &ProjectFiles::new(project),

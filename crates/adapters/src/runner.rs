@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     os::unix::{
         fs::{PermissionsExt, symlink},
         process::CommandExt,
@@ -17,12 +17,12 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::{freshness::Snapshot, symbols::is_simple_name, verdict::Diagnostics},
+    domain::{freshness::Snapshot, verdict::Diagnostics},
     ports::check::CheckBackend,
 };
 use tempfile::TempDir;
 
-use crate::verify::{CHECK_SCRIPT, LEAN_SPEC};
+use crate::{staged, verify::CHECK_SCRIPT};
 
 /// Held while staged files are open for writing and while the child starts.
 /// A child forked by another run in that window would inherit the open write
@@ -202,29 +202,16 @@ fn start_check(
     Ok((staging, child))
 }
 
-/// Writes the snapshot into a fresh directory. The only change to the Lean spec is
-/// appended `#print axioms` lines, and only in this copy.
+/// Writes the staged files into a fresh directory.
 fn stage(inputs: &Snapshot, names: &[String], aeneas: &Path) -> io::Result<TempDir> {
     let dir = tempfile::Builder::new()
         .prefix("pr00fview-verify-")
         .tempdir()?;
     let root = dir.path();
-    let evidence: String = names
-        .iter()
-        .filter(|n| is_simple_name(n))
-        .map(|n| format!("#print axioms {n}\n"))
-        .collect();
-    for (rel, bytes) in inputs {
-        let path = root.join(rel);
+    for (rel, bytes) in staged::files(inputs, names) {
+        let path = root.join(&rel);
         fs::create_dir_all(path.parent().unwrap_or(root))?;
         fs::write(&path, bytes)?;
-        if rel.as_str() == LEAN_SPEC {
-            let mut file = fs::OpenOptions::new().append(true).open(&path)?;
-            if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-                file.write_all(b"\n")?;
-            }
-            file.write_all(evidence.as_bytes())?;
-        }
         if rel.ends_with(".sh") {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
         }

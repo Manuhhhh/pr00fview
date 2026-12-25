@@ -125,9 +125,9 @@ anything, and asks you to close Pr00fview first.
 | Extensions | One with a script also needs a `.cmd` or `.exe` with its name; see [Installed providers](#installed-providers). |
 | Links in a project | Never followed, junctions included. Copying one needs the Windows permission to create links. |
 | Vitest and TLA-ts | The built-in ones only list their tests. `extensions/vitest-run` and `extensions/tla-ts-run` also run them; see [Vitest and TLA-ts as extensions](#vitest-and-tla-ts-as-extensions). |
-| Not available | Checking Lean contracts. |
+| Lean contracts | Checked inside Linux, through WSL; see [Checking Lean contracts from Windows](#checking-lean-contracts-from-windows). |
 
-Projects on network drives and `\\wsl$` have not been tried.
+Projects on network drives have not been tried.
 
 `./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
 
@@ -1116,7 +1116,30 @@ The comparison lives in `pr00fview-core` (`domain::statement`, `application::sta
 - Uncached runs do not detect changes to the toolchain in `.aeneas`; re-run after them. Cached runs detect the changes listed above.
 - Lake and other tools may write caches into the trusted `.aeneas` directory (`XDG_CACHE_HOME`, `CARGO_HOME`, `.lake`).
 - No timeout is applied by default; `check_with` and `check_blocking_with` take one that kills the check and every process it started, and reports it in `diagnostics.error`. With or without one, a script that ends but leaves a program holding its output open for 5 more seconds fails the run, because the output may be incomplete. Dropping the `check` future does not stop a running check. A snapshot failure returns no verdicts and sets `diagnostics.error`.
-- Unix only (the staging uses a symlink).
+- On Windows it runs through WSL and is not cached; see below.
+
+### Checking Lean contracts from Windows
+
+Aeneas and Charon exist for Linux and macOS, so on Windows **Verify** runs `check.sh` inside
+[WSL](https://learn.microsoft.com/windows/wsl/install), with the toolchain for Linux in `.aeneas`.
+
+- **Where the project may be:** inside a distribution (`\\wsl$\<distribution>\…` or
+  `\\wsl.localhost\<distribution>\…`), which checks it, or in a drive of Windows, which the default
+  distribution checks. Inside the distribution is better: Lean reads thousands of files, and those of a
+  drive of Windows are slow from Linux. A folder of another computer is refused.
+- **What the distribution needs:** `bash`, for the script of the project, and the usual `setsid`, `mkfifo`,
+  `mktemp` and `head`, which Debian and Ubuntu bring.
+- **How it runs:** the inputs go to a temporary folder of Linux, removed after the run; the project is not
+  modified. The time limit, or closing Pr00fview, kills the check and what it started there. If WSL is not
+  installed or its answer is not whole, the run is an error and nothing is proved.
+- Scripts must have LF line endings; with CRLF the run stops and says so.
+- Nothing is cached: each run is a real one.
+
+Tried with WSL 1 and a stand-in for the toolchain. WSL 2 and the real Aeneas and Lean have not been tried
+from Windows. To repeat it, in PowerShell:
+
+    $env:PR00FVIEW_WSL = "<distribution>"
+    cargo test --locked -p verify-core --test verify_windows -- --ignored
 
 ### Checklist for reviewers
 

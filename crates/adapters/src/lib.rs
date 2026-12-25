@@ -38,7 +38,7 @@ pub mod recent;
 #[cfg(unix)]
 mod runner;
 #[cfg(windows)]
-#[path = "runner/unavailable.rs"]
+#[path = "runner/windows.rs"]
 mod runner;
 pub mod rust;
 mod rust_names;
@@ -46,6 +46,8 @@ pub mod rust_tests;
 pub mod sha256;
 pub mod sound;
 pub mod sql;
+#[path = "runner/staged.rs"]
+mod staged;
 pub mod supervisor;
 pub mod terminal;
 pub mod tla;
@@ -53,3 +55,7 @@ pub mod trust;
 pub mod update;
 pub mod verify;
 pub mod vitest;
+// Its tests run on any system with a POSIX shell.
+#[cfg(any(windows, all(test, target_os = "linux")))]
+#[path = "runner/wsl.rs"]
+mod wsl;
