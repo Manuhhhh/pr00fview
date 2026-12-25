@@ -66,10 +66,11 @@ None. The worktrees open from the lower sidebar, as recommended (L7).
 - L11: 2026-12-25, an independent verifier found two ways to lose work, both fixed test-first: files written in the folder of a submodule that was not fetched, which Git deletes without a word, and another worktree inside the one removed. Fixed with them: a repository of its own in an ignored folder is named, the hook that only the start commit has is announced, and in a submodule the new folder is no longer placed among the files of Git. Left: a file marked `assume-unchanged` is named with the ignored ones instead of refused.
 - L12: 2026-12-25, user: "cuando termine, mergealo a develop y pushealo" and "reinstalá pr00fview cuando termines".
 - L13: 2026-12-25, native review of `cd31867..c40dd8d` granted by the user (risk, resilience, reliability). One blocking finding, fixed test-first in `8243090`: the close question kept its choice by position, so it moved when an agent stopped. Approved after it. `make ci` passes on `8243090`: 1404 tests; an earlier run failed once in `entry_with_theorems_the_spec_does_not_declare_is_a_miss`, which this branch does not touch and which passed in 9 repetitions; its cause is not known. Follow-ups, none blocking:
-  - Closing the sheet while a removal runs hides why it failed, and its terminals are already closed; a creation that fails then does not offer to remove what was left.
+  - Fixed (L14): Closing the sheet while a removal runs hides why it failed, and its terminals are already closed; a creation that fails then does not offer to remove what was left.
   - A program that keeps writing ignored files makes the removal answer "it changed" until it is stopped by hand.
-  - The note box also closes when its file is renamed, and drops the text being written.
+  - Fixed (L14): The note box also closes when its file is renamed, and drops the text being written.
   - Asking about a removal reads the ignored files twice, slow with a large build folder.
   - A configured hook whose name has `=` is not turned off by name, only by event; a hooks folder that is a link is not announced.
   - When the ignored files cannot be read, the form does not say so.
   - The tests of the sheet wait fixed times.
+- L14: 2026-12-25, user, after "¿Querés que arregle los dos primeros pendientes, el error que no se ve al quitar un worktree y la nota que se pierde al renombrar?": "dale". Both fixed test-first on `fix/worktree-results`. A removal that was confirmed goes on when the sheet is closed, and a failure is told outside it; what a creation left is offered by the next sheet of that folder. The note box follows a renamed file.

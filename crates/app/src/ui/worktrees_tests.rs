@@ -100,6 +100,9 @@ impl Port for Repo {
             folder.display(),
             from.display()
         ));
+        if self.fails {
+            return Err(RemoveError::Git("in use".into()));
+        }
         self.gone.store(true, Relaxed);
         Ok(())
     }
@@ -398,6 +401,68 @@ fn removing_the_one_it_was_opened_from_leaves_the_list_working() {
                 assert!(v.worktrees_key("escape", w, cx) && v.worktrees.open.is_none());
                 // Its terminal is gone: the keys go to the window.
                 assert!(v.focus.is_focused(w));
+            }),
+        ],
+    );
+}
+
+#[test]
+fn what_fails_after_the_sheet_is_closed_is_told() {
+    let failing = || {
+        Arc::new(Repo {
+            fails: true,
+            ..Repo::default()
+        })
+    };
+    let repo = failing();
+    let done = repo.clone();
+    run(
+        repo,
+        Host::default(),
+        vec![
+            step(|v, w, cx| v.open_worktrees(w, cx)),
+            ask_remove(),
+            step(|v, w, cx| {
+                v.remove_worktree(cx);
+                v.close_worktrees(w, cx);
+            }),
+            step(|_, _, _| std::thread::sleep(ENDING)),
+            step(move |v, _, _| {
+                // It was confirmed: closing the sheet does not take that back.
+                assert_eq!(done.done().len(), 1);
+                let told = v.notice.as_ref().expect("the reason").to_string();
+                assert!(told.contains("in use") && told.contains("agent"), "{told}");
+                assert!(v.worktrees.open.is_none());
+            }),
+        ],
+    );
+
+    let repo = failing();
+    let undone = repo.clone();
+    run(
+        repo,
+        Host::default(),
+        vec![
+            name("fix"),
+            step(|v, w, cx| {
+                v.create_worktree(w, cx);
+                v.close_worktrees(w, cx);
+            }),
+            step(|v, w, cx| {
+                let told = v.notice.as_ref().expect("the reason").to_string();
+                assert!(told.contains("disk full") && told.contains("fix"), "{told}");
+                v.open_worktrees(w, cx);
+            }),
+            step(|v, _, cx| {
+                assert_eq!(sheet(v).error.as_deref(), Some("disk full"));
+                v.undo_worktree(cx);
+            }),
+            step(move |v, w, cx| {
+                assert_eq!(undone.done(), ["create fix at HEAD false", "undo fix"]);
+                // It is offered once.
+                v.close_worktrees(w, cx);
+                v.open_worktrees(w, cx);
+                assert!(sheet(v).left.is_none() && sheet(v).error.is_none());
             }),
         ],
     );

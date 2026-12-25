@@ -17,8 +17,11 @@ const ENDING: Duration = Duration::from_millis(800);
 #[derive(Default)]
 pub(super) struct Worktrees {
     pub(super) open: Option<Sheet>,
-    /// Sheets opened so far: what an earlier one asked for is dropped.
+    /// Sheets opened so far: what an earlier one asked to look at is dropped.
     sheets: u64,
+    /// What a creation left when its sheet was closed already, and why it failed: the next
+    /// sheet of that folder offers to remove it.
+    unseen: Option<(PathBuf, String, Left)>,
 }
 
 /// One worktree of the list.
@@ -139,6 +142,15 @@ pub(super) fn some_of(names: impl ExactSizeIterator<Item = String>) -> String {
     }
 }
 
+/// What a creation that failed halfway left.
+pub(super) fn left_behind(left: &Left) -> String {
+    let folder = left.folder.iter().map(|f| f.display().to_string());
+    let branch = left.branch.iter();
+    let branch = branch.map(|b| localize!("la rama {b}", "the branch {b}"));
+    let what = folder.chain(branch).collect::<Vec<_>>().join(", ");
+    localize!("Quedó creado: {what}", "Left behind: {what}")
+}
+
 /// A branch as it is written by hand.
 pub(super) fn short(name: &str) -> &str {
     name.strip_prefix("refs/heads/")
@@ -170,6 +182,8 @@ impl ReviewView {
             self.nav.clear(field, cx);
         }
         self.worktrees.sheets += 1;
+        let unseen = self.worktrees.unseen.take_if(|(from, ..)| *from == base);
+        let (error, left) = unseen.map(|(_, why, left)| (why, left)).unzip();
         self.worktrees.open = Some(Sheet {
             number: self.worktrees.sheets,
             base,
@@ -182,8 +196,8 @@ impl ReviewView {
             plan: None,
             plans: 0,
             busy: false,
-            error: None,
-            left: None,
+            error,
+            left,
             removing: None,
             back,
         });
@@ -215,6 +229,23 @@ impl ReviewView {
         let Some(number) = self.worktrees.open.as_ref().map(|s| s.number) else {
             return;
         };
+        let then = |v: &mut Self, answer, here, cx: &mut Context<Self>| {
+            if here {
+                then(v, answer, cx);
+            }
+        };
+        self.work_worktrees(number, job, then, cx);
+    }
+
+    /// Runs `job` off the GPUI thread. Its answer is heard also when the sheet `number`, which
+    /// asked, is not the one on screen any more: `then` is told whether it is.
+    fn work_worktrees<T: Send + 'static>(
+        &mut self,
+        number: u64,
+        job: impl FnOnce(&Services) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, bool, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let services = self.services.clone();
         let job = cx
             .background_executor()
@@ -222,10 +253,9 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let answer = job.await;
             this.update(cx, |v, cx| {
-                if v.worktrees.open.as_ref().map(|s| s.number) == Some(number) {
-                    then(v, answer, cx);
-                    cx.notify();
-                }
+                let here = v.worktrees.open.as_ref().map(|s| s.number) == Some(number);
+                then(v, answer, here, cx);
+                cx.notify();
             })
             .ok();
         })
@@ -379,7 +409,7 @@ impl ReviewView {
         let files: Vec<PathBuf> = chosen.map(|(file, _)| file.clone()).collect();
         let trees = self.services.worktrees.clone();
         let job = cx.background_executor().spawn({
-            let plan = plan.clone();
+            let (plan, base) = (plan.clone(), base.clone());
             async move {
                 let hook = trees.create(&base, &plan, hooks)?;
                 let copy = |file: PathBuf| {
@@ -416,7 +446,7 @@ impl ReviewView {
                                 (sheet.busy, sheet.error, sheet.left) = (false, Some(why), left);
                                 v.read_worktrees(cx);
                             }
-                            None => v.notice = Some(why),
+                            None => v.leave_unseen(base, why, left),
                         }
                     }
                 }
@@ -448,6 +478,17 @@ impl ReviewView {
         }
     }
 
+    /// Tells what failed when its sheet is closed, and keeps what was left for the next one.
+    fn leave_unseen(&mut self, base: PathBuf, why: String, left: Option<Left>) {
+        let told = left
+            .as_ref()
+            .map(|left| format!("{why} · {}", left_behind(left)));
+        self.notice = Some(told.unwrap_or_else(|| why.clone()));
+        if let Some(left) = left {
+            self.worktrees.unseen = Some((base, why, left));
+        }
+    }
+
     /// Removes what the failed attempt created.
     pub(super) fn undo_worktree(&mut self, cx: &mut Context<Self>) {
         let Some(sheet) = self.worktrees.open.as_mut().filter(|s| !s.busy) else {
@@ -457,16 +498,20 @@ impl ReviewView {
             return;
         };
         sheet.busy = true;
-        let base = sheet.base.clone();
-        self.ask_worktrees(
-            move |services| services.worktrees.undo(&base, &left),
-            |v, done, cx| {
-                if let Some(sheet) = &mut v.worktrees.open {
-                    sheet.busy = false;
-                    match done {
-                        Ok(()) => (sheet.error, sheet.left) = (None, None),
-                        Err(e) => sheet.error = Some(why_not_removed(e)),
+        let (number, base) = (sheet.number, sheet.base.clone());
+        let (from, what) = (base.clone(), left.clone());
+        self.work_worktrees(
+            number,
+            move |services| services.worktrees.undo(&from, &what),
+            |v, done, here, cx| {
+                let failed = done.err().map(why_not_removed);
+                match (v.worktrees.open.as_mut().filter(|_| here), failed) {
+                    (Some(sheet), None) => {
+                        (sheet.busy, sheet.error, sheet.left) = (false, None, None);
                     }
+                    (Some(sheet), why) => (sheet.busy, sheet.error) = (false, why),
+                    (None, Some(why)) => v.leave_unseen(base, why, Some(left)),
+                    (None, None) => {}
                 }
                 v.read_worktrees(cx);
                 v.plan_worktree(cx);
@@ -572,13 +617,17 @@ impl ReviewView {
         let Some(from) = self.removal_from(&folder) else {
             return;
         };
-        if let Some(sheet) = &mut self.worktrees.open {
-            sheet.busy = true;
-        }
+        let Some(sheet) = &mut self.worktrees.open else {
+            return;
+        };
+        sheet.busy = true;
+        let number = sheet.number;
         let (look, at) = (from.clone(), folder.clone());
-        self.ask_worktrees(
+        // It was confirmed: closing the sheet does not take it back.
+        self.work_worktrees(
+            number,
             move |services| services.worktrees.loss(&look, &at),
-            move |v, now, cx| {
+            move |v, now, here, cx| {
                 let refused = match now {
                     Ok(now) if now == loss => None,
                     Ok(_) => Some(RemoveError::Changed),
@@ -586,13 +635,14 @@ impl ReviewView {
                 };
                 let sessions = v.sessions_in(&folder);
                 if let Some(why) = refused {
-                    v.worktree_removed(Err(why), cx);
+                    v.worktree_removed(&folder, Err(why), here, cx);
                 } else if !sessions.is_empty() && v.cannot_end() {
                     let why = tr(
                         "No hay conexión con las terminales para cerrar las de esa carpeta",
                         "The terminals are not connected, so those of that folder cannot be closed",
                     );
-                    v.worktree_removed(Err(RemoveError::Git(why.into())), cx);
+                    let why = RemoveError::Git(why.into());
+                    v.worktree_removed(&folder, Err(why), here, cx);
                 } else {
                     let wait = match sessions.is_empty() {
                         true => Duration::ZERO,
@@ -602,12 +652,13 @@ impl ReviewView {
                         v.close_terminal(id, cx);
                     }
                     let (left, gone) = (from.clone(), folder.clone());
-                    v.ask_worktrees(
+                    v.work_worktrees(
+                        number,
                         move |services| {
                             std::thread::sleep(wait);
                             services.worktrees.remove(&from, &folder, &loss)
                         },
-                        move |v, done, cx| {
+                        move |v, done, here, cx| {
                             // The list may have been opened from the folder that is gone.
                             if done.is_ok()
                                 && let Some(sheet) = &mut v.worktrees.open
@@ -615,7 +666,7 @@ impl ReviewView {
                             {
                                 sheet.base = left;
                             }
-                            v.worktree_removed(done, cx);
+                            v.worktree_removed(&gone, done, here, cx);
                         },
                         cx,
                     );
@@ -626,10 +677,22 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn worktree_removed(&mut self, done: Result<(), RemoveError>, cx: &mut Context<Self>) {
-        if let Some(sheet) = &mut self.worktrees.open {
-            sheet.busy = false;
-            sheet.error = done.err().map(why_not_removed);
+    fn worktree_removed(
+        &mut self,
+        folder: &Path,
+        done: Result<(), RemoveError>,
+        here: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let failed = done.err().map(why_not_removed);
+        if let Some(sheet) = self.worktrees.open.as_mut().filter(|_| here) {
+            (sheet.busy, sheet.error) = (false, failed);
+        } else if let Some(why) = failed {
+            let folder = folder.display();
+            self.notice = Some(localize!(
+                "No se quitó {folder}: {why}",
+                "{folder} was not removed: {why}"
+            ));
         }
         self.read_worktrees(cx);
         self.plan_worktree(cx);
