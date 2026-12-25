@@ -11,13 +11,13 @@ use super::{
 use crate::{preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
-        agent::{Activity, Chime, Presence, Records, chime, letter},
+        agent::{Activity, Chime, Presence, Records, chime, clean, letter},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
     ports::{
         sound::Sounds,
-        terminal::{Command, Fault, SelectPoint, Update},
+        terminal::{Command, Fault, SelectPoint, Undelivered, Update},
     },
 };
 use serde_json::Value;
@@ -392,6 +392,24 @@ impl Service {
                     self.send(id, &Update::Copied(text));
                 }
             }
+            Command::Notes {
+                id: asked,
+                tab,
+                text,
+            } => {
+                let name = (list, tab);
+                // What the last look saw may be over.
+                self.probe(&name);
+                let left = if text.len() > MAX_MESSAGE {
+                    Err(Refusal::TooLong)
+                } else {
+                    self.leave(&name, &clean(&text))
+                };
+                self.send(
+                    id,
+                    &Update::Notes(asked, left.map_err(Undelivered::Refused)),
+                );
+            }
             Command::Save(_) => {}
         }
     }
@@ -443,8 +461,12 @@ impl Service {
             .ok_or(Refusal::UnknownSender)?;
         let agent = sender.presence.map(|p| p.agent);
         let message = letter(agent, from, sender.cwd().as_deref(), text);
-        let name = (list.to_owned(), to);
-        let terminal = self.terminals.get_mut(&name).ok_or(Refusal::NoAgent)?;
+        self.leave(&(list.to_owned(), to), &message)
+    }
+
+    /// Pastes `message` in the prompt of an agent that can take it, without sending it.
+    fn leave(&mut self, name: &Name, message: &str) -> Result<(), Refusal> {
+        let terminal = self.terminals.get_mut(name).ok_or(Refusal::NoAgent)?;
         let presence = terminal.presence.ok_or(Refusal::NoAgent)?;
         // Its question is for the user, and the text could answer it.
         if presence.activity == Some(Activity::AwaitingReply) {
@@ -456,10 +478,10 @@ impl Service {
         }
         terminal
             .input
-            .try_send(encode_paste(&message, true))
+            .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
         if terminal.emulator.follow_input() {
-            self.redraw(&name);
+            self.redraw(name);
         }
         Ok(())
     }

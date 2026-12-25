@@ -11,7 +11,7 @@ use pr00fview_core::{
     },
     ports::terminal::{
         Command, Link, MouseAction, MouseButton, SavedList, SelectPoint, TerminalHost, Unavailable,
-        Update,
+        Undelivered, Update,
     },
 };
 use std::{
@@ -1038,4 +1038,95 @@ fn an_agent_sees_the_others_and_leaves_them_a_message_without_sending_it() {
     for tab in 1..=5 {
         host.send(Command::Close { tab });
     }
+}
+
+#[test]
+fn the_window_leaves_notes_to_an_agent_that_is_not_on_screen_or_says_why_not() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    for name in ["codex", "opencode", "pi"] {
+        listening_agent(&work, name);
+    }
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    for (tab, line, agent, activity) in [
+        (1, "./codex done", Agent::Codex, Activity::Done),
+        (
+            2,
+            "./opencode blocked",
+            Agent::OpenCode,
+            Activity::AwaitingReply,
+        ),
+        (3, "./pi done plain", Agent::Pi, Activity::Done),
+    ] {
+        open(&host, &mut seen, tab, &work);
+        run(&host, line);
+        seen.says(&host, tab, agent, Some(activity));
+    }
+    open(&host, &mut seen, 4, &work);
+
+    let mut asked = 0;
+    let mut leave = |tab, text: &str| {
+        asked += 1;
+        host.send(Command::Notes {
+            id: asked,
+            tab,
+            text: text.into(),
+        });
+        let mut answer = None;
+        until("the answer", || {
+            for update in host.poll() {
+                if let Update::Notes(id, told) = update {
+                    assert_eq!(id, asked);
+                    answer = Some(told);
+                }
+            }
+            answer.is_some()
+        });
+        answer.unwrap()
+    };
+    let refused = |why| Err(Undelivered::Refused(why));
+    assert_eq!(leave(2, "yes"), refused(Refusal::AwaitingReply));
+    assert_eq!(leave(3, "a\nb"), refused(Refusal::NotReady));
+    assert_eq!(leave(4, "rm x"), refused(Refusal::NoAgent));
+    let long = "x".repeat(16 * 1024 + 1);
+    assert_eq!(leave(1, &long), refused(Refusal::TooLong));
+    assert_eq!(leave(1, "one\ntwo\x1b[201~\r\x03"), Ok(()));
+
+    // One paste, and no Enter after it.
+    let expected = "\x1b[200~one\ntwo[201~\x1b[201~";
+    let got = work.join("codex.got");
+    until("the notes", || {
+        fs::read_to_string(&got).is_ok_and(|t| t.len() >= expected.len())
+    });
+    assert_eq!(fs::read_to_string(&got).unwrap(), expected);
+    for quiet in ["opencode", "pi"] {
+        assert_eq!(fs::read(work.join(format!("{quiet}.got"))).unwrap(), b"");
+    }
+    for tab in 1..=4 {
+        host.send(Command::Close { tab });
+    }
+}
+
+#[test]
+fn notes_without_a_service_are_not_left_and_none_is_started_for_them() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Notes {
+        id: 7,
+        tab: 1,
+        text: "hi".into(),
+    });
+    let mut answers = Vec::new();
+    until("the answer", || {
+        answers.extend(host.poll());
+        !answers.is_empty()
+    });
+    assert!(
+        matches!(
+            answers[..],
+            [Update::Notes(7, Err(Undelivered::Disconnected))]
+        ),
+        "{answers:?}"
+    );
 }

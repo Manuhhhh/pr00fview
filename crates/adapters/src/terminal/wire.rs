@@ -1,6 +1,7 @@
 //! What the window and the terminal service say to each other: frames of
 //! `[length u32 LE][JSON]`. The greeting must stay readable across versions.
 
+use super::agents::{read_refusal, refusal_code};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
@@ -8,7 +9,9 @@ use pr00fview_core::{
         screen::{Color, Run, Screen, Style},
         terminal::TabState,
     },
-    ports::terminal::{Command, Fault, MouseAction, MouseButton, SelectPoint, Selecting, Update},
+    ports::terminal::{
+        Command, Fault, MouseAction, MouseButton, SelectPoint, Selecting, Undelivered, Update,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -108,6 +111,9 @@ pub fn encode_command(command: &Command) -> Option<Value> {
             "at": point(*at), "alt": alt, "control": control,
         }),
         Command::Copy => json!({"do": "copy"}),
+        Command::Notes { id, tab, text } => {
+            json!({"do": "notes", "id": id, "tab": tab, "text": text})
+        }
         Command::Save(_) => return None,
     })
 }
@@ -172,6 +178,11 @@ pub fn decode_command(value: &Value) -> Option<Command> {
             control: value["control"].as_bool()?,
         },
         "copy" => Command::Copy,
+        "notes" => Command::Notes {
+            id: number(&value["id"])?,
+            tab: tab()?,
+            text: value["text"].as_str()?.into(),
+        },
         _ => return None,
     })
 }
@@ -321,6 +332,14 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             "folder": folder.as_ref().map(|f| f.to_string_lossy()),
         }),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
+        Update::Notes(_, Err(Undelivered::Disconnected)) => return None,
+        Update::Notes(id, told) => json!({
+            "is": "notes", "id": id,
+            "refused": match told {
+                Err(Undelivered::Refused(why)) => Some(refusal_code(*why)),
+                _ => None,
+            },
+        }),
         Update::Failed(Fault::MissingFolder(path)) => {
             json!({"is": "failed", "folder": path.to_string_lossy()})
         }
@@ -364,6 +383,14 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             value["folder"].as_str().map(Into::into),
         ),
         "copied" => Update::Copied(value["text"].as_str()?.into()),
+        "notes" => Update::Notes(
+            number(&value["id"])?,
+            match &value["refused"] {
+                Value::Null => Ok(()),
+                // A reason this build does not know is no answer: never a delivery.
+                why => Err(Undelivered::Refused(read_refusal(why.as_str()?)?)),
+            },
+        ),
         "failed" => Update::Failed(if let Some(folder) = value["folder"].as_str() {
             Fault::MissingFolder(folder.into())
         } else if value["paste"] == true {

@@ -89,7 +89,37 @@ pub enum Command {
         control: bool,
     },
     Copy,
+    /// Leave the user's notes in the prompt of the agent in `tab`, on screen or not. Answered
+    /// with the same `id`, but by a service from before it was added, which says nothing.
+    Notes {
+        id: u64,
+        tab: u64,
+        text: String,
+    },
     Save(SavedList),
+}
+
+/// Why a text was not left in the prompt of an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Yourself,
+    TooLong,
+    /// The terminal that writes is not running.
+    UnknownSender,
+    /// No agent is in front in that terminal.
+    NoAgent,
+    /// It waits for the user, and the text could answer it.
+    AwaitingReply,
+    /// It would not take the text as one paste.
+    NotReady,
+}
+
+/// Why the notes of the user did not reach a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undelivered {
+    Refused(Refusal),
+    /// There is no connection to the service.
+    Disconnected,
 }
 
 /// Why there is no terminal service.
@@ -136,6 +166,8 @@ pub enum Update {
     Free(u64, Option<PathBuf>),
     /// The selected text, to be put on the clipboard.
     Copied(String),
+    /// What became of the notes sent with this `id`.
+    Notes(u64, Result<(), Undelivered>),
     Failed(Fault),
 }
 

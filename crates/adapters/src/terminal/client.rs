@@ -9,7 +9,7 @@ use super::{
     wire,
 };
 use pr00fview_core::domain::terminal::TabState;
-use pr00fview_core::ports::terminal::{Command, Fault, Link, Unavailable, Update};
+use pr00fview_core::ports::terminal::{Command, Fault, Link, Unavailable, Undelivered, Update};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -282,6 +282,12 @@ impl Client {
                     self.launching.insert(tab);
                 } else {
                     self.push(Update::State(tab, TabState::Interrupted));
+                }
+            }
+            Command::Notes { id, .. } => {
+                if !matches!(self.connection, Connection::Up { .. }) {
+                    self.push(Update::Notes(*id, Err(Undelivered::Disconnected)));
+                    return;
                 }
             }
             _ => {}

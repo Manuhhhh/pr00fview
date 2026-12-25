@@ -16,26 +16,28 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-impl Refusal {
-    const ALL: [Self; 6] = [
-        Self::Yourself,
-        Self::TooLong,
-        Self::UnknownSender,
-        Self::NoAgent,
-        Self::AwaitingReply,
-        Self::NotReady,
-    ];
+const REFUSALS: [Refusal; 6] = [
+    Refusal::Yourself,
+    Refusal::TooLong,
+    Refusal::UnknownSender,
+    Refusal::NoAgent,
+    Refusal::AwaitingReply,
+    Refusal::NotReady,
+];
 
-    fn code(self) -> &'static str {
-        match self {
-            Self::Yourself => "yourself",
-            Self::TooLong => "long",
-            Self::UnknownSender => "sender",
-            Self::NoAgent => "nobody",
-            Self::AwaitingReply => "awaiting",
-            Self::NotReady => "unready",
-        }
+pub(super) fn refusal_code(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::Yourself => "yourself",
+        Refusal::TooLong => "long",
+        Refusal::UnknownSender => "sender",
+        Refusal::NoAgent => "nobody",
+        Refusal::AwaitingReply => "awaiting",
+        Refusal::NotReady => "unready",
     }
+}
+
+pub(super) fn read_refusal(code: &str) -> Option<Refusal> {
+    REFUSALS.into_iter().find(|r| refusal_code(*r) == code)
 }
 
 pub(super) enum Question {
@@ -74,7 +76,7 @@ pub(super) fn encode_agents(agents: impl Iterator<Item = Peer>) -> Value {
 }
 
 pub(super) fn encode_told(told: Result<(), Refusal>) -> Value {
-    json!({"is": "told", "refused": told.err().map(Refusal::code)})
+    json!({"is": "told", "refused": told.err().map(refusal_code)})
 }
 
 /// Asks the running service, never starting one, and waits for the answer called `is`.
@@ -127,9 +129,6 @@ pub fn tell(env: &Env, to: u64, text: &str) -> Result<(), Error> {
     let (_, answer) = ask(env, question, "told")?;
     match answer["refused"].as_str() {
         None => Ok(()),
-        Some(code) => Err(Refusal::ALL
-            .into_iter()
-            .find(|r| r.code() == code)
-            .map_or(Error::Unsupported, Error::Refused)),
+        Some(code) => Err(read_refusal(code).map_or(Error::Unsupported, Error::Refused)),
     }
 }

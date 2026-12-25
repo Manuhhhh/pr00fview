@@ -2,6 +2,7 @@
 use std::{io, path::PathBuf};
 
 use pr00fview_core::domain::agent::Presence;
+pub use pr00fview_core::ports::terminal::Refusal;
 
 /// Tells the programs of a terminal which one they are in.
 pub const TERMINAL_VARIABLE: &str = "PR00FVIEW_TERMINAL";
@@ -24,21 +25,6 @@ pub struct Agents {
     pub you: u64,
     /// In the order of their terminals.
     pub others: Vec<Peer>,
-}
-
-/// Why a message was not delivered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Yourself,
-    TooLong,
-    /// The terminal that writes is not running.
-    UnknownSender,
-    /// No agent is in front in that terminal.
-    NoAgent,
-    /// It waits for the user, and the text could answer it.
-    AwaitingReply,
-    /// It would not take the text as one paste.
-    NotReady,
 }
 
 #[derive(Debug)]
