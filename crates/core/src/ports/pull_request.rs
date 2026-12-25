@@ -1,5 +1,6 @@
 //! The hosting service's pull requests: a provider apart from reading and publishing with
 //! Git. Branches always belong to the one repository named.
+use crate::domain::feedback::{Checks, Discussion};
 use std::path::Path;
 
 /// The repository pull requests are listed and created in.
@@ -102,4 +103,18 @@ pub trait PullRequests: Send + Sync {
         repository: &Repository,
         new: &NewPull,
     ) -> Result<PullRequest, PrError>;
+    /// The checks of the last commit of a request.
+    fn checks(
+        &self,
+        root: &Path,
+        repository: &Repository,
+        number: u64,
+    ) -> Result<Checks, PrError>;
+    /// The review threads that are not resolved, and the reviews that say something.
+    fn discussion(
+        &self,
+        root: &Path,
+        repository: &Repository,
+        number: u64,
+    ) -> Result<Discussion, PrError>;
 }

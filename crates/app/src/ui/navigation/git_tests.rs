@@ -5,6 +5,7 @@ use super::*;
 use crate::ui::editor_regressions::plain_view;
 use crate::ui::theme::ink;
 use crate::ui::windows::WindowRef;
+use pr00fview_core::domain::feedback::{Checks, Discussion};
 use pr00fview_core::ports::git::{
     Block, Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal,
     Query, Revision, Sides, Status, Upstream, WriteError,
@@ -29,6 +30,8 @@ type Pairs = Vec<(Option<usize>, Option<usize>)>;
 /// The listed changes, the text each one compares from and the working files.
 #[derive(Default)]
 struct Fake {
+    checks: Mutex<Checks>,
+    discussion: Mutex<Discussion>,
     changes: Mutex<Vec<(Group, &'static str, char)>>,
     sides: Mutex<SideTexts>,
     disk: Mutex<HashMap<PathBuf, String>>,
@@ -328,6 +331,20 @@ impl PullRequests for Fake {
             url: "https://github.com/o/r/pull/5".into(),
             ..PullRequest::default()
         })
+    }
+
+    fn checks(&self, _: &Path, _: &Repository, _: u64) -> Result<Checks, PrError> {
+        if *self.offline.lock().unwrap() {
+            return Err(PrError::SignedOut);
+        }
+        Ok(self.checks.lock().unwrap().clone())
+    }
+
+    fn discussion(&self, _: &Path, _: &Repository, _: u64) -> Result<Discussion, PrError> {
+        if *self.offline.lock().unwrap() {
+            return Err(PrError::SignedOut);
+        }
+        Ok(self.discussion.lock().unwrap().clone())
     }
 }
 

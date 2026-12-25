@@ -13,6 +13,7 @@ pub mod dotenv;
 pub mod drift;
 pub mod execution;
 pub mod explorer;
+pub mod feedback;
 pub mod files;
 pub mod freshness;
 pub mod highlight;

@@ -1,6 +1,6 @@
 # Checks and comments of a pull request
 
-Objective: see the checks and review comments of a pull request in the **PR** tab, and hand the chosen ones to an agent. Status: plan only, nothing implemented or authorized. Order: 3 of 6; sending depends on T1 and T2 of `diff-notes.md`. Proposed branch: `feature/pr-feedback` from `develop`.
+Objective: see the checks and review comments of a pull request in the **PR** tab, and hand the chosen ones to an agent. Status: authorized (L4), in progress. Order: 3 of 6; sending depends on T1 and T2 of `diff-notes.md`. Proposed branch: `feature/pr-feedback` from `develop`.
 Delivery: ask-on-risk. Runner: focused `./flint test --locked -p <crate> <filter>` while iterating, `make ci` before publishing.
 
 ## Specs
@@ -20,8 +20,8 @@ Out of scope: replying, resolving, approving, merging, running checks again, dow
 
 ## Tasks
 
-- T1 S1 S6 S8: checks in `ports/pull_request.rs` and `adapters/src/github.rs`. Inline. Pending. Risk: none.
-- T2 S2 S6: review threads and reviews, with pages. Inline. Pending. Risk: none.
+- T1 S1 S6 S8: checks in `ports/pull_request.rs` and `adapters/src/github.rs`. Inline. Done: this commit. Risk: none.
+- T2 S2 S6: review threads and reviews, with pages. Inline. Done: this commit. Risk: none.
 - T3 S1 S2 S3 S6 S8: both lists in `ui/navigation/pulls.rs`. Depends on T1 and T2. Inline. Pending. Risk: none.
 - T4 S4 S5 S7: choose and send. Depends on T3 and on `diff-notes.md`. Inline. Pending. Risk: item 2 (text of third parties reaches an agent).
 - T5: README and both languages. Inline. Pending. Risk: none.
@@ -52,3 +52,4 @@ T1 to T3 are useful by themselves and do not wait for `diff-notes.md`.
 - L1: 2026-12-24, original requests, verbatim: "Compara este IDE con el IDE Orca y decime que  poodríamos agregar" and, after the comparison, "Redacta en odd todo lo que agregarías."
 - L2: 2026-12-24, reference: [Orca, hosted reviews](https://orca.dev/docs/review/github), read but not tried. "Fix broken checks" sends the names and links of the failed checks to an agent, not their logs. It also approves and merges; that is left out.
 - L3: 2026-12-24, checked in the help of the installed `gh`: the fields of `gh pr checks` and `gh pr view`, and exit code 8. No request was made to GitHub.
+- L4: 2026-12-25, user, verbatim: "dale, arrancá con pr-feedback", in answer to the proposal to implement this plan. It accepts S1 to S8 and authorizes T1 to T5 on `feature/pr-feedback`.
