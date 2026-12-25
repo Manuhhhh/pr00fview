@@ -37,6 +37,8 @@ pub(super) struct Report {
     to: u64,
     folder: PathBuf,
     text: String,
+    /// Its arrival was already typed to whoever it waits for.
+    told: bool,
 }
 
 /// The command that starts `agent` on the task of `file`, or `None` when the path could be read
@@ -189,8 +191,59 @@ impl Service {
             to: spawned.spawner,
             folder: spawned.folder.clone(),
             text: clean(text),
+            told: false,
         });
         Ok(())
+    }
+
+    /// Tells who spawned a worker that a report waits, by submitting a fixed line in its
+    /// prompt: nothing a worker wrote is in it. Only once its turn is over and nothing the user
+    /// may not have sent is there, because Enter would send it or answer a question.
+    pub(super) fn tell_reports(&mut self) {
+        for index in 0..self.reports.len() {
+            let report = &self.reports[index];
+            if report.told {
+                continue;
+            }
+            let name = (report.list.clone(), report.to);
+            if !self.idle(&name) {
+                continue;
+            }
+            // What the last look saw may be over.
+            self.probe(&name);
+            if !self.idle(&name) {
+                continue;
+            }
+            let folder = self.reports[index].folder.display().to_string();
+            let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
+            let line = format!(
+                "[Pr00fview] The worker in {folder} reported. \
+                 Run pr00fview --agents wait to read it."
+            );
+            let Some(terminal) = self.terminals.get_mut(&name) else {
+                continue;
+            };
+            let mut bytes = encode_paste(&line, true);
+            bytes.push(b'\r');
+            if terminal.input.try_send(bytes).is_ok() {
+                // Until its next turn starts, another line would land on this one.
+                terminal.draft = Some(Draft::Submitted);
+                self.reports[index].told = true;
+                if terminal.emulator.follow_input() {
+                    self.redraw(&name);
+                }
+            }
+        }
+    }
+
+    /// Whether a line can be submitted to the agent of a terminal.
+    fn idle(&self, name: &Name) -> bool {
+        self.terminals.get(name).is_some_and(|t| {
+            t.state == TabState::Live
+                && t.presence.and_then(|p| p.activity) == Some(Activity::Done)
+                && t.draft.is_none()
+                && t.emulator.bracketed_paste()
+        })
     }
 
     /// The reports for `from`, taken, and its workers. One that is gone is told once.

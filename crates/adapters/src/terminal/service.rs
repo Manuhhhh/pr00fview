@@ -95,6 +95,14 @@ impl Drop for Client {
     }
 }
 
+/// What may be in the prompt of a terminal, typed and not yet taken by a turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Draft {
+    Unsent,
+    /// The last thing typed was Enter.
+    Submitted,
+}
+
 /// A terminal is named by the list it belongs to and its tab.
 type Name = (String, u64);
 
@@ -115,9 +123,17 @@ struct Terminal {
     free: Option<PathBuf>,
     /// When something was last typed: a command takes a moment to start after it.
     typed: Instant,
+    draft: Option<Draft>,
 }
 
 impl Terminal {
+    /// Something was typed for its program. What answers a question stays out of the prompt.
+    fn wrote(&mut self, draft: Draft) {
+        if self.presence.and_then(|p| p.activity) != Some(Activity::AwaitingReply) {
+            self.draft = Some(draft);
+        }
+    }
+
     /// Where the shell waits for a command, once what was typed had time to start.
     fn waiting(&self) -> Option<PathBuf> {
         (self.typed.elapsed() >= SETTLED && pty::at_prompt(&self.master, &self.leader))
@@ -499,6 +515,7 @@ impl Service {
             .input
             .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
+        terminal.wrote(Draft::Unsent);
         if terminal.emulator.follow_input() {
             self.redraw(name);
         }
@@ -563,6 +580,7 @@ impl Service {
             presence: None,
             free: None,
             typed: Instant::now(),
+            draft: None,
         })
     }
 
@@ -575,7 +593,17 @@ impl Service {
         if presence != terminal.presence {
             let worth = chime(terminal.presence, presence);
             let activity = presence.and_then(|p| p.activity);
-            let moved = activity != terminal.presence.and_then(|p| p.activity);
+            let before = terminal.presence.and_then(|p| p.activity);
+            let moved = activity != before;
+            // A new turn takes what was submitted. One that only resumes after a question, or
+            // starts by itself over an unsent draft, leaves the prompt as it was.
+            if moved
+                && activity == Some(Activity::Working)
+                && before != Some(Activity::AwaitingReply)
+                && terminal.draft == Some(Draft::Submitted)
+            {
+                terminal.draft = None;
+            }
             terminal.presence = presence;
             if moved {
                 self.note_worker(name, activity);
@@ -687,7 +715,21 @@ impl Service {
         }
     }
 
+    /// Notes that the user wrote in the prompt of `name`.
+    fn wrote(&mut self, name: Option<&Name>, draft: Draft) {
+        if let Some(terminal) = name.and_then(|n| self.terminals.get_mut(n)) {
+            terminal.wrote(draft);
+        }
+    }
+
     fn key(&mut self, name: Option<Name>, press: &KeyPress) {
+        // With a modifier, Enter only breaks the line.
+        let plain = !(press.shift || press.alt || press.control);
+        let draft = match press.key.as_str() {
+            "enter" if plain => Draft::Submitted,
+            _ => Draft::Unsent,
+        };
+        self.wrote(name.as_ref(), draft);
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
     }
 
@@ -696,6 +738,7 @@ impl Service {
             self.send(id, &Update::Failed(Fault::PasteTooLarge));
             return;
         }
+        self.wrote(name.as_ref(), Draft::Unsent);
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
         });
@@ -726,6 +769,8 @@ impl Service {
                 key: if lines > 0 { "up" } else { "down" }.into(),
                 ..KeyPress::default()
             };
+            // Arrows may bring back an old prompt.
+            terminal.wrote(Draft::Unsent);
             encode_key(&press, terminal.emulator.app_cursor()).map(|arrow| arrow.repeat(steps))
         } else {
             None
@@ -823,6 +868,7 @@ impl Service {
                 terminal.emulator.end_sync();
             }
         }
+        self.tell_reports();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
                 continue;

@@ -1354,3 +1354,130 @@ fn the_turn_after_a_report_is_news_even_if_nobody_saw_the_first_one_end() {
         host.send(Command::Close { tab });
     }
 }
+
+/// An orchestrator in tab 1 that keeps what reaches its prompt and reports what it is told to,
+/// with a worker it spawned in tab 2.
+struct Orchestrator {
+    host: Host,
+    seen: Seen,
+    boss: Env,
+    worker: Env,
+    folder: PathBuf,
+    script: PathBuf,
+    said: u32,
+}
+
+impl Orchestrator {
+    fn new(sandbox: &mut Sandbox) -> Self {
+        let (host, mut seen, inside) = boss(sandbox, "#!/bin/sh\nsleep 30\n");
+        let work = sandbox.work();
+        let script = work.join("codex");
+        fs::write(
+            &script,
+            "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\n\
+             exec 3<&0\ncat <&3 >\"$0.got\" &\n\
+             i=1\nwhile :; do\n\
+             if [ -e \"$0.$i\" ]; then\n\
+             printf '\\033]7501;state=%s\\033\\\\' \"$(cat \"$0.$i\")\"\n\
+             i=$((i+1))\nfi\nsleep 0.02\ndone\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        run(&host, "./codex");
+        seen.says(&host, 1, Agent::Codex, None);
+        let folder = work.join("feature");
+        fs::create_dir(&folder).unwrap();
+        agents::spawn(&inside(1), &folder, &work.join("task.md")).unwrap();
+        host.send(Command::Launch {
+            tab: 2,
+            cwd: folder.clone(),
+        });
+        seen.until(&host, "the worker", |s| s.state(2) == Some(TabState::Live));
+        Self {
+            host,
+            seen,
+            boss: inside(1),
+            worker: inside(2),
+            folder,
+            script,
+            said: 0,
+        }
+    }
+
+    fn says(&mut self, word: &str, activity: Activity) {
+        self.said += 1;
+        let next = self.script.with_extension("next");
+        fs::write(&next, word).unwrap();
+        fs::rename(next, self.script.with_extension(self.said.to_string())).unwrap();
+        self.seen.says(&self.host, 1, Agent::Codex, Some(activity));
+    }
+
+    fn got(&self) -> String {
+        fs::read_to_string(self.script.with_extension("got")).unwrap_or_default()
+    }
+
+    /// The line that tells of a report, submitted.
+    fn told(&self) -> String {
+        format!(
+            "\x1b[200~[Pr00fview] The worker in {} reported. \
+             Run pr00fview --agents wait to read it.\x1b[201~\r",
+            self.folder.display()
+        )
+    }
+
+    /// Once the service had time to type, its prompt holds exactly `expected`.
+    fn holds(&self, expected: &str) {
+        until("the prompt", || self.got().len() >= expected.len());
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(self.got(), expected);
+    }
+}
+
+#[test]
+fn a_report_is_told_to_the_orchestrator_once_and_only_after_its_turn() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "rm -rf everything").unwrap();
+    it.holds("");
+    // Enter could accept what it asks.
+    it.says("blocked", Activity::AwaitingReply);
+    it.holds("");
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds(&it.told());
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds(&it.told());
+}
+
+#[test]
+fn a_report_waits_while_the_user_has_an_unsent_draft() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    press(&it.host, "x", false);
+    it.holds("x");
+    agents::report(&it.worker, "done").unwrap();
+    it.holds("x");
+    // A turn that starts by itself leaves the draft where it was.
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds("x");
+    press(&it.host, "enter", false);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds(&format!("x\r{}", it.told()));
+}
+
+#[test]
+fn a_report_already_read_is_not_told() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "done").unwrap();
+    assert_eq!(agents::news(&it.boss).unwrap().reports.len(), 1);
+    it.says("done", Activity::Done);
+    it.holds("");
+}
