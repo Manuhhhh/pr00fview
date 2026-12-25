@@ -21,3 +21,4 @@ Approval is the permission prompt the orchestrator's agent shows for the command
 ## Log
 
 - L1 (2026-12-25): "implementá spawn, wait y report después de la release. Quiero poder aprovecharlo lo antes posible para seguir desarrollando pr00fview".
+- 2026-12-25: review of 0fe42eb approved with advisory findings. Fixed next: a command left armed after a failed or missing start, a second "finished" after a report, a worktree left behind by an unsafe task path, `tidings` untested (RED observed for the first two). Left as is: R1-002, the service does not check where the task file is (a same-user process already controls the terminals).

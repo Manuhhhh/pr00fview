@@ -108,8 +108,9 @@ pub(crate) fn encode_news(news: &News) -> Value {
 }
 
 /// Whether the service would open a worker now. Asked before anything is created.
-pub fn ready(env: &Env) -> Result<(), Error> {
-    let (_, answer) = ask(env, |from| json!({"do": "ready", "from": from}), "ready")?;
+pub fn ready(env: &Env, task: &Path) -> Result<(), Error> {
+    let question = |from| json!({"do": "ready", "from": from, "task": task.to_string_lossy()});
+    let (_, answer) = ask(env, question, "ready")?;
     done(&answer)
 }
 

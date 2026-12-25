@@ -57,8 +57,12 @@ fn brief(task: &str, branch: &str) -> String {
 
 pub fn spawn(branch: &str, task: &str) -> i32 {
     let env = std::env::vars_os().collect();
+    let saved = match agents::save_task(&brief(task, branch)) {
+        Ok(saved) => saved,
+        Err(e) => return fail(&Error::Io(e)),
+    };
     // Asked first: nothing is created for a terminal that could not be opened.
-    if let Err(e) = agents::ready(&env) {
+    if let Err(e) = agents::ready(&env, &saved) {
         return fail(&e);
     }
     let git = verify_core::navigation::Project;
@@ -75,10 +79,7 @@ pub fn spawn(branch: &str, task: &str) -> i32 {
         return not_created(&e);
     }
     let folder = plan.folder.display();
-    let started = agents::save_task(&brief(task, &plan.branch))
-        .map_err(Error::Io)
-        .and_then(|task| agents::spawn(&env, &plan.folder, &task));
-    match started {
+    match agents::spawn(&env, &plan.folder, &saved) {
         Ok(()) => {
             println!(
                 "Opened a worker on branch {} in {folder}. Run pr00fview --agents wait to \
@@ -88,7 +89,11 @@ pub fn spawn(branch: &str, task: &str) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("pr00fview: the worktree {folder} was created, with no worker in it");
+            eprintln!(
+                "pr00fview: the worktree {folder} was created, with no worker in it. To try \
+                 again, remove it first: git worktree remove {folder} && git branch -d {}",
+                plan.branch
+            );
             fail(&e)
         }
     }
@@ -334,5 +339,35 @@ mod tests {
         };
         let text = describe(&found, |_| unreachable!());
         assert_eq!(text, "You are in terminal 1.\nNo other agent is running.\n");
+    }
+}
+
+#[cfg(test)]
+mod orchestration_tests {
+    use super::*;
+    use verify_core::terminal::agents::Worker;
+
+    #[test]
+    fn what_wait_prints_marks_a_report_as_a_claim_and_names_each_state() {
+        let worker = |folder: &str, state| Worker {
+            folder: folder.into(),
+            tab: Some(2),
+            state,
+            fresh: true,
+        };
+        let told = tidings(&News {
+            reports: vec![("/w/a".into(), "done".into())],
+            workers: vec![
+                worker("/w/a", WorkerState::Running(Some(Activity::AwaitingReply))),
+                worker("/w/b", WorkerState::Gone),
+            ],
+        });
+        assert_eq!(
+            told,
+            "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
+             - /w/a: waiting for the user: ask them to answer in its terminal\n\
+             - /w/b: its terminal ended\n"
+        );
+        assert_eq!(tidings(&News::default()), "No worker is open.\n");
     }
 }

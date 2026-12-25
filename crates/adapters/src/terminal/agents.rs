@@ -54,6 +54,7 @@ pub(super) enum Question {
     },
     Ready {
         from: u64,
+        task: PathBuf,
     },
     Spawn {
         from: u64,
@@ -82,7 +83,10 @@ pub(super) fn decode_question(value: &Value) -> Option<Question> {
             to: value["to"].as_u64()?,
             text: value["text"].as_str()?.into(),
         },
-        "ready" => Question::Ready { from: from? },
+        "ready" => Question::Ready {
+            from: from?,
+            task: value["task"].as_str()?.into(),
+        },
         "spawn" => Question::Spawn {
             from: from?,
             folder: value["folder"].as_str()?.into(),

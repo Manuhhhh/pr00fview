@@ -1170,7 +1170,12 @@ fn an_agent_spawns_a_worker_hears_its_report_and_learns_that_it_left() {
     let boss = inside(1);
     let task = work.join("task.md");
 
-    agents::ready(&boss).unwrap();
+    agents::ready(&boss, &task).unwrap();
+    // Said before anything is created for it.
+    assert!(matches!(
+        agents::ready(&boss, &work.join("it's.md")),
+        Err(agents::Error::Spawn(agents::Refused::UnsafePath))
+    ));
     // It would be read by the shell.
     assert!(matches!(
         agents::spawn(&boss, &folder, &work.join("$(x).md")),
@@ -1215,8 +1220,98 @@ fn an_agent_spawns_a_worker_hears_its_report_and_learns_that_it_left() {
     drop(host);
     until("no window", || {
         matches!(
-            agents::ready(&boss),
+            agents::ready(&boss, &task),
             Err(agents::Error::Spawn(agents::Refused::NoWindow))
         )
     });
+}
+
+/// A window with a shell in tab 1, and the environment of any tab of its list.
+fn boss(sandbox: &mut Sandbox, script: &str) -> (Host, Seen, impl Fn(u64) -> Env + use<>) {
+    let work = sandbox.work();
+    let bin = sandbox.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    fs::write(&claude, script).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.env.insert(
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", bin.display()).into(),
+    );
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(
+        &host,
+        "printf %s \"$PR00FVIEW_TERMINAL\" > me; echo said-$((1+1))",
+    );
+    seen.shows(&host, "said-2");
+    let me = fs::read_to_string(work.join("me")).unwrap();
+    let list = me.split_once(':').unwrap().1.to_owned();
+    let env = sandbox.env.clone();
+    let inside = move |tab: u64| {
+        let mut env = env.clone();
+        env.insert(TERMINAL_VARIABLE.into(), format!("{tab}:{list}").into());
+        env
+    };
+    (host, seen, inside)
+}
+
+#[test]
+fn a_worker_whose_shell_never_started_is_gone_and_nothing_is_typed_later() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\n>got\nsleep 30\n");
+    let folder = sandbox.work().join("late");
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    seen.until(&host, "the failure", |s| {
+        s.state(2) == Some(TabState::Interrupted)
+    });
+    let news = agents::news(&inside(1)).unwrap();
+    assert_eq!(news.workers[0].state, agents::WorkerState::Gone);
+    assert!(news.workers[0].fresh);
+
+    fs::create_dir(&folder).unwrap();
+    open(&host, &mut seen, 3, &folder);
+    run(&host, "echo mine-$((1+1))");
+    seen.shows(&host, "mine-2");
+    assert!(!folder.join("got").exists());
+    for tab in [1, 3] {
+        host.send(Command::Close { tab });
+    }
+}
+
+#[test]
+fn a_turn_that_ends_after_its_report_says_nothing_new() {
+    let mut sandbox = Sandbox::new();
+    let (host, _, inside) = boss(
+        &mut sandbox,
+        "#!/bin/sh\nsay() { printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }\n\
+         say working\nwhile [ ! -e go ]; do sleep 0.05; done\nsay done\nsleep 30\n",
+    );
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    let state = |activity| agents::WorkerState::Running(Some(activity));
+    let worker = || agents::news(&inside(1)).unwrap().workers[0].clone();
+    until("it working", || worker().state == state(Activity::Working));
+    agents::report(&inside(2), "done").unwrap();
+    assert_eq!(agents::news(&inside(1)).unwrap().reports.len(), 1);
+    fs::write(folder.join("go"), "").unwrap();
+    let mut last = worker();
+    until("its turn ending", || {
+        last = worker();
+        last.state == state(Activity::Done)
+    });
+    assert!(!last.fresh);
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
 }

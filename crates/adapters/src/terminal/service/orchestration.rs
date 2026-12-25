@@ -3,6 +3,9 @@
 use super::*;
 use crate::terminal::agents::{Worker, WorkerState};
 
+/// How long a window has to start a terminal it was asked for. Past it, nothing is typed.
+const START_WITHIN: Duration = Duration::from_secs(30);
+
 /// A terminal asked for on behalf of an agent. Its folder is its identity until it starts.
 pub(super) struct Spawned {
     list: String,
@@ -10,9 +13,22 @@ pub(super) struct Spawned {
     folder: PathBuf,
     /// What is typed once its shell starts.
     line: Option<String>,
+    asked: Instant,
+    /// The end of its turn says nothing its report did not.
+    reported: bool,
     tab: Option<u64>,
     /// Whether what it does now was already told to who spawned it.
     told: Option<WorkerState>,
+}
+
+impl Spawned {
+    /// Forgets the command of a terminal that did not start: whoever opens that folder later
+    /// did not ask for it.
+    fn give_up(&mut self, now: Instant) {
+        if now.duration_since(self.asked) > START_WITHIN {
+            self.line = None;
+        }
+    }
 }
 
 /// What waits for the terminal that spawned the workers.
@@ -77,6 +93,8 @@ impl Service {
             spawner: from,
             folder: folder.clone(),
             line: Some(line),
+            asked: Instant::now(),
+            reported: false,
             tab: None,
             told: None,
         });
@@ -84,8 +102,33 @@ impl Service {
         Ok(())
     }
 
+    /// Whether a worker of `from` could be opened on the task of `task`. Asked before
+    /// anything is created for it.
+    pub(super) fn ready_for(
+        &self,
+        list: &str,
+        from: u64,
+        task: &Path,
+    ) -> Result<(), agents::Refused> {
+        self.ready(list, from)?;
+        line(Agent::ClaudeCode, task)
+            .map(drop)
+            .ok_or(agents::Refused::UnsafePath)
+    }
+
+    /// The terminal asked for in `cwd` could not be started.
+    pub(super) fn fail_spawned(&mut self, list: &str, cwd: &Path) {
+        for spawned in &mut self.spawned {
+            if spawned.list == list && spawned.folder == cwd {
+                spawned.line = None;
+            }
+        }
+    }
+
     /// Types its command in a terminal that was spawned, once its shell started.
     pub(super) fn start_spawned(&mut self, name: &Name, cwd: &Path) {
+        let now = Instant::now();
+        self.spawned.iter_mut().for_each(|s| s.give_up(now));
         let waiting = self
             .spawned
             .iter_mut()
@@ -119,8 +162,7 @@ impl Service {
             .iter_mut()
             .find(|s| s.list == list && s.tab == Some(from))
             .ok_or(agents::Refused::NotSpawned)?;
-        // Its turn ending after this says nothing new.
-        spawned.told = Some(WorkerState::Running(Some(Activity::Done)));
+        spawned.reported = true;
         self.reports.push(Report {
             list: list.to_owned(),
             to: spawned.spawner,
@@ -142,8 +184,10 @@ impl Service {
             if spawned.list != list || spawned.spawner != from {
                 return true;
             }
+            spawned.give_up(Instant::now());
             let state = match spawned.tab {
-                None => WorkerState::Starting,
+                None if spawned.line.is_some() => WorkerState::Starting,
+                None => WorkerState::Gone,
                 Some(tab) => terminals
                     .get(&(spawned.list.clone(), tab))
                     .filter(|t| t.state == TabState::Live)
@@ -158,7 +202,10 @@ impl Service {
                         Activity::AwaitingReply | Activity::Error | Activity::Done
                     ))
             );
-            let fresh = waits && spawned.told != Some(state);
+            let ended = state == WorkerState::Running(Some(Activity::Done));
+            let fresh = waits && spawned.told != Some(state) && !(ended && spawned.reported);
+            // A turn it takes after this one is news again.
+            spawned.reported &= !ended;
             spawned.told = Some(state);
             workers.push(Worker {
                 folder: spawned.folder.clone(),
@@ -172,5 +219,29 @@ impl Service {
             reports: mine.into_iter().map(|r| (r.folder, r.text)).collect(),
             workers,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_nobody_started_in_time_is_forgotten() {
+        let asked = Instant::now();
+        let mut spawned = Spawned {
+            list: "l".into(),
+            spawner: 1,
+            folder: "/w".into(),
+            line: Some("claude".into()),
+            asked,
+            reported: false,
+            tab: None,
+            told: None,
+        };
+        spawned.give_up(asked + START_WITHIN);
+        assert!(spawned.line.is_some());
+        spawned.give_up(asked + START_WITHIN + Duration::from_secs(1));
+        assert!(spawned.line.is_none());
     }
 }

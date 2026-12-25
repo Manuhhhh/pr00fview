@@ -451,8 +451,8 @@ impl Service {
             agents::Question::Tell { from, to, text } => {
                 agents::encode_told(self.tell(list, from, to, &text))
             }
-            agents::Question::Ready { from } => {
-                agents::encode_refused("ready", self.ready(list, from))
+            agents::Question::Ready { from, task } => {
+                agents::encode_refused("ready", self.ready_for(list, from, &task))
             }
             agents::Question::Spawn { from, folder, task } => {
                 let done = self.spawn_worker(list, from, folder, &task);
@@ -635,6 +635,7 @@ impl Service {
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
             }
             Err(fault) => {
+                self.fail_spawned(&name.0, cwd);
                 self.send(id, &Update::Failed(fault));
                 self.send(id, &Update::State(name.1, TabState::Interrupted));
             }
