@@ -151,6 +151,10 @@ fn step(
 
 /// Runs each step on a window over `folder` and lets what it started land.
 fn run(folder: Arc<Folder>, steps: Vec<Script>) {
+    run_with(folder, None, steps);
+}
+
+fn run_with(folder: Arc<Folder>, store: Option<Arc<Unreadable>>, steps: Vec<Script>) {
     let ran = Arc::new(Mutex::new(0));
     let (count, total) = (ran.clone(), steps.len());
     gpui_platform::headless().run(move |cx| {
@@ -162,6 +166,9 @@ fn run(folder: Arc<Folder>, steps: Vec<Script>) {
         );
         services.navigation = folder.clone();
         services.git = folder;
+        if let Some(store) = store {
+            services.notes = store;
+        }
         crate::ui::editor::bind_keys(cx);
         let open = cx.open_window(Default::default(), |_, cx| {
             cx.new(|cx| test_view(services, Path::new("/w/web"), vec![], cx))
@@ -466,6 +473,114 @@ fn a_renamed_dotenv_is_covered_in_its_notes_as_in_the_comparison() {
             step(|v, _, _| {
                 let sent = message(Path::new("/w/web"), &v.notes.of(&web()));
                 assert!(sent.contains("TOKEN=******"), "{sent}");
+            }),
+        ],
+    );
+}
+
+/// Notes that cannot be read the first time.
+#[derive(Default)]
+struct Unreadable {
+    reads: Mutex<u32>,
+    saved: Mutex<Vec<Note>>,
+}
+
+impl pr00fview_core::ports::notes::Notes for Unreadable {
+    fn load(&self, _: &Path) -> io::Result<Vec<Note>> {
+        let mut reads = self.reads.lock().unwrap();
+        *reads += 1;
+        match *reads {
+            1 => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Ok(vec![Note {
+                id: 1,
+                source: None,
+                anchor: Anchor::place(
+                    "a.rs",
+                    false,
+                    &Pick {
+                        side: Side::New,
+                        first: 1,
+                        lines: vec!["one".into()],
+                    },
+                    "one\n",
+                )
+                .unwrap(),
+                text: "kept".into(),
+                sent: false,
+            }]),
+        }
+    }
+
+    fn save(&self, _: &Path, notes: &[Note]) -> io::Result<()> {
+        *self.saved.lock().unwrap() = notes.to_vec();
+        Ok(())
+    }
+}
+
+#[test]
+fn notes_that_could_not_be_read_are_read_again_and_never_written_over() {
+    let host = FakeHost::default();
+    let (open, _) = open_terminals(&host);
+    let store = Arc::new(Unreadable::default());
+    let kept = store.clone();
+    run_with(
+        Folder::new(),
+        Some(store.clone()),
+        vec![
+            open,
+            step(move |v, w, cx| {
+                assert!(v.notes.notice.is_some());
+                v.terminals.diff.select_from((0, 3, 0), 1);
+                v.start_note(false, w, cx);
+                write("new", v, cx);
+                press("enter", v, w, cx);
+                // Still being read: the text waits.
+                assert!(kept.saved.lock().unwrap().is_empty());
+                assert_eq!(v.notes.input.read(cx).text(), "new");
+            }),
+            step(|v, w, cx| press("enter", v, w, cx)),
+        ],
+    );
+    let saved = store.saved.lock().unwrap();
+    let texts: Vec<_> = saved.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(texts, ["kept", "new"]);
+}
+
+#[test]
+fn text_in_the_box_is_not_dropped_by_pressing_edit_on_a_note() {
+    let host = FakeHost::default();
+    let (open, _) = open_terminals(&host);
+    run(
+        Folder::new(),
+        vec![
+            open,
+            step(|v, w, cx| {
+                v.terminals.diff.select_from((0, 3, 0), 1);
+                v.start_note(false, w, cx);
+                write("first", v, cx);
+                press("enter", v, w, cx);
+            }),
+            step(|v, w, cx| {
+                let text = |v: &ReviewView, cx: &App| v.notes.input.read(cx).text().to_owned();
+                let id = v.notes.of(&web())[0].id;
+                v.terminals.diff.select_from((0, 1, 0), 1);
+                v.start_note(false, w, cx);
+                write("second", v, cx);
+                v.edit_note(web(), id, w, cx);
+                assert_eq!(text(v, cx), "second");
+                assert!(v.notes.notice.is_some());
+                press("escape", v, w, cx);
+
+                // Nor does another note drop the changes to one.
+                v.edit_note(web(), id, w, cx);
+                write("!", v, cx);
+                v.terminals.diff.select_from((0, 1, 0), 1);
+                v.start_note(false, w, cx);
+                assert_eq!(text(v, cx), "first!");
+                assert!(matches!(
+                    v.notes.writing.as_ref().unwrap().subject,
+                    Subject::Edit(_)
+                ));
             }),
         ],
     );

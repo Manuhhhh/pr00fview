@@ -176,7 +176,7 @@ fn location(note: &Note) -> String {
 }
 
 impl ReviewView {
-    /// Reads the notes of `folder` once.
+    /// Reads the notes of `folder` once; again when they could not be read.
     pub(super) fn load_notes(&mut self, folder: &Path, cx: &mut Context<Self>) {
         if self.notes.books.contains_key(folder) {
             return;
@@ -195,10 +195,16 @@ impl ReviewView {
                     return;
                 };
                 match read {
-                    Ok(notes) => (book.notes, book.ready) = (notes, true),
+                    Ok(notes) => {
+                        (book.notes, book.ready) = (notes, true);
+                        v.notes.notice = None;
+                    }
                     Err(e) => {
                         // Damaged ones were moved aside, so writing again loses nothing.
                         book.ready = e.kind() == io::ErrorKind::InvalidData;
+                        if !book.ready {
+                            v.notes.books.remove(&folder);
+                        }
                         v.notes.notice = Some(localize!(
                             "No se pudieron leer las notas: {e}",
                             "Could not read the notes: {e}"
@@ -374,6 +380,7 @@ impl ReviewView {
             (place, Ok((file, covered, pick, Some(content))))
         };
         match chosen {
+            Ok(_) if self.edit_unsaved(cx) => {}
             Ok((file, covered, pick, content)) => {
                 let subject = Subject::New {
                     file,
@@ -410,6 +417,9 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.edit_unsaved(cx) {
+            return;
+        }
         if let Some((place, (file, covered), pick, content)) = self.git_chosen(Some(at), window, cx)
         {
             let content = Some(content);
@@ -431,6 +441,36 @@ impl ReviewView {
             Some(_) => self.notes.input.read(cx).text().to_owned(),
             None => String::new(),
         }
+    }
+
+    /// Whether the box holds something that opening it on another note would lose; it says so.
+    fn box_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(writing) = &self.notes.writing else {
+            return false;
+        };
+        let text = self.notes.input.read(cx).text();
+        let unsaved = match writing.subject {
+            Subject::New { .. } => writing.placing || !text.trim().is_empty(),
+            Subject::Edit(id) => (self.notes.of(&writing.place).iter())
+                .any(|note| note.id == id && note.text != text),
+        };
+        if unsaved {
+            self.notes.notice = Some(
+                tr(
+                    "Guardá o cancelá antes la nota que estás escribiendo.",
+                    "Save or cancel the note you are writing first.",
+                )
+                .into(),
+            );
+            cx.notify();
+        }
+        unsaved
+    }
+
+    /// A new note takes what was written for another new one, but not the changes to a note.
+    fn edit_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
+        let editing = |w: &Writing| matches!(w.subject, Subject::Edit(_)) || w.placing;
+        self.notes.writing.as_ref().is_some_and(editing) && self.box_unsaved(cx)
     }
 
     fn write_note(
@@ -457,6 +497,9 @@ impl ReviewView {
     }
 
     fn edit_note(&mut self, place: Place, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.box_unsaved(cx) {
+            return;
+        }
         if let Some(text) = self
             .notes
             .note_mut(&place.folder, id)
@@ -487,6 +530,7 @@ impl ReviewView {
         let folder = writing.place.folder.clone();
         if !self.notes.books.get(&folder).is_some_and(|b| b.ready) {
             self.notes.notice = Some(unread());
+            self.load_notes(&folder, cx);
             cx.notify();
             return;
         }
