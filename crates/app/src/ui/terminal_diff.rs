@@ -408,7 +408,14 @@ impl ReviewView {
                 diff.loading = false;
                 if let Some((found, answer)) = news {
                     diff.seen = Some(found);
+                    let whole = answer.as_ref().is_ok_and(|(_, cut)| !cut);
+                    let before = diff.paths();
                     diff.show(answer);
+                    let now = diff.paths();
+                    // One that could not be read whole does not say what was committed.
+                    if whole {
+                        v.close_settled_box(&read, &before, &now, cx);
+                    }
                     v.follow_notes(&read, cx);
                     cx.notify();
                 }
@@ -1036,6 +1043,10 @@ impl DiffPanel {
     }
 
     /// Both scroll positions stay where they were.
+    fn paths(&self) -> std::collections::HashSet<String> {
+        self.files.iter().map(|f| f.path.clone()).collect()
+    }
+
     fn show(&mut self, read: io::Result<(Vec<FileDiff>, bool)>) {
         self.missing = read
             .as_ref()

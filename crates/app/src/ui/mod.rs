@@ -2910,7 +2910,9 @@ impl Render for ReviewView {
                 cx,
             );
         }
+        self.leave_closed_box(window, cx);
         self.surface_focus(window, cx);
+        scrollbar::nothing_over();
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
         self.nav.look.window = window.viewport_size();

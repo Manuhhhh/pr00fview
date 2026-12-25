@@ -562,6 +562,12 @@ impl ReviewView {
                 git.missing = status
                     .as_ref()
                     .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
+                let paths = |status: &Status| {
+                    let entries = status.entries.iter();
+                    entries.map(|e| e.path.display().to_string()).collect()
+                };
+                let before = paths(&git.status);
+                let now = status.as_ref().ok().map(paths);
                 match status {
                     Ok(status) => {
                         git.status = status;
@@ -573,6 +579,9 @@ impl ReviewView {
                     }
                 }
                 if let Some(root) = v.root.clone() {
+                    if let Some(now) = &now {
+                        v.close_settled_box(&root, &before, now, cx);
+                    }
                     v.load_notes(&root, cx);
                     v.follow_notes(&root, cx);
                 }

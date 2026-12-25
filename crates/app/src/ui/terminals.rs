@@ -712,10 +712,11 @@ impl ReviewView {
             .is_some_and(|a| a.in_progress())
     }
 
-    fn ask_close(&mut self, id: u64, tabs: Vec<u64>, cx: &mut Context<Self>) {
+    pub(super) fn ask_close(&mut self, id: u64, tabs: Vec<u64>, cx: &mut Context<Self>) {
         self.terminals.closing = Some(id);
         self.terminals.closing_tabs = tabs;
-        self.modal_choice = 0;
+        // It starts on «Cancel», the last one.
+        self.modal_choice = self.close_answers().len() - 1;
         cx.notify();
     }
 
@@ -746,18 +747,18 @@ impl ReviewView {
                 .and_then(|id| self.terminals.sessions.get(id))
                 .is_some_and(|s| s.tabs.iter().any(|t| self.busy(t.id)));
         if about_agent {
-            &[CloseAnswer::Cancel, CloseAnswer::Accept]
+            &[CloseAnswer::Accept, CloseAnswer::Cancel]
         } else {
             &[
-                CloseAnswer::Cancel,
-                CloseAnswer::DontAskAgain,
                 CloseAnswer::Accept,
+                CloseAnswer::DontAskAgain,
+                CloseAnswer::Cancel,
             ]
         }
     }
 
     /// Without a connection a process could not be ended.
-    fn cannot_end(&self) -> bool {
+    pub(super) fn cannot_end(&self) -> bool {
         self.terminals.host.is_some() && self.terminals.link != Link::Connected
     }
 
@@ -811,7 +812,7 @@ impl ReviewView {
 
     /// Ends every process of the session and drops its row. A neighbor takes its place on
     /// screen, or the code when none remains.
-    fn close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         let successor = self.terminals.sessions.successor(id);
         for tab in self.terminals.sessions.remove(id) {
             self.terminals.command(Command::Close { tab });

@@ -43,6 +43,11 @@ impl Folder {
     fn write(&self, text: &str, patch: &str) {
         *self.now.lock().unwrap() = (text.into(), patch.into());
     }
+
+    /// Whether the file differs from the last commit.
+    fn changed(&self) -> bool {
+        self.names.1.is_some() || self.now.lock().unwrap().0 != self.old
+    }
 }
 
 impl Navigation for Folder {
@@ -56,10 +61,11 @@ impl Navigation for Folder {
         Ok(self.now.lock().unwrap().0.clone())
     }
     fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
-        Ok(vec![Change {
+        let change = Change {
             path: "a.rs".into(),
             status: 'M',
-        }])
+        };
+        Ok(self.changed().then_some(change).into_iter().collect())
     }
     fn diff(&self, _: &Path, _: &Change) -> io::Result<String> {
         Ok(self.now.lock().unwrap().1.clone())
@@ -68,14 +74,15 @@ impl Navigation for Folder {
 
 impl GitRead for Folder {
     fn status(&self, _: &Path) -> io::Result<Status> {
+        let entry = Entry {
+            group: Group::Unstaged,
+            path: self.names.0.into(),
+            old_path: self.names.1.map(PathBuf::from),
+            status: 'M',
+            lines: Some((1, 1)),
+        };
         Ok(Status {
-            entries: vec![Entry {
-                group: Group::Unstaged,
-                path: self.names.0.into(),
-                old_path: self.names.1.map(PathBuf::from),
-                status: 'M',
-                lines: Some((1, 1)),
-            }],
+            entries: self.changed().then_some(entry).into_iter().collect(),
             ..Status::default()
         })
     }
@@ -446,6 +453,64 @@ fn a_comparison_takes_notes_that_the_diff_beside_the_terminal_shows_too() {
             step(|v, _, _| assert_eq!(notes(v), one("a.rs:2", "here", false, false))),
             open,
             step(|v, _, _| assert_eq!(v.terminals.diff.placed().len(), 1)),
+        ],
+    );
+}
+
+#[test]
+fn the_box_closes_when_its_file_is_committed_and_stays_while_it_has_changes() {
+    let host = FakeHost::default();
+    let (open, _) = open_terminals(&host);
+    let folder = Folder::new();
+    let (edited, committed) = (folder.clone(), folder.clone());
+    run(
+        folder,
+        vec![
+            open,
+            step(move |v, w, cx| {
+                v.terminals.diff.select_from((0, 3, 0), 1);
+                v.start_note(false, w, cx);
+                write("why", v, cx);
+                edited.write(
+                    "one\nTWO\nEND\n",
+                    "@@ -1,3 +1,3 @@\n one\n-two\n-end\n+TWO\n+END\n",
+                );
+                v.load_terminal_diff(cx);
+            }),
+            step(move |v, w, cx| {
+                assert!(v.notes.writing.is_some());
+                assert!(v.notes.input.focus_handle(cx).is_focused(w));
+                committed.write("one\ntwo\nend\n", "");
+                v.load_terminal_diff(cx);
+            }),
+            step(|v, w, cx| {
+                assert!(v.notes.writing.is_none());
+                assert_eq!(notes(v), []);
+                // The keyboard goes back to the terminal when the window is drawn.
+                v.leave_closed_box(w, cx);
+                assert!(v.terminals.focus.is_focused(w) && !v.terminals.diff.shows_selection());
+                assert!(!v.notes.input.focus_handle(cx).is_focused(w));
+            }),
+        ],
+    );
+
+    let folder = Folder::new();
+    let committed = folder.clone();
+    run(
+        folder,
+        vec![
+            step(|v, _, cx| {
+                v.nav.panel = Some(crate::ui::navigation::Panel::Git);
+                v.open_git(cx);
+            }),
+            step(move |v, w, cx| {
+                v.git_select(0, 4..8, cx);
+                v.start_git_note(0, w, cx);
+                assert!(v.notes.writing.is_some());
+                committed.write("one\ntwo\nend\n", "");
+                v.load_changes(cx);
+            }),
+            step(|v, _, _| assert!(v.notes.writing.is_none())),
         ],
     );
 }

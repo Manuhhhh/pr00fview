@@ -64,6 +64,29 @@ fn banner(text: String, color: u32) -> Div {
         .child(div().min_w_0().text_color(rgb(color)).child(text))
 }
 
+/// The agent of a tab and what it is doing, cut short where they do not fit.
+fn agent_label(agent: Presence) -> Div {
+    row()
+        .min_w_0()
+        .overflow_hidden()
+        .gap(zpx(4.))
+        .text_size(zpx(11.))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(ink::muted()))
+                .child(agent.agent.name()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(activity_color(agent.activity)))
+                .child(activity_text(agent.activity)),
+        )
+}
+
 impl ReviewView {
     /// The reason the service is missing or away, shown under the list.
     pub(super) fn terminal_service_notice(&self) -> Option<Div> {
@@ -183,15 +206,22 @@ impl ReviewView {
             .iter()
             .enumerate()
             .map(|(place, &answer)| {
-                let (id, label) = match answer {
-                    CloseAnswer::Cancel => ("close-terminal-cancel", tr("Cancelar", "Cancel")),
+                let (id, label, color) = match answer {
+                    CloseAnswer::Cancel => (
+                        "close-terminal-cancel",
+                        tr("Cancelar", "Cancel"),
+                        ink::blue(),
+                    ),
                     CloseAnswer::DontAskAgain => (
                         "close-terminal-always",
                         tr("No mostrar de nuevo", "Don't show again"),
+                        ink::amber(),
                     ),
-                    CloseAnswer::Accept => ("close-terminal-accept", tr("Aceptar", "Accept")),
+                    CloseAnswer::Accept => {
+                        ("close-terminal-accept", tr("Aceptar", "Accept"), ink::red())
+                    }
                 };
-                modal_button(id, label, self.modal_choice == place)
+                colored_button(id, label, color, self.modal_choice == place)
                     .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))
             })
             .collect();
@@ -282,17 +312,7 @@ impl ReviewView {
                         .child(name.unwrap_or_else(|| "Terminal".into()))
                         .into_any_element()
                 })
-                .children(self.terminals.agents.get(&id).map(|a| {
-                    row()
-                        .gap(zpx(4.))
-                        .text_size(zpx(11.))
-                        .child(div().text_color(rgb(ink::muted())).child(a.agent.name()))
-                        .child(
-                            div()
-                                .text_color(rgb(activity_color(a.activity)))
-                                .child(activity_text(a.activity)),
-                        )
-                }))
+                .children(self.terminals.agents.get(&id).map(|a| agent_label(*a)))
                 // Which tab the panel under the code shows. Pressing another puts it there;
                 // pressing that one leaves none chosen, so the panel opens with a new one.
                 .children((!self.terminals.shown).then(|| {
@@ -379,6 +399,15 @@ impl ReviewView {
             .justify_center()
             .cursor_pointer()
             .occlude()
+            // The scrollbar beside it ends where the arrow begins.
+            .child(
+                gpui::canvas(
+                    |bounds, _, _| crate::ui::scrollbar::cover(bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)));
         // A line of no size where the panel begins; only the handle takes room, over it.
         let edge = div().relative().flex_none();
@@ -635,5 +664,50 @@ fn glow(centre: Point<Pixels>, window: &mut Window) {
         if let Ok(ellipse) = ellipse.build() {
             window.paint_path(ellipse, color);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, Pixels};
+    use pr00fview_core::domain::agent::{Activity, Agent};
+
+    struct Narrow(std::rc::Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>);
+
+    impl gpui::Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.0.clone();
+            let agent = Presence {
+                agent: Agent::ClaudeCode,
+                activity: Some(Activity::AwaitingReply),
+            };
+            let button = || div().flex_none().size(px(22.));
+            row()
+                .w(px(windows::MIN_WINDOW))
+                .gap(px(8.))
+                .child(div().flex_none().w(px(7.)))
+                .child(agent_label(agent))
+                .child(button())
+                .child(button())
+                .on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds)
+        }
+    }
+
+    #[test]
+    fn the_buttons_of_a_narrow_tab_stay_inside_it() {
+        let seen = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
+        let drawn = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| Narrow(drawn)));
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let seen = seen.borrow();
+        let end = seen.last().expect("buttons").right();
+        assert!(end <= px(windows::MIN_WINDOW), "{seen:?}");
     }
 }

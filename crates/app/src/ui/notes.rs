@@ -68,6 +68,8 @@ pub(super) struct Notes {
     /// The request whose answer the strip waits for.
     waiting: Option<u64>,
     notice: Option<String>,
+    /// The box closed by itself: the keyboard it had goes back at the next draw.
+    closed: bool,
     order: Arc<Order>,
     writes: u64,
     /// Folders whose last change is still being written.
@@ -88,6 +90,7 @@ impl Notes {
             asked: 0,
             waiting: None,
             notice: None,
+            closed: false,
             order: Arc::default(),
             writes: 0,
             unwritten: HashMap::new(),
@@ -633,6 +636,44 @@ impl ReviewView {
             self.focus_after_list_input(window, cx);
         }
         cx.notify();
+    }
+
+    /// Closes the box when its file, one of those `before`, has no changes `now`: it was
+    /// committed, or left as it was. A note that was already kept stays.
+    pub(super) fn close_settled_box(
+        &mut self,
+        folder: &Path,
+        before: &HashSet<String>,
+        now: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let settled = |w: &Writing| {
+            let file = match &w.subject {
+                Subject::New { file, .. } => Some(file),
+                Subject::Edit(id) => (self.notes.of(&w.place).into_iter())
+                    .find(|note| note.id == *id)
+                    .map(|note| &note.anchor.file),
+            };
+            w.place.source.is_none()
+                && w.place.folder == folder
+                && file.is_some_and(|f| before.contains(f) && !now.contains(f))
+        };
+        if self.notes.writing.as_ref().is_some_and(settled) {
+            self.notes.writing = None;
+            self.notes.notice = None;
+            self.notes.closed = true;
+            self.terminals.diff.clear_selection();
+            cx.notify();
+        }
+    }
+
+    /// Gives back the keyboard of a box that closed by itself.
+    pub(super) fn leave_closed_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.notes.closed)
+            && self.notes.input.focus_handle(cx).is_focused(window)
+        {
+            self.focus_after_list_input(window, cx);
+        }
     }
 
     /// The keys of the box. `Some(false)` leaves the key to what is being written.

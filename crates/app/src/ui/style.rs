@@ -179,6 +179,18 @@ pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stat
         .child(label)
 }
 
+/// A [`modal_button`] told apart from the others by its color.
+pub fn colored_button(
+    id: &'static str,
+    label: &'static str,
+    color: u32,
+    strong: bool,
+) -> Stateful<Div> {
+    modal_button(id, label, strong)
+        .text_color(rgb(color))
+        .border_color(rgb(if strong { ink::white() } else { color }))
+}
+
 /// The box of a right-click menu. Its owner closes it on a press outside.
 pub fn menu_panel(id: &'static str) -> Stateful<Div> {
     div()

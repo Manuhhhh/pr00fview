@@ -494,7 +494,7 @@ Beside the terminal, a panel shows the Git changes of **that terminal's folder**
 
 Write what you see in a diff on its lines and leave all of it, together, in the prompt of an agent.
 
-1. In the diff beside the terminal, select lines of one file and press **Ctrl+Shift+N** or **Add note**; after a click, **Add note** takes that line. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels.
+1. In the diff beside the terminal, select lines of one file and press **Ctrl+Shift+N** or **Add note**; after a click, **Add note** takes that line. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels. The box also closes, without saving, when its file has no changes any more, as after a commit.
 2. **Send notes to…** lists the running agents, those in the diff's folder first. Every unsent note of that diff goes in one message, each with its file, lines and code.
 3. The message stays in that agent's prompt: you read it and press **Enter**. **Sent** means left there, not that the agent read it or solved anything, and no verdict changes.
 
