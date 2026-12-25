@@ -15,6 +15,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S7.** Footer buttons run the declared command of their label; the agent says whether it overrides the extension's, which stays in the button's list.
 - **S8.** Integrated agent mode (docs/agent-integrations.md), then a resource monitor that postpones commands, in that mode only.
 - **S9.** Follow-ups of the review of batch 1: `close` acts on a worker with no reported state and selects by folder; `Dismiss` is lost with no window; a report line can stall after some Enter or wheel input; a flaky 200 ms wait test.
+- **S10.** "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos": an orchestrator's workers can be collapsed in the terminal lists.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -29,7 +30,8 @@ Wave A (independent):
 - T1 (S1) worker. running on feat/workspaces-max-height
 - T2 (S2) worker. running on feat/scrollbar-track
 - T3 (S3) worker. running on feat/task-list
-- T8 (S9) worker. pending; next free slot
+- T8 (S9) worker. running on fix/orchestration-follow-ups
+- T9 (S10) worker. running on feat/collapse-workers
 
 Wave B:
 - T4 (S4) pending
@@ -46,3 +48,4 @@ Wave C:
 - 2026-12-25 (user): "Sos el orquestador. Lanzá la ola A de odd/tasks/batch-2.md". Three workers spawned from 7789296.
 - 2026-12-25 (user, verbatim): "Encargate de las otras olas. Preguntame ahora todo lo que esté pendiente y encargate del resto vos". Answers recorded under Specs.
 - 2026-12-25 (user, verbatim): "Podes detenerte si algo requiere reiniciar el ide".
+- 2026-12-25 (user, verbatim): "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos".
