@@ -1183,9 +1183,10 @@ fn an_agent_spawns_a_worker_hears_its_report_and_learns_that_it_left() {
     ));
     agents::spawn(&boss, &folder, &task).unwrap();
     seen.until(&host, "the request for a terminal", |s| {
-        s.updates.iter().any(
-            |u| matches!(u, Update::Spawn { folder: f, name } if *f == folder && name == "feature"),
-        )
+        s.updates.iter().any(|u| {
+            matches!(u, Update::Spawn { folder: f, name, spawner: Some(1) }
+                    if *f == folder && name == "feature")
+        })
     });
     assert_eq!(agents::news(&boss).unwrap().workers[0].tab, None);
     host.send(Command::Launch {

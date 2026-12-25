@@ -100,7 +100,15 @@ impl Service {
             tab: None,
             unheard: false,
         });
-        self.announce(list, &Update::Spawn { folder, name });
+        let spawner = Some(from);
+        self.announce(
+            list,
+            &Update::Spawn {
+                folder,
+                name,
+                spawner,
+            },
+        );
         Ok(())
     }
 

@@ -151,14 +151,19 @@ fn encode(list_id: &str, list: &SavedList) -> Vec<u8> {
                     value
                 })
                 .collect();
-            json!({
+            let mut value = json!({
                 "id": session.id,
                 "name": session.name,
                 "cwd": session.cwd.to_string_lossy(),
                 "active": session.active_tab().id,
                 "last_number": session.last_number(),
                 "tabs": tabs,
-            })
+            });
+            // Only workers have it; a window from before ignores it.
+            if let Some(tab) = session.spawned_by() {
+                value["spawned_by"] = tab.into();
+            }
+            value
         })
         .collect();
     json!({
@@ -228,6 +233,11 @@ fn decode(bytes: &[u8]) -> Option<(String, SavedList)> {
             sessions.rename_tab(id, name);
         }
     }
+    for session in value["sessions"].as_array()? {
+        if let (Some(id), Some(tab)) = (session["id"].as_u64(), session["spawned_by"].as_u64()) {
+            sessions.set_spawner(id, tab);
+        }
+    }
     let list = SavedList {
         sessions,
         visible: value["visible"].as_u64(),
@@ -269,6 +279,29 @@ mod tests {
         let mut keys: Vec<&String> = value["sessions"][0].as_object().unwrap().keys().collect();
         keys.sort();
         assert_eq!(keys, ["active", "cwd", "id", "last_number", "name", "tabs"]);
+    }
+
+    #[test]
+    fn who_spawned_a_terminal_survives_a_restart_and_older_lists_still_load() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("terminals.json"),
+            r#"{"version":1,"list":"l","last_id":1,"last_tab":1,"visible":null,"sessions":[
+                {"id":1,"name":"api","cwd":"/w/api","active":1,"last_number":1,
+                 "tabs":[{"id":1,"number":1,"state":"live","exit":null}]}]}"#,
+        )
+        .unwrap();
+        let (store, mut list) = opened(home.path());
+        assert_eq!(list.sessions.get(1).unwrap().spawned_by(), None);
+        let worker = list.sessions.create(Path::new("/w/feat"));
+        list.sessions.set_spawner(worker, 1);
+        store.save(&list).unwrap();
+        drop(store);
+
+        let read = opened(home.path()).1;
+
+        assert_eq!(read, list);
+        assert_eq!(read.sessions.orchestrator(worker), Some(1));
     }
 
     #[test]

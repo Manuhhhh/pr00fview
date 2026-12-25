@@ -162,6 +162,8 @@ pub enum Update {
     Spawn {
         folder: PathBuf,
         name: String,
+        /// The tab whose agent asked. A service from before it was added never says.
+        spawner: Option<u64>,
     },
     Screen(u64, Arc<Screen>),
     /// The agent in a tab's foreground, sent when it changes, on screen or not.

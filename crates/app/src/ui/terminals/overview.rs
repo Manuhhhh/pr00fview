@@ -4,7 +4,7 @@ use super::*;
 use crate::ui::style::sized_icon;
 use list::Name;
 use pr00fview_core::domain::terminal_overview::{
-    Place, ProjectGroup, TabFacts, Tree, finished, group, place,
+    Place, ProjectGroup, TabFacts, Tree, arrange, finished, group, place,
 };
 use pr00fview_core::ports::git::Entry;
 use std::collections::HashSet;
@@ -197,6 +197,13 @@ impl ReviewView {
         self.close_all(ids, cx);
     }
 
+    /// What the working folder of `cwd` has not committed, once read.
+    fn changes_of(&self, cwd: &Path) -> Option<Changes> {
+        let overview = &self.terminals.overview;
+        let at = overview.places.get(cwd)?;
+        overview.changes.get(&at.worktree).copied()
+    }
+
     fn overview_groups(&self, cx: &App) -> Vec<ProjectGroup> {
         let overview = &self.terminals.overview;
         let query = self
@@ -297,12 +304,21 @@ impl ReviewView {
                     .children(self.group_close(element, key, ids, cx))
                     .into_any_element(),
             );
-            for (place, tree) in project.worktrees.into_iter().enumerate() {
+            // A worker goes under its orchestrator, whatever folder it works in.
+            let sessions = &self.terminals.sessions;
+            let arranged = arrange(&project, |id| sessions.orchestrator(id));
+            for (place, (folder, under)) in arranged.into_iter().enumerate() {
+                let tree = &project.worktrees[folder];
+                let shown: HashSet<u64> = under.iter().map(|row| row.0).collect();
+                // The header closes the terminals of its folder, not the workers elsewhere.
+                let own = tree.sessions.iter().copied();
+                let own: Vec<u64> = own.filter(|id| shown.contains(id)).collect();
                 // Unique among all of them: its first terminal is in no other folder.
                 let first = tree.sessions.first().map_or(0, |&id| id as usize);
-                let name = tree.branch.unwrap_or_else(|| folder_name(&tree.folder));
+                let name = tree.branch.clone();
+                let name = name.unwrap_or_else(|| folder_name(&tree.folder));
                 let found = self.terminals.overview.changes.get(&tree.folder).copied();
-                let key = (false, tree.folder);
+                let key = (false, tree.folder.clone());
                 let element = ("close-worktree", first);
                 rows.push(
                     row()
@@ -320,14 +336,23 @@ impl ReviewView {
                         .child(div().min_w_0().truncate().child(name))
                         .children(found.map(counters))
                         .child(div().flex_1())
-                        .children(self.group_close(element, key, tree.sessions.clone(), cx))
+                        .children(self.group_close(element, key, own, cx))
                         .into_any_element(),
                 );
-                for id in tree.sessions {
-                    if let Some(session) = self.terminals.sessions.get(id) {
-                        let row = self.terminal_row(session, true, cx);
-                        rows.push(div().pl(zpx(12.)).child(row).into_any_element());
-                    }
+                for (id, guides) in under {
+                    let Some(session) = self.terminals.sessions.get(id) else {
+                        continue;
+                    };
+                    // One that works elsewhere says where, and what it has not committed.
+                    let here = tree.sessions.contains(&id);
+                    let elsewhere = (!here).then(|| self.changes_of(&session.cwd)).flatten();
+                    let row = self.terminal_row(session, here, &guides, cx);
+                    rows.push(
+                        div()
+                            .pl(zpx(12.))
+                            .child(row.children(elsewhere.map(counters)))
+                            .into_any_element(),
+                    );
                 }
             }
         }

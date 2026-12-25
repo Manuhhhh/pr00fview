@@ -513,6 +513,9 @@ pr00fview --agents report "<summary>"        # run by a worker, for whoever spaw
 
 When a report arrives, Pr00fview **submits** one fixed line in the orchestrator's prompt: `[Pr00fview] The worker in <folder> reported. Run pr00fview --agents wait to read it.` Nothing the worker wrote is in it. The line is typed only once the orchestrator reports that its turn is over and accepts pasted text as one block: never while it works or waits for your reply, nor while something you typed there may be unsent. Until then it is kept, and dropped if `wait` reads the report first. After you type in that prompt, press **Enter** and let a turn start before it can be told. An agent that reports no state is never told.
 
+The lists of terminals show each worker right under whoever spawned it, indented and joined by a tree line, also in the Terminals panel when it works in another worktree. It becomes a normal row when the tab that spawned it is closed.
+
+
 #### A worktree per agent
 
 Two agents in one folder write over each other's files. The branch button beside **+** in **Workspaces** lists the worktrees of the repository on screen, including those made outside Pr00fview, with their branch, folder, changed files and agent. Choose one to open its terminal and diff. A worktree whose folder was deleted is listed only while it still holds a branch, which stays taken until `git worktree prune`.

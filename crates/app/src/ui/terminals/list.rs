@@ -88,6 +88,37 @@ fn initial(name: &str) -> String {
         .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
+/// How much further in each level of workers goes.
+const INDENT: f32 = 14.;
+
+/// The lines that join a worker to its orchestrator, drawn in the indent of its row: the
+/// branch that reaches it at the height of its name, and the lines that go on below.
+fn tree_lines(guides: &[bool]) -> Vec<Div> {
+    const NAME_MIDDLE: f32 = 14.;
+    let line = |level: usize| {
+        div()
+            .absolute()
+            .top_0()
+            .left(zpx(16. + INDENT * level as f32))
+            .bg(rgb(ink::muted()))
+    };
+    let Some((&more, above)) = guides.split_last() else {
+        return Vec::new();
+    };
+    let passing = above
+        .iter()
+        .enumerate()
+        .filter(|(_, on)| **on)
+        .map(|(level, _)| line(level).bottom_0().w(px(1.)));
+    let own = line(above.len()).w(px(1.));
+    let own = match more {
+        true => own.bottom_0(),
+        false => own.h(zpx(NAME_MIDDLE)),
+    };
+    let branch = line(above.len()).top(zpx(NAME_MIDDLE)).w(zpx(7.)).h(px(1.));
+    passing.chain([own, branch]).collect()
+}
+
 impl ReviewView {
     /// A request from a terminal that is not on screen stands out where it is.
     fn needs_user(&self, id: u64, agent: Option<Presence>) -> bool {
@@ -97,22 +128,20 @@ impl ReviewView {
 
     pub(in crate::ui) fn terminal_marks(&self) -> Vec<Mark> {
         let terminals = &self.terminals;
-        terminals
-            .sessions
-            .matching("")
-            .map(|session| {
-                let agent = terminals.session_agent(session);
-                let color = agent.map(|a| activity_color(a.activity));
-                Mark {
-                    id: session.id,
-                    initial: initial(&session.name),
-                    name: session.name.clone(),
-                    selected: terminals.selected == Some(session.id),
-                    attention: color.filter(|_| self.needs_user(session.id, agent)),
-                    busy: terminals.session_working(session) > 0,
-                }
-            })
-            .collect()
+        let rows = terminals.sessions.rows("").into_iter();
+        rows.map(|(session, _)| {
+            let agent = terminals.session_agent(session);
+            let color = agent.map(|a| activity_color(a.activity));
+            Mark {
+                id: session.id,
+                initial: initial(&session.name),
+                name: session.name.clone(),
+                selected: terminals.selected == Some(session.id),
+                attention: color.filter(|_| self.needs_user(session.id, agent)),
+                busy: terminals.session_working(session) > 0,
+            }
+        })
+        .collect()
     }
 
     /// One initial per terminal workspace, stacked at the bottom of the closed side bar.
@@ -239,8 +268,8 @@ impl ReviewView {
         }
         let query = terminals.query(cx).to_string();
         let mut rows = Vec::new();
-        for session in terminals.sessions.matching(&query) {
-            rows.push(self.terminal_row(session, false, cx));
+        for (session, guides) in terminals.sessions.rows(&query) {
+            rows.push(self.terminal_row(session, false, &guides, cx));
         }
         let focus = terminals.filter.focus_handle(cx);
         block
@@ -294,11 +323,13 @@ impl ReviewView {
         }
     }
 
-    /// `grouped` under its folder, which is then not said again.
+    /// `grouped` under its folder, which is then not said again. `guides` are those of
+    /// [`Sessions::rows`]: a worker is indented and joined to its orchestrator.
     pub(super) fn terminal_row(
         &self,
         session: &Session,
         grouped: bool,
+        guides: &[bool],
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let id = session.id;
@@ -333,7 +364,10 @@ impl ReviewView {
         };
         div()
             .id(("terminal", id as usize))
-            .px(zpx(12.))
+            .relative()
+            .pr(zpx(12.))
+            .pl(zpx(12. + INDENT * guides.len() as f32))
+            .children(tree_lines(guides))
             .py(zpx(3.))
             .border_l_2()
             .border_color(rgb(edge))

@@ -98,7 +98,11 @@ impl ReviewView {
                     self.terminals.free.remove(&tab);
                 }
             }
-            Update::Spawn { folder, name } => self.adopt_spawned(&folder, &name, cx),
+            Update::Spawn {
+                folder,
+                name,
+                spawner,
+            } => self.adopt_spawned(&folder, &name, spawner, cx),
             // A row changes where it is: nothing takes the focus or answers for the user.
             Update::Agent(tab, presence) => {
                 let before = match presence {
@@ -134,9 +138,18 @@ impl ReviewView {
     }
 
     /// A terminal an agent asked for: listed and started, while what is on screen stays.
-    fn adopt_spawned(&mut self, folder: &Path, name: &str, cx: &mut Context<Self>) {
+    fn adopt_spawned(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        spawner: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.list_terminal(folder, cx);
         self.terminals.sessions.rename(id, name);
+        if let Some(tab) = spawner {
+            self.terminals.sessions.set_spawner(id, tab);
+        }
         if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
             self.launch(id, tab);
         }

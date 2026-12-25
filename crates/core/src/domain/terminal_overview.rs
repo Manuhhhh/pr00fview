@@ -1,5 +1,6 @@
 //! The terminals of every project at once: where each one belongs and which ones can go.
-use super::terminal::TabState;
+use super::terminal::{TabState, nest};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// A working folder of a repository.
@@ -80,6 +81,36 @@ pub fn group(placed: impl IntoIterator<Item = (u64, Place)>) -> Vec<ProjectGroup
         }
     }
     projects
+}
+
+/// The rows drawn under the header of a working folder: the session and its tree guides.
+pub type FolderRows = (usize, Vec<(u64, Vec<bool>)>);
+
+/// What goes under each working folder of `project`, by its position: its terminals, each
+/// followed by its workers wherever they work. A folder left without rows is left out.
+pub fn arrange(project: &ProjectGroup, parent: impl Fn(u64) -> Option<u64>) -> Vec<FolderRows> {
+    let folder_of: BTreeMap<u64, usize> = project
+        .worktrees
+        .iter()
+        .enumerate()
+        .flat_map(|(at, w)| w.sessions.iter().map(move |&id| (id, at)))
+        .collect();
+    let rows: Vec<(u64, Option<u64>)> = project
+        .worktrees
+        .iter()
+        .flat_map(|w| &w.sessions)
+        .map(|&id| (id, parent(id)))
+        .collect();
+    let mut found: BTreeMap<usize, Vec<(u64, Vec<bool>)>> = BTreeMap::new();
+    let mut at = 0;
+    for (id, guides) in nest(&rows) {
+        // A row of the top level says where those under it go.
+        if guides.is_empty() {
+            at = folder_of[&id];
+        }
+        found.entry(at).or_default().push((id, guides));
+    }
+    found.into_iter().collect()
 }
 
 /// What is known about a tab when deciding whether closing it loses something.
@@ -167,6 +198,39 @@ mod tests {
                     vec![(path("/w/feat"), vec![1, 4]), (path("/w/app"), vec![3])]
                 ),
                 (path("/w/other"), vec![(path("/w/other"), vec![2])]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_worker_leaves_its_working_folder_to_follow_its_orchestrator() {
+        let tree = |folder: &str, sessions: &[u64]| WorktreeGroup {
+            folder: folder.into(),
+            branch: None,
+            sessions: sessions.to_vec(),
+        };
+        let project = ProjectGroup {
+            folder: "/w/app".into(),
+            worktrees: vec![
+                tree("/w/app", &[1, 2]),
+                tree("/w/one", &[3]),
+                tree("/w/two", &[4, 5]),
+            ],
+        };
+        // 3 and 4 are workers of 1; 5 was spawned by a terminal of another project.
+        let found = arrange(&project, |id| match id {
+            3 | 4 => Some(1),
+            5 => Some(9),
+            _ => None,
+        });
+        assert_eq!(
+            found,
+            [
+                (
+                    0,
+                    vec![(1, vec![]), (3, vec![true]), (4, vec![false]), (2, vec![])]
+                ),
+                (2, vec![(5, vec![])]),
             ]
         );
     }
