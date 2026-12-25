@@ -1,0 +1,10 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "tla-ts-run",
+  "name": "TLA-ts run",
+  "category": "tests",
+  "runs": true,
+  "detect": { "file_suffixes": [".tla.ts"] },
+  "command": ["provider.mjs"]
+}

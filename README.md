@@ -124,7 +124,8 @@ anything, and asks you to close Pr00fview first.
 | Agents | Recognized by the programs under the shell; with two at once, none is guessed. |
 | Extensions | One with a script also needs a `.cmd` or `.exe` with its name; see [Installed providers](#installed-providers). |
 | Links in a project | Never followed, junctions included. Copying one needs the Windows permission to create links. |
-| Not available | Checking Lean contracts, and running Vitest and TLA-ts tests from the panel. Their tests are still listed, and an extension can run them. |
+| Vitest and TLA-ts | The built-in ones only list their tests. `extensions/vitest-run` and `extensions/tla-ts-run` also run them; see [Vitest and TLA-ts as extensions](#vitest-and-tla-ts-as-extensions). |
+| Not available | Checking Lean contracts. |
 
 Projects on network drives and `\\wsl$` have not been tried.
 
@@ -630,6 +631,27 @@ For both tools, Pr00fview can track Node only when the launcher names a
 native Node executable inside the workspace by absolute path. Shell wrappers
 and `#!/usr/bin/env node` still run after confirmation, but their results
 are marked stale.
+
+### Vitest and TLA-ts as extensions
+
+`extensions/vitest-run` and `extensions/tla-ts-run` list and run the same files as installed
+providers. They are the way to run them on Windows and also work on Linux and macOS. They need
+[Node](https://nodejs.org) on `PATH` and the tool installed in the project:
+
+    pr00fview --install extensions/vitest-run
+    pr00fview --install extensions/tla-ts-run
+
+Then **Allow…** them in **Settings → Extensions**. Leave the built-in Vitest or TLA-ts disabled in
+that project, or its files are listed twice.
+
+- **Vitest run**: ✓ or × for each test with a literal name. When an error happens outside the
+  tests, none counts as passed.
+- **TLA-ts run**: the invariants are listed under **Tests**. One gets a ✓ when TLA-ts explored every
+  state and says that it checked that invariant. A violated one gets a × with the steps to it, and the
+  others stay without a result, because TLA-ts stops there. The model is checked in place, not in
+  a copy. On Windows it needs TLA-ts 0.0.25 or later: 0.0.24 cannot read files there.
+
+`node --test ci/test-extensions.mjs` tests both against recorded output of the tools.
 
 ## Installed providers
 
