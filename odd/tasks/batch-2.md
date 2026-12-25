@@ -19,6 +19,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S11.** Advisories of the wave A review: an unreadable task list renews the notice every 2 s and drops the last list read; a failed worktree listing looks like a folder outside Git; no process test covers `report` marking a task.
 - **S12.** "quizas mas que workspaces se podrian llamar work branches o algo asi", then "Vamos con sessions": the terminal workspaces of the side bar are called **Sessions** in the interface and the docs. Opened folders keep their name.
 - **S13.** (amends S6) "Cuando el ide tenga el umbral de tiempo, que el orquestador pueda decidir si cortar el proceso o no (quizas tardo mas porque se borro target y hubo que reconstruir la cache), que el orquestador juzgue eso": passing the limit never stops a command by itself. The orchestrator is told, with what it needs to judge (command, elapsed, usual longest, processor time), and can stop it or leave it running; the user can always stop it. Assumption: a command with no orchestrator only warns.
+- **S14.** "Saca este simbolo el principal" (screenshot: the "1" and turning mark at the lower right of the orchestrator's row, above its workers): the orchestrator's row, the one with workers, does not show that count and mark (assumption); the workers' rows keep it.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -37,7 +38,7 @@ Wave A (independent):
 - T9 (S10) worker. running on feat/collapse-workers
 
 - T10 (S11) pending; with wave B
-- T11 (S12) inline, after T8 and T9 are integrated (same files). pending
+- T11 (S12, S14) inline, after T8 and T9 are integrated (same files). pending
 
 Wave B:
 - T4 (S4) pending
@@ -59,3 +60,4 @@ Wave C:
 - 2026-12-25 (user, verbatim): "quizas mas que workspaces se podrian llamar work branches o algo asi" (screenshot of the Workspaces block), then "Vamos con sessions".
 - 2026-12-25 (user, verbatim): "Tambien quiero que se pueda contraer este menu", "contraer por ejemplo proofview para no mostrar los subagentes" (screenshot of the Terminals panel), "Y uno de estos por sesion, no por agente" (screenshot of the rail).
 - 2026-12-25 (user, verbatim): the request quoted in S13.
+- 2026-12-25 (user, verbatim): "Saca este simbolo el principal" (screenshot of the orchestrator row).
