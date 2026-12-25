@@ -48,8 +48,8 @@ command -v cargo >/dev/null || die "cargo not found; install the Rust toolchain 
 command -v rustc >/dev/null || die "rustc not found; install the Rust toolchain (see ci/README.md)"
 cargo fmt --version >/dev/null 2>&1 || die "rustfmt component missing (cargo fmt unavailable)"
 "$compiler" --version >/dev/null || die "$compiler does not run (see Local development in README.md)"
-"$compiler" clippy --version >/dev/null 2>&1 ||
-  die "clippy component missing ($compiler clippy unavailable; see Local development in README.md)"
+"$compiler" clippy --version >/dev/null ||
+  die "$compiler clippy does not run (is its clippy component installed? see Local development in README.md)"
 echo "linted and tested with: $compiler"
 echo "toolchain: $(rustc --version) | $(cargo --version)"
 

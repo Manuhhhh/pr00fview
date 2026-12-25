@@ -58,13 +58,14 @@ code=0
 COMPILER=other bash ci/quality.sh >out 2>err || code=$?
 [ "$code" = 2 ]
 grep -q 'COMPILER must be flint or cargo' err
-# Without Clippy in Flint's toolchain, the gate stops before any build and names the compiler.
+# When Flint's Clippy does not run, the gate stops before any build and shows Flint's own error.
 cp flint flint.whole
-printf '%s\n' '#!/bin/sh' '[ "$1" != clippy ]' > flint
+printf '%s\n' '#!/bin/sh' '[ "$1" != clippy ] || { echo "the cause" >&2; exit 1; }' > flint
 code=0
 COMPILER=flint bash ci/quality.sh >out 2>err || code=$?
 [ "$code" = 2 ]
-grep -q 'clippy component missing (./flint clippy unavailable' err
+grep -qx 'the cause' err
+grep -q './flint clippy does not run' err
 ! grep -q '<fetch>' out || exit 1
 mv flint.whole flint
 # Without a Flint that runs, the gate stops and says so: Cargo does not take its place.
