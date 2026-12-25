@@ -166,6 +166,10 @@ impl ReviewView {
     }
 
     pub(super) fn commit_staged(&mut self, cx: &mut Context<Self>) {
+        // The message box may still have the keyboard with another worktree on screen.
+        if self.other_tree().is_some() {
+            return;
+        }
         let message = self.nav.query(Field::Commit, cx).trim().to_string();
         if !message.is_empty() && self.staged_count() > 0 {
             self.write_git(Write::Commit(message), cx);

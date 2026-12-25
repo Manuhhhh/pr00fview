@@ -431,6 +431,8 @@ impl ReviewView {
             self.terminals.command(Command::Connect);
         }
         self.load_terminal_diff(cx);
+        // One made since they were last read, by an agent perhaps, is named too.
+        self.load_trees(cx);
         self.sync_terminals();
         cx.notify();
     }

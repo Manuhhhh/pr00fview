@@ -1,5 +1,5 @@
 //! The projects of the side bar and the worktree selector of the top bar.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::settings::zpx;
 use crate::ui::theme::ink;
@@ -12,6 +12,7 @@ use pr00fview_core::ports::{recent::Recent, worktree::Worktree};
 use super::{
     Pending, ReviewView,
     menubar::{MenuKey, menu_key, step_entry},
+    navigation::git_missing_text,
     style::*,
     worktrees::short,
 };
@@ -48,6 +49,8 @@ pub(super) struct Selector {
     pub(super) trees: Vec<Worktree>,
     /// The one the open folder is in.
     pub(super) here: Option<usize>,
+    /// Their folders without links, in the order of `trees`.
+    real: Vec<PathBuf>,
     /// Entry chosen with the arrows; `trees.len()` is «Manage worktrees…».
     highlight: Option<usize>,
     /// Who had the keyboard before the list took it.
@@ -86,6 +89,7 @@ impl ReviewView {
     /// Stores the folder just opened and reads the projects and its worktrees.
     pub(super) fn remember_workspace(&mut self, cx: &mut Context<Self>) {
         self.selector.trees.clear();
+        self.selector.real.clear();
         self.selector.here = None;
         let Some(root) = self.root.clone() else {
             return;
@@ -142,18 +146,12 @@ impl ReviewView {
             let real = |folder: &std::path::Path| {
                 folder.canonicalize().unwrap_or_else(|_| folder.to_owned())
             };
-            let open = real(&root);
-            let here = trees
-                .iter()
-                .map(|tree| real(&tree.folder))
-                .enumerate()
-                .filter(|(_, folder)| open.starts_with(folder))
-                .max_by_key(|(_, folder)| folder.as_os_str().len())
-                .map(|(at, _)| at);
-            (trees, here)
+            let folders: Vec<_> = trees.iter().map(|tree| real(&tree.folder)).collect();
+            let here = deepest(&real(&root), folders.iter());
+            (trees, folders, here)
         });
         cx.spawn(async move |this, cx| {
-            let (trees, here) = task.await;
+            let (trees, folders, here) = task.await;
             this.update(cx, |this, cx| {
                 if this.workspace != workspace {
                     return;
@@ -163,12 +161,48 @@ impl ReviewView {
                     this.selector.highlight = Some(trees.len());
                 }
                 this.selector.trees = trees;
+                this.selector.real = folders;
                 this.selector.here = here;
+                // The terminal on screen may turn out to be in another one.
+                if this.terminals.shown {
+                    this.load_terminal_diff(cx);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The folder of the terminal on screen; `None` with the code on screen.
+    fn terminal_folder(&self) -> Option<&Path> {
+        let id = self.terminals.selected.filter(|_| self.terminals.shown)?;
+        self.terminals.sessions.get(id).map(|s| s.cwd.as_path())
+    }
+
+    /// The worktree on screen: the one of the terminal shown, else the one of the open
+    /// folder. `None` for a terminal outside them all.
+    fn shown_tree(&self) -> Option<usize> {
+        let selector = &self.selector;
+        let Some(folder) = self.terminal_folder() else {
+            return selector.here;
+        };
+        // Spelled as Git lists it, or reached without links.
+        let listed = selector.trees.iter().map(|tree| &tree.folder);
+        deepest(folder, listed).or_else(|| deepest(folder, selector.real.iter()))
+    }
+
+    /// The shown worktree when it is not the one of the open folder. Git views then show
+    /// it, and nothing in them writes.
+    pub(super) fn other_tree(&self) -> Option<usize> {
+        let here = self.selector.here?;
+        self.shown_tree().filter(|&at| at != here)
+    }
+
+    /// The name on the button of the top bar; `None` without one.
+    pub(super) fn header_worktree(&self) -> Option<String> {
+        let at = self.shown_tree()?;
+        self.selector.trees.get(at).map(Self::tree_name)
     }
 
     /// The branch of a worktree, or else the name of its folder.
@@ -253,8 +287,9 @@ impl ReviewView {
 
     /// Opens the folder of a worktree of the list.
     pub(super) fn choose_worktree(&mut self, index: usize, cx: &mut Context<Self>) {
-        // Reopening this one would only drop what is on screen.
+        // Reopening this one would only drop what is on screen: its code is shown.
         if self.selector.here == Some(index) {
+            self.leave_terminal(cx);
             return;
         }
         if let Some(tree) = self.selector.trees.get(index) {
@@ -458,7 +493,7 @@ impl ReviewView {
     /// The button of the top bar; while open it carries the list. None outside Git.
     pub(super) fn worktree_selector(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let selector = &self.selector;
-        let tree = selector.here.and_then(|at| selector.trees.get(at))?;
+        let name = self.header_worktree()?;
         let open = selector.open;
         let anchor = div()
             .id("worktree-anchor")
@@ -492,10 +527,97 @@ impl ReviewView {
                             }
                         }),
                     )
-                    .child(format!("{} ▾", Self::tree_name(tree))),
+                    .child(format!("{name} ▾")),
             )
             .when(open, |el| el.child(dropdown(self.worktree_list(cx))));
         Some(anchor)
+    }
+
+    /// The Git panel while a terminal of another worktree is shown: its changes, to read.
+    /// Staging and committing need that worktree open, with its editor and drafts.
+    pub(super) fn other_changes(&self, at: usize, cx: &mut Context<Self>) -> Div {
+        let diff = &self.terminals.diff;
+        let folder = self.terminal_folder();
+        // What was read of another folder is never listed under this name.
+        let read = diff.folder().is_some() && diff.folder() == folder;
+        let status = diff.status.as_ref().filter(|_| read);
+        let message = match status {
+            _ if read && diff.missing => Some(git_missing_text().to_string()),
+            None => Some(tr("Consultando Git…", "Checking Git…").to_string()),
+            Some(Err(e)) => Some(localize!(
+                "No se pudo leer Git: {e}",
+                "Could not read Git: {e}"
+            )),
+            Some(Ok(())) if diff.files.is_empty() => {
+                Some(tr("Sin cambios pendientes", "Working tree clean").to_string())
+            }
+            Some(Ok(())) => None,
+        };
+        let files = if read { diff.files.as_slice() } else { &[] };
+        let note = |text: String| {
+            div()
+                .px(zpx(12.))
+                .py(zpx(4.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+        };
+        let name = self.selector.trees.get(at).map(Self::tree_name);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .text_size(zpx(12.))
+            .child(note(localize!(
+                "Cambios del worktree {}, solo lectura",
+                "Changes of worktree {}, read-only",
+                name.unwrap_or_default()
+            )))
+            .children(message.map(note))
+            .child(
+                div()
+                    .id("other-changes")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(files.iter().enumerate().map(|(index, file)| {
+                        row()
+                            .id(("other-change", index))
+                            .flex_none()
+                            .px(zpx(12.))
+                            .py(zpx(2.))
+                            .gap(zpx(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(ink::selected())))
+                            .child(div().flex_1().min_w_0().truncate().child(file.path.clone()))
+                            .child(
+                                div()
+                                    .text_color(rgb(ink::green()))
+                                    .child(format!("+{}", file.added)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(ink::red()))
+                                    .child(format!("−{}", file.removed)),
+                            )
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| v.show_change_beside(index, cx)),
+                            )
+                    })),
+            )
+            .child(
+                menu_entry(
+                    "other-open",
+                    tr("Abrir este worktree", "Open this worktree"),
+                    true,
+                )
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(ink::line()))
+                .on_click(cx.listener(move |v, _, _, cx| v.choose_worktree(at, cx))),
+            )
     }
 
     fn worktree_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -522,7 +644,7 @@ impl ReviewView {
                     .overflow_y_scroll()
                     .track_scroll(&self.selector.list)
                     .children(self.selector.trees.iter().enumerate().map(|(index, tree)| {
-                        let here = self.selector.here == Some(index);
+                        let here = self.shown_tree() == Some(index);
                         let mark = if here { "✓ " } else { "" };
                         div()
                             .id(("worktree", index))
@@ -568,12 +690,21 @@ impl ReviewView {
     }
 }
 
+/// The place of the innermost of `folders` that holds `path`.
+fn deepest<'a>(path: &Path, folders: impl Iterator<Item = &'a PathBuf>) -> Option<usize> {
+    folders
+        .enumerate()
+        .filter(|(_, folder)| path.starts_with(folder))
+        .max_by_key(|(_, folder)| folder.as_os_str().len())
+        .map(|(at, _)| at)
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::ui::editor_regressions::plain_view;
     use gpui::{Bounds, Pixels, canvas};
-    use std::{cell::Cell, path::Path, rc::Rc};
+    use std::{cell::Cell, rc::Rc};
 
     /// A window with nothing but the list, and where the list was laid out.
     struct Sheet(gpui::Entity<ReviewView>, Rc<Cell<Bounds<Pixels>>>);
@@ -619,6 +750,81 @@ mod tests {
         });
         let handle = handle.borrow_mut().take().unwrap();
         (whole.get(), handle)
+    }
+
+    /// The open folder is `main`; `feat` is beside it and `nested` below it.
+    fn three_trees(v: &mut ReviewView) {
+        let tree = |folder: &str, branch: &str| Worktree {
+            folder: folder.into(),
+            branch: Some(format!("refs/heads/{branch}")),
+            ..Worktree::default()
+        };
+        v.root = Some("/w/main".into());
+        v.selector.trees = vec![
+            tree("/w/main", "main"),
+            tree("/w/feat", "feat"),
+            tree("/w/main/.trees/nested", "nested"),
+        ];
+        v.selector.here = Some(0);
+    }
+
+    fn on_view(script: impl FnOnce(&mut ReviewView, &mut Context<ReviewView>) + 'static) {
+        gpui_platform::headless().run(move |cx| {
+            let view = cx.new(|cx| plain_view(Path::new("demo"), "x", cx));
+            view.update(cx, script);
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn the_header_names_the_worktree_of_the_terminal_on_screen() {
+        on_view(|v, cx| {
+            three_trees(v);
+            let mut shown = |v: &mut ReviewView, folder: &str| {
+                v.add_terminal_in(Path::new(folder), cx);
+                // Reading the trees again answers later.
+                (v.header_worktree(), v.other_tree())
+            };
+            let name = |n: &str| Some(n.to_owned());
+            assert_eq!(shown(v, "/w/feat/src"), (name("feat"), Some(1)));
+            assert_eq!(shown(v, "/w/main/.trees/nested"), (name("nested"), Some(2)));
+            assert_eq!(shown(v, "/w/main/src"), (name("main"), None));
+            // Another project, or outside Git: no name over its changes.
+            assert_eq!(shown(v, "/elsewhere"), (None, None));
+        });
+    }
+
+    #[test]
+    fn leaving_the_terminal_names_the_open_worktree_again() {
+        on_view(|v, cx| {
+            three_trees(v);
+            v.add_terminal_in(Path::new("/w/feat"), cx);
+            v.leave_terminal(cx);
+            assert_eq!(v.header_worktree().as_deref(), Some("main"));
+            assert_eq!(v.other_tree(), None);
+            assert_eq!(v.root.as_deref(), Some(Path::new("/w/main")));
+        });
+    }
+
+    #[test]
+    fn choosing_the_open_worktree_from_another_ones_terminal_goes_back_to_the_code() {
+        on_view(|v, cx| {
+            three_trees(v);
+            v.add_terminal_in(Path::new("/w/feat"), cx);
+            v.choose_worktree(0, cx);
+            assert!(!v.terminals.shown);
+        });
+    }
+
+    #[test]
+    fn the_git_panel_reads_the_other_worktrees_changes_with_the_diff_closed() {
+        on_view(|v, cx| {
+            three_trees(v);
+            v.nav.panel = Some(crate::ui::navigation::Panel::Git);
+            v.terminals.diff.open = false;
+            v.add_terminal_in(Path::new("/w/feat"), cx);
+            assert_eq!(v.terminals.diff.folder(), Some(Path::new("/w/feat")));
+        });
     }
 
     #[test]

@@ -475,6 +475,40 @@ fn two_working_files() -> Arc<Fake> {
 }
 
 #[test]
+fn a_commit_never_runs_on_the_open_worktree_while_another_one_is_shown() {
+    fn read(v: &ReviewView, _: &App) -> bool {
+        v.nav.git.committed.is_some()
+    }
+    let fake = Arc::new(Fake::default());
+    fake.change(Group::Staged, "a.rs", "1\n", Some("2\n"));
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| {
+                let tree = |folder: &str| pr00fview_core::ports::worktree::Worktree {
+                    folder: folder.into(),
+                    ..Default::default()
+                };
+                v.selector.trees = vec![tree(ROOT), tree("/w/feat")];
+                v.selector.here = Some(0);
+                v.add_terminal_in(Path::new("/w/feat"), cx);
+                // Set again: showing a terminal reads the trees, and this fake has none.
+                v.selector.trees = vec![tree(ROOT), tree("/w/feat")];
+                v.selector.here = Some(0);
+                v.nav
+                    .field(Field::Commit)
+                    .clone()
+                    .update(cx, |input, cx| input.type_text("fix", cx));
+                v.commit_staged(cx);
+            }),
+        ],
+    );
+    assert_eq!(seen, [false, false]);
+}
+
+#[test]
 fn the_git_panel_opens_the_last_selected_change_or_the_first_one() {
     let fake = Arc::new(Fake::default());
     fake.change(Group::Staged, "a.rs", "1\n", Some("2\n"));
