@@ -157,9 +157,19 @@ pub(crate) fn records(list: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// working-tree file. One the user or the machine configured, such as Git LFS, is theirs.
 /// Git LFS runs in turn the extensions it finds configured, so those are looked at too.
 pub(crate) fn refuse_filters(root: &Path) -> io::Result<()> {
+    refuse_running(root, "clean|process")
+}
+
+/// Also the filters that would run while Git writes working files.
+pub(crate) fn refuse_writing_filters(root: &Path) -> io::Result<()> {
+    refuse_running(root, "clean|smudge|process")
+}
+
+fn refuse_running(root: &Path, kinds: &str) -> io::Result<()> {
+    let extensions = r"lfs\.[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]\..*";
     let filters = git(root)
         .args(["config", "--show-scope", "-z", "--get-regexp"])
-        .arg(r"^(filter\..*\.(clean|process)|lfs\.[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]\..*)$")
+        .arg(format!(r"^(filter\..*\.({kinds})|{extensions})$"))
         .output()?;
     let theirs = match filters.status.code() {
         Some(0) => records(&filters.stdout)

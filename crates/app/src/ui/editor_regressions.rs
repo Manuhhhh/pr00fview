@@ -118,6 +118,7 @@ pub(super) fn test_view(
         nav: Navigator::new(cx),
         terminals: terminals::Terminals::new(cx),
         notes: notes::Notes::new(cx),
+        worktrees: Default::default(),
         find: find::Find::new(cx),
         menus: Default::default(),
         selector: Default::default(),
@@ -238,6 +239,40 @@ impl pr00fview_core::ports::pull_request::PullRequests for NoGit {
         pr00fview_core::ports::pull_request::PrError,
     > {
         Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+}
+mod no_worktrees {
+    use super::{NoGit, Path, PathBuf, io};
+    use pr00fview_core::ports::worktree::*;
+
+    impl Worktrees for NoGit {
+        fn list(&self, _: &Path) -> io::Result<Vec<Worktree>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn starts(&self, _: &Path) -> io::Result<Vec<String>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn plan(&self, _: &Path, _: &str, _: Option<&str>) -> Result<Plan, CreateError> {
+            Err(CreateError::NoStart)
+        }
+        fn create(&self, _: &Path, _: &Plan, _: bool) -> Result<Option<String>, CreateError> {
+            Err(CreateError::NoStart)
+        }
+        fn undo(&self, _: &Path, _: &Left) -> Result<(), RemoveError> {
+            Err(RemoveError::Unknown)
+        }
+        fn loss(&self, _: &Path, _: &Path) -> Result<Loss, RemoveError> {
+            Err(RemoveError::Unknown)
+        }
+        fn remove(&self, _: &Path, _: &Path, _: &Loss) -> Result<(), RemoveError> {
+            Err(RemoveError::Unknown)
+        }
+        fn private_files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn copy(&self, _: &Path, _: &Path, _: &Path) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 }
 impl pr00fview_core::ports::git::GitWrite for NoGit {
@@ -445,6 +480,7 @@ pub(super) fn services_with(
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
         git_write: Arc::new(NoGit),
+        worktrees: Arc::new(NoGit),
         pulls: Arc::new(NoGit),
         explorer: Arc::new(FakeExplorer),
         discover: Arc::new(|_| Ok(vec![])),
@@ -722,6 +758,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
             git_write: Arc::new(NoGit),
+            worktrees: Arc::new(NoGit),
             pulls: Arc::new(NoGit),
             explorer: Arc::new(FakeExplorer),
             discover: Arc::new(|root| {
@@ -776,6 +813,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 nav: Navigator::new(cx),
                 terminals: terminals::Terminals::new(cx),
                 notes: notes::Notes::new(cx),
+                worktrees: Default::default(),
                 find: find::Find::new(cx),
                 menus: Default::default(),
                 selector: Default::default(),

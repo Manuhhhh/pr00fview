@@ -12,7 +12,7 @@ use std::{
 };
 
 /// One write of this process at a time; Git's own lock covers other processes.
-static WRITING: Mutex<()> = Mutex::new(());
+pub(super) static WRITING: Mutex<()> = Mutex::new(());
 /// Files hashed per process.
 const BATCH: usize = 200;
 
@@ -64,7 +64,7 @@ fn head(root: &Path) -> io::Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
 }
 
-fn top(root: &Path) -> io::Result<PathBuf> {
+pub(super) fn top(root: &Path) -> io::Result<PathBuf> {
     let top = output(git(root).args(["rev-parse", "--show-toplevel"]))?;
     Ok(PathBuf::from(top.trim_end_matches(['\n', '\r'])))
 }
@@ -349,7 +349,7 @@ fn move_block(
     Ok(())
 }
 
-fn unfinished(root: &Path) -> io::Result<bool> {
+pub(super) fn unfinished(root: &Path) -> io::Result<bool> {
     for name in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",

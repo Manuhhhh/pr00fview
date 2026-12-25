@@ -80,6 +80,32 @@ impl Fade {
 /// both in pixels.
 pub(super) type Ticks = Rc<dyn Fn(f32, f32, f32, &App) -> Vec<(u32, Vec<f32>)>>;
 
+thread_local! {
+    /// The arrow drawn over the end of a bar in this frame.
+    static OVER: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+}
+
+/// A new frame: nothing is over the bars yet.
+pub(super) fn nothing_over() {
+    OVER.set(None);
+}
+
+/// `bounds` are drawn over the bars, which end above them and leave them their clicks. Called
+/// before the frame is painted.
+pub(super) fn cover(bounds: Bounds<Pixels>) {
+    OVER.set(Some(bounds));
+}
+
+/// The part of an upright `bar` that nothing covers: it ends above what is `over` it.
+fn uncovered(bar: Bounds<Pixels>, over: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    match over.filter(|over| over.intersects(&bar)) {
+        Some(over) if over.top() - bar.top() >= zpx(MIN_THUMB) => {
+            Bounds::from_corners(bar.origin, point(bar.right(), over.top()))
+        }
+        _ => bar,
+    }
+}
+
 /// Where on a `track` the middle of what is on screen falls, in the scale of the marks: one
 /// level with it is of a line in the middle of the screen.
 fn middle(track: f32, viewport: f32, max: f32, offset: f32) -> f32 {
@@ -210,6 +236,7 @@ fn upright(id: ElementId, scrolled: Scrolled, ticks: Option<Ticks>) -> Div {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
+                    let bounds = uncovered(bounds, OVER.get());
                     let shape = match ticks {
                         Some(_) => Shape::Square,
                         None => Shape::Rounded,
@@ -370,6 +397,7 @@ fn paint(
             if phase != DispatchPhase::Capture
                 || e.button != MouseButton::Left
                 || !bounds.contains(&e.position)
+                || OVER.get().is_some_and(|over| over.contains(&e.position))
             {
                 return;
             }
@@ -429,6 +457,20 @@ mod tests {
         assert_eq!(thumb(400., 400., 1_000_000., 0.), Some((0., MIN_THUMB)));
         // A track shorter than the minimum is all thumb.
         assert_eq!(thumb(20., 20., 500., 0.), Some((0., 20.)));
+    }
+
+    #[test]
+    fn a_bar_ends_above_the_arrow_that_covers_its_end() {
+        let area = |left: f32, top: f32, right: f32, bottom: f32| {
+            Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+        };
+        let bar = area(88., 0., 100., 400.);
+        assert_eq!(uncovered(bar, None), bar);
+        let arrow = area(81., 312., 100., 384.);
+        assert_eq!(uncovered(bar, Some(arrow)), area(88., 0., 100., 312.));
+        // One beside it, and one that would leave nothing to take.
+        assert_eq!(uncovered(bar, Some(area(60., 312., 88., 384.))), bar);
+        assert_eq!(uncovered(bar, Some(area(81., 20., 100., 384.))), bar);
     }
 
     #[test]

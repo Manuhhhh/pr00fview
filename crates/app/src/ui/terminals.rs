@@ -1,7 +1,7 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
 mod dock;
-pub(in crate::ui) use dock::{footer_button, quoted};
+pub(in crate::ui) use dock::{Typed, footer_button, quoted};
 mod energy;
 mod grid;
 mod host;
@@ -184,7 +184,7 @@ pub(super) struct Terminals {
     /// The screen of the visible tab.
     screen: Option<(u64, Arc<Screen>)>,
     /// The agent in each tab's foreground. Never stored: only the service knows it.
-    agents: HashMap<u64, Presence>,
+    pub(super) agents: HashMap<u64, Presence>,
     /// The folder of each tab whose shell waits for a command.
     pub(super) free: HashMap<u64, PathBuf>,
     /// The tab the service was last told is on screen.
@@ -196,6 +196,8 @@ pub(super) struct Terminals {
     pub(super) closing: Option<u64>,
     /// The tabs that question is about; empty when it is about the whole session.
     pub(super) closing_tabs: Vec<u64>,
+    /// The answer that Enter presses.
+    pub(super) closing_choice: CloseAnswer,
     surface: screen::Surface,
     pub(super) links: links::Links,
 }
@@ -241,6 +243,7 @@ impl Terminals {
             restore: None,
             closing: None,
             closing_tabs: Vec::new(),
+            closing_choice: CloseAnswer::Cancel,
             surface: Default::default(),
             links: Default::default(),
         }
@@ -712,10 +715,10 @@ impl ReviewView {
             .is_some_and(|a| a.in_progress())
     }
 
-    fn ask_close(&mut self, id: u64, tabs: Vec<u64>, cx: &mut Context<Self>) {
+    pub(super) fn ask_close(&mut self, id: u64, tabs: Vec<u64>, cx: &mut Context<Self>) {
         self.terminals.closing = Some(id);
         self.terminals.closing_tabs = tabs;
-        self.modal_choice = 0;
+        self.terminals.closing_choice = CloseAnswer::Cancel;
         cx.notify();
     }
 
@@ -746,18 +749,27 @@ impl ReviewView {
                 .and_then(|id| self.terminals.sessions.get(id))
                 .is_some_and(|s| s.tabs.iter().any(|t| self.busy(t.id)));
         if about_agent {
-            &[CloseAnswer::Cancel, CloseAnswer::Accept]
+            &[CloseAnswer::Accept, CloseAnswer::Cancel]
         } else {
             &[
-                CloseAnswer::Cancel,
-                CloseAnswer::DontAskAgain,
                 CloseAnswer::Accept,
+                CloseAnswer::DontAskAgain,
+                CloseAnswer::Cancel,
             ]
         }
     }
 
+    /// Where the chosen answer is now: the ones offered change when an agent stops or starts.
+    /// One that is not offered any more gives way to «Cancel», the last.
+    pub(super) fn close_place(&self) -> usize {
+        let answers = self.close_answers();
+        let chosen = self.terminals.closing_choice;
+        let place = answers.iter().position(|answer| *answer == chosen);
+        place.unwrap_or(answers.len() - 1)
+    }
+
     /// Without a connection a process could not be ended.
-    fn cannot_end(&self) -> bool {
+    pub(super) fn cannot_end(&self) -> bool {
         self.terminals.host.is_some() && self.terminals.link != Link::Connected
     }
 
@@ -811,7 +823,7 @@ impl ReviewView {
 
     /// Ends every process of the session and drops its row. A neighbor takes its place on
     /// screen, or the code when none remains.
-    fn close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn close_terminal(&mut self, id: u64, cx: &mut Context<Self>) {
         let successor = self.terminals.sessions.successor(id);
         for tab in self.terminals.sessions.remove(id) {
             self.terminals.command(Command::Close { tab });

@@ -185,6 +185,25 @@ impl ReviewView {
                     )),
             )
             .child(
+                row()
+                    .id("worktrees-open")
+                    .flex_none()
+                    .size(zpx(28.))
+                    .justify_center()
+                    .rounded(zpx(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::hover_strong())))
+                    .tooltip(|_, cx| {
+                        let hint = tr(
+                            "Worktrees: una rama por agente",
+                            "Worktrees: a branch per agent",
+                        );
+                        cx.new(|_| Hint(hint)).into()
+                    })
+                    .on_click(cx.listener(|v, _, w, cx| v.open_worktrees(w, cx)))
+                    .child(icon(Icon::Git, ink::white())),
+            )
+            .child(
                 plus_button("new-terminal", tr("Nuevo workspace", "New workspace")).on_click(
                     cx.listener(|v, _, window, cx| {
                         v.new_terminal(window, cx);

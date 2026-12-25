@@ -226,6 +226,7 @@ fn main() {
         navigation: Arc::new(verify_core::navigation::Project),
         git: Arc::new(verify_core::navigation::Project),
         git_write: Arc::new(verify_core::navigation::Project),
+        worktrees: Arc::new(verify_core::navigation::Project),
         pulls: Arc::new(verify_core::github::GitHub::default()),
         explorer: Arc::new(verify_core::explorer::LocalExplorer),
         declarations: verify_core::lean::parse_theorems,
@@ -1099,6 +1100,7 @@ mod t2_support {
                 navigation: Arc::new(verify_core::navigation::Project),
                 git: Arc::new(verify_core::navigation::Project),
                 git_write: Arc::new(verify_core::navigation::Project),
+                worktrees: Arc::new(verify_core::navigation::Project),
                 ..base
             }
         }

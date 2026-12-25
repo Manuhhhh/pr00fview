@@ -671,22 +671,46 @@ fn arrows_and_tab_choose_a_button_of_the_close_question_and_enter_presses_it() {
                 .update(cx, |v, window, cx| {
                     v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
                     let id = v.add_terminal(cx);
-                    let mut press = |v: &mut ReviewView, keys: &'static str| {
-                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
-                        v.modal_keystroke(&stroke, window, cx);
-                    };
+                    let mut press =
+                        |v: &mut ReviewView, keys: &'static str, cx: &mut Context<_>| {
+                            let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                            v.modal_keystroke(&stroke, window, cx);
+                        };
 
-                    v.terminals.closing = Some(id);
-                    // It starts on «Cancel», which Enter presses.
-                    press(v, "enter");
+                    v.ask_close(id, Vec::new(), cx);
+                    // «Cancel» is the last one, and Enter presses it at first.
+                    assert_eq!(v.close_answers().last(), Some(&CloseAnswer::Cancel));
+                    press(v, "enter", cx);
                     assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
 
-                    v.terminals.closing = Some(id);
-                    for keys in ["right", "tab", "tab", "shift-tab", "left", "down"] {
-                        press(v, keys);
+                    // The answers change when the agent stops or starts; the chosen one does not.
+                    let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+                    let working = Presence {
+                        agent: Agent::Codex,
+                        activity: Some(Activity::Working),
+                    };
+                    v.terminals.agents.insert(tab, working);
+                    v.ask_close(id, Vec::new(), cx);
+                    assert_eq!(v.close_answers().len(), 2);
+                    v.terminals.agents.clear();
+                    assert_eq!(v.close_answers().len(), 3);
+                    press(v, "enter", cx);
+                    assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
+                    assert!(!v.terminals.close_without_asking);
+                    // One that is no longer offered gives way to «Cancel».
+                    v.ask_close(id, Vec::new(), cx);
+                    press(v, "left", cx);
+                    v.terminals.agents.insert(tab, working);
+                    press(v, "enter", cx);
+                    assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
+                    v.terminals.agents.clear();
+
+                    v.ask_close(id, Vec::new(), cx);
+                    for keys in ["right", "tab", "tab", "shift-tab", "left", "down", "left"] {
+                        press(v, keys, cx);
                     }
-                    assert_eq!(v.modal_choice, 2);
-                    press(v, "enter");
+                    assert_eq!(v.close_place(), 0);
+                    press(v, "enter", cx);
                     assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 0));
                 })
                 .expect("view");
@@ -884,7 +908,7 @@ fn closing_a_tab_with_an_agent_in_progress_always_asks() {
             assert_eq!(v.terminals.closing, Some(id));
             assert_eq!(
                 v.close_answers(),
-                [CloseAnswer::Cancel, CloseAnswer::Accept]
+                [CloseAnswer::Accept, CloseAnswer::Cancel]
             );
             v.answer_close(CloseAnswer::Cancel, cx);
             assert!(tabs_of(v, id).contains(&tab));

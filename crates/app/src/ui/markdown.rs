@@ -7,8 +7,9 @@ use super::theme::{self, Face, ink};
 use super::{Context, ReviewView, View, backdrop, localize, scrollbar, tr};
 use gpui::{
     AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, ListAlignment,
-    ListOffset, ListState, ObjectFit, RenderImage, SharedString, Stateful, StrikethroughStyle,
-    StyledImage, StyledText, UnderlineStyle, Window, div, img, list, prelude::*, px, rgb,
+    ListOffset, ListState, ObjectFit, Pixels, RenderImage, SharedString, Stateful,
+    StrikethroughStyle, StyledImage, StyledText, UnderlineStyle, Window, canvas, div, img, list,
+    prelude::*, px, rgb,
 };
 use pr00fview_core::domain::{
     license,
@@ -18,6 +19,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -34,6 +36,8 @@ pub(super) struct Reader {
     reading: Option<(PathBuf, String)>,
     epoch: u64,
     list: ListState,
+    /// How wide the page was when nothing beside it moved.
+    width: Rc<Cell<Pixels>>,
 }
 
 struct Page {
@@ -54,7 +58,9 @@ impl Default for Reader {
             page: None,
             reading: None,
             epoch: 0,
-            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            // Measured whole, so its scrollbar does not change while it is scrolled.
+            list: ListState::new(0, ListAlignment::Top, px(600.)).measure_all(),
+            width: Rc::default(),
         }
     }
 }
@@ -242,15 +248,34 @@ impl ReviewView {
             scrollbar::Scrolled::List(self.markdown.list.clone()),
         );
         let size = theme::text_size(14.);
+        // While a panel slides the page keeps its width: measuring it whole in every frame
+        // would stop the slide.
+        let settled = self.markdown.width.clone();
+        let sliding = self.layout.checks.sliding || self.side.sliding;
+        let held = Some(settled.get()).filter(|width| sliding && *width > px(0.));
         self.text_surface(ink::page(), div().flex_1().min_h_0())
             .text_size(zpx(size))
             .line_height(zpx(size * 1.65))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        if !sliding {
+                            settled.set(bounds.size.width);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(
                 list(
                     self.markdown.list.clone(),
                     cx.processor(|v, at: usize, _, cx| v.markdown_block(at, cx)),
                 )
-                .size_full(),
+                .size_full()
+                .when_some(held, |el, width| el.w(width)),
             )
             .child(bar)
     }
@@ -583,6 +608,64 @@ mod tests {
                 }),
             ],
         );
+    }
+
+    #[test]
+    fn the_length_of_a_page_is_known_before_scrolling_it() {
+        let blocks: Vec<Block> = (0..120)
+            .map(|i| match i % 3 {
+                0 => Block::Rule,
+                1 => Block::Code {
+                    language: String::new(),
+                    text: "line\n".repeat(i / 4 + 1),
+                },
+                _ => Block::Paragraph(Prose {
+                    text: "words of a paragraph ".repeat(i),
+                    ..Prose::default()
+                }),
+            })
+            .collect();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let lengths = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let view = cx
+                .new(|cx| super::super::editor_regressions::plain_view(Path::new("demo"), "x", cx));
+            let list = view.update(cx, |v, cx| {
+                v.new_draft("demo/a.md".into(), cx);
+                let page = Page {
+                    path: "demo/a.md".into(),
+                    text: String::new(),
+                    blocks,
+                    colors: HashMap::new(),
+                    images: HashMap::new(),
+                };
+                v.show_page(page, &[], cx);
+                v.markdown.list.clone()
+            });
+            let open = cx.open_window(Default::default(), |_, cx| cx.new(|_| Sheet(view)));
+            cx.spawn(async move |cx| {
+                let window = open.await.expect("window");
+                for at in [0, 40, 80, 119] {
+                    list.scroll_to(ListOffset {
+                        item_ix: at,
+                        offset_in_item: px(0.),
+                    });
+                    gpui::AnyWindowHandle::from(window)
+                        .update(cx, |_, w, cx| {
+                            w.refresh();
+                            w.draw(cx).clear(cx);
+                        })
+                        .unwrap();
+                    let length = f32::from(list.max_offset_for_scrollbar().y);
+                    lengths.borrow_mut().push(length.round());
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let seen = seen.borrow();
+        assert!(seen.len() == 4 && seen[0] > 2000., "{seen:?}");
+        assert!(seen.iter().all(|length| *length == seen[0]), "{seen:?}");
     }
 
     #[test]

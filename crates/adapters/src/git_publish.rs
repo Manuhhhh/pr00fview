@@ -166,7 +166,7 @@ pub(crate) fn github(root: &Path) -> Option<(String, String)> {
 }
 
 /// A branch name Git accepts as it is written.
-fn branch_name(root: &Path, name: &str) -> Result<(), WriteError> {
+pub(super) fn branch_name(root: &Path, name: &str) -> Result<(), WriteError> {
     let mut cmd = git(root);
     cmd.args(["check-ref-format", "--branch", name]);
     // It expands `@{-1}`, which is not the name that was asked for.

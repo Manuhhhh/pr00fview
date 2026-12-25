@@ -69,6 +69,8 @@ mod update;
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
 mod windows;
 mod workspaces;
+mod worktrees;
+mod worktrees_view;
 
 use std::{
     borrow::Cow,
@@ -143,6 +145,8 @@ pub struct Services {
     /// Blocking; never called on the GPUI thread.
     pub git: Arc<dyn pr00fview_core::ports::git::GitRead>,
     pub git_write: Arc<dyn pr00fview_core::ports::git::GitWrite>,
+    /// Blocking; never called on the GPUI thread.
+    pub worktrees: Arc<dyn pr00fview_core::ports::worktree::Worktrees>,
     /// Pull requests of the hosting service. Blocking; never called on the GPUI thread.
     pub pulls: Arc<dyn pr00fview_core::ports::pull_request::PullRequests>,
     /// The file operations of the explorer. Blocking; never called on the GPUI thread.
@@ -772,6 +776,7 @@ struct ReviewView {
     windows: windows::Windows,
     kept: drafts::Kept,
     notes: notes::Notes,
+    worktrees: worktrees::Worktrees,
     /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
     statement_filter: StatementFilter,
     /// Function index shown at each position of the Lean list. Recomputed only when the filter,
@@ -2633,11 +2638,18 @@ impl ReviewView {
         };
         match modal_key(&stroke.key, &stroke.modifiers) {
             ModalKey::Step(step) => {
-                let next = self.modal_choice as isize + step;
-                self.modal_choice = next.rem_euclid(buttons as isize) as usize;
+                let from = match closing {
+                    true => self.close_place(),
+                    false => self.modal_choice,
+                };
+                let next = (from as isize + step).rem_euclid(buttons as isize) as usize;
+                match closing {
+                    true => self.terminals.closing_choice = answers[next],
+                    false => self.modal_choice = next,
+                }
                 cx.notify();
             }
-            ModalKey::Press if closing => self.answer_close(answers[self.modal_choice], cx),
+            ModalKey::Press if closing => self.answer_close(answers[self.close_place()], cx),
             ModalKey::Press if self.modal_choice == SAVE_CHOICE => self.save_and_close(cx),
             ModalKey::Press if self.modal_choice == 1 => self.confirm_modal(window, cx),
             ModalKey::Press => self.cancel_discard(window, cx),
@@ -2910,7 +2922,9 @@ impl Render for ReviewView {
                 cx,
             );
         }
+        self.leave_closed_box(window, cx);
         self.surface_focus(window, cx);
+        scrollbar::nothing_over();
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
         self.nav.look.window = window.viewport_size();
@@ -3047,6 +3061,7 @@ impl Render for ReviewView {
             .children(self.window_menu(cx))
             .children(self.sound_modal(window, cx))
             .children(self.link_modal(cx))
+            .children(self.worktrees_modal(cx))
             .children(self.toasts(cx))
             .children(self.flash_message())
             .children(self.font_warning(cx))
@@ -3205,6 +3220,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         nav: Navigator::new(cx),
                         terminals: terminals::Terminals::new(cx),
                         notes: notes::Notes::new(cx),
+                        worktrees: Default::default(),
                         find: find::Find::new(cx),
                         menus: Default::default(),
                         selector: Default::default(),

@@ -125,6 +125,40 @@ fn names(dir: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
+fn copy_file(from: &Path, to: &Path, permissions: fs::Permissions) -> io::Result<()> {
+    let mut source = open_nofollow(from)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Nobody else reads it while it is being written: it may hold keys.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut target = options.open(to)?;
+    let done = io::copy(&mut source, &mut target).and_then(|_| target.set_permissions(permissions));
+    if done.is_err() {
+        // Half a file would pass for a whole one, and be in the way of the next attempt.
+        drop(target);
+        let _ = fs::remove_file(to);
+    }
+    done
+}
+
+/// Copies the file `path` of one folder to the same place of another, never over something
+/// there nor through a link on either side.
+pub(crate) fn copy_between(from: &Path, to: &Path, path: &Path) -> io::Result<()> {
+    let failed = |failure| match failure {
+        Failure::Io(said) => io::Error::other(said),
+        Failure::Taken => io::ErrorKind::AlreadyExists.into(),
+        Failure::Missing => io::ErrorKind::NotFound.into(),
+        _ => io::Error::other("outside the folder, or through a link"),
+    };
+    let (source, meta) = existing(from, path).map_err(failed)?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let target = entry(to, path).map_err(failed)?;
+    copy_file(&source, &target, meta.permissions())
+}
+
 /// Copies an entry to a path that must not exist. Links are copied as links. Folders stay
 /// writable: their permissions are returned, deepest first, to be applied once in place.
 fn copy_tree(from: &Path, to: &Path) -> io::Result<Vec<(PathBuf, fs::Permissions)>> {
@@ -150,13 +184,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<Vec<(PathBuf, fs::Permissions
             folders.push((below.into(), meta.permissions()));
             Ok(())
         } else if meta.is_file() {
-            let mut source = open_nofollow(from)?;
-            let mut target = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(to)?;
-            io::copy(&mut source, &mut target)?;
-            target.set_permissions(meta.permissions())
+            copy_file(from, to, meta.permissions())
         } else {
             Err(io::Error::other("not a file, folder or link"))
         }

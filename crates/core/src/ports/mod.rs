@@ -19,3 +19,4 @@ pub mod sound;
 pub mod statements;
 pub mod surface;
 pub mod terminal;
+pub mod worktree;

@@ -10,7 +10,7 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct ChecksSlide {
-    sliding: bool,
+    pub(super) sliding: bool,
     /// Slides so far: a slide ends only itself, and each one animates from its start.
     slides: usize,
 }
