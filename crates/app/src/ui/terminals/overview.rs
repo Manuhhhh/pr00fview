@@ -297,7 +297,7 @@ impl ReviewView {
                     .children(self.group_close(element, key, ids, cx))
                     .into_any_element(),
             );
-            for tree in project.worktrees {
+            for (place, tree) in project.worktrees.into_iter().enumerate() {
                 // Unique among all of them: its first terminal is in no other folder.
                 let first = tree.sessions.first().map_or(0, |&id| id as usize);
                 let name = tree.branch.unwrap_or_else(|| folder_name(&tree.folder));
@@ -310,6 +310,10 @@ impl ReviewView {
                         .gap(zpx(6.))
                         .px(zpx(12.))
                         .h(zpx(24.))
+                        // A line between one working folder and the next.
+                        .when(place > 0, |el| {
+                            el.mt(zpx(6.)).border_t_1().border_color(rgb(ink::white()))
+                        })
                         .text_size(zpx(12.))
                         .text_color(rgb(ink::muted()))
                         .child(sized_icon(Icon::Git, ink::muted(), 0.75))
