@@ -1,5 +1,5 @@
 //! A draggable scrollbar over any scrolled area: press the track to jump, drag the thumb.
-//! It shows only when the content overflows. The wheel keeps working on the area itself.
+//! It shows only when the content overflows, over a faint track as long as the area. The wheel keeps working on the area itself.
 use super::{editor::Pan, *};
 use crate::ui::theme::ink;
 use gpui::{
@@ -334,7 +334,13 @@ fn paint_ticks(
     }
 }
 
-/// Paints the thumb and handles its presses. True while it is held.
+/// The track under a `thumb` of this RGBA color: the same one, fainter, so it follows any
+/// palette.
+fn track_color(thumb: u32) -> u32 {
+    (thumb & !0xff) | ((thumb & 0xff) / 3)
+}
+
+/// Paints the track and the thumb and handles its presses. True while it is held.
 fn paint(
     id: &ElementId,
     scrolled: &Scrolled,
@@ -382,6 +388,9 @@ fn paint(
             point(bounds.right() - zpx(inset), px(top + at + length)),
         )
     };
+    // How far the scrolled area reaches, so it shows where the thumb can go.
+    let track_fill = rgba(track_color(ink::thumb()));
+    window.paint_quad(fill(bounds, track_fill).corner_radii(zpx(round)));
     window.paint_quad(fill(thumb, color).corner_radii(zpx(round)));
 
     let drag = {
@@ -457,6 +466,16 @@ mod tests {
         assert_eq!(thumb(400., 400., 1_000_000., 0.), Some((0., MIN_THUMB)));
         // A track shorter than the minimum is all thumb.
         assert_eq!(thumb(20., 20., 500., 0.), Some((0., 20.)));
+    }
+
+    #[test]
+    fn the_track_is_a_fainter_thumb_that_still_shows() {
+        // Whatever color a palette gives the thumb, light or dark.
+        for color in [0xffffff48, 0x00000066] {
+            let track = track_color(color);
+            assert_eq!(track >> 8, color >> 8);
+            assert!((1..color & 0xff).contains(&(track & 0xff)));
+        }
     }
 
     #[test]
