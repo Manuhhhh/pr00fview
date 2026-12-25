@@ -54,3 +54,10 @@ code=0
 COMPILER=other bash ci/quality.sh >out 2>err || code=$?
 [ "$code" = 2 ]
 grep -q 'COMPILER must be flint or cargo' err
+# Without a Flint that runs, the gate stops and says so: Cargo does not take its place.
+printf '%s\n' '#!/bin/sh' 'exit 127' > flint
+code=0
+COMPILER=flint bash ci/quality.sh >out 2>err || code=$?
+[ "$code" = 2 ]
+grep -q 'flint does not run' err
+! grep -q '<test>' out || exit 1
