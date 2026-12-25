@@ -81,17 +81,107 @@ function skipTemplate(text, at) {
 /** Past the `close` that ends the `open` at `at`. */
 function skipPair(text, at, open, close) {
   let depth = 0
+  let last = ''
   while (at < text.length) {
-    const c = text[at]
-    if (c === "'" || c === '"') at = skipString(text, at)
-    else if (c === '`') at = skipTemplate(text, at)
-    else {
-      at += 1
-      if (c === open) depth += 1
-      if (c === close && (depth -= 1) === 0) return at
+    const next = skipToken(text, at, last)
+    if (next > at) {
+      last = tokenAfter(text, at, next, last)
+      at = next
+      continue
     }
+    const c = text[at]
+    at += 1
+    if (c === open) depth += 1
+    if (c === close && (depth -= 1) === 0) return at
+    if (c.trim()) last = c
   }
   return text.length
+}
+
+// Words after which a value starts, unlike after a name.
+const BEFORE_VALUE = new Set(['return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'await', 'yield', 'default', 'else', 'do'])
+
+/** Whether a value may start after the token `last`, so that `/` or `<` is not an operator. */
+const startsValue = (last) =>
+  BEFORE_VALUE.has(last) || !(isName(last.at(-1)) || [')', ']', '}'].includes(last))
+
+/** Past the comment, text, regular expression, element or word at `at`; `at` for any other. */
+function skipToken(text, at, last) {
+  const c = text[at]
+  if (c === "'" || c === '"') return skipString(text, at)
+  if (c === '`') return skipTemplate(text, at)
+  if (isComment(text, at)) {
+    const [mark, past] = text[at + 1] === '/' ? ['\n', 0] : ['*/', 2]
+    const end = text.indexOf(mark, at + 2)
+    return end < 0 ? text.length : end + past
+  }
+  if (c === '/' && startsValue(last)) return skipRegex(text, at) ?? at
+  if (c === '<' && elements && startsValue(last)) return skipElement(text, at) ?? at
+  while (isName(text[at])) at += 1
+  return at
+}
+
+const isComment = (text, at) => text[at] === '/' && ['/', '*'].includes(text[at + 1])
+
+/** The last token of code once what goes from `at` to `next` is read: a value ends as `)` does. */
+function tokenAfter(text, at, next, last) {
+  if (isComment(text, at)) return last
+  // A member such as `.return` is a name.
+  return isName(text[at]) ? (last === '.' ? 'a' : text.slice(at, next)) : ')'
+}
+
+/** Past the regular expression at `at`; nothing when its line ends first. */
+function skipRegex(text, at) {
+  let inClass = false
+  for (at += 1; at < text.length && text[at] !== '\n'; at += 1) {
+    if (text[at] === '\\') at += 1
+    else if (text[at] === '[') inClass = true
+    else if (text[at] === ']') inClass = false
+    else if (text[at] === '/' && !inClass) return at + 1
+  }
+  return undefined
+}
+
+// Where each JSX element of the file being read ends, by where it starts, so that none is read
+// twice. Nothing for a file without JSX, where `<` may start a type.
+let elements
+
+/** Past the JSX element at `at`; nothing when it is not one, or does not end. */
+function skipElement(text, at) {
+  if (!elements.has(at)) elements.set(at, readElement(text, at))
+  return elements.get(at)
+}
+
+function readElement(text, at) {
+  const nameAt = (from) => text.slice(from).match(/^[\w$.:-]*/)[0]
+  const name = nameAt(at + 1)
+  at += 1 + name.length
+  if (!name && text[at] !== '>') return undefined
+  while (text[at] !== '>') {
+    if (text[at] === '/' && text[at + 1] === '>') return at + 2
+    if (isComment(text, at)) at = skipToken(text, at, '')
+    else if (text[at] === '{') at = skipPair(text, at, '{', '}')
+    else if (text[at] === '"' || text[at] === "'") {
+      // It has no escapes and may take several lines.
+      const end = text.indexOf(text[at], at + 1)
+      if (end < 0) return undefined
+      at = end + 1
+    } else if (/[\w$:=\s-]/.test(text[at] ?? '')) at += 1
+    else return undefined
+  }
+  for (at += 1; at < text.length; ) {
+    if (text[at] === '{') at = skipPair(text, at, '{', '}')
+    else if (text[at] !== '<') at += 1
+    else if (text[at + 1] === '/') {
+      const closed = nameAt(at + 2)
+      const end = skipSpace(text, at + 2 + closed.length)
+      return closed === name && text[end] === '>' ? end + 1 : undefined
+    } else {
+      at = skipElement(text, at)
+      if (at === undefined) return undefined
+    }
+  }
+  return undefined
 }
 
 /** The text of the literal at `at`, when the argument is only that and has no `${}`. */
@@ -132,15 +222,19 @@ function callAt(text, at) {
   return { open, title: each ? undefined : literal(text, skipSpace(text, open + 1)) }
 }
 
-/** The cases with a literal name, and the lines of those that have another. */
-function cases(text) {
+/**
+ * The cases with a literal name, the lines of those that have another, and whether everything
+ * that is opened is closed: when it is not, a case may be listed in a suite that is not its own.
+ */
+function cases(text, path) {
+  elements = /\.[jt]sx$|\.js$/.test(path) ? new Map() : undefined
   const found = []
   const unread = []
   // Each open block: the name of its suite, `null` when it is not known or repeats what it holds.
   const blocks = []
   let depth = 0
   let pending // what the next `{` opens, and at which depth it was called
-  let before = '' // the last character of code, neither space nor comment
+  let last = '' // the last token of code
   let loop // the depth of the head of a `for` or `while`
   let line = 1
   let counted = 0
@@ -150,18 +244,15 @@ function cases(text) {
   }
   for (let at = 0; at < text.length; ) {
     const c = text[at]
-    const comment = c === '/' && ['/', '*'].includes(text[at + 1])
-    const previous = before
-    if (!comment && c.trim()) before = c
-    if (c === '/' && text[at + 1] === '/') {
-      const end = text.indexOf('\n', at)
-      at = end < 0 ? text.length : end
-    } else if (c === '/' && text[at + 1] === '*') {
-      const end = text.indexOf('*/', at + 2)
-      at = end < 0 ? text.length : end + 2
-    } else if (c === "'" || c === '"') at = skipString(text, at)
-    else if (c === '`') at = skipTemplate(text, at)
-    else if (c === '(' || c === '[') {
+    const next = isName(c) ? at : skipToken(text, at, last)
+    const previous = last
+    if (next > at) {
+      last = tokenAfter(text, at, next, last)
+      at = next
+      continue
+    }
+    if (c.trim() && !isName(c)) last = c
+    if (c === '(' || c === '[') {
       depth += 1
       at += 1
     } else if (c === ')' || c === ']') {
@@ -193,6 +284,7 @@ function cases(text) {
       const start = at
       while (isName(text[at])) at += 1
       const word = text.slice(start, at)
+      last = tokenAfter(text, start, at, last)
       if (text[start - 1] === '.') {
         if (['forEach', 'map', 'flatMap'].includes(word) && text[at] === '(')
           pending = { name: null, depth }
@@ -216,7 +308,7 @@ function cases(text) {
       }
     } else at += 1
   }
-  return { found, unread }
+  return { found, unread, closed: depth === 0 }
 }
 
 function discover({ root, files }) {
@@ -227,10 +319,12 @@ function discover({ root, files }) {
     if (path.split('/').includes('node_modules')) continue
     if (!packageOf(join(workspace, root ?? '', path))) continue
     used = true
-    const { found, unread } = cases(text)
+    const { found, unread, closed } = cases(text, path)
     for (const one of found) declarations.push({ path, ...one })
     if (unread.length)
       warnings.push(`${path}: not listed, their names are not literal: line ${unread.join(', ')}`)
+    if (!closed)
+      warnings.push(`${path}: something is not closed or was not understood, so its suites may be wrong`)
   }
   if (!used) warnings.push('No package with these files depends on Vitest or configures it')
   return { declarations, warnings }
@@ -287,10 +381,13 @@ function readReport(report, file, asked, code, said) {
     counts[test.status] += 1
     const key = [...test.ancestorTitles, test.title].join(SEPARATOR)
     const detail = clipped(test.failureMessages.join('\n'))
-    if ((status === 'failed') !== (detail !== ''))
+    // One that passes when tried again keeps the messages of the times it failed.
+    const retried = status === 'passed' && detail !== ''
+    if (!retried && (status === 'failed') !== (detail !== ''))
       throw new Error(`the status of ${key} contradicts its messages`)
+    if (retried) warnings.push(`${key}: passed after failing: ${detail}`)
     if (found.has(key)) repeated.add(key)
-    found.set(key, { key, status, detail })
+    found.set(key, { key, status, detail: retried ? '' : detail })
     if (status === 'failed') failures.push([key, detail])
   }
   // Two tests with one name cannot be told apart, so neither gets a result.

@@ -106,6 +106,39 @@ it('first', { timeout: 9 }, () => {})`
   assert.deepEqual(warnings, [])
 })
 
+test('Vitest: quotes in markup and in regular expressions do not hide what follows', () => {
+  const text = `const box = <T,>(value: T) => ({ value })
+describe('outer', () => {
+  it('text', () => { render(<p title='a "b'>Don't <br/> say "it {ok ? <b>it's</b> : '}'}</p>) })
+  it('fragment', () => { render(<><Menu.Item on={() => <i>{'{'}</i>} /> isn't</>) })
+  it('regex', () => { expect(/["'\`(/]\\//.test(half / 2)).toBe(1 / 2) })
+  it('returned', () => { return /it's {/.test('') }) // don't {
+})
+it('after', () => { expect(a < b).toBe(size<string>('x')) })`
+  const { declarations, warnings } = list('vitest-run', 'src/a.test.tsx', text)
+  assert.deepEqual(
+    declarations.map(({ key }) => key),
+    ['outer > text', 'outer > fragment', 'outer > regex', 'outer > returned', 'after'],
+  )
+  assert.deepEqual(warnings, [])
+})
+
+test('Vitest: a file that does not close what it opens is said', () => {
+  const { declarations, warnings } = list('vitest-run', 'src/a.test.ts', "describe('a', () => { it('b', () => {})")
+  assert.equal(declarations.length, 1)
+  assert.match(warnings.join(), /src\/a\.test\.ts: .*not closed/)
+  const nested = "it('a', () => {" + '<A>{'.repeat(60)
+  assert.match(list('vitest-run', 'src/a.test.tsx', nested).warnings.join(), /not closed/)
+})
+
+test('Vitest: a test that passes when tried again passes, and says how it failed before', () => {
+  const again = { ...one('flaky', 'passed'), failureMessages: ['Error: first try'] }
+  vitest(report([again, one('steady', 'passed')]), 0)
+  const answer = run('vitest-run', 'src/a.test.ts', ['flaky', 'steady'])
+  assert.deepEqual(statuses(answer), { flaky: 'passed', steady: 'passed' })
+  assert.match(answer.warnings.join(), /flaky: passed after failing: Error: first try/)
+})
+
 test('On Windows the wrappers never take Node from the folder of the project', () => {
   for (const id of ['vitest-run', 'tla-ts-run']) {
     const lines = readFileSync(join(repository, 'extensions', id, 'provider.cmd'), 'utf8').split(/\r?\n/)
@@ -165,7 +198,8 @@ test('Vitest: a report that contradicts itself is no evidence', () => {
     [report(good, { testResults: [] }), 0],
     [report([one('a', 'failed')]), 0],
     [report(good), 3],
-    [report([{ ...one('a', 'passed'), failureMessages: ['x'] }]), 0],
+    [report([{ ...one('a', 'skipped'), failureMessages: ['x'] }]), 0],
+    [report([{ ...one('a', 'failed'), failureMessages: [] }]), 1],
   ]
   for (const [value, code] of cases) {
     vitest(value, code)

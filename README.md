@@ -645,7 +645,8 @@ Then **Allow…** them in **Settings → Extensions**. Leave the built-in Vitest
 that project, or its files are listed twice.
 
 - **Vitest run**: ✓ or × for each test with a literal name. When an error happens outside the
-  tests, none counts as passed.
+  tests, none counts as passed. One that passes only when tried again (`retry`) gets a ✓ and a
+  warning with how it failed before.
 - **TLA-ts run**: the invariants are listed under **Tests**. One gets a ✓ when TLA-ts explored every
   state and says that it checked that invariant. A violated one gets a × with the steps to it, and the
   others stay without a result, because TLA-ts stops there. The model is checked in place, not in
