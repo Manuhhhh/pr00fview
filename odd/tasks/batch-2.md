@@ -15,8 +15,9 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S7.** Footer buttons run the declared command of their label; the agent says whether it overrides the extension's, which stays in the button's list.
 - **S8.** Integrated agent mode (docs/agent-integrations.md), then a resource monitor that postpones commands, in that mode only.
 - **S9.** Follow-ups of the review of batch 1: `close` acts on a worker with no reported state and selects by folder; `Dismiss` is lost with no window; a report line can stall after some Enter or wheel input; a flaky 200 ms wait test.
-- **S10.** "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos": an orchestrator's workers can be collapsed in the terminal lists.
+- **S10.** "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos": an orchestrator's workers can be collapsed in the terminal lists. "Y uno de estos por sesion, no por agente" (screenshot of the collapsed rail showing P, F, F): the rail has one icon per session, the orchestrator's with its workers in it (assumption), which still signals a worker that needs you or failed.
 - **S11.** Advisories of the wave A review: an unreadable task list renews the notice every 2 s and drops the last list read; a failed worktree listing looks like a folder outside Git; no process test covers `report` marking a task.
+- **S12.** "quizas mas que workspaces se podrian llamar work branches o algo asi", then "Vamos con sessions": the terminal workspaces of the side bar are called **Sessions** in the interface and the docs. Opened folders keep their name.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -35,6 +36,7 @@ Wave A (independent):
 - T9 (S10) worker. running on feat/collapse-workers
 
 - T10 (S11) pending; with wave B
+- T11 (S12) inline, after T8 and T9 are integrated (same files). pending
 
 Wave B:
 - T4 (S4) pending
@@ -53,3 +55,5 @@ Wave C:
 - 2026-12-25 (user, verbatim): "Podes detenerte si algo requiere reiniciar el ide".
 - 2026-12-25 (user, verbatim): "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos".
 - 2026-12-25: wave A integrated. Conflict in ui/terminals.rs solved by keeping both exports. Verifier found the task list errors blamed on the terminal service and an overflow; both fixed. Native review of 433c570..HEAD (risk, resilience, reliability) approved, advisories in S11. Nothing of wave A was seen on a screen.
+- 2026-12-25 (user, verbatim): "quizas mas que workspaces se podrian llamar work branches o algo asi" (screenshot of the Workspaces block), then "Vamos con sessions".
+- 2026-12-25 (user, verbatim): "Tambien quiero que se pueda contraer este menu", "contraer por ejemplo proofview para no mostrar los subagentes" (screenshot of the Terminals panel), "Y uno de estos por sesion, no por agente" (screenshot of the rail).
