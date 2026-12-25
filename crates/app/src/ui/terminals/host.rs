@@ -71,14 +71,16 @@ impl ReviewView {
                 } else {
                     // What an unreachable service said last is no longer current.
                     self.terminals.agents.clear();
+                    self.terminals.free.clear();
                 }
                 self.terminals.link = link;
             }
             Update::Snapshot(records) => {
                 self.terminals.sessions.reconcile(&records);
                 self.close_lost_terminals(cx);
-                // The agents follow the snapshot.
+                // The agents and the free shells follow the snapshot.
                 self.terminals.agents.clear();
+                self.terminals.free.clear();
                 // Return to the terminal that was on screen, if it still runs.
                 let visible = self.terminals.restore.take();
                 if !self.terminals.shown
@@ -92,6 +94,7 @@ impl ReviewView {
                 self.terminals.sessions.set_state(tab, state);
                 if state != TabState::Live {
                     self.terminals.agents.remove(&tab);
+                    self.terminals.free.remove(&tab);
                 }
             }
             // A row changes where it is: nothing takes the focus or answers for the user.
@@ -103,6 +106,12 @@ impl ReviewView {
                 if let Some(chime) = chime(before, presence) {
                     self.chime(chime, self.terminals.on_screen(tab), cx);
                 }
+            }
+            Update::Free(tab, folder) => {
+                match folder {
+                    Some(folder) => self.terminals.free.insert(tab, folder),
+                    None => self.terminals.free.remove(&tab),
+                };
             }
             Update::Screen(tab, screen) => {
                 if self.terminals.streaming == Some(tab) {

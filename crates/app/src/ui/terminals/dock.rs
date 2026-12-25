@@ -9,6 +9,7 @@ use pr00fview_core::{
     domain::{
         keys::KeyPress,
         panel::{Category, Identity, Relation},
+        terminal::{Session, TabState},
     },
     ports::terminal::Command,
 };
@@ -29,6 +30,24 @@ const MIN_HEIGHT: f32 = 120.;
 /// `text` as one word of a shell command.
 pub(in crate::ui) fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// `command` after going to `folder`, and not run at all if that fails: one that joins
+/// several is kept as one.
+fn moved(folder: &Path, command: &str) -> String {
+    let folder = quoted(&folder.to_string_lossy());
+    match command.contains([';', '&', '|', '#']) {
+        true => format!("cd {folder} && eval {}", quoted(command)),
+        false => format!("cd {folder} && {command}"),
+    }
+}
+
+/// A line for a shell.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ui) struct Typed {
+    pub line: String,
+    /// The shell was there before, maybe with something written.
+    pub reused: bool,
 }
 
 impl ReviewView {
@@ -153,43 +172,81 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// A new shell in `folder` for `command`, as a tab of the project's one workspace for
-    /// commands, which is listed the first time.
+    /// A shell for `command`, as a tab of the project's one workspace for commands, which is
+    /// listed the first time: one of its tabs that waits for a command or, when all are in
+    /// use, a new one. Gives the tab and what has to be typed in it.
     pub(in crate::ui) fn command_tab(
         &mut self,
         folder: &Path,
         command: &str,
         cx: &mut Context<Self>,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Typed)> {
         let root = self
             .scoped_root()
             .cloned()
             .unwrap_or_else(|| folder.to_path_buf());
         let project = root.file_name().unwrap_or(root.as_os_str());
         let name = format!("{} · run", project.to_string_lossy());
-        let sessions = &mut self.terminals.sessions;
         // Found by what is stored of it, so it is still the one after a restart.
-        let listed = sessions
-            .all()
-            .iter()
-            .find(|s| s.cwd == root && s.name == name)
-            .map(|s| s.id);
-        let (id, tab) = match listed {
-            Some(id) => (id, sessions.open_tab(id)?),
-            None => {
-                let id = self.list_terminal(&root, cx);
-                self.terminals.sessions.rename(id, &name);
-                (id, self.terminals.sessions.get(id)?.active_tab().id)
+        let listed = self.terminals.sessions.all().iter();
+        let listed = listed
+            .filter(|s| s.cwd == root && s.name == name)
+            .map(|s| (s.id, self.free_tab(s, folder, command)))
+            .next();
+        let (id, tab, typed) = match listed {
+            Some((id, Some((tab, moves)))) => {
+                self.terminals.sessions.select_tab(id, tab);
+                // Not to be taken again before the service says that it waits.
+                self.terminals.free.remove(&tab);
+                let line = match moves {
+                    true => moved(folder, command),
+                    false => command.to_owned(),
+                };
+                (id, tab, Typed { line, reused: true })
+            }
+            listed => {
+                let (id, tab) = match listed {
+                    Some((id, _)) => (id, self.terminals.sessions.open_tab(id)?),
+                    None => {
+                        let id = self.list_terminal(&root, cx);
+                        self.terminals.sessions.rename(id, &name);
+                        (id, self.terminals.sessions.get(id)?.active_tab().id)
+                    }
+                };
+                self.launch_in(tab, folder.to_path_buf());
+                let line = command.to_owned();
+                (
+                    id,
+                    tab,
+                    Typed {
+                        line,
+                        reused: false,
+                    },
+                )
             }
         };
         self.terminals.sessions.rename_tab(tab, command);
-        self.launch_in(tab, folder.to_path_buf());
         self.terminals.selected = Some(id);
         self.terminals.dock_tab = Some(tab);
-        Some(tab)
+        Some((tab, typed))
     }
 
-    /// Types `command` in a shell of its own, where it can be read and stopped.
+    /// The tab of `session` whose shell waits for a command, and whether it has to change its
+    /// folder: rather the one that ran the same command, then one already in `folder`.
+    fn free_tab(&self, session: &Session, folder: &Path, command: &str) -> Option<(u64, bool)> {
+        if self.terminals.link != Link::Connected {
+            return None;
+        }
+        let live = session.tabs.iter().filter(|t| t.state == TabState::Live);
+        let free = live.filter_map(|t| Some((t.id, self.terminals.free.get(&t.id)? != folder)));
+        // The shells of Windows do not share a way to change it and go on only if they could,
+        // and a name with a line break would be typed as another command.
+        let typed = !cfg!(windows) && !folder.to_string_lossy().chars().any(char::is_control);
+        free.filter(|(_, moves)| typed || !*moves)
+            .min_by_key(|(tab, moves)| (session.tab_name(*tab) != Some(command), *moves))
+    }
+
+    /// Types `command` in a shell where it can be read and stopped.
     pub(in crate::ui) fn run_line(
         &mut self,
         folder: &Path,
@@ -197,19 +254,33 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.command_tab(folder, &command, cx).is_none() {
+        let Some((_, typed)) = self.command_tab(folder, &command, cx) else {
             return;
-        }
+        };
         self.open_dock(window, cx);
-        self.terminals.command(Command::Paste(command));
-        self.terminals.command(Command::Key(KeyPress {
-            key: "enter".into(),
-            text: None,
-            control: false,
-            alt: false,
-            shift: false,
-            platform: false,
-        }));
+        self.type_line(typed);
+    }
+
+    pub(in crate::ui) fn type_line(&self, typed: Typed) {
+        let press = |key: &str, control| {
+            self.terminals.command(Command::Key(KeyPress {
+                key: key.into(),
+                control,
+                ..KeyPress::default()
+            }));
+        };
+        if typed.reused {
+            // What was left half written is not part of the command.
+            match cfg!(windows) {
+                true => press("escape", false),
+                false => {
+                    press("e", true);
+                    press("u", true);
+                }
+            }
+        }
+        self.terminals.command(Command::Paste(typed.line));
+        press("enter", false);
     }
 
     /// The tests of the open file that can be run from here.
@@ -314,5 +385,15 @@ mod tests {
     fn a_file_name_stays_one_word_of_the_command() {
         assert_eq!(super::quoted("a b.blood"), "'a b.blood'");
         assert_eq!(super::quoted("x'; rm -rf ~ #"), r"'x'\''; rm -rf ~ #'");
+    }
+
+    #[test]
+    fn a_command_of_several_runs_whole_in_its_folder_or_not_at_all() {
+        let moved = |command| super::moved("/w/it's here".as_ref(), command);
+        assert_eq!(moved("cargo run"), r"cd '/w/it'\''s here' && cargo run");
+        for command in ["a; b", "a & b", "a || b", "a # b"] {
+            let whole = format!(r"cd '/w/it'\''s here' && eval '{command}'");
+            assert_eq!(moved(command), whole);
+        }
     }
 }

@@ -316,6 +316,10 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             "agent": presence.map(|p| p.agent.command()),
             "activity": presence.and_then(|p| p.activity).map(activity),
         }),
+        Update::Free(tab, folder) => json!({
+            "is": "free", "tab": tab,
+            "folder": folder.as_ref().map(|f| f.to_string_lossy()),
+        }),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Failed(Fault::MissingFolder(path)) => {
             json!({"is": "failed", "folder": path.to_string_lossy()})
@@ -355,6 +359,10 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             Update::Screen(number(&value["tab"])?, Arc::new(screen))
         }
         "agent" => Update::Agent(number(&value["tab"])?, read_presence(value)),
+        "free" => Update::Free(
+            number(&value["tab"])?,
+            value["folder"].as_str().map(Into::into),
+        ),
         "copied" => Update::Copied(value["text"].as_str()?.into()),
         "failed" => Update::Failed(if let Some(folder) = value["folder"].as_str() {
             Fault::MissingFolder(folder.into())
@@ -541,6 +549,10 @@ mod tests {
                     Some(Update::Agent(3, read)) if read == presence
                 ));
             }
+        }
+        for folder in [None, Some("/a b".into())] {
+            let sent = encode_update(&Update::Free(3, folder.clone())).unwrap();
+            assert!(matches!(decode_update(&sent), Some(Update::Free(3, read)) if read == folder));
         }
         let sent = encode_update(&Update::Agent(3, None)).unwrap();
         assert!(matches!(decode_update(&sent), Some(Update::Agent(3, None))));

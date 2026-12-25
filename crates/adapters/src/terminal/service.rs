@@ -48,6 +48,8 @@ const PENDING_EVENTS: usize = 1024;
 const PENDING_WORK: usize = 64;
 /// How often the foreground programs are looked at, while a program is running.
 const PROBE: Duration = Duration::from_millis(500);
+/// How long after something was typed a shell can be told to be waiting.
+const SETTLED: Duration = Duration::from_millis(300);
 
 enum Work {
     Connected(u64, Stream),
@@ -107,9 +109,20 @@ struct Terminal {
     records: Records,
     /// What the windows were last told.
     presence: Option<Presence>,
+    /// Where its shell was waiting, as they were last told.
+    free: Option<PathBuf>,
+    /// When something was last typed: a command takes a moment to start after it.
+    typed: Instant,
 }
 
 impl Terminal {
+    /// Where the shell waits for a command, once what was typed had time to start.
+    fn waiting(&self) -> Option<PathBuf> {
+        (self.typed.elapsed() >= SETTLED && pty::at_prompt(&self.master, &self.leader))
+            .then(|| self.cwd())
+            .flatten()
+    }
+
     fn front(&self) -> Option<pty::Front> {
         (self.state == TabState::Live)
             .then(|| pty::front(&self.master, &self.leader))
@@ -328,6 +341,9 @@ impl Service {
                     if let Some(presence) = self.terminals.get(&name).and_then(|t| t.presence) {
                         self.send(id, &Update::Agent(name.1, Some(presence)));
                     }
+                    if let Some(folder) = self.terminals.get(&name).and_then(|t| t.free.clone()) {
+                        self.send(id, &Update::Free(name.1, Some(folder)));
+                    }
                 }
             }
             Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
@@ -504,6 +520,8 @@ impl Service {
             reporter: None,
             records: Records::default(),
             presence: None,
+            free: None,
+            typed: Instant::now(),
         })
     }
 
@@ -523,6 +541,19 @@ impl Service {
                 ring(worth);
             }
             self.announce(&name.0, &Update::Agent(name.1, presence));
+        }
+        self.tell_free(name);
+    }
+
+    /// Tells the windows when the shell of a terminal starts or stops waiting for a command.
+    fn tell_free(&mut self, name: &Name) {
+        let Some(terminal) = self.terminals.get_mut(name) else {
+            return;
+        };
+        let free = terminal.waiting();
+        if free != terminal.free {
+            terminal.free.clone_from(&free);
+            self.announce(&name.0, &Update::Free(name.1, free));
         }
     }
 
@@ -593,6 +624,14 @@ impl Service {
         if let Some(bytes) = bytes(&terminal.emulator)
             && terminal.input.try_send(bytes).is_ok()
         {
+            terminal.typed = Instant::now();
+            // A command may be over before the next look, and is told as one all the same.
+            if terminal.free.take().is_some() {
+                self.announce(&name.0, &Update::Free(name.1, None));
+            }
+            let Some(terminal) = self.terminals.get_mut(&name) else {
+                return;
+            };
             // Sending an unchanged screen now would make the echo wait for the next frame.
             if terminal.emulator.follow_input() {
                 self.redraw(&name);

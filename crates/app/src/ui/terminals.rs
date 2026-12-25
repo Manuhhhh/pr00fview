@@ -184,6 +184,8 @@ pub(super) struct Terminals {
     screen: Option<(u64, Arc<Screen>)>,
     /// The agent in each tab's foreground. Never stored: only the service knows it.
     agents: HashMap<u64, Presence>,
+    /// The folder of each tab whose shell waits for a command.
+    pub(super) free: HashMap<u64, PathBuf>,
     /// The tab the service was last told is on screen.
     streaming: Option<u64>,
     pub(in crate::ui) saved: SavedList,
@@ -232,6 +234,7 @@ impl Terminals {
             problem: None,
             screen: None,
             agents: HashMap::new(),
+            free: HashMap::new(),
             streaming: None,
             saved: SavedList::default(),
             restore: None,

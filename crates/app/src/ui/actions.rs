@@ -1,5 +1,7 @@
-//! The run, check, test and lint buttons of the footer. A button with one way does it at
-//! once; with more, or with a command that did not come with the app, it lists them first.
+//! The run, check, test and lint buttons of the footer. They act on the whole workspace,
+//! whatever file is open; what can be done with that file alone is listed after it. A button
+//! with one way does it at once; with more, with a command that did not come with the app or
+//! with one for the file only, it lists them first.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -46,16 +48,8 @@ pub(super) struct Offer {
     built_in: bool,
     /// The panel does the same and shows the results.
     in_panel: bool,
-}
-
-/// Where a program runs for a file of `package`: there or, when it is a library, in any of
-/// the project's programs.
-fn programs_of<'a>(package: &Path, programs: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
-    let all: Vec<PathBuf> = programs.cloned().collect();
-    match all.iter().any(|p| p == package) {
-        true => vec![package.to_path_buf()],
-        false => all,
-    }
+    /// It is for the open file, not for the workspace.
+    of_file: bool,
 }
 
 /// The packages `action` runs a program of, if that is what it does.
@@ -89,6 +83,7 @@ fn offer(out: &mut Vec<Offer>, source: &Source, action: &Action, folder: PathBuf
         in_panel: source.built_in
             && source.id != FLINT
             && IN_PANEL.contains(&action.command.as_str()),
+        of_file: action.needs_file(),
     };
     let same = |o: &Offer| (o.kind, &o.folder, &o.line) == (offer.kind, &offer.folder, &offer.line);
     if source.id != FLINT || !out.iter().any(same) {
@@ -96,8 +91,7 @@ fn offer(out: &mut Vec<Offer>, source: &Source, action: &Action, folder: PathBuf
     }
 }
 
-/// What `sources` offer for the project, with no file to tell which part of it is meant:
-/// each of its programs, and each of its `folders` for the rest. An extension without any
+/// What `sources` offer for the project, whichever file is open: each of its programs, and each of its `folders` for the rest. An extension without any
 /// known runs in the project's own folder, when a file of its kind is there.
 fn project_offers(
     sources: &[Source],
@@ -132,9 +126,9 @@ fn is_blood_entry(package: Option<&PathBuf>, text: &str, programs: &Programs) ->
     })
 }
 
-/// What `sources` offer for `file`. `package` gives the package of an extension holding it,
-/// and `programs` are the packages that can be run.
-fn offers(
+/// What `sources` offer for `file` alone. `package` gives the package of an extension
+/// holding it.
+fn file_offers(
     sources: &[Source],
     file: &str,
     text: &str,
@@ -144,34 +138,24 @@ fn offers(
     let mut out: Vec<Offer> = Vec::new();
     for source in sources {
         let found = package(source.id);
-        for action in source
-            .actions
-            .iter()
-            .filter(|a| !a.project && a.handles(file, text))
-        {
-            if action.in_package && found.is_none() {
-                continue;
-            }
-            let folder = found.clone().unwrap_or_default();
-            let Some(inside) = Path::new(file)
-                .strip_prefix(&folder)
-                .ok()
-                .and_then(Path::to_str)
-            else {
-                continue;
-            };
-            let folders = match runnable(action, programs) {
-                Some(programs) => programs_of(&folder, programs.iter()),
-                None if action.command.starts_with("blood run")
-                    && is_blood_entry(found.as_ref(), text, programs) =>
-                {
-                    Vec::new()
-                }
-                None => vec![folder.clone()],
-            };
-            for folder in folders {
-                offer(&mut out, source, action, folder, inside);
-            }
+        let folder = found.clone().unwrap_or_default();
+        let Some(inside) = Path::new(file)
+            .strip_prefix(&folder)
+            .ok()
+            .and_then(Path::to_str)
+        else {
+            continue;
+        };
+        let entry = is_blood_entry(found.as_ref(), text, programs);
+        let of_file = source.actions.iter().filter(|a| {
+            a.needs_file()
+                && !a.project
+                && a.handles(file, text)
+                && (found.is_some() || !a.in_package)
+                && !(entry && a.command.starts_with("blood run"))
+        });
+        for action in of_file {
+            offer(&mut out, source, action, folder.clone(), inside);
         }
     }
     out
@@ -185,8 +169,35 @@ enum Way {
     AllTests,
     /// The tests of the open file, run by the panel.
     FileTests,
-    /// The installed linters, with their findings.
+    /// The installed linters over the open file, with their findings.
     Linters,
+}
+
+impl Way {
+    /// Whether it leaves the rest of the workspace out.
+    fn of_file(&self) -> bool {
+        match self {
+            Way::Type(offer) => offer.of_file,
+            Way::AllTests => false,
+            Way::FileTests | Way::Linters => true,
+        }
+    }
+
+    /// Whether the button may do it with no list before: a command of an installed extension
+    /// is read first, and so is that the open file is all it covers.
+    fn direct(&self) -> bool {
+        !self.of_file() && !matches!(self, Way::Type(o) if !o.built_in)
+    }
+}
+
+/// The name of a command for the open file, which says so once.
+fn file_label(label: &str) -> String {
+    let this = tr("Este archivo", "This file");
+    let said = label.to_lowercase();
+    match said.contains("this file") || said.contains("este archivo") {
+        true => label.to_owned(),
+        false => format!("{this} · {label}"),
+    }
 }
 
 /// The ways to test: the panel's own, then the commands it does not replace. With no test
@@ -195,7 +206,9 @@ fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> 
     let all = listed.then_some(Way::AllTests);
     let file = tested.then_some(Way::FileTests);
     let typed = typed.filter(|o| !(listed && o.in_panel)).map(Way::Type);
-    all.into_iter().chain(file).chain(typed).collect()
+    let (of_file, typed): (Vec<_>, Vec<_>) = typed.partition(Way::of_file);
+    let whole = all.into_iter().chain(typed);
+    whole.chain(file).chain(of_file).collect()
 }
 
 impl ReviewView {
@@ -267,25 +280,19 @@ impl ReviewView {
             let typed = !file.chars().any(char::is_control);
             typed.then(|| (file, draft.editor.read(cx).text()))
         });
-        let of_file = open.map(|(file, text)| self.file_offers(&sources, file, text));
-        // With no file, or one without commands such as a README, the whole project is meant.
-        of_file
-            .filter(|found| !found.is_empty())
-            .unwrap_or_else(|| {
-                let ext = &self.ext;
-                project_offers(&sources, &ext.programs, &ext.folders, &ext.suffixes)
-            })
-    }
-
-    fn file_offers(&self, sources: &[Source], file: &str, text: &str) -> Vec<Offer> {
-        offers(sources, file, text, &self.ext.programs, |id| {
-            let found = self.ext.detections.get(id)?;
-            found
-                .iter()
-                .filter(|d| Path::new(file).starts_with(&d.root))
-                .max_by_key(|d| d.root.components().count())
-                .map(|d| d.root.clone())
-        })
+        let ext = &self.ext;
+        let mut offered = project_offers(&sources, &ext.programs, &ext.folders, &ext.suffixes);
+        if let Some((file, text)) = open {
+            offered.extend(file_offers(&sources, file, text, &ext.programs, |id| {
+                let found = ext.detections.get(id)?;
+                found
+                    .iter()
+                    .filter(|d| Path::new(file).starts_with(&d.root))
+                    .max_by_key(|d| d.root.components().count())
+                    .map(|d| d.root.clone())
+            }));
+        }
+        offered
     }
 
     fn take_way(&mut self, way: Way, window: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -353,14 +360,18 @@ impl ReviewView {
                 let typed = offered.iter().filter(|o| o.kind == kind).cloned();
                 let ways = match kind {
                     ActionKind::Test => test_ways(tested, listed, typed),
-                    ActionKind::Lint if lintable => std::iter::once(Way::Linters)
-                        .chain(typed.map(Way::Type))
-                        .collect(),
+                    ActionKind::Lint => {
+                        let (of_file, whole): (Vec<_>, Vec<_>) = typed.partition(|o| o.of_file);
+                        let whole = whole.into_iter().map(Way::Type);
+                        whole
+                            .chain(lintable.then_some(Way::Linters))
+                            .chain(of_file.into_iter().map(Way::Type))
+                            .collect()
+                    }
                     _ => typed.map(Way::Type).collect(),
                 };
                 let first = ways.first()?.clone();
-                // A command from an installed extension is read before it is run.
-                let direct = ways.len() == 1 && !matches!(&first, Way::Type(o) if !o.built_in);
+                let direct = ways.len() == 1 && first.direct();
                 let open = self.terminals.actions_menu == Some(kind);
                 let button = footer_button(id, mark, label, color)
                     .when(open, |el| el.track_scroll(&self.terminals.actions_button))
@@ -398,16 +409,20 @@ impl ReviewView {
                         Some("") | None => ".",
                         Some(folder) => folder,
                     };
-                    let label = match several {
-                        true => format!("{} · {place}", offer.label),
+                    let label = match offer.of_file {
+                        true => file_label(&offer.label),
                         false => offer.label.clone(),
+                    };
+                    let label = match several {
+                        true => format!("{label} · {place}"),
+                        false => label,
                     };
                     (label, Some(offer.line.clone()))
                 }
                 Way::AllTests => (tr("Todos los tests", "All tests").to_owned(), None),
                 Way::FileTests => (tr("Este archivo", "This file").to_owned(), None),
                 Way::Linters => (
-                    tr("Linters instalados", "Installed linters").to_owned(),
+                    file_label(tr("linters instalados", "installed linters")),
                     None,
                 ),
             };
@@ -486,7 +501,7 @@ mod tests {
             cargo: "cargo",
         }];
         let shown = |file: &str| -> Vec<(String, PathBuf)> {
-            let found = offers(&sources, file, "FROM a\n", &Programs::default(), |_| None);
+            let found = file_offers(&sources, file, "FROM a\n", &Programs::default(), |_| None);
             found.into_iter().map(|o| (o.line, o.folder)).collect()
         };
         for file in ["Dockerfile", "api/Dockerfile.dev", "web.dockerfile"] {
@@ -497,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blood_package_runs_its_entry_and_a_loose_file_runs_itself() {
+    fn a_blood_file_runs_itself_unless_it_is_the_entry_of_its_package() {
         let run = |label, command, in_package: bool| Action {
             suffixes: vec![".blood".into()],
             contains: (!in_package).then(|| "fn main(".into()),
@@ -518,25 +533,19 @@ mod tests {
             ..cargo(&["other"])
         };
         let shown = |file: &str, text: &str, package: Option<&str>| -> Vec<(String, PathBuf)> {
-            let found = offers(&sources, file, text, &programs, |_| {
+            let found = file_offers(&sources, file, text, &programs, |_| {
                 package.map(PathBuf::from)
             });
             found.into_iter().map(|o| (o.line, o.folder)).collect()
         };
-        let entry = ("blood run".to_owned(), PathBuf::from("app"));
-        let only = std::slice::from_ref(&entry);
         let main = "namespace sandbox\n\npub fn main() {}\n";
         // By its path, the entry would not find the rest of its package.
-        assert_eq!(shown("app/main.blood", main, Some("app")), only);
-        assert_eq!(shown("app/sim.blood", "", Some("app")), only);
-        assert_eq!(shown("lib/a.blood", "", Some("lib")), only);
+        assert_eq!(shown("app/main.blood", main, Some("app")), []);
+        assert_eq!(shown("app/sim.blood", "", Some("app")), []);
         let tool = "namespace sandbox.tool\n\npub fn main() {}\n";
         assert_eq!(
             shown("app/tool.blood", tool, Some("app")),
-            [
-                entry.clone(),
-                ("blood run 'tool.blood'".into(), "app".into())
-            ]
+            [("blood run 'tool.blood'".into(), "app".into())]
         );
         assert_eq!(
             shown("a.blood", "fn main() {}", None),
@@ -545,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn with_no_file_the_programs_and_the_folders_of_the_project_are_offered() {
+    fn whatever_file_is_open_the_programs_and_the_folders_of_the_project_are_offered() {
         let whole = |kind, command| Action {
             project: true,
             ..action(kind, "All", command, true)
@@ -585,20 +594,20 @@ mod tests {
         // Nothing is known of the other's packages: a file of its kind is enough.
         assert_eq!(shown(&[".rs"])[..3], of_blood);
         assert_eq!(shown(&[".rs"])[3..], [line("pytest", "")]);
-        // The ones of the whole project stay out of a file's.
-        let of_file = offers(&sources[..1], "app/a.rs", "", &programs, |_| {
+        // Those of the open file are only its own.
+        let of_file = file_offers(&sources[..1], "app/a.rs", "", &programs, |_| {
             Some("app".into())
         });
         let of_file: Vec<_> = of_file.iter().map(|o| o.line.as_str()).collect();
-        assert_eq!(of_file, ["blood run", "blood check 'a.rs'"]);
+        assert_eq!(of_file, ["blood check 'a.rs'"]);
     }
 
     #[test]
-    fn each_way_runs_in_its_package_with_the_file_named_from_there() {
+    fn what_is_for_the_file_runs_in_its_package_and_names_it_from_there() {
         let actions = [
             action(ActionKind::Run, "Dev", "{cargo} run", true),
-            action(ActionKind::Run, "Release", "{cargo} run --release", true),
             action(ActionKind::Check, "One", "rustc {file}", false),
+            action(ActionKind::Check, "Inside", "tsc {file}", true),
         ];
         let sources = [Source {
             id: "rust-tests",
@@ -606,47 +615,50 @@ mod tests {
             actions: &actions,
             cargo: "cargo",
         }];
-        let inside = offers(&sources, "app/src/a b.rs", "", &cargo(&["app"]), |_| {
+        let none = Programs::default();
+        let inside = file_offers(&sources, "app/src/a b.rs", "", &none, |_| {
             Some("app".into())
         });
         let lines: Vec<_> = inside.iter().map(|o| o.line.as_str()).collect();
-        assert_eq!(
-            lines,
-            ["cargo run", "cargo run --release", "rustc 'src/a b.rs'"]
-        );
+        assert_eq!(lines, ["rustc 'src/a b.rs'", "tsc 'src/a b.rs'"]);
         assert!(inside.iter().all(|o| o.folder == Path::new("app")));
-        let outside = offers(&sources, "a.rs", "", &cargo(&[]), |_| None);
+        assert!(inside.iter().all(|o| o.of_file));
+        let outside = file_offers(&sources, "a.rs", "", &none, |_| None);
         assert_eq!(outside.len(), 1);
+        assert_eq!(
+            file_label("One"),
+            format!("{} · One", tr("Este archivo", "This file"))
+        );
+        assert_eq!(file_label("Vitest, this file"), "Vitest, this file");
     }
 
     #[test]
-    fn a_library_runs_any_program_of_the_project() {
-        let actions = [
-            action(ActionKind::Run, "Dev", "{cargo} run", true),
-            action(ActionKind::Test, "All tests", "{cargo} test", true),
-        ];
-        let sources = [Source {
-            id: "rust-tests",
-            built_in: true,
-            actions: &actions,
-            cargo: "cargo",
-        }];
-        let shown = |programs: &[&str]| -> Vec<(String, PathBuf)> {
-            let found = offers(&sources, "lib/src/a.rs", "", &cargo(programs), |_| {
-                Some("lib".into())
-            });
-            found.into_iter().map(|o| (o.line, o.folder)).collect()
+    fn a_button_does_at_once_only_what_covers_the_workspace() {
+        let offer = |built_in, of_file| Offer {
+            kind: ActionKind::Run,
+            label: "Build".into(),
+            folder: PathBuf::new(),
+            line: "x".into(),
+            built_in,
+            in_panel: false,
+            of_file,
         };
-        let run = |folder: &str| ("cargo run".to_owned(), PathBuf::from(folder));
-        let test = ("cargo test".to_owned(), PathBuf::from("lib"));
-        assert_eq!(shown(&["app"]), [run("app"), test.clone()]);
-        assert_eq!(shown(&["app", "lib"]), [run("lib"), test.clone()]);
-        // Which of several is meant is for the user to say.
+        assert!(Way::Type(offer(true, false)).direct());
+        assert!(Way::AllTests.direct());
+        assert!(!Way::Type(offer(true, true)).direct());
+        assert!(!Way::Type(offer(false, false)).direct());
+        assert!(!Way::FileTests.direct() && !Way::Linters.direct());
+        // The workspace comes first, then the file.
+        let typed = [offer(true, true), offer(true, false)];
         assert_eq!(
-            shown(&["app", "tool"]),
-            [run("app"), run("tool"), test.clone()]
+            test_ways(true, true, typed.clone().into_iter()),
+            [
+                Way::AllTests,
+                Way::Type(typed[1].clone()),
+                Way::FileTests,
+                Way::Type(typed[0].clone())
+            ]
         );
-        assert_eq!(shown(&[]), [test]);
     }
 
     #[test]
@@ -664,7 +676,9 @@ mod tests {
                 source("rust-tests", &rust, compiler),
                 source(FLINT, &flint, "flint"),
             ];
-            let found = offers(&sources, "a.rs", "", &cargo(&[]), |_| Some("".into()));
+            let root = || vec![PathBuf::new()];
+            let folders = [("rust-tests".into(), root()), (FLINT.into(), root())].into();
+            let found = project_offers(&sources, &cargo(&[]), &folders, &HashSet::new());
             found
                 .into_iter()
                 .map(|o| (o.line, o.in_panel))
@@ -691,13 +705,14 @@ mod tests {
                 actions: &actions,
                 cargo: "cargo",
             }];
-            offers(&sources, "a.rs", "", &cargo(&[]), |_| Some("".into()))
+            let folders = [("rust-tests".to_owned(), vec![PathBuf::new()])].into();
+            project_offers(&sources, &cargo(&[]), &folders, &HashSet::new())
         };
         let [plain, release] = <[Offer; 2]>::try_from(typed(true)).unwrap();
         let both = || vec![plain.clone(), release.clone()].into_iter();
         assert_eq!(
             test_ways(true, true, both()),
-            [Way::AllTests, Way::FileTests, Way::Type(release.clone())]
+            [Way::AllTests, Way::Type(release.clone()), Way::FileTests]
         );
         // Nothing listed: the command is the only way left.
         assert_eq!(

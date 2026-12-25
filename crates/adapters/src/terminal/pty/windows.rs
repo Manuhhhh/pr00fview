@@ -225,6 +225,12 @@ pub fn kill(leader: &Leader) {
     leader.0.job.kill();
 }
 
+/// Whether the shell runs nothing. Windows does not tell who has the terminal, so what it
+/// left in the background counts as running.
+pub fn at_prompt(_: &Master, shell: &Leader) -> bool {
+    shell.0.job.members().len() == 1
+}
+
 pub fn cwd(master: &Master) -> Option<PathBuf> {
     let folder = &master.folder;
     Some(

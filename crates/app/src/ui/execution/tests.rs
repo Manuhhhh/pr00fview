@@ -696,6 +696,26 @@ fn commands_of_a_package_are_offered_once_the_gathered_packages_are_kept() {
                 .map(|o| (o.folder.as_path(), o.line.as_str()))
                 .collect();
             assert_eq!(ran, [(Path::new("pkg"), "bun run 'counter.ts'")]);
+
+            // The workspace comes first, wherever the open file is.
+            let actions = &mut Arc::get_mut(&mut v.services).unwrap().external.actions[0].1;
+            actions.push(pr00fview_core::domain::actions::Action {
+                command: "bun run dev".into(),
+                ..actions[0].clone()
+            });
+            let folders = vec!["other".into(), "pkg".into()];
+            v.ext.folders.insert("vitest".into(), folders);
+            let offered = v.offered(cx);
+            let ran: Vec<_> = offered
+                .iter()
+                .map(|o| (o.folder.to_str().unwrap(), o.line.as_str()))
+                .collect();
+            let expected = [
+                ("other", "bun run dev"),
+                ("pkg", "bun run dev"),
+                ("pkg", "bun run 'counter.ts'"),
+            ];
+            assert_eq!(ran, expected);
         });
         // Quitting from inside `run` leaves the loop waiting: it is asked from a task.
         until(cx, view, |_| true, |cx| cx.quit());

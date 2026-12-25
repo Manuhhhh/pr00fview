@@ -380,7 +380,7 @@ icon: press it to show that terminal in the panel; it is lit on the chosen one, 
 it again leaves none chosen and closes the panel. With none chosen, the panel opens with a new
 terminal. Pressing the tab itself opens it over the whole window. The panel has a button to fill
 the window and one to close it. The footer also offers **Verify** where the Aeneas + Lean extension can
-check the project, **Run**, **Check**, **Tests** and **Lint** where an extension that is on [offers them](#commands) for the open file (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters), and, as a square in the corner, the terminal panel.
+check the project, **Run**, **Check**, **Tests** and **Lint** where an extension that is on [offers them](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters), and, as a square in the corner, the terminal panel.
 
 ### Terminal sounds with the window closed
 
@@ -396,7 +396,7 @@ keep their own permission per folder.
 
 ### Commands
 
-A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a new terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
+The buttons act on the whole workspace, whichever file is open. When something can be done with the open file alone, the list ends with it, marked **This file**; what covers only that file is never done without the list. A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. A tab whose command is over is used again, rather the one that ran the same command, going first to the folder of the new one (on Windows, only a tab already in that folder); a new one opens only when all of them are still in use. Your own terminals are never taken. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
 | Extension | Run | Check | Tests | Lint |
 | --- | --- | --- | --- | --- |
@@ -407,7 +407,7 @@ A button with one way to do something does it at once; with several, marked **�
 | Vitest (in a Vitest package) | | | `npx --no-install vitest`, this file or watching | |
 | Lean (`.lean`) | | `lake build` | | |
 
-No file has to be open. Without one, or with one that has no commands, such as a README, the buttons act on the project: **Run** offers each of its programs, and the others run in its outer packages (the Cargo or Blood workspace, or each package when there are several), so `blood check`, `blood test` and `blood lint` cover the whole project. When there is more than one place, each entry of the list says its folder. Commands with `{file}` still need a file. Running from a library offers every program of the project. Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
+No file has to be open: **Run** offers each of its programs, and the others run in its outer packages (the Cargo or Blood workspace, or each package when there are several), so `blood check`, `blood test` and `blood lint` cover the whole project. When there is more than one place, each entry of the list says its folder. Commands with `{file}` are offered only for an open file of their kind. Flint's commands need only its extension; they use the project's `./flint` when there is one. With Flint also chosen as the compiler, it takes Cargo's place in the Rust commands, except for Clippy, and each is listed once.
 
 An extension of your own adds commands with an `actions.json` in its folder, installed like a palette or icons:
 
@@ -420,7 +420,7 @@ An extension of your own adds commands with an `actions.json` in its folder, ins
 }
 ```
 
-`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command for when no file with commands is open. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
+`kind` is `run`, `check`, `test` or `lint`; `{file}` is the open file, quoted; `contains` offers a command only for a file holding that text. `{cargo}` is the project's compiler, `cargo` or Flint. `"in_package": true`, used by the built-in ones, offers a command only inside a package the extension detected and runs it in that folder; leave it out of an extension that only has data files, which detects none, or the command never appears. `"project": true` keeps a command from ever being offered for the open file. Commands run from the workspace folder, with your permissions and no sandbox, so those of an installed extension are always listed before one runs. Each is one line of at most 300 characters, up to 32 per file. Install with `pr00fview --install <folder>` and switch it on in Extensions.
 
 The lower part of the sidebar lists **workspaces**, as many as you want per project. Each holds its own terminals, which run your shell and keep running after you close Pr00fview. A workspace row counts, at its lower right, the terminals whose agent is still working, beside a turning mark, and says **Waiting for response** while any of them waits for you, which comes before anything else, or else **Done** once one has finished.
 

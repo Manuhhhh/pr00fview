@@ -28,7 +28,7 @@ pub struct Action {
     pub contains: Option<String>,
     /// Offered only inside a package the extension found, and run there.
     pub in_package: bool,
-    /// Offered only for the project as a whole, when the open file has no command.
+    /// Offered only for the project as a whole, never for the open file.
     pub project: bool,
 }
 

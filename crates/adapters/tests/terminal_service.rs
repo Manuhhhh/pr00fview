@@ -231,6 +231,83 @@ fn open(host: &Host, seen: &mut Seen, tab: u64, cwd: &Path) {
 }
 
 #[test]
+fn a_shell_is_told_to_wait_only_while_nothing_runs_in_it() {
+    let mut sandbox = Sandbox::new();
+    // One that edits its line, and takes its time to be ready for the first.
+    sandbox.env.insert("SHELL".into(), "/bin/bash".into());
+    fs::write(
+        sandbox.root.path().join("h/.bashrc"),
+        "sleep 1.5\necho ready\n",
+    )
+    .unwrap();
+    let work = sandbox.work().canonicalize().unwrap();
+    let (mut list, host) = sandbox.window("c");
+    let id = list.sessions.create(&work);
+    let tab = list.sessions.get(id).unwrap().active_tab().id;
+    let mut seen = Seen::default();
+    let free = |s: &Seen| {
+        s.updates.iter().rev().find_map(|u| match u {
+            Update::Free(t, folder) if *t == tab => Some(folder.clone()),
+            _ => None,
+        })
+    };
+    open(&host, &mut seen, tab, &work);
+    seen.until(&host, "a prompt", |s| free(s).is_some());
+    assert!(
+        seen.screen.text().contains("ready"),
+        "told before its prompt"
+    );
+    assert_eq!(free(&seen), Some(Some(work.clone())));
+
+    // The shell itself is what waits here, but not for a command.
+    run(&host, "read answer");
+    seen.until(&host, "a question", |s| free(s) == Some(None));
+    let since = seen.updates.len();
+    std::thread::sleep(Duration::from_millis(1200));
+    seen.until(&host, "nothing", |_| true);
+    let told = &seen.updates[since..];
+    assert!(
+        !told.iter().any(|u| matches!(u, Update::Free(..))),
+        "{told:?}"
+    );
+    press(&host, "enter", false);
+    seen.until(&host, "the prompt after it", |s| {
+        free(s) == Some(Some(work.clone()))
+    });
+
+    run(&host, "sleep 60");
+    seen.until(&host, "a command", |s| free(s) == Some(None));
+    let since = seen.updates.len();
+    std::thread::sleep(Duration::from_millis(1200));
+    seen.until(&host, "nothing", |_| true);
+    let told = &seen.updates[since..];
+    assert!(
+        !told.iter().any(|u| matches!(u, Update::Free(..))),
+        "{told:?}"
+    );
+    press(&host, "c", true);
+    seen.until(&host, "the prompt again", |s| {
+        free(s) == Some(Some(work.clone()))
+    });
+
+    // Over before anybody looks, and in another folder.
+    fs::create_dir(work.join("in")).unwrap();
+    run(&host, "cd in");
+    seen.until(&host, "the new folder", |s| {
+        free(s) == Some(Some(work.join("in")))
+    });
+    // Another window of the same list is told too.
+    drop(host);
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    host.send(Command::Connect);
+    seen.until(&host, "what waits", |s| {
+        free(s) == Some(Some(work.join("in")))
+    });
+    host.send(Command::Close { tab });
+}
+
+#[test]
 fn a_shell_survives_the_window_and_the_service_exits_once_idle() {
     let sandbox = Sandbox::new();
     let work = sandbox.work();

@@ -77,6 +77,26 @@ fn foreground(master: &Master) -> Option<Front> {
     (group > 1).then_some(group)
 }
 
+/// Whether the shell waits for a command: nothing it started has the terminal, and it reads
+/// key by key, as it does only while a line is edited. While it starts, or runs something of
+/// its own such as `read`, the terminal gives whole lines. A shell that edits no line is
+/// never told to wait.
+pub fn at_prompt(master: &Master, shell: &Leader) -> bool {
+    foreground(master).is_some_and(|front| u32::try_from(front) == Ok(shell.0))
+        && edits_line(master)
+}
+
+fn edits_line(master: &Master) -> bool {
+    let mut modes = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: the descriptor is open and `modes` has room for what the call writes.
+    if unsafe { libc::tcgetattr(master.as_raw_fd(), modes.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: the call succeeded, so it wrote all of it.
+    let modes = unsafe { modes.assume_init() };
+    modes.c_lflag & libc::ICANON == 0
+}
+
 /// The agent running in front, if there is one.
 pub fn agent(_: &Master, shell: &Leader, front: Front) -> Option<Agent> {
     group_members(shell.0, front).into_iter().find_map(|pid| {

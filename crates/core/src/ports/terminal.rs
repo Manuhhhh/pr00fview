@@ -131,6 +131,9 @@ pub enum Update {
     Screen(u64, Arc<Screen>),
     /// The agent in a tab's foreground, sent when it changes, on screen or not.
     Agent(u64, Option<Presence>),
+    /// The folder where a tab's shell waits for a command; `None` while something runs in it.
+    /// A service from before it was added never sends it.
+    Free(u64, Option<PathBuf>),
     /// The selected text, to be put on the clipboard.
     Copied(String),
     Failed(Fault),
