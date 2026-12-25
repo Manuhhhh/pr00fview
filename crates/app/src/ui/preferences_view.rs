@@ -338,6 +338,7 @@ impl ReviewView {
             self.check_tools(cx);
         }
         if category == Category::Ai {
+            self.load_ai_choices();
             self.load_instructions(cx);
         }
         self.show_settings(cx);

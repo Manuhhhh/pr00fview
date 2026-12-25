@@ -497,6 +497,7 @@ pub(super) fn services_with(
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
         worker_instructions: || Ok(None),
+        ai_choices: |_| Ok(String::new()),
         pictures: Arc::new(NoPictures),
         sounds: Arc::new(NoSounds),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
@@ -776,6 +777,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
             worker_instructions: || Ok(None),
+            ai_choices: |_| Ok(String::new()),
             pictures: Arc::new(NoPictures),
             sounds: Arc::new(NoSounds),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
@@ -5781,6 +5783,13 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
                 Ok(())
             };
             services.worker_instructions = || Ok(Some("Skip reviews.".into()));
+            services.ai_choices = |change| {
+                if let Some((feature, on)) = change {
+                    let chosen = format!("{feature:?}={on}");
+                    STORED.lock().unwrap().push(("choice".into(), chosen));
+                }
+                Ok(String::new())
+            };
             view
         });
         view.update(cx, |v, cx| v.choose_category(Category::Ai, cx));
@@ -5817,7 +5826,7 @@ fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit(
         let found = stored.iter().filter(|(n, _)| n == name);
         found.map(|(_, value)| value.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(of("ai"), ["close=off"]);
+    assert_eq!(of("choice"), ["Close=false"]);
     // What is over the limit is not written.
     assert!(of("worker-instructions.md").iter().all(|t| t.len() < 100));
     assert_eq!(

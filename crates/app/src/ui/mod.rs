@@ -134,6 +134,9 @@ pub struct Services {
     pub save_preference: fn(&str, &str) -> io::Result<()>,
     /// What the user wrote for every worker. Blocking.
     pub worker_instructions: fn() -> io::Result<Option<String>>,
+    /// The stored AI choices, after changing one.
+    pub ai_choices:
+        fn(Option<(pr00fview_core::domain::agent::AiFeature, bool)>) -> io::Result<String>,
     /// Decodes the background images. Blocking; never called on the GPUI thread.
     pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.

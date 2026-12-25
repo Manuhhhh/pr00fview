@@ -7,6 +7,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 use crate::platform::{self, Folder};
+use pr00fview_core::domain::agent::{AI_PREFERENCE, AiFeature};
 
 /// The absolute per-user configuration directory (`$XDG_CONFIG_HOME`, or
 /// `~/.config`, `%APPDATA%` on Windows).
@@ -34,6 +35,25 @@ pub fn preference(name: &str) -> io::Result<String> {
 
 pub fn save_preference(name: &str, value: &str) -> io::Result<()> {
     save_in(&config_dir()?, name, value)
+}
+
+/// The stored AI choices, after changing one of them. The file is read each time: another
+/// window may have written it, and writing from an older copy would undo what it turned off.
+pub fn ai_choices(change: Option<(AiFeature, bool)>) -> io::Result<String> {
+    ai_choices_in(&config_dir()?, change)
+}
+
+fn ai_choices_in(config: &Path, change: Option<(AiFeature, bool)>) -> io::Result<String> {
+    let stored = match read_in(config, AI_PREFERENCE) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        read => read?,
+    };
+    let Some((feature, on)) = change else {
+        return Ok(stored);
+    };
+    let changed = AiFeature::stored(|f| if f == feature { on } else { f.enabled(&stored) });
+    save_in(config, AI_PREFERENCE, &changed)?;
+    Ok(changed)
 }
 
 fn file_in(config: &Path, name: &str) -> PathBuf {
@@ -86,6 +106,23 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_an_ai_choice_keeps_what_another_window_turned_off() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        assert_eq!(ai_choices_in(config, None).unwrap(), "");
+        save_in(config, AI_PREFERENCE, "spawn=off").unwrap();
+        let change = Some((AiFeature::Notify, false));
+        assert_eq!(
+            ai_choices_in(config, change).unwrap(),
+            "spawn=off\nnotify=off"
+        );
+        let change = Some((AiFeature::Spawn, true));
+        assert_eq!(ai_choices_in(config, change).unwrap(), "notify=off");
+        assert_eq!(read_in(config, AI_PREFERENCE).unwrap(), "notify=off");
+    }
+
     #[test]
     fn a_preference_is_read_back_from_its_own_file() {
         let config = tempfile::tempdir().unwrap();

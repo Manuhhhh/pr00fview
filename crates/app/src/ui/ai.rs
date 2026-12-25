@@ -49,9 +49,18 @@ impl ReviewView {
     }
 
     pub(super) fn toggle_feature(&mut self, feature: AiFeature, cx: &mut Context<Self>) {
-        let stored = AiFeature::stored(|f| enabled(f) != (f == feature));
-        set_stored(&stored);
-        self.persist(AI_PREFERENCE, stored, cx);
+        // Written at once rather than queued: a small file, and what the other windows
+        // chose has to be read in the same step.
+        match (self.services.ai_choices)(Some((feature, !enabled(feature)))) {
+            Ok(stored) => set_stored(&stored),
+            Err(e) => {
+                self.notice = Some(localize!(
+                    "No se pudo guardar la preferencia: {e}",
+                    "Could not save preference: {e}"
+                ));
+            }
+        }
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -69,6 +78,13 @@ impl ReviewView {
             input.select_range(end..end, cx);
             input.type_text(text, cx);
         });
+    }
+
+    /// Shows what is stored now, as another window may have changed it.
+    pub(super) fn load_ai_choices(&mut self) {
+        if let Ok(stored) = (self.services.ai_choices)(None) {
+            set_stored(&stored);
+        }
     }
 
     /// Reads the instructions again, as the file may have been edited outside.
