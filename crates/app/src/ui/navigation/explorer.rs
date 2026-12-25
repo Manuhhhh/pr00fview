@@ -527,13 +527,13 @@ impl ReviewView {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::ui) fn menu_creations(&self) -> Vec<&str> {
         let menu = self.nav.explorer.menu.as_ref().unwrap();
         menu.creations.iter().map(|(_, c)| c.id.as_str()).collect()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::ui) fn choose_creation(
         &mut self,
         at: usize,
