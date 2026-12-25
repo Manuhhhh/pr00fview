@@ -1072,7 +1072,9 @@ impl ReviewView {
                 Some(false) => return,
                 None => {}
             }
-            if keys::pressed(Command::AddNote, &event.keystroke) && self.start_note(window, cx) {
+            if keys::pressed(Command::AddNote, &event.keystroke)
+                && self.start_note(true, window, cx)
+            {
                 window.prevent_default();
                 cx.stop_propagation();
                 return;

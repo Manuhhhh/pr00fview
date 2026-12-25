@@ -18,6 +18,7 @@ fn note(id: u64, source: Option<&str>, side: Side) -> Note {
             lines: vec!["a".into(), String::new()],
             // Above what a JSON number holds as a float.
             above: u64::MAX - 1,
+            covered: true,
             outdated: id == 2,
         },
     }

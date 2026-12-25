@@ -3,7 +3,7 @@
 use super::{
     agent::clean,
     diff::Kind,
-    dotenv::{is_dotenv, mask},
+    dotenv::{is_dotenv, mask_fragment},
 };
 use std::{fmt::Write, path::Path};
 
@@ -75,15 +75,18 @@ pub struct Anchor {
     pub first: usize,
     /// The original text, with the values of a `.env` file covered.
     pub lines: Vec<String>,
+    /// Its values are covered: it is a `.env` file, or was one before the change.
+    pub covered: bool,
     /// Fingerprint of what is above it: the same one means the same place.
     pub above: u64,
     /// The text is no longer in the file, or is in several places.
     pub outdated: bool,
 }
 
-/// The lines of a file as a note keeps them.
-fn kept_lines(file: &str, content: &str) -> Vec<String> {
-    let covered = is_dotenv(Path::new(file)).then(|| mask(content));
+/// The lines of a file as a note keeps them. Covered as in a diff, which hides whatever may
+/// be part of a value.
+fn kept_lines(covered: bool, content: &str) -> Vec<String> {
+    let covered = covered.then(|| mask_fragment(content));
     raw_lines(covered.as_deref().unwrap_or(content))
         .map(str::to_owned)
         .collect()
@@ -105,17 +108,19 @@ fn fingerprint(lines: &[String]) -> u64 {
 
 impl Anchor {
     /// `None` when the lines are not there in `content`, the whole text of that side: the diff
-    /// they were chosen in is from before.
-    pub fn place(file: &str, pick: &Pick, content: &str) -> Option<Self> {
+    /// they were chosen in is from before. A `.env` file is `covered` whatever is said.
+    pub fn place(file: &str, covered: bool, pick: &Pick, content: &str) -> Option<Self> {
         let start = pick.first.checked_sub(1)?;
         let end = start + pick.lines.len();
         let raw: Vec<_> = raw_lines(content).collect();
         if pick.lines.is_empty() || *raw.get(start..end)? != pick.lines {
             return None;
         }
-        let kept = kept_lines(file, content);
+        let covered = covered || is_dotenv(Path::new(file));
+        let kept = kept_lines(covered, content);
         Some(Self {
             file: file.to_owned(),
+            covered,
             side: pick.side,
             first: pick.first,
             lines: kept.get(start..end)?.to_vec(),
@@ -128,18 +133,22 @@ impl Anchor {
         self.first + self.lines.len().saturating_sub(1)
     }
 
-    /// Looks for the text in what the file holds now; `None` when there is no file.
+    /// Looks for the text in what the file holds now; `None` when there is no file. A covered
+    /// value changed for one of the same length is not noticed: the value is not kept.
     pub fn follow(&mut self, content: Option<&str>) {
-        let now = content.map_or_else(Vec::new, |c| kept_lines(&self.file, c));
+        let now = content.map_or_else(Vec::new, |c| kept_lines(self.covered, c));
         let is_at = |at: usize| now.get(at..at + self.lines.len()) == Some(&self.lines[..]);
         let start = self.first.saturating_sub(1);
         if is_at(start) && fingerprint(&now[..start]) == self.above {
             self.outdated = false;
             return;
         }
+        // Covered whole, any value of the same length looks like this one.
+        let told_apart = !self.covered
+            || (self.lines.iter()).any(|line| line.chars().any(char::is_alphanumeric));
         let mut places = (0..now.len()).filter(|at| is_at(*at));
         match (places.next(), places.next()) {
-            (Some(only), None) => {
+            (Some(only), None) if told_apart => {
                 self.first = only + 1;
                 self.above = fingerprint(&now[..only]);
                 self.outdated = false;

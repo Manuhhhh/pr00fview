@@ -24,7 +24,7 @@ fn encode(note: &Note) -> Value {
     json!({
         "id": note.id, "source": note.source, "text": note.text, "sent": note.sent,
         "file": anchor.file, "old": anchor.side == Side::Old, "first": anchor.first,
-        "lines": anchor.lines, "above": anchor.above, "outdated": anchor.outdated,
+        "lines": anchor.lines, "covered": anchor.covered, "above": anchor.above, "outdated": anchor.outdated,
     })
 }
 
@@ -48,6 +48,7 @@ fn decode_note(value: &Value) -> Option<Note> {
                 .iter()
                 .map(text)
                 .collect::<Option<_>>()?,
+            covered: value["covered"].as_bool()?,
             above: value["above"].as_u64()?,
             outdated: value["outdated"].as_bool()?,
         },

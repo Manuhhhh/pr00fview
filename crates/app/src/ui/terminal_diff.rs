@@ -1087,6 +1087,11 @@ impl DiffPanel {
         self.selection.is_some()
     }
 
+    /// Some text is marked, not just a line clicked.
+    pub(super) fn shows_selection(&self) -> bool {
+        self.selection.is_some_and(|(from, to)| from != to)
+    }
+
     pub(super) fn clear_selection(&mut self) {
         self.selection = None;
         self.selecting = false;

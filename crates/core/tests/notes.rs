@@ -21,7 +21,7 @@ fn at(side: Side, first: usize, lines: &[&str]) -> Pick {
 }
 
 fn anchor(file: &str, first: usize, lines: &[&str], content: &str) -> Anchor {
-    Anchor::place(file, &at(Side::New, first, lines), content).expect("the lines are there")
+    Anchor::place(file, false, &at(Side::New, first, lines), content).expect("the lines are there")
 }
 
 fn note(id: u64, anchor: Anchor, text: &str) -> Note {
@@ -50,11 +50,11 @@ fn a_selection_is_the_lines_of_one_side_with_their_numbers_there() {
 #[test]
 fn a_note_is_only_placed_where_its_lines_are() {
     let pick = at(Side::New, 2, &["b", "c"]);
-    let placed = Anchor::place("a.rs", &pick, "a\r\nb\r\nc\r\n").unwrap();
+    let placed = Anchor::place("a.rs", false, &pick, "a\r\nb\r\nc\r\n").unwrap();
     assert_eq!((placed.first, placed.last()), (2, 3));
     assert!(!placed.outdated);
-    assert_eq!(Anchor::place("a.rs", &pick, "a\nx\nb\nc\n"), None);
-    assert_eq!(Anchor::place("a.rs", &pick, "a\nb"), None);
+    assert_eq!(Anchor::place("a.rs", false, &pick, "a\nx\nb\nc\n"), None);
+    assert_eq!(Anchor::place("a.rs", false, &pick, "a\nb"), None);
 }
 
 #[test]
@@ -108,12 +108,34 @@ fn a_covered_value_is_neither_kept_nor_sent() {
     let mut moved = covered;
     moved.follow(Some("A=1\nHOST=db\nTOKEN=s3cret\n"));
     assert_eq!((moved.first, moved.outdated), (3, false));
+
+    // The rest of a value on lines of its own, even when it looks like a name.
+    let content = "KEY=\nQUJDREVG==\n";
+    let rest = anchor(".env", 2, &["QUJDREVG=="], content);
+    assert_eq!(rest.lines, ["**********"]);
+}
+
+#[test]
+fn a_file_that_was_a_dotenv_stays_covered_under_its_new_name() {
+    let pick = at(Side::New, 1, &["TOKEN=s3cret"]);
+    let mut anchor = Anchor::place("env.sample", true, &pick, "TOKEN=s3cret\n").unwrap();
+    assert_eq!(anchor.lines, ["TOKEN=******"]);
+    anchor.follow(Some("A=1\nTOKEN=s3cret\n"));
+    assert_eq!((anchor.first, anchor.outdated), (2, false));
+}
+
+#[test]
+fn covered_lines_without_a_name_are_not_followed_to_others_that_look_the_same() {
+    let content = "KEY='\nabcd\n'\n";
+    let mut anchor = anchor(".env", 2, &["abcd"], content);
+    anchor.follow(Some("A=1\nKEY='\nwxyz\n'\n"));
+    assert_eq!((anchor.first, anchor.outdated), (2, true));
 }
 
 #[test]
 fn the_message_holds_every_note_in_file_and_line_order() {
     let content = "a\nb\nc\nd\n";
-    let old = Anchor::place("b.rs", &at(Side::Old, 1, &["a"]), content).unwrap();
+    let old = Anchor::place("b.rs", false, &at(Side::Old, 1, &["a"]), content).unwrap();
     let mut gone = anchor("a.rs", 3, &["c"], content);
     gone.follow(Some(""));
     let mut commit = note(4, anchor("c.rs", 4, &["d"], content), "four");

@@ -486,13 +486,13 @@ Beside the terminal, a panel shows the Git changes of **that terminal's folder**
 
 Write what you see in a diff on its lines and leave all of it, together, in the prompt of an agent.
 
-1. In the diff beside the terminal, select lines of one file (a click takes its line) and press **Ctrl+Shift+N** or **Add note**. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels.
+1. In the diff beside the terminal, select lines of one file and press **Ctrl+Shift+N** or **Add note**; after a click, **Add note** takes that line. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels.
 2. **Send notes to…** lists the running agents, those in the diff's folder first. Every unsent note of that diff goes in one message, each with its file, lines and code.
 3. The message stays in that agent's prompt: you read it and press **Enter**. **Sent** means left there, not that the agent read it or solved anything, and no verdict changes.
 
 A selection with added lines is a note on the new text; one with only removed lines, on the text of the last commit. A note follows its lines when others are added or removed above. When their text is edited, or appears more than once elsewhere, it is marked **Outdated** and keeps the original code. Editing a sent note makes it unsent; **Resolve** removes it.
 
-Notes stay unsent, with the reason, when there is no agent there, it is waiting for your reply, it does not take pasted text as one block, or they are over 16 KiB. A terminal service started by an earlier version does not answer: close its terminals to update it. The values that a diff covers in `.env` files are sent covered.
+Notes stay unsent, with the reason, when there is no agent there, it is waiting for your reply, it does not take pasted text as one block, or they are over 16 KiB. A terminal service started by an earlier version does not answer: close its terminals to update it. The values that a diff covers in `.env` files, renamed ones too, are kept and sent covered. A covered value replaced by another of the same length does not mark its note **Outdated**: the note does not have the value to compare.
 
 The comparison of **Git changes** takes notes too, on the new side: press **Note** on the header of a file. Those on the working changes are the same ones as beside a terminal of that folder; each commit or pull request keeps its own. The program of a terminal receives **Ctrl+Shift+N** only when no lines of the diff are selected.
 

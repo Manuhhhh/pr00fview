@@ -21,6 +21,8 @@ use std::sync::Mutex;
 /// One changed file, `a.rs`, that a program can change again.
 struct Folder {
     old: &'static str,
+    /// Its name now and before.
+    names: (&'static str, Option<&'static str>),
     now: Mutex<(String, String)>,
 }
 
@@ -28,6 +30,7 @@ impl Folder {
     fn new() -> Arc<Self> {
         let folder = Self {
             old: "one\ntwo\nend\n",
+            names: ("a.rs", None),
             now: Mutex::default(),
         };
         folder.write(
@@ -68,8 +71,8 @@ impl GitRead for Folder {
         Ok(Status {
             entries: vec![Entry {
                 group: Group::Unstaged,
-                path: "a.rs".into(),
-                old_path: None,
+                path: self.names.0.into(),
+                old_path: self.names.1.map(PathBuf::from),
                 status: 'M',
                 lines: Some((1, 1)),
             }],
@@ -262,6 +265,11 @@ fn a_note_goes_from_the_chosen_lines_to_the_prompt_and_says_what_became_of_it() 
                 press("ctrl-shift-n", v, w, cx);
                 assert!(matches!(host.typed()[..], [Command::Key(_)]));
 
+                // Nor does a click, which shows nothing chosen, take it.
+                v.terminals.diff.select_from((0, 1, 1), 1);
+                press("ctrl-shift-n", v, w, cx);
+                assert!(matches!(host.typed()[..], [Command::Key(_)]));
+
                 // From inside `one` to inside `TWO`, across the removed line.
                 v.terminals.diff.select_from((0, 1, 1), 1);
                 v.terminals.diff.select_to((0, 3, 2));
@@ -343,8 +351,8 @@ fn a_note_whose_lines_were_edited_is_outdated_and_one_on_removed_lines_stays() {
     let disk = folder.clone();
     let note = |line: usize, text: &'static str| {
         step(move |v, w, cx| {
-            // A press alone is on its line.
             v.terminals.diff.select_from((0, line, 0), 1);
+            v.terminals.diff.select_to((0, line, 1));
             press("ctrl-shift-n", v, w, cx);
             write(text, v, cx);
             press("enter", v, w, cx);
@@ -371,7 +379,7 @@ fn a_note_whose_lines_were_edited_is_outdated_and_one_on_removed_lines_stays() {
 
                 // Escape keeps nothing, and the lines of a diff from before are refused.
                 v.terminals.diff.select_from((0, 3, 0), 1);
-                press("ctrl-shift-n", v, w, cx);
+                v.start_note(false, w, cx);
                 write("x", v, cx);
                 press("escape", v, w, cx);
                 assert!(v.notes.writing.is_none() && notes(v).len() == 2);
@@ -392,7 +400,7 @@ fn lines_that_changed_since_they_were_chosen_take_no_note_and_the_text_waits() {
             open,
             step(move |v, w, cx| {
                 v.terminals.diff.select_from((0, 3, 0), 1);
-                press("ctrl-shift-n", v, w, cx);
+                v.start_note(false, w, cx);
                 write("why", v, cx);
                 disk.write("one\nother\nend\n", "");
                 press("enter", v, w, cx);
@@ -401,7 +409,7 @@ fn lines_that_changed_since_they_were_chosen_take_no_note_and_the_text_waits() {
                 assert_eq!(notes(v), []);
                 assert!(v.notes.notice.is_some());
                 v.terminals.diff.select_from((0, 4, 0), 1);
-                v.start_note(w, cx);
+                v.start_note(false, w, cx);
                 assert_eq!(v.notes.input.read(cx).text(), "why");
                 press("enter", v, w, cx);
             }),
@@ -431,6 +439,34 @@ fn a_comparison_takes_notes_that_the_diff_beside_the_terminal_shows_too() {
             step(|v, _, _| assert_eq!(notes(v), one("a.rs:2", "here", false, false))),
             open,
             step(|v, _, _| assert_eq!(v.terminals.diff.placed().len(), 1)),
+        ],
+    );
+}
+
+#[test]
+fn a_renamed_dotenv_is_covered_in_its_notes_as_in_the_comparison() {
+    let folder = Folder {
+        old: "TOKEN=s3cret\n",
+        names: ("env.sample", Some(".env")),
+        now: Mutex::new(("TOKEN=s3cret\n".into(), String::new())),
+    };
+    run(
+        Arc::new(folder),
+        vec![
+            step(|v, _, cx| {
+                v.nav.panel = Some(crate::ui::navigation::Panel::Git);
+                v.open_git(cx);
+            }),
+            step(|v, w, cx| {
+                v.git_select(0, 0..3, cx);
+                v.start_git_note(0, w, cx);
+                write("why", v, cx);
+                press("enter", v, w, cx);
+            }),
+            step(|v, _, _| {
+                let sent = message(Path::new("/w/web"), &v.notes.of(&web()));
+                assert!(sent.contains("TOKEN=******"), "{sent}");
+            }),
         ],
     );
 }

@@ -33,6 +33,8 @@ struct Book {
 enum Subject {
     New {
         file: String,
+        /// Its values are covered on screen, whatever its name is now.
+        covered: bool,
         pick: Pick,
         /// The text of that side; `None` has it read from the folder.
         content: Option<String>,
@@ -348,26 +350,34 @@ impl ReviewView {
 
     /// Opens the box for the chosen lines of the diff on screen. False without any, so the key
     /// goes on.
-    pub(super) fn start_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn start_note(
+        &mut self,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (place, chosen) = if self.terminals.shown {
             let diff = &self.terminals.diff;
             let (Some(place), Some(chosen)) = (self.terminal_place(), diff.chosen()) else {
                 return false;
             };
-            if !diff.open {
+            // A click chooses its line without showing it: the key is not taken for that.
+            if !diff.open || by_key && !diff.shows_selection() {
                 return false;
             }
-            (place, chosen.map(|(file, pick)| (file, pick, None)))
+            (place, chosen.map(|(file, pick)| (file, false, pick, None)))
         } else {
-            let Some((place, file, pick, content)) = self.git_chosen(None, window, cx) else {
+            let Some((place, (file, covered), pick, content)) = self.git_chosen(None, window, cx)
+            else {
                 return false;
             };
-            (place, Ok((file, pick, Some(content))))
+            (place, Ok((file, covered, pick, Some(content))))
         };
         match chosen {
-            Ok((file, pick, content)) => {
+            Ok((file, covered, pick, content)) => {
                 let subject = Subject::New {
                     file,
+                    covered,
                     pick,
                     content,
                 };
@@ -400,10 +410,12 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((place, file, pick, content)) = self.git_chosen(Some(at), window, cx) {
+        if let Some((place, (file, covered), pick, content)) = self.git_chosen(Some(at), window, cx)
+        {
             let content = Some(content);
             let subject = Subject::New {
                 file,
+                covered,
                 pick,
                 content,
             };
@@ -478,7 +490,7 @@ impl ReviewView {
             cx.notify();
             return;
         }
-        let (file, pick, content) = match &mut writing.subject {
+        let (file, covered, pick, content) = match &mut writing.subject {
             Subject::Edit(id) => {
                 let id = *id;
                 if let Some(note) = self.notes.note_mut(&folder, id)
@@ -494,9 +506,10 @@ impl ReviewView {
             }
             Subject::New {
                 file,
+                covered,
                 pick,
                 content,
-            } => (file.clone(), pick.clone(), content.take()),
+            } => (file.clone(), *covered, pick.clone(), content.take()),
         };
         writing.placing = true;
         let place = writing.place.clone();
@@ -506,7 +519,7 @@ impl ReviewView {
                 Some(content) => Some(content),
                 None => side_text(&services, &folder, &file, pick.side)?,
             };
-            io::Result::Ok(content.and_then(|c| Anchor::place(&file, &pick, &c)))
+            io::Result::Ok(content.and_then(|c| Anchor::place(&file, covered, &pick, &c)))
         });
         cx.spawn_in(window, async move |this, cx| {
             let placed = job.await;
@@ -867,7 +880,7 @@ impl ReviewView {
                 let label = format!("{}{keys}", tr("Agregar nota", "Add note"));
                 el.child(small_button("note-add", label, true).on_click(cx.listener(
                     |v, _, w, cx| {
-                        v.start_note(w, cx);
+                        v.start_note(false, w, cx);
                     },
                 )))
             })

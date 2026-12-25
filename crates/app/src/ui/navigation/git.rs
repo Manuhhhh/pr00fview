@@ -1701,13 +1701,14 @@ impl ReviewView {
     }
 
     /// The lines selected in the new side of section `at`, or in the one with the keyboard,
-    /// with the whole text of that side. Without a selection, the line of the cursor.
+    /// the name of the file and whether its values are covered, with the whole text of that side.
+    /// Without a selection, the line of the cursor.
     pub(in crate::ui) fn git_chosen(
         &self,
         at: Option<usize>,
         window: &Window,
         cx: &App,
-    ) -> Option<(Place, String, Pick, String)> {
+    ) -> Option<(Place, (String, bool), Pick, String)> {
         if !self.git_view_shown() {
             return None;
         }
@@ -1738,7 +1739,11 @@ impl ReviewView {
                 .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
                 .collect(),
         };
-        let file = sections[at].entry.path.display().to_string();
+        let entry = &sections[at].entry;
+        if entry.status == 'D' {
+            return None;
+        }
+        let file = (entry.path.display().to_string(), touches_env(entry));
         Some((self.notes_place()?, file, pick, text.to_owned()))
     }
 
