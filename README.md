@@ -366,12 +366,8 @@ is in the user configuration (`pr00fview/extensions.json`) and the project's in 
 explorer. That file travels with a checkout, so it only says what is on: permission to run a
 language server or a linter is kept in the user configuration and is still asked for.
 
-A terminal over the whole window whose workspace is outside the open project brings the extensions
-of its own folder: the panel shows and changes what is on there, and the coloring of its diff
-follows it. The open project keeps its own, back as soon as you leave the terminal. **Run**,
-**Check**, **Tests** and **Lint** always act on the open project, whichever terminal is on screen.
-Results in the test panel, linters and language servers stay with it too, and installed providers
-do not run for a workspace seen only through its terminal.
+The panel always shows and changes the extensions of the open project, and **Run**, **Check**, **Tests** and
+**Lint** act on it, whichever terminal is on screen. A terminal of another folder brings nothing of its own.
 
 ## Terminals
 

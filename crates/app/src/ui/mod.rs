@@ -3008,7 +3008,6 @@ impl Render for ReviewView {
         let stacked = widths.stacked;
         self.git_scrolled(cx);
         self.git_prepare(f32::from(width) - layout_left(widths.side), window, cx);
-        self.follow_terminal(cx);
         self.prepare_markdown(cx);
         let dirty = self.draft_modified(cx);
         let verdicts = self

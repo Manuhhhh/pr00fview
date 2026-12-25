@@ -1220,7 +1220,7 @@ impl pr00fview_core::ports::navigation::Navigation for NoFiles {
 }
 
 #[test]
-fn a_terminal_of_another_workspace_brings_its_extensions_and_the_commands_stay_the_projects() {
+fn the_extensions_and_the_commands_stay_the_projects_beside_a_terminal_of_another_workspace() {
     use crate::ui::{Activations, Pending, settings::COLORED, trust::Then};
     use pr00fview_core::domain::{actions::*, activation::*};
     type Stored = Arc<Mutex<Vec<(Option<PathBuf>, Vec<String>, Scope)>>>;
@@ -1248,6 +1248,10 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_the_commands_stay_t
                 (id.into(), vec![action])
             })
             .into();
+        // Two installed ones, whose names no language gathers in one entry.
+        services.external.names = ["bun", "rust-tests"]
+            .map(|id| (id.into(), id.into()))
+            .into();
         let activation = |project: &[&str]| Activation {
             // The switches of the coloring are the process's: every test finds them on.
             global: COLORED.map(String::from).into(),
@@ -1273,9 +1277,6 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_the_commands_stay_t
         let view = cx.new(|cx| test_view(services, Path::new("/w/api"), vec![], cx));
         let ids = view.update(cx, |v, cx| {
             v.load_activation(cx);
-            for id in ["bun", "rust-tests"] {
-                v.ext.folders.insert(id.into(), vec![PathBuf::new()]);
-            }
             connected(v, cx).1
         });
         cx.spawn(async move |cx| {
@@ -1284,24 +1285,24 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_the_commands_stay_t
             let lines = |v: &ReviewView, cx: &App| -> Vec<String> {
                 v.offered(cx).into_iter().map(|o| o.line).collect()
             };
+            // The list of the panel where one is shown.
+            let list_of = |v: &ReviewView, id: &str| {
+                let mut listed = v.listed_extensions("").into_iter();
+                v.bucket(&listed.find(|e| e.id == id).unwrap())
+            };
             wait().await;
-            // The terminal of the project itself changes nothing.
             view.update(cx, |v, cx| {
-                v.show_terminal(ids[0].0, cx);
-                v.follow_terminal(cx);
-                assert!(v.ext.visited.is_none() && v.scoped_active("bun"));
-                assert_eq!(lines(v, cx), ["bun start"]);
+                // As found by the gather that the activation started.
+                for id in ["bun", "rust-tests"] {
+                    v.ext.folders.insert(id.into(), vec![PathBuf::new()]);
+                }
                 v.show_terminal(ids[1].0, cx);
-                v.follow_terminal(cx);
-                // Until it is read, nothing of the project passes for the workspace's.
-                assert!(!v.scoped_active("bun"));
-                assert_eq!(lines(v, cx), ["bun start"]);
             });
             wait().await;
             view.update(cx, |v, cx| {
-                assert!(v.scoped_active("rust-tests") && !v.scoped_active("bun"));
                 assert!(v.active("bun") && !v.active("rust-tests"));
-                assert_eq!(v.scoped_root(), Some(&PathBuf::from("/w/web")));
+                assert_eq!(list_of(v, "bun"), Scope::Project);
+                assert_eq!(list_of(v, "rust-tests"), Scope::Off);
                 // The buttons are of the open project, and so is where they type.
                 assert_eq!(lines(v, cx), ["bun start"]);
                 let then = Then::Command {
@@ -1325,26 +1326,19 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_the_commands_stay_t
                     ("api · run", Path::new("/w/api"))
                 );
                 v.show_terminal(ids[1].0, cx);
-                // What is switched here is stored there.
-                v.place(vec!["rust-tests".into()], Scope::Off, cx);
-                assert!(!v.scoped_active("rust-tests"));
-                assert_eq!(lines(v, cx), ["bun start"]);
+                // What is switched beside it is the project's.
+                v.place(vec!["rust-tests".into()], Scope::Project, cx);
+                assert!(v.active("rust-tests"));
             });
             wait().await;
             assert_eq!(
                 *stored.lock().unwrap(),
                 [(
-                    Some(PathBuf::from("/w/web")),
+                    Some(PathBuf::from("/w/api")),
                     vec!["rust-tests".to_owned()],
-                    Scope::Off
+                    Scope::Project
                 )]
             );
-            view.update(cx, |v, cx| {
-                v.leave_terminal(cx);
-                v.follow_terminal(cx);
-                assert!(v.ext.visited.is_none() && v.scoped_active("bun"));
-                assert_eq!(v.scoped_root(), Some(&PathBuf::from("/w/api")));
-            });
             finished.set(true);
             cx.update(|cx| cx.quit());
         })

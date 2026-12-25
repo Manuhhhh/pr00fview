@@ -27,7 +27,6 @@ use std::{
 };
 
 mod board;
-pub(super) mod visited;
 
 /// The native Lean integration. It has no provider: the theorem catalog is its reader.
 pub(super) const LEAN: &str = "lean";
@@ -204,8 +203,6 @@ impl Default for Shrunk {
 pub(super) struct Extensions {
     pub settings: Prefs,
     pub activation: Activation,
-    /// The workspace of the terminal on screen, when it is not the project.
-    pub visited: Option<visited::Visited>,
     /// What detection found, per provider that ran in the last gather.
     pub detections: HashMap<String, Vec<Detection>>,
     /// The packages with something to run, as of the last gather.
@@ -692,7 +689,7 @@ impl ReviewView {
     /// Turns everything that depends on the activation on or off.
     pub(super) fn apply_activation(&mut self, cx: &mut Context<Self>) {
         for id in settings::COLORED {
-            settings::set_coloring(id, self.scoped_active(id));
+            settings::set_coloring(id, self.active(id));
         }
         self.reload_moved(cx);
         self.schedule_highlight_after(std::time::Duration::ZERO, cx);
@@ -1347,22 +1344,6 @@ impl ReviewView {
             .flex()
             .flex_col()
             .child(self.category_select(cx))
-            .children(self.ext.visited.as_ref().map(|visited| {
-                let folder = visited.folder.file_name();
-                let folder = folder.unwrap_or(visited.folder.as_os_str());
-                div()
-                    .flex_none()
-                    .px(zpx(12.))
-                    .pb(zpx(6.))
-                    .truncate()
-                    .text_size(zpx(12.))
-                    .text_color(rgb(ink::muted()))
-                    .child(localize!(
-                        "Del workspace {}",
-                        "Of the workspace {}",
-                        folder.to_string_lossy()
-                    ))
-            }))
             .child(lists)
     }
 
