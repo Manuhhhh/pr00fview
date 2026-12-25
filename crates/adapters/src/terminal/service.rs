@@ -604,10 +604,8 @@ impl Service {
             {
                 terminal.draft = None;
             }
-            terminal.presence = presence;
-            if moved {
-                self.note_worker(name, activity);
-            }
+            let old = std::mem::replace(&mut terminal.presence, presence);
+            self.note_worker(name, old, presence);
             // A window on this list plays its own sounds.
             if !self.listened(&name.0)
                 && let Some(worth) = worth

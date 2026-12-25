@@ -35,6 +35,8 @@ pub enum WorkerState {
     /// Its shell has not started yet.
     Starting,
     Running(Option<Activity>),
+    /// Its agent exited or crashed and its shell stays.
+    Left,
     /// Its shell ended or its terminal was closed.
     Gone,
 }
@@ -44,7 +46,7 @@ pub struct Worker {
     pub folder: PathBuf,
     pub tab: Option<u64>,
     pub state: WorkerState,
-    /// It just came to need attention, or ended.
+    /// It just came to need attention, its agent left or it ended.
     pub fresh: bool,
 }
 
@@ -76,6 +78,7 @@ fn state_value(state: WorkerState) -> Value {
     match state {
         WorkerState::Starting => json!("starting"),
         WorkerState::Gone => json!("gone"),
+        WorkerState::Left => json!("left"),
         WorkerState::Running(activity) => json!({"activity": activity.map(wire::activity)}),
     }
 }
@@ -83,6 +86,7 @@ fn state_value(state: WorkerState) -> Value {
 fn read_state(value: &Value) -> WorkerState {
     match value.as_str() {
         Some("starting") => WorkerState::Starting,
+        Some("left") => WorkerState::Left,
         Some(_) => WorkerState::Gone,
         None => WorkerState::Running(wire::read_activity(&value["activity"])),
     }
