@@ -3,8 +3,58 @@ use super::Renaming;
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{Animation, AnimationExt as _, MouseButton};
-use pr00fview_core::domain::{agent::Presence, terminal::Session};
-use std::time::Duration;
+use pr00fview_core::domain::{
+    agent::Presence,
+    terminal::Session,
+    terminal_overview::{Tally, tallies, worker_state},
+};
+use std::{collections::BTreeMap, time::Duration};
+
+/// What the row of each orchestrator says of its workers: every count there is, and whether
+/// it is the one that waits on the user.
+pub(in crate::ui) type WorkerSummaries = BTreeMap<u64, Vec<(String, bool)>>;
+
+fn summary(tally: Tally) -> Vec<(String, bool)> {
+    let Tally {
+        working,
+        needs_you,
+        done,
+        no_status,
+    } = tally;
+    let parts = [
+        (
+            needs_you,
+            match needs_you {
+                1 => localize!("{} te necesita", "{} needs you", needs_you),
+                _ => localize!("{} te necesitan", "{} need you", needs_you),
+            },
+            true,
+        ),
+        (
+            working,
+            localize!("{} trabajando", "{} working", working),
+            false,
+        ),
+        (
+            done,
+            match done {
+                1 => localize!("{} listo", "{} done", done),
+                _ => localize!("{} listos", "{} done", done),
+            },
+            false,
+        ),
+        (
+            no_status,
+            localize!("{} sin estado", "{} no status", no_status),
+            false,
+        ),
+    ];
+    parts
+        .into_iter()
+        .filter(|(count, ..)| *count > 0)
+        .map(|(_, text, waits)| (text, waits))
+        .collect()
+}
 
 /// The tooltip of an initial.
 pub(super) struct Name(pub(super) gpui::SharedString);
@@ -74,7 +124,8 @@ pub(super) fn activity_color(activity: Option<Activity>) -> u32 {
 pub(in crate::ui) struct Mark {
     pub id: u64,
     pub initial: String,
-    name: String,
+    /// What its tooltip says: its name and, for an orchestrator, how its workers are.
+    pub(in crate::ui) name: String,
     pub selected: bool,
     /// The color of what waits on the user in a terminal that is not on screen.
     pub attention: Option<u32>,
@@ -126,8 +177,24 @@ impl ReviewView {
             && agent.is_some_and(|a| a.activity.is_some_and(Activity::needs_attention))
     }
 
+    /// Counted over every terminal, so one filtered out or in another project counts too.
+    pub(in crate::ui) fn worker_summaries(&self) -> WorkerSummaries {
+        let terminals = &self.terminals;
+        let sessions = &terminals.sessions;
+        let found = tallies(sessions.all().iter().map(|session| {
+            let tabs = session.tabs.iter();
+            let state = worker_state(tabs.map(|t| terminals.agent(t.id)?.activity));
+            (session.id, sessions.orchestrator(session.id), state)
+        }));
+        found
+            .into_iter()
+            .map(|(id, tally)| (id, summary(tally)))
+            .collect()
+    }
+
     pub(in crate::ui) fn terminal_marks(&self) -> Vec<Mark> {
         let terminals = &self.terminals;
+        let workers = self.worker_summaries();
         let rows = terminals.sessions.rows("").into_iter();
         rows.map(|(session, _)| {
             let agent = terminals.session_agent(session);
@@ -135,7 +202,13 @@ impl ReviewView {
             Mark {
                 id: session.id,
                 initial: initial(&session.name),
-                name: session.name.clone(),
+                name: match workers.get(&session.id) {
+                    Some(parts) => {
+                        let parts: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+                        format!("{} — {}", session.name, parts.join(" · "))
+                    }
+                    None => session.name.clone(),
+                },
                 selected: terminals.selected == Some(session.id),
                 attention: color.filter(|_| self.needs_user(session.id, agent)),
                 busy: terminals.session_working(session) > 0,
@@ -268,8 +341,9 @@ impl ReviewView {
         }
         let query = terminals.query(cx).to_string();
         let mut rows = Vec::new();
+        let workers = self.worker_summaries();
         for (session, guides) in terminals.sessions.rows(&query) {
-            rows.push(self.terminal_row(session, false, &guides, cx));
+            rows.push(self.terminal_row(session, false, &guides, &workers, cx));
         }
         let focus = terminals.filter.focus_handle(cx);
         block
@@ -330,6 +404,7 @@ impl ReviewView {
         session: &Session,
         grouped: bool,
         guides: &[bool],
+        workers: &WorkerSummaries,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let id = session.id;
@@ -457,5 +532,24 @@ impl ReviewView {
                             .child(spinner(("working", id as usize)))
                     })),
             )
+            // Wraps instead of cutting a count off in a narrow list.
+            .children(workers.get(&id).map(|parts| {
+                row()
+                    .flex_wrap()
+                    .gap_x(zpx(4.))
+                    .text_size(zpx(11.))
+                    .text_color(rgb(ink::muted()))
+                    .children(parts.iter().enumerate().map(|(at, (text, waits))| {
+                        row()
+                            .flex_none()
+                            .gap(zpx(4.))
+                            .when(at > 0, |el| el.child("·"))
+                            .child(
+                                div()
+                                    .when(*waits, |el| el.text_color(rgb(ink::amber())))
+                                    .child(text.clone()),
+                            )
+                    }))
+            }))
     }
 }
