@@ -7,6 +7,7 @@ mod grid;
 mod host;
 mod links;
 mod list;
+mod overview;
 pub(in crate::ui) use list::activity_text;
 mod screen;
 mod view;
@@ -148,6 +149,8 @@ pub(super) struct Terminals {
     pub(super) sessions: Sessions,
     pub(super) diff: terminal_diff::DiffPanel,
     pub(super) selected: Option<u64>,
+    /// The view of the terminals of every project, over the rest of the main area.
+    overview: Option<overview::Overview>,
     /// The terminal replaces the editor and the review panel.
     pub(super) shown: bool,
     /// The terminal is a panel under them; it counts only while not `shown`.
@@ -214,6 +217,7 @@ impl Terminals {
             sessions: Sessions::default(),
             diff: Default::default(),
             selected: None,
+            overview: None,
             shown: false,
             docked: false,
             dock_tab: None,
@@ -417,6 +421,7 @@ impl ReviewView {
         }
         self.terminals.selected = Some(id);
         self.terminals.shown = true;
+        self.terminals.overview = None;
         self.terminals.restore = None;
         // Choosing a terminal tries again after a failed connection.
         if matches!(self.terminals.link, Link::Unavailable(_)) {
@@ -442,7 +447,8 @@ impl ReviewView {
     /// Back to the code, for a file opened from the sidebar or the picker.
     pub(super) fn leave_terminal(&mut self, cx: &mut Context<Self>) {
         self.terminals.restore = None;
-        if std::mem::take(&mut self.terminals.shown) {
+        let listed = self.terminals.overview.take().is_some();
+        if std::mem::take(&mut self.terminals.shown) || listed {
             self.refocus = true;
             self.sync_terminals();
             self.recheck_disk(cx);
@@ -474,6 +480,7 @@ impl ReviewView {
 
     pub(super) fn back_to_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.shown = false;
+        self.terminals.overview = None;
         self.reload_git(cx);
         match self.terminals.return_focus.take() {
             Some(focus) => window.focus(&focus, cx),

@@ -15,9 +15,10 @@ Assumption: a header's close needs a second press unless the user chose not to b
 ## Tasks
 
 - T1 (S2, S4, S5) domain: placing, grouping and what counts as finished. inline. done, `feat(core)` commit (RED 4 failed, GREEN 4 passed)
-- T2 (S1-S3) view, rail button and leaving it. inline. pending
-- T3 (S4, S5) bulk close. inline. pending
+- T2 (S1-S3) view, rail button and leaving it. inline. done, `feat(ui)` commit
+- T3 (S4, S5) bulk close. inline. done, same commit
 
 ## Log
 
 - L1 (2026-12-25): "Sí, implementalo así, con el botón de Terminales en la sidebar". Accepted sketch and earlier answers: "todos los proyectos a la vez. Para poder cerrar las terminales con rapidez. Creo que estaria bueno unn boton en la sidebar para tener ese recuadro con mas espacio".
+- 2026-12-25: `terminal` 71 and `navigation` 54 tests passed, `make lint` clean. The window tests were written with the implementation: no RED was observed for T2/T3. Not tried by hand in a window.

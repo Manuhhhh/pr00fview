@@ -479,12 +479,12 @@ impl ReviewView {
 
     /// Something else covers the code: its shortcuts and its bars are not on screen.
     pub(super) fn code_covered(&self) -> bool {
-        self.git_view_shown() || self.surface_shown()
+        self.overview_shown() || self.git_view_shown() || self.surface_shown()
     }
 
     /// The draft is not on screen: nothing typed or saved may reach it.
     pub(super) fn draft_hidden(&self) -> bool {
-        self.code_covered() && !self.git_edits_draft()
+        self.overview_shown() || self.code_covered() && !self.git_edits_draft()
     }
 
     /// The code comes back. The panel stays, and what it showed too.

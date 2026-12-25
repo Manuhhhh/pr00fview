@@ -46,7 +46,7 @@ pub(in crate::ui) fn activity_text(activity: Option<Activity>) -> &'static str {
 }
 
 /// A mark that turns for as long as it is on screen.
-fn spinner(id: (&'static str, usize)) -> gpui::AnyElement {
+pub(super) fn spinner(id: (&'static str, usize)) -> gpui::AnyElement {
     const FRAMES: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
     let mark = div().w(zpx(10.));
     if crate::ui::settings::reduced_motion() {

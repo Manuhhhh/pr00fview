@@ -120,7 +120,10 @@ mod tests {
 
     #[test]
     fn a_folder_belongs_to_the_closest_worktree_of_the_project_of_the_main_one() {
-        let trees = [tree("/w/app", "main", true), tree("/w/app/in/feat", "feat", false)];
+        let trees = [
+            tree("/w/app", "main", true),
+            tree("/w/app/in/feat", "feat", false),
+        ];
         let at = place(Path::new("/w/app/in/feat/src"), &trees);
         assert_eq!(at.project, Path::new("/w/app"));
         assert_eq!(at.worktree, Path::new("/w/app/in/feat"));
@@ -149,7 +152,9 @@ mod tests {
             .iter()
             .map(|p| {
                 let trees = p.worktrees.iter();
-                let trees: Vec<_> = trees.map(|w| (w.folder.clone(), w.sessions.clone())).collect();
+                let trees: Vec<_> = trees
+                    .map(|w| (w.folder.clone(), w.sessions.clone()))
+                    .collect();
                 (p.folder.clone(), trees)
             })
             .collect();

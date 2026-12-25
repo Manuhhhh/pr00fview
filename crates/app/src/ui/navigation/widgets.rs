@@ -140,6 +140,10 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         self.nav.panel = (self.nav.panel != Some(panel)).then_some(panel);
+        // These show something in the main area, which the terminals would hide.
+        if self.overview_shown() && matches!(panel, Panel::Git | Panel::Extension(_)) {
+            self.leave_terminal(cx);
+        }
         window.focus(&self.focus, cx);
         match self.nav.panel {
             Some(Panel::Projects) => self.load_projects(cx),
@@ -204,6 +208,7 @@ impl ReviewView {
                         ))
                 }),
             )
+            .child(self.terminals_button(cx))
             .children(
                 self.surface_rail()
                     .into_iter()
@@ -216,6 +221,27 @@ impl ReviewView {
             })
             .child(self.projects_button(cx))
             .child(self.settings_button(cx))
+    }
+
+    /// The view of the terminals of every project; it is not a panel of the side bar.
+    fn terminals_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.overview_shown();
+        row()
+            .id("terminals-button")
+            .h(zpx(44.))
+            .flex_none()
+            .justify_center()
+            .border_l_2()
+            .border_color(rgb(if active { ink::white() } else { ink::panel() }))
+            .when(active, |el| el.bg(rgb(ink::selected())))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::hover())))
+            .tooltip(|_, cx| cx.new(|_| Hint(tr("Terminales", "Terminals"))).into())
+            .on_click(cx.listener(|v, _, w, cx| v.toggle_overview(w, cx)))
+            .child(icon(
+                Icon::Terminal,
+                if active { ink::white() } else { ink::muted() },
+            ))
     }
 
     fn projects_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
