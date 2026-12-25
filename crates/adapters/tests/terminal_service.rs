@@ -1652,6 +1652,30 @@ fn a_report_waits_while_what_was_typed_at_a_question_may_be_unsent() {
 }
 
 #[test]
+fn a_worker_closed_with_no_window_loses_its_row_when_one_opens() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    seen.until(&host, "the worker", |s| s.state(2) == Some(TabState::Live));
+    drop(host);
+    agents::close(&inside(1), Some(&folder)).unwrap();
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "the row going", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::Dismiss(2)))
+    });
+    host.send(Command::Close { tab: 1 });
+}
+
+#[test]
 fn a_report_already_read_is_not_told() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);

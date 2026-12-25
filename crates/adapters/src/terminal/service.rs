@@ -211,6 +211,9 @@ struct Service {
     probed: Instant,
     spawned: Vec<orchestration::Spawned>,
     reports: Vec<orchestration::Report>,
+    /// Workers that were closed. A window that was not there to hear of it is told when it
+    /// connects, or it would keep their rows.
+    dismissed: Vec<Name>,
 }
 
 /// Writes a window's mail until it is closed.
@@ -370,6 +373,15 @@ impl Service {
                     .map(|(name, t)| (name.1, t.state))
                     .collect();
                 self.send(id, &Update::Snapshot(records));
+                let gone: Vec<u64> = self
+                    .dismissed
+                    .iter()
+                    .filter(|name| name.0 == list)
+                    .map(|name| name.1)
+                    .collect();
+                for tab in gone {
+                    self.send(id, &Update::Dismiss(tab));
+                }
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -671,6 +683,8 @@ impl Service {
     }
 
     fn launch(&mut self, id: u64, name: Name, cwd: &Path) {
+        // A tab asked for again is not the one that was dismissed.
+        self.dismissed.retain(|gone| *gone != name);
         // Already running: never start a second process for a tab.
         if self
             .terminals
@@ -993,6 +1007,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
         spawned: Vec::new(),
         reports: Vec::new(),
+        dismissed: Vec::new(),
     };
     service.run(received, grace);
     serving.finish()
