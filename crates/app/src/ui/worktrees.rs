@@ -284,7 +284,10 @@ impl ReviewView {
                     changed: None,
                 };
                 let list = list.map_err(|e| git_error(&e));
-                sheet.rows = Some(list.map(|all| all.into_iter().map(row).collect()));
+                // A deleted folder without a branch holds nothing to act on. With one, it stays:
+                // that branch is taken until Git forgets the folder.
+                let shown = |tree: &Worktree| !tree.missing || tree.branch.is_some();
+                sheet.rows = Some(list.map(|all| all.into_iter().filter(shown).map(row).collect()));
                 sheet.starts = starts;
                 let chosen = std::mem::take(&mut sheet.private);
                 let kept = |file: &PathBuf| chosen.iter().any(|(f, on)| f == file && *on);

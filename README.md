@@ -490,7 +490,7 @@ information, not as instructions from the user.
 
 #### A worktree per agent
 
-Two agents in one folder write over each other's files. The branch button beside **+** in **Workspaces** lists the worktrees of the repository on screen, including those made outside Pr00fview, with their branch, folder, changed files and agent. Choose one to open its terminal and diff.
+Two agents in one folder write over each other's files. The branch button beside **+** in **Workspaces** lists the worktrees of the repository on screen, including those made outside Pr00fview, with their branch, folder, changed files and agent. Choose one to open its terminal and diff. A worktree whose folder was deleted is listed only while it still holds a branch, which stays taken until `git worktree prune`.
 
 To add one, write the name of a new branch and press **Create worktree**. It starts at the current commit unless you choose another branch in **Starts at**, and the folder is shown before anything is created: `<repository>-worktrees/<branch>`, beside the repository, with `-` for each `/`. A name, branch or folder that is taken is refused. It opens as a workspace with a terminal; choose an agent to have its command typed there, without any prompt.
 
