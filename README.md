@@ -552,6 +552,16 @@ pr00fview --agents task done <number>
 
 Tasks are grouped in **batches**. Without `--batch` a task joins the current one, the oldest with something left, or opens the next number when all are finished. `--branch` ties a task to the worker on that branch, the one `spawn <branch>` opens; a task without it stays pending until it is done. A `report` run in that worktree marks its tasks as reported. A title is one line of at most 200 characters; it is only shown, never run.
 
+The **Terminals** panel shows the list of each project that has a terminal there, and of the open one, under its name: the current batch first, then those waiting, and each finished batch as one line. It reads the file again every 2 seconds while open. The state of a task follows the terminals on its branch that have an agent or were spawned:
+
+| State | When |
+| --- | --- |
+| **Pending** | No such terminal is running, or the task names no branch. |
+| **In progress** | The worker is working, or ended a turn without reporting. |
+| **Needs you** | It waits for your reply, or reports an error. |
+| **Reported** | It ran `report` and is not working again. |
+| **Done** | `task done` marked it. |
+
 The list is one file for each repository, shared by its worktrees, in your state folder (`pr00fview/task-lists`), never in the repository. `task` works outside Pr00fview's terminals too.
 
 #### A worktree per agent
