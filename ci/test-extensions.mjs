@@ -91,6 +91,29 @@ it('after', () => {})
   assert.match(warnings.join(), /line 8, 9, 10/)
 })
 
+test('Vitest: a suite keeps its name when it is given options', () => {
+  const text = `describe('outer', { concurrent: true, retry: { count: 2 } }, () => {
+  it('first', () => {})
+  describe('inner', /* why */ { timeout: 9 }, function () { it('second', () => {}) })
+})
+describe('late', () => { it('third', () => {}) }, { timeout: 9 })
+it('first', { timeout: 9 }, () => {})`
+  const { declarations, warnings } = list('vitest-run', 'src/a.test.ts', text)
+  assert.deepEqual(
+    declarations.map(({ key }) => key),
+    ['outer > first', 'outer > inner > second', 'late > third', 'first'],
+  )
+  assert.deepEqual(warnings, [])
+})
+
+test('On Windows the wrappers never take Node from the folder of the project', () => {
+  for (const id of ['vitest-run', 'tla-ts-run']) {
+    const lines = readFileSync(join(repository, 'extensions', id, 'provider.cmd'), 'utf8').split(/\r?\n/)
+    const safe = lines.indexOf('@set NoDefaultCurrentDirectoryInExePath=1')
+    assert.ok(safe >= 0 && safe < lines.findIndex((line) => line.startsWith('@node ')), id)
+  }
+})
+
 test('Vitest: a package that does not use it is left out', () => {
   const { declarations, warnings } = list('vitest-run', 'other/b.test.ts', "it('b', () => {})")
   assert.deepEqual(declarations, [])

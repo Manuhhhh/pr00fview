@@ -140,6 +140,7 @@ function cases(text) {
   const blocks = []
   let depth = 0
   let pending // what the next `{` opens, and at which depth it was called
+  let before = '' // the last character of code, neither space nor comment
   let loop // the depth of the head of a `for` or `while`
   let line = 1
   let counted = 0
@@ -149,6 +150,9 @@ function cases(text) {
   }
   for (let at = 0; at < text.length; ) {
     const c = text[at]
+    const comment = c === '/' && ['/', '*'].includes(text[at + 1])
+    const previous = before
+    if (!comment && c.trim()) before = c
     if (c === '/' && text[at + 1] === '/') {
       const end = text.indexOf('\n', at)
       at = end < 0 ? text.length : end
@@ -174,7 +178,8 @@ function cases(text) {
       if (pending && depth === pending.depth + 1) pending = undefined
       at += 1
     } else if (c === '{') {
-      if (pending && depth === pending.depth + 1) {
+      // After a comma it is an argument, such as the options of a suite, and not a body.
+      if (pending && depth === pending.depth + 1 && previous !== ',') {
         blocks.push({ name: pending.name, depth: depth + 1 })
         pending = undefined
       }
