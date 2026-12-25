@@ -1709,3 +1709,50 @@ fn a_reported_turn_that_ends_in_error_does_not_silence_the_next_one() {
         host.send(Command::Close { tab });
     }
 }
+
+#[test]
+fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
+    let mut sandbox = Sandbox::new();
+    // A helper starts with the agent, a command well after it.
+    let steps = "say working\nsleep 31 &\nsleep 7\nsh -c 'sleep 42; :' &\nwait";
+    let (host, mut seen, inside, folder) = worker(&mut sandbox, steps);
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
+    agents::report(&inside(2), "half way").unwrap();
+    let status = || agents::status(&inside(1), None).unwrap().remove(0);
+    let commands = || match status().commands {
+        agents::Commands::Running { list, helpers } => (list, helpers),
+        other => panic!("{other:?}"),
+    };
+    until("the command", || {
+        commands().0.iter().any(|p| p.command == "sleep 42")
+    });
+    let (list, helpers) = commands();
+    let seen_commands: Vec<_> = list.iter().map(|p| (p.depth, p.command.as_str())).collect();
+    assert_eq!(seen_commands, [(0, "sh -c sleep 42; :"), (1, "sleep 42")]);
+    assert_eq!(helpers, 1);
+    assert!(list.iter().all(|p| p.elapsed < Duration::from_secs(20)));
+    assert!(list.iter().all(|p| p.cpu < Duration::from_secs(2)));
+    let worker = status();
+    assert_eq!(worker.folder, folder);
+    assert_eq!(worker.tab, Some(2));
+    assert_eq!(
+        worker.state,
+        agents::WorkerState::Running(Some(Activity::Working))
+    );
+    let since = worker.since.unwrap();
+    assert!((5..60).contains(&since.as_secs()), "{since:?}");
+    assert!(worker.quiet.unwrap() >= Duration::from_secs(5));
+    assert_eq!(agents::status(&inside(1), Some(&folder)).unwrap().len(), 1);
+    // Only the caller's workers.
+    assert!(agents::status(&inside(2), None).unwrap().is_empty());
+    assert!(matches!(
+        agents::status(&inside(2), Some(&folder)),
+        Err(agents::Error::Spawn(agents::Refused::NotWorker))
+    ));
+    let news = agents::news(&inside(1)).unwrap();
+    assert_eq!(news.reports.len(), 1);
+    assert!(news.workers[0].since >= Duration::from_secs(5));
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}

@@ -1,7 +1,7 @@
 //! The workers an agent spawned: what to type in the shell of each, what they report, how
 //! they are doing and closing them.
 use super::*;
-use crate::terminal::agents::{Worker, WorkerState};
+use crate::terminal::agents::{Commands, Worker, WorkerState, WorkerStatus};
 
 /// How long a window has to start a terminal it was asked for. Past it, nothing is typed.
 const START_WITHIN: Duration = Duration::from_secs(30);
@@ -362,6 +362,10 @@ impl Service {
                     tab: spawned.tab,
                     state,
                     fresh,
+                    since: spawned
+                        .tab
+                        .and_then(|tab| terminals.get(&(spawned.list.clone(), tab)))
+                        .map_or(Duration::ZERO, |t| t.since.elapsed()),
                 });
             }
             spawned.ended = gone;
@@ -373,6 +377,50 @@ impl Service {
             workers,
             closable,
         }
+    }
+
+    /// How the workers of `from` are and what they run. Unlike [`Self::news`], it takes
+    /// nothing: asking twice answers the same.
+    pub(super) fn status(
+        &mut self,
+        list: &str,
+        from: u64,
+        folder: Option<&Path>,
+    ) -> Result<Vec<WorkerStatus>, agents::Refused> {
+        let sender = self.terminals.get(&(list.to_owned(), from));
+        if !sender.is_some_and(|t| t.state == TabState::Live) {
+            return Err(agents::Refused::UnknownSender);
+        }
+        let now = Instant::now();
+        self.spawned.iter_mut().for_each(|s| s.give_up(now));
+        let terminals = &self.terminals;
+        let workers: Vec<WorkerStatus> = self
+            .spawned
+            .iter()
+            .filter(|s| s.list == list && s.spawner == from)
+            .filter(|s| folder.is_none_or(|folder| same_folder(&s.folder, folder)))
+            .map(|spawned| {
+                let state = spawned.state(terminals);
+                let terminal = spawned
+                    .tab
+                    .and_then(|tab| terminals.get(&(spawned.list.clone(), tab)))
+                    .filter(|t| t.state == TabState::Live);
+                WorkerStatus {
+                    folder: spawned.folder.clone(),
+                    tab: spawned.tab,
+                    state,
+                    since: terminal
+                        .filter(|t| t.presence.is_some())
+                        .map(|t| t.since.elapsed()),
+                    quiet: terminal.map(|t| t.printed.elapsed()),
+                    commands: terminal.map_or(Commands::NoAgent, Terminal::commands),
+                }
+            })
+            .collect();
+        if folder.is_some() && workers.is_empty() {
+            return Err(agents::Refused::NotWorker);
+        }
+        Ok(workers)
     }
 
     /// Closes the workers of `from`: the one in `folder`, which need not have reported, or

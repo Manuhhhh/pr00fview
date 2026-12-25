@@ -72,6 +72,10 @@ pub(super) enum Question {
         from: u64,
         folder: Option<PathBuf>,
     },
+    Status {
+        from: u64,
+        folder: Option<PathBuf>,
+    },
 }
 
 pub(super) fn terminal_value(list: &str, tab: u64) -> String {
@@ -102,6 +106,10 @@ pub(super) fn decode_question(value: &Value) -> Option<Question> {
         },
         "news" => Question::News { from: from? },
         "close" => Question::Close {
+            from: from?,
+            folder: value["folder"].as_str().map(Into::into),
+        },
+        "status" => Question::Status {
             from: from?,
             folder: value["folder"].as_str().map(Into::into),
         },

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Why the service did not do it.
@@ -60,6 +60,49 @@ pub struct Worker {
     pub state: WorkerState,
     /// It just came to need attention, its agent left or it ended.
     pub fresh: bool,
+    /// For how long its agent has done what `state` says.
+    pub since: Duration,
+}
+
+/// Most processes told of one agent.
+pub const MAX_PROCESSES: usize = 40;
+
+/// A process below the agent of a worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    /// How many listed processes are above it.
+    pub depth: usize,
+    /// Its command line, shortened.
+    pub command: String,
+    pub elapsed: Duration,
+    /// Processor time of it and of what it started.
+    pub cpu: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Commands {
+    /// This system does not let the service read them.
+    Unavailable,
+    /// No agent is in front of the terminal.
+    NoAgent,
+    Running {
+        /// Each one followed by what it started.
+        list: Vec<Process>,
+        /// Left out as started together with the agent, such as MCP servers.
+        helpers: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerStatus {
+    pub folder: PathBuf,
+    pub tab: Option<u64>,
+    pub state: WorkerState,
+    /// For how long its agent has done what `state` says.
+    pub since: Option<Duration>,
+    /// Since its terminal last printed something.
+    pub quiet: Option<Duration>,
+    pub commands: Commands,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -128,6 +171,7 @@ pub(crate) fn encode_news(news: &News) -> Value {
             json!({
                 "folder": w.folder.to_string_lossy(), "tab": w.tab,
                 "state": state_value(w.state), "fresh": w.fresh,
+                "since": w.since.as_secs(),
             })
         })
         .collect();
@@ -144,6 +188,94 @@ pub(crate) fn encode_closed(done: Result<Closed, Refused>) -> Value {
         }
         Err(why) => encode_refused("closed", Err(why)),
     }
+}
+
+fn seconds(value: &Value) -> Option<Duration> {
+    value.as_u64().map(Duration::from_secs)
+}
+
+fn commands_value(commands: &Commands) -> Value {
+    match commands {
+        Commands::Unavailable => json!("unavailable"),
+        Commands::NoAgent => json!("nobody"),
+        Commands::Running { list, helpers } => {
+            let list: Vec<Value> = list
+                .iter()
+                .map(|p| json!([p.depth, p.command, p.elapsed.as_secs(), p.cpu.as_secs()]))
+                .collect();
+            json!({"list": list, "helpers": helpers})
+        }
+    }
+}
+
+fn read_commands(value: &Value) -> Commands {
+    if value == "nobody" {
+        return Commands::NoAgent;
+    }
+    let Some(list) = value["list"].as_array() else {
+        return Commands::Unavailable;
+    };
+    let list = list
+        .iter()
+        .filter_map(|p| {
+            Some(Process {
+                depth: p[0].as_u64()? as usize,
+                command: p[1].as_str()?.into(),
+                elapsed: seconds(&p[2])?,
+                cpu: seconds(&p[3])?,
+            })
+        })
+        .collect();
+    let helpers = value["helpers"].as_u64().unwrap_or(0) as usize;
+    Commands::Running { list, helpers }
+}
+
+pub(crate) fn encode_status(done: Result<Vec<WorkerStatus>, Refused>) -> Value {
+    let workers = match done {
+        Ok(workers) => workers,
+        Err(why) => return encode_refused("status", Err(why)),
+    };
+    let workers: Vec<Value> = workers
+        .iter()
+        .map(|w| {
+            json!({
+                "folder": w.folder.to_string_lossy(), "tab": w.tab,
+                "state": state_value(w.state),
+                "since": w.since.map(|d| d.as_secs()),
+                "quiet": w.quiet.map(|d| d.as_secs()),
+                "commands": commands_value(&w.commands),
+            })
+        })
+        .collect();
+    json!({"is": "status", "workers": workers})
+}
+
+/// How the workers of this terminal are and what they run: the one in `folder`, or without it
+/// all of them. It takes no news and stops nothing.
+pub fn status(env: &Env, folder: Option<&Path>) -> Result<Vec<WorkerStatus>, Error> {
+    let question = |from| {
+        json!({
+            "do": "status", "from": from,
+            "folder": folder.map(|f| f.to_string_lossy()),
+        })
+    };
+    let (_, answer) = ask(env, question, "status")?;
+    done(&answer)?;
+    let workers = answer["workers"].as_array();
+    Ok(workers
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(WorkerStatus {
+                folder: w["folder"].as_str()?.into(),
+                tab: w["tab"].as_u64(),
+                state: read_state(&w["state"]),
+                since: seconds(&w["since"]),
+                quiet: seconds(&w["quiet"]),
+                commands: read_commands(&w["commands"]),
+            })
+        })
+        .collect())
 }
 
 /// Whether the service would open a worker now. Asked before anything is created.
@@ -187,6 +319,7 @@ pub fn news(env: &Env) -> Result<News, Error> {
                 tab: w["tab"].as_u64(),
                 state: read_state(&w["state"]),
                 fresh: w["fresh"].as_bool()?,
+                since: seconds(&w["since"]).unwrap_or_default(),
             })
         })
         .collect();

@@ -1,10 +1,10 @@
 //! A pseudoterminal running the user's shell as the leader of its own session.
 
 use super::super::{
-    agents::TERMINAL_VARIABLE,
+    agents::{Commands, MAX_PROCESSES, Process, TERMINAL_VARIABLE},
     endpoint::{Env, shell_env},
 };
-use pr00fview_core::domain::agent::{Agent, ProcessFacts, recognize, script_of};
+use pr00fview_core::domain::agent::{Agent, ProcessFacts, clean, recognize, script_of};
 use std::{
     fs::File,
     io::{self, Read},
@@ -14,6 +14,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::Duration,
 };
 
 /// The service's side of a terminal.
@@ -99,11 +100,164 @@ fn edits_line(master: &Master) -> bool {
 
 /// The agent running in front, if there is one.
 pub fn agent(_: &Master, shell: &Leader, front: Front) -> Option<Agent> {
-    group_members(shell.0, front).into_iter().find_map(|pid| {
-        let facts = process_facts(pid);
-        let folder = script_of(&facts).is_some_and(|s| is_folder(pid, s));
-        (!folder).then(|| recognize(&facts)).flatten()
+    agent_process(shell, front).map(|(_, agent)| agent)
+}
+
+fn agent_process(shell: &Leader, front: Front) -> Option<(libc::pid_t, Agent)> {
+    group_members(shell.0, front)
+        .into_iter()
+        .find_map(|pid| Some((pid, agent_of(pid)?)))
+}
+
+/// The agent a process is, if it is one.
+fn agent_of(pid: libc::pid_t) -> Option<Agent> {
+    let facts = process_facts(pid);
+    let folder = script_of(&facts).is_some_and(|s| is_folder(pid, s));
+    (!folder).then(|| recognize(&facts)).flatten()
+}
+
+/// What starts this soon after its agent came with it: a tool is run only once the model
+/// answered, and MCP servers are started at once.
+const WITH_THE_AGENT: Duration = Duration::from_secs(5);
+/// Longest command line told, in characters.
+const MAX_COMMAND: usize = 120;
+
+/// What `/proc/<pid>/stat` tells of a running process.
+struct Stat {
+    parent: libc::pid_t,
+    /// Processor time of it and of its children that ended, in ticks.
+    cpu: u64,
+    /// When it started, in ticks since the system did.
+    started: u64,
+}
+
+fn stat(pid: libc::pid_t) -> Option<Stat> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the name, which may hold spaces: the state is field 3 of `proc(5)`.
+    let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
+    let number = |field: usize| fields.get(field - 3)?.parse::<u64>().ok();
+    // One that ended and was not waited for runs nothing.
+    (fields.first() != Some(&"Z")).then_some(())?;
+    Some(Stat {
+        parent: fields.get(1)?.parse().ok()?,
+        cpu: (14..=17).filter_map(number).sum(),
+        started: number(22)?,
     })
+}
+
+/// The processes below the agent in front, read from `/proc`.
+pub fn commands(_: &Master, shell: &Leader, front: Front) -> Commands {
+    let Some((agent, _)) = agent_process(shell, front) else {
+        return Commands::NoAgent;
+    };
+    // SAFETY: `sysconf` has no memory preconditions.
+    let ticks = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|t| *t > 0);
+    let uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|u| u.split(' ').next()?.parse::<f64>().ok());
+    let (Some(ticks), Some(uptime), Some(root), Ok(entries)) =
+        (ticks, uptime, stat(agent), std::fs::read_dir("/proc"))
+    else {
+        return Commands::Unavailable;
+    };
+    let all: std::collections::BTreeMap<libc::pid_t, Stat> = entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter_map(|pid| Some((pid, stat(pid)?)))
+        .collect();
+    let mut children: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>> = Default::default();
+    for (pid, found) in &all {
+        children.entry(found.parent).or_default().push(*pid);
+    }
+    for siblings in children.values_mut() {
+        siblings.sort_by_key(|pid| (all[pid].started, *pid));
+    }
+    let tree = Tree {
+        all,
+        children,
+        with_agent: root.started + WITH_THE_AGENT.as_secs() * ticks,
+        now: Duration::from_secs_f64(uptime),
+        ticks,
+    };
+    let mut list = Vec::new();
+    let mut helpers = 0;
+    tree.walk(agent, 0, &mut list, &mut helpers);
+    Commands::Running { list, helpers }
+}
+
+struct Tree {
+    all: std::collections::BTreeMap<libc::pid_t, Stat>,
+    children: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>>,
+    /// What started before this tick came with the agent.
+    with_agent: u64,
+    now: Duration,
+    ticks: u64,
+}
+
+impl Tree {
+    fn time(&self, ticks: u64) -> Duration {
+        Duration::from_millis(ticks.saturating_mul(1000) / self.ticks)
+    }
+
+    fn cpu(&self, pid: libc::pid_t) -> u64 {
+        let below = self.children.get(&pid).into_iter().flatten();
+        self.all[&pid].cpu + below.map(|child| self.cpu(*child)).sum::<u64>()
+    }
+
+    fn count(&self, pid: libc::pid_t) -> usize {
+        let below = self.children.get(&pid).into_iter().flatten();
+        1 + below.map(|child| self.count(*child)).sum::<usize>()
+    }
+
+    fn walk(
+        &self,
+        parent: libc::pid_t,
+        depth: usize,
+        list: &mut Vec<Process>,
+        helpers: &mut usize,
+    ) {
+        for &pid in self.children.get(&parent).into_iter().flatten() {
+            let found = &self.all[&pid];
+            if found.started < self.with_agent {
+                // An agent may run as a launcher and the program it starts: what that one
+                // runs is still the agent's.
+                if agent_of(pid).is_some() {
+                    self.walk(pid, depth, list, helpers);
+                } else {
+                    *helpers += self.count(pid);
+                }
+                continue;
+            }
+            if list.len() == MAX_PROCESSES {
+                return;
+            }
+            list.push(Process {
+                depth,
+                command: command_line(pid),
+                elapsed: self.now.saturating_sub(self.time(found.started)),
+                cpu: self.time(self.cpu(pid)),
+            });
+            self.walk(pid, depth + 1, list, helpers);
+        }
+    }
+}
+
+/// The command line of a process on one line, cut short.
+fn command_line(pid: libc::pid_t) -> String {
+    let facts = process_facts(pid);
+    let line = match facts.argv.is_empty() {
+        true => facts.comm,
+        false => facts.argv.join(" "),
+    };
+    let line: String = clean(&line)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match line.char_indices().nth(MAX_COMMAND) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
 }
 
 /// The folder of what runs in front.
@@ -129,8 +283,8 @@ fn is_folder(pid: libc::pid_t, script: &str) -> bool {
     Path::new(&format!("/proc/{pid}/cwd")).join(script).is_dir()
 }
 
-/// One process, read from `/proc`. Looked at to name the agent and dropped:
-/// arguments are never kept or written anywhere. A program may deny its `exe`.
+/// One process, read from `/proc`. Looked at to name the agent, or to tell its command line
+/// to the terminal that spawned it, and dropped: arguments are never kept or written anywhere. A program may deny its `exe`.
 fn process_facts(pid: libc::pid_t) -> ProcessFacts {
     /// Enough for a program and its script.
     const MAX_READ: u64 = 4096;
