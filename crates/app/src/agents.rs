@@ -158,6 +158,7 @@ fn tidings(news: &News) -> String {
         let state = match worker.state {
             WorkerState::Starting => "starting",
             WorkerState::Gone => "its terminal ended",
+            WorkerState::Left => "its agent left, its shell is still open",
             WorkerState::Running(Some(Activity::Working)) => "working",
             WorkerState::Running(Some(Activity::AwaitingReply)) => {
                 "waiting for the user: ask them to answer in its terminal"
@@ -360,13 +361,15 @@ mod orchestration_tests {
             workers: vec![
                 worker("/w/a", WorkerState::Running(Some(Activity::AwaitingReply))),
                 worker("/w/b", WorkerState::Gone),
+                worker("/w/c", WorkerState::Left),
             ],
         });
         assert_eq!(
             told,
             "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
              - /w/a: waiting for the user: ask them to answer in its terminal\n\
-             - /w/b: its terminal ended\n"
+             - /w/b: its terminal ended\n\
+             - /w/c: its agent left, its shell is still open\n"
         );
         assert_eq!(tidings(&News::default()), "No worker is open.\n");
     }

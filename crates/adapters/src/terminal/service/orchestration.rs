@@ -17,8 +17,10 @@ pub(super) struct Spawned {
     /// The end of its turn says nothing its report did not.
     reported: bool,
     tab: Option<u64>,
-    /// It came to need attention and who spawned it was not told yet.
+    /// It came to need attention, or its agent left, and who spawned it was not told yet.
     unheard: bool,
+    /// Its agent left and no other came: the shell alone stays.
+    left: bool,
 }
 
 impl Spawned {
@@ -97,6 +99,7 @@ impl Service {
             reported: false,
             tab: None,
             unheard: false,
+            left: false,
         });
         self.announce(list, &Update::Spawn { folder, name });
         Ok(())
@@ -148,9 +151,14 @@ impl Service {
         }
     }
 
-    /// The agent of a terminal came to do something else. Noted when it happens, not when
-    /// somebody asks: what nobody saw must not be told as something else.
-    pub(super) fn note_worker(&mut self, name: &Name, activity: Option<Activity>) {
+    /// The agent of a terminal came, left or came to do something else. Noted when it happens,
+    /// not when somebody asks: what nobody saw must not be told as something else.
+    pub(super) fn note_worker(
+        &mut self,
+        name: &Name,
+        before: Option<Presence>,
+        after: Option<Presence>,
+    ) {
         let worker = self
             .spawned
             .iter_mut()
@@ -158,14 +166,31 @@ impl Service {
         let Some(worker) = worker else {
             return;
         };
+        worker.left = after.is_none() && (worker.left || before.is_some());
+        if before.is_some() && after.is_none() {
+            worker.unheard = true;
+            worker.reported = false;
+            return;
+        }
+        let activity = after.and_then(|p| p.activity);
+        if activity == before.and_then(|p| p.activity) {
+            return;
+        }
         match activity {
             // The end of the turn that reported says nothing new.
             Some(Activity::Done) => {
                 worker.unheard = !worker.reported;
                 worker.reported = false;
             }
-            Some(Activity::AwaitingReply | Activity::Error) => worker.unheard = true,
-            Some(Activity::Working) | None => worker.unheard = false,
+            // An error ends the turn too: the next one is news.
+            Some(Activity::Error) => {
+                worker.unheard = true;
+                worker.reported = false;
+            }
+            Some(Activity::AwaitingReply) => worker.unheard = true,
+            Some(Activity::Working) => worker.unheard = false,
+            // Saying nothing does not take back what was not heard.
+            None => {}
         }
     }
 
@@ -212,8 +237,9 @@ impl Service {
                 Some(tab) => terminals
                     .get(&(spawned.list.clone(), tab))
                     .filter(|t| t.state == TabState::Live)
-                    .map_or(WorkerState::Gone, |t| {
-                        WorkerState::Running(t.presence.and_then(|p| p.activity))
+                    .map_or(WorkerState::Gone, |t| match t.presence {
+                        None if spawned.left => WorkerState::Left,
+                        presence => WorkerState::Running(presence.and_then(|p| p.activity)),
                     }),
             };
             // One that is gone is listed once, so it is always news.
@@ -249,6 +275,7 @@ mod tests {
             reported: false,
             tab: None,
             unheard: false,
+            left: false,
         };
         spawned.give_up(asked + START_WITHIN);
         assert!(spawned.line.is_some());

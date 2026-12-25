@@ -1354,3 +1354,76 @@ fn the_turn_after_a_report_is_news_even_if_nobody_saw_the_first_one_end() {
         host.send(Command::Close { tab });
     }
 }
+
+/// A worker in tab 2 whose agent runs `steps`: `say` reports a state and `after` waits for a
+/// file of its folder to exist. Its shell stays once the script ends.
+fn worker(sandbox: &mut Sandbox, steps: &str) -> (Host, Seen, impl Fn(u64) -> Env, PathBuf) {
+    let script = format!(
+        "#!/bin/sh\nsay() {{ printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }}\n\
+         after() {{ while [ ! -e \"$1\" ]; do sleep 0.05; done; }}\n{steps}\n"
+    );
+    let (host, seen, inside) = boss(sandbox, &script);
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    (host, seen, inside, folder)
+}
+
+#[test]
+fn an_agent_that_leaves_its_shell_open_is_news_once() {
+    for last in ["working", "error", "done", "idle"] {
+        let mut sandbox = Sandbox::new();
+        let steps = format!("say working\nafter go\nsay {last}\nsleep 1\nexit 1");
+        let (host, mut seen, inside, folder) = worker(&mut sandbox, &steps);
+        let news = || agents::news(&inside(1)).unwrap().workers[0].clone();
+        seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
+        assert!(!news().fresh, "{last}");
+        fs::write(folder.join("go"), "").unwrap();
+        seen.until(&host, "the agent leaving", |s| s.agent(2).is_none());
+        let worker = news();
+        assert!(worker.fresh, "{last}");
+        assert_eq!(worker.state, agents::WorkerState::Left, "{last}");
+        assert!(!news().fresh, "{last}");
+        for tab in [1, 2] {
+            host.send(Command::Close { tab });
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_goes_idle_keeps_the_news_not_yet_heard() {
+    let mut sandbox = Sandbox::new();
+    let steps = "say working\nafter go\nsay done\nsleep 1\nsay idle\nsleep 30";
+    let (host, mut seen, inside, folder) = worker(&mut sandbox, steps);
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
+    fs::write(folder.join("go"), "").unwrap();
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Done));
+    seen.says(&host, 2, Agent::ClaudeCode, None);
+    assert!(agents::news(&inside(1)).unwrap().workers[0].fresh);
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}
+
+#[test]
+fn a_reported_turn_that_ends_in_error_does_not_silence_the_next_one() {
+    let mut sandbox = Sandbox::new();
+    let steps = "say working\nafter end\nsay error\nafter again\nsay working\nsleep 1\n\
+                 say done\nsleep 30";
+    let (host, mut seen, inside, folder) = worker(&mut sandbox, steps);
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
+    agents::report(&inside(2), "done").unwrap();
+    fs::write(folder.join("end"), "").unwrap();
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Error));
+    assert!(agents::news(&inside(1)).unwrap().workers[0].fresh);
+    fs::write(folder.join("again"), "").unwrap();
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Done));
+    assert!(agents::news(&inside(1)).unwrap().workers[0].fresh);
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}

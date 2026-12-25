@@ -574,12 +574,8 @@ impl Service {
         let presence = terminal.look();
         if presence != terminal.presence {
             let worth = chime(terminal.presence, presence);
-            let activity = presence.and_then(|p| p.activity);
-            let moved = activity != terminal.presence.and_then(|p| p.activity);
-            terminal.presence = presence;
-            if moved {
-                self.note_worker(name, activity);
-            }
+            let before = std::mem::replace(&mut terminal.presence, presence);
+            self.note_worker(name, before, presence);
             // A window on this list plays its own sounds.
             if !self.listened(&name.0)
                 && let Some(worth) = worth
