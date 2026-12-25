@@ -1993,3 +1993,54 @@ fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
         host.send(Command::Close { tab });
     }
 }
+
+#[test]
+fn a_dismissal_reaches_only_its_list_and_ends_when_the_tab_is_asked_for_again() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    seen.until(&host, "the worker", |s| s.state(2) == Some(TabState::Live));
+    agents::close(&inside(1), Some(&folder)).unwrap();
+    drop(host);
+    let dismissed = |s: &Seen| s.updates.iter().any(|u| matches!(u, Update::Dismiss(_)));
+    let launch = |tab| Command::Launch {
+        tab,
+        cwd: folder.clone(),
+    };
+
+    let (_, other) = sandbox.window("zz");
+    other.send(Command::Connect);
+    other.send(launch(9));
+    let mut others = Seen::default();
+    others.until(&other, "the other list", |s| {
+        s.state(9) == Some(TabState::Live)
+    });
+    assert!(!dismissed(&others));
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "the dismissal", dismissed);
+    host.send(launch(2));
+    seen.until(&host, "tab 2 again", |s| s.state(2) == Some(TabState::Live));
+    drop(host);
+
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    host.send(launch(3));
+    let mut seen = Seen::default();
+    seen.until(&host, "the new window", |s| {
+        s.state(3) == Some(TabState::Live)
+    });
+    assert!(!dismissed(&seen));
+    for tab in [1, 2, 3] {
+        host.send(Command::Close { tab });
+    }
+    other.send(Command::Close { tab: 9 });
+}
