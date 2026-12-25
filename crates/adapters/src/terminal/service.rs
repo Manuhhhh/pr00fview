@@ -128,12 +128,17 @@ struct Terminal {
     since: Instant,
     /// When its programs last printed something.
     printed: Instant,
+    /// Something but Enter was typed at a question. It may have been typed after the answer,
+    /// with the agent yet to report it, so until the next Enter it may be in the prompt.
+    answering: bool,
 }
 
 impl Terminal {
     /// Something was typed for its program. What answers a question stays out of the prompt.
     fn wrote(&mut self, draft: Draft) {
-        if self.presence.and_then(|p| p.activity) != Some(Activity::AwaitingReply) {
+        let asked = self.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply);
+        self.answering = asked && draft == Draft::Unsent;
+        if !asked {
             self.draft = Some(draft);
         }
     }
@@ -601,6 +606,7 @@ impl Service {
             draft: None,
             since: Instant::now(),
             printed: Instant::now(),
+            answering: false,
         })
     }
 

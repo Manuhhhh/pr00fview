@@ -356,6 +356,7 @@ impl Service {
             t.state == TabState::Live
                 && t.presence.and_then(|p| p.activity) == Some(Activity::Done)
                 && t.draft.is_none()
+                && !t.answering
                 && t.emulator.bracketed_paste()
         })
     }

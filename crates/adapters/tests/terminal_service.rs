@@ -1634,6 +1634,24 @@ fn a_report_waits_while_the_user_has_an_unsent_draft() {
 }
 
 #[test]
+fn a_report_waits_while_what_was_typed_at_a_question_may_be_unsent() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "done").unwrap();
+    it.says("blocked", Activity::AwaitingReply);
+    // Typed ahead: the question may be answered already, with nothing reported yet.
+    press(&it.host, "x", false);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds("x");
+    press(&it.host, "enter", false);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds(&format!("x\r{}", it.told()));
+}
+
+#[test]
 fn a_report_already_read_is_not_told() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
