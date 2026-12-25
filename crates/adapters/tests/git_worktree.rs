@@ -331,6 +331,22 @@ fn a_filter_of_the_repository_never_runs_and_what_was_left_can_be_undone() {
     assert!(!plan.folder.exists());
     assert_eq!(branches(&root), "main");
     assert!(!marker.exists());
+
+    // With the folder already gone, the branch still goes.
+    let Err(CreateError::Halfway { left, .. }) = Project.create(&root, &plan, true) else {
+        panic!("it was created");
+    };
+    git(
+        &root,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            plan.folder.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(Project.undo(&root, &left), Ok(()));
+    assert_eq!(branches(&root), "main");
 }
 
 #[test]
@@ -400,6 +416,49 @@ fn ignored_files_and_commits_of_its_own_are_named_and_the_branch_stays() {
     assert_eq!(Project.remove(&root, &plan.folder, &seen), Ok(()));
     assert!(!plan.folder.exists());
     assert_eq!(git(&root, &["rev-parse", "agent"]), only);
+}
+
+#[test]
+fn new_text_in_an_ignored_file_that_was_shown_stops_the_removal() {
+    let (_dir, root) = repository();
+    let plan = create(&root, "agent");
+    fs::create_dir(plan.folder.join("target")).unwrap();
+    fs::write(plan.folder.join("target/out"), "x").unwrap();
+    fs::write(plan.folder.join(".env"), "KEY=1").unwrap();
+    for (file, text) in [(".env", "KEY=another"), ("target/more", "y")] {
+        let seen = Project.loss(&root, &plan.folder).unwrap();
+        fs::write(plan.folder.join(file), text).unwrap();
+        let refused = Project.remove(&root, &plan.folder, &seen);
+        assert_eq!(refused, Err(RemoveError::Changed), "{file}");
+        assert!(plan.folder.join(file).exists());
+    }
+}
+
+#[test]
+fn a_paused_cherry_pick_and_a_folder_that_is_gone_are_told() {
+    let (_dir, root) = repository();
+    let plan = create(&root, "agent");
+    fs::write(root.join("a.txt"), "main\n").unwrap();
+    commit(&root, "main");
+    fs::write(plan.folder.join("a.txt"), "agent\n").unwrap();
+    commit(&plan.folder, "agent");
+    let pick = Command::new("git")
+        .current_dir(&plan.folder)
+        .args(["cherry-pick", "main"])
+        .output()
+        .unwrap();
+    assert!(!pick.status.success());
+    git(&plan.folder, &["checkout", "-q", "--ours", "a.txt"]);
+    git(&plan.folder, &["add", "a.txt"]);
+    let loss = || Project.loss(&root, &plan.folder);
+    assert_eq!(loss(), Err(RemoveError::Unfinished));
+    fs::remove_dir_all(&plan.folder).unwrap();
+    assert_eq!(loss(), Err(RemoveError::Missing));
+
+    // Git still holds its place, so another branch of that name does not take it.
+    git(&root, &["branch", "-m", "agent", "other"]);
+    let again = Project.plan(&root, "agent", None);
+    assert_eq!(again, Err(CreateError::FolderTaken(plan.folder.clone())));
 }
 
 #[test]
@@ -512,4 +571,16 @@ fn a_copy_never_goes_through_a_link() {
             .is_err()
     );
     assert!(!plan.folder.join(".env").exists());
+
+    // What only its owner reads stays so, and nothing half written is left.
+    use std::os::unix::fs::PermissionsExt;
+    fs::remove_file(root.join(".env")).unwrap();
+    fs::write(root.join(".env"), "KEY").unwrap();
+    let only_mine = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(root.join(".env"), only_mine).unwrap();
+    Project
+        .copy(&root, &plan.folder, Path::new(".env"))
+        .unwrap();
+    let copied = fs::metadata(plan.folder.join(".env")).unwrap();
+    assert_eq!(copied.permissions().mode() & 0o777, 0o600);
 }

@@ -63,6 +63,8 @@ pub struct Loss {
     pub changed: Vec<PathBuf>,
     /// Files and folders Git ignores or was told not to look at.
     pub ignored: Vec<PathBuf>,
+    /// Fingerprint of what those hold.
+    pub contents: u64,
     /// Commits on no other branch, remote or tag, newest first: `<short id> <subject>`.
     pub commits: Vec<String>,
 }

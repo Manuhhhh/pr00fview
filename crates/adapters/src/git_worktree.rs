@@ -17,6 +17,8 @@ const EVENTS: [&str; 3] = [
     "reference-transaction",
     "post-index-change",
 ];
+/// The keys that tie a configured hook to an event.
+const HOOKS: &str = r"^hook\..*\.event$";
 /// Commits named one by one.
 const NAMED: &str = "--max-count=100";
 
@@ -71,8 +73,15 @@ fn quiet(root: &Path, hooks: bool) -> Command {
         // Fetching what a partial clone lacks can run a program too.
         cmd.env("GIT_NO_LAZY_FETCH", "1");
         cmd.args(["-c", "core.hooksPath=/dev/null"]);
-        for event in EVENTS {
-            cmd.args(["-c", &format!("hook.{event}.enabled=false")]);
+        // By event and by name: not every version of Git knows the first.
+        let named = output(git(root).args(["config", "--name-only", "--get-regexp", HOOKS]));
+        let named = named.unwrap_or_default();
+        let named = named.lines().filter_map(|key| {
+            let name = key.strip_prefix("hook.")?;
+            name.rsplit_once('.').map(|(name, _)| name)
+        });
+        for hook in EVENTS.into_iter().chain(named) {
+            cmd.args(["-c", &format!("hook.{hook}.enabled=false")]);
         }
     }
     cmd
@@ -94,30 +103,37 @@ fn has_hook(root: &Path) -> bool {
     if file.is_ok_and(|p| root.join(p.trim_end_matches(['\n', '\r'])).exists()) {
         return true;
     }
-    let asked = output(git(root).args(["config", "--get-regexp", r"^hook\..*\.event$"]));
+    let asked = output(git(root).args(["config", "--get-regexp", HOOKS]));
     asked.is_ok_and(|all| all.lines().any(|line| line.ends_with(" post-checkout")))
 }
 
 /// Stands for the files under `folder`: their names, sizes and times.
 fn files_of(folder: &Path) -> io::Result<u64> {
-    fn walk(folder: &Path, hasher: &mut DefaultHasher) -> io::Result<()> {
-        let mut entries = std::fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let meta = entry.path().symlink_metadata()?;
-            entry.file_name().hash(hasher);
-            if meta.is_dir() {
-                walk(&entry.path(), hasher)?;
-                ")".hash(hasher);
-            } else {
-                (meta.len(), meta.modified()?).hash(hasher);
-            }
-        }
-        Ok(())
-    }
     let mut hasher = DefaultHasher::new();
     walk(folder, &mut hasher)?;
     Ok(hasher.finish())
+}
+
+fn walk(folder: &Path, hasher: &mut DefaultHasher) -> io::Result<()> {
+    let mut entries = std::fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        entry.file_name().hash(hasher);
+        stamp(&entry.path(), hasher)?;
+    }
+    Ok(())
+}
+
+/// One entry, with all that is in it when it is a folder.
+fn stamp(path: &Path, hasher: &mut DefaultHasher) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if meta.is_dir() {
+        walk(path, hasher)?;
+        ")".hash(hasher);
+    } else {
+        (meta.len(), meta.modified()?).hash(hasher);
+    }
+    Ok(())
 }
 
 /// The error of an attempt that failed at `reason`, with what is still there of it.
@@ -139,24 +155,28 @@ fn halfway(root: &Path, plan: &Plan, reason: String) -> CreateError {
     }
 }
 
-/// Writes the files of a worktree that has none yet, and runs its hook when it may.
-fn fill(plan: &Plan, hooks: bool) -> Result<Option<String>, String> {
+/// Writes the files of a worktree that has none yet.
+fn fill(plan: &Plan, hooks: bool) -> Result<(), String> {
     let folder = plan.folder.as_path();
     let text = |e: io::Error| e.to_string();
     // Again from here: the configuration can change with the folder and the branch.
     refuse_writing_filters(folder).map_err(text)?;
     let mut cmd = quiet(folder, hooks);
     output(cmd.args(["reset", "--hard", "--quiet", "--no-recurse-submodules"])).map_err(text)?;
-    if !hooks {
-        return Ok(None);
-    }
+    Ok(())
+}
+
+/// Runs the hook of a worktree that has its files. Gives what it said when it failed.
+fn run_hook(plan: &Plan) -> Option<String> {
     let none = "0".repeat(plan.start.len());
-    let mut cmd = quiet(folder, true);
+    let mut cmd = quiet(&plan.folder, true);
     cmd.args(["hook", "run", "--ignore-missing", "post-checkout", "--"]);
-    let out = cmd.args([&none, &plan.start, "1"]).output().map_err(text)?;
-    let said = [out.stderr, out.stdout].concat();
-    let said = String::from_utf8_lossy(&said).trim().to_owned();
-    Ok((!out.status.success()).then(|| format!("post-checkout: {said}")))
+    let said = match cmd.args([&none, &plan.start, "1"]).output() {
+        Ok(out) if out.status.success() => return None,
+        Ok(out) => String::from_utf8_lossy(&[out.stderr, out.stdout].concat()).into_owned(),
+        Err(e) => e.to_string(),
+    };
+    Some(format!("post-checkout: {}", said.trim()))
 }
 
 /// Changed and ignored files of a worktree, each sorted.
@@ -218,6 +238,10 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
         return Err(RemoveError::Unfinished);
     }
     let (changed, ignored) = contents(folder).map_err(failed)?;
+    let mut hasher = DefaultHasher::new();
+    for path in &ignored {
+        stamp(&folder.join(path), &mut hasher).map_err(failed)?;
+    }
     let commits = match &found.head {
         None => String::new(),
         Some(head) => {
@@ -243,6 +267,7 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
         head: found.head,
         changed,
         ignored,
+        contents: hasher.finish(),
         commits: commits.lines().map(str::to_owned).collect(),
     })
 }
@@ -285,7 +310,9 @@ impl Worktrees for Project {
         let folder = main
             .and_then(|main| folder_beside(main, branch))
             .ok_or_else(|| CreateError::Git("no folder beside the repository".into()))?;
-        if folder.symlink_metadata().is_ok() {
+        // One whose folder is gone keeps its place until Git forgets it.
+        let listed = all.iter().any(|(w, _)| w.folder == folder);
+        if listed || folder.symlink_metadata().is_ok() {
             return Err(CreateError::FolderTaken(folder));
         }
         Ok(Plan {
@@ -297,7 +324,7 @@ impl Worktrees for Project {
     }
 
     fn create(&self, root: &Path, plan: &Plan, hooks: bool) -> Result<Option<String>, CreateError> {
-        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.plan(root, &plan.branch, Some(&plan.start))?;
         if now.folder != plan.folder {
             return Err(CreateError::Git("the repository was moved".into()));
@@ -308,7 +335,10 @@ impl Worktrees for Project {
         cmd.args([&plan.branch, "--"]);
         output(cmd.arg(&plan.folder).arg(&plan.start))
             .map_err(|e| halfway(root, plan, e.to_string()))?;
-        fill(plan, hooks).map_err(|reason| halfway(root, plan, reason))
+        fill(plan, hooks).map_err(|reason| halfway(root, plan, reason))?;
+        // A hook can take as long as it likes: nothing else waits for it.
+        drop(one);
+        Ok(if hooks { run_hook(plan) } else { None })
     }
 
     fn undo(&self, root: &Path, left: &Left) -> Result<(), RemoveError> {
@@ -320,7 +350,9 @@ impl Worktrees for Project {
                 return Err(RemoveError::Changed);
             }
         }
-        if let Some(folder) = &left.folder {
+        // Already gone counts as removed: the branch may be all that is left.
+        let there = |folder: &&PathBuf| folder.symlink_metadata().is_ok();
+        if let Some(folder) = left.folder.as_ref().filter(there) {
             if files_of(folder).map_err(failed)? != left.files {
                 return Err(RemoveError::Changed);
             }

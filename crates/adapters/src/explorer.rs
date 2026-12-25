@@ -127,12 +127,19 @@ fn names(dir: &Path) -> io::Result<Vec<OsString>> {
 
 fn copy_file(from: &Path, to: &Path, permissions: fs::Permissions) -> io::Result<()> {
     let mut source = open_nofollow(from)?;
-    let mut target = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)?;
-    io::copy(&mut source, &mut target)?;
-    target.set_permissions(permissions)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Nobody else reads it while it is being written: it may hold keys.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut target = options.open(to)?;
+    let done = io::copy(&mut source, &mut target).and_then(|_| target.set_permissions(permissions));
+    if done.is_err() {
+        // Half a file would pass for a whole one, and be in the way of the next attempt.
+        drop(target);
+        let _ = fs::remove_file(to);
+    }
+    done
 }
 
 /// Copies the file `path` of one folder to the same place of another, never over something
