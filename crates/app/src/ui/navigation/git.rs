@@ -96,6 +96,26 @@ pub(super) struct GitState {
     pub(super) pulls: pulls::PullsState,
 }
 
+/// A file of a comparison, and a line of it when there is one to show.
+#[derive(Debug, Clone)]
+pub(super) struct Goto {
+    pub(super) file: PathBuf,
+    /// The number of the line, and whether it is of the old side.
+    pub(super) line: Option<(usize, bool)>,
+}
+
+impl Goto {
+    /// Whether `path`, named from the open folder `root`, is that file. A comment names it
+    /// from the top of the repository, which may be above the folder.
+    pub(super) fn is(&self, root: &Path, path: &Path) -> bool {
+        let mut above = self.file.as_path();
+        for _ in path.components() {
+            above = above.parent().unwrap_or(Path::new(""));
+        }
+        self.file.ends_with(path) && root.ends_with(above)
+    }
+}
+
 pub(super) struct GitView {
     pub(super) sections: Vec<Section>,
     /// Set when it shows a commit instead of the changes.
@@ -116,6 +136,8 @@ pub(super) struct GitView {
     id: u64,
     tickets: u64,
     compare: u64,
+    /// Where to show it, until that file is read.
+    pub(super) goto: Option<Goto>,
 }
 
 pub(super) struct Section {
@@ -270,6 +292,7 @@ impl GitView {
             id,
             tickets: 0,
             compare: 0,
+            goto: None,
         }
     }
 
@@ -688,6 +711,84 @@ impl ReviewView {
         view.set_offset(view.top(at));
         self.nav.git.selected = view.sections.get(at).map(|s| key(&s.entry));
         self.nav.git.reveal.set(true);
+        cx.notify();
+    }
+
+    /// Shows the place asked for, once its file is read.
+    pub(super) fn git_goto(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &self.nav.git.view else {
+            return;
+        };
+        let (Some(goto), Some(root)) = (view.goto.clone(), self.root.clone()) else {
+            return;
+        };
+        let line = goto.line;
+        // The file of that very name first.
+        let exact = view.sections.iter().position(|s| s.entry.path == goto.file);
+        let found = exact.or_else(|| {
+            view.sections.iter().position(|s| {
+                let old = s.entry.old_path.as_ref();
+                goto.is(&root, &s.entry.path) || old.is_some_and(|old| goto.is(&root, old))
+            })
+        });
+        let Some(at) = found else {
+            if let Some(view) = &mut self.nav.git.view {
+                view.goto = None;
+            }
+            let text = tr(
+                "Ese archivo no está en esta comparación",
+                "That file is not in this comparison",
+            );
+            return self.fail(text.into(), cx);
+        };
+        self.git_show(at, cx);
+        if matches!(
+            self.nav.git.view.as_ref().map(|v| &v.sections[at].body),
+            Some(Body::Pending)
+        ) {
+            return self.git_load_near(cx);
+        }
+        let Some(view) = &mut self.nav.git.view else {
+            return;
+        };
+        view.goto = None;
+        let Some((line, old_side)) = line else {
+            let text = tr(
+                "Esa línea no es de esta versión: se muestra el archivo desde arriba",
+                "That line is not of this version: the file is shown from its top",
+            );
+            return self.announce(text.into(), false, cx);
+        };
+        let (split, wrap) = (view.split, view.wrap);
+        let mut row = None;
+        view.anchored(|view| {
+            let Body::Text(text) = &mut view.sections[at].body else {
+                return;
+            };
+            let find = |text: &Text| {
+                (0..text.aligned.shown.len()).find(|&visual| {
+                    let (old, new) = text.aligned.numbers(visual);
+                    (if old_side { old } else { new }) == Some(line)
+                })
+            };
+            row = find(text);
+            // A line of the new file may be in a fold.
+            if row.is_none()
+                && !old_side
+                && let Some(first) = text.aligned.fold_at(text.aligned.row_of(line - 1))
+            {
+                text.expanded.insert(first);
+                text.lay(split, wrap);
+                row = find(text);
+            }
+        });
+        if let Some(row) = row
+            && let Body::Text(text) = &view.sections[at].body
+        {
+            let above = text.first_screen(row.saturating_sub(CONTEXT)) as f32 * zf(row_height());
+            view.set_offset(view.top(at) + above);
+            self.git_scrolled(cx);
+        }
         cx.notify();
     }
 
@@ -1195,6 +1296,7 @@ impl ReviewView {
             self.recheck_disk(cx);
         }
         cx.notify();
+        self.git_goto(cx);
     }
 
     fn git_section_of(&self, editor: gpui::EntityId) -> Option<usize> {

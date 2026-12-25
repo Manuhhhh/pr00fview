@@ -6,6 +6,7 @@ use super::terminals::activity_text;
 use super::*;
 use crate::ui::theme::ink;
 use gpui::{ClickEvent, Pixels, Point};
+use pr00fview_core::domain::feedback::Item;
 use pr00fview_core::domain::keymap::Command as Keys;
 use pr00fview_core::domain::note::{Anchor, Note, Pick, Side, Unpicked, message};
 use pr00fview_core::ports::terminal::{Command, Refusal, Undelivered};
@@ -50,10 +51,22 @@ struct Writing {
     placing: bool,
 }
 
-/// Notes on their way to a prompt, with the text each one was sent with.
-struct Sending {
-    folder: PathBuf,
-    notes: Vec<(u64, String)>,
+/// What is on its way to a prompt.
+pub(in crate::ui) enum Sending {
+    /// Notes, with the text each one was sent with.
+    Notes {
+        folder: PathBuf,
+        notes: Vec<(u64, String)>,
+    },
+    /// What was chosen of a pull request.
+    Feedback(Vec<Item>),
+}
+
+/// What the open list of agents would send.
+#[derive(Clone)]
+enum Outgoing {
+    Notes(Place),
+    Feedback(PathBuf),
 }
 
 pub(super) struct Notes {
@@ -61,7 +74,7 @@ pub(super) struct Notes {
     input: Entity<Editor>,
     writing: Option<Writing>,
     /// The open list of agents.
-    menu: Option<(Point<Pixels>, Place)>,
+    menu: Option<(Point<Pixels>, Outgoing)>,
     /// Kept until answered, however late: what was left must not look unsent.
     sent: HashMap<u64, Sending>,
     asked: u64,
@@ -140,7 +153,7 @@ fn unread() -> String {
     .into()
 }
 
-fn undelivered(why: Undelivered) -> &'static str {
+pub(in crate::ui) fn undelivered(why: Undelivered) -> &'static str {
     match why {
         Undelivered::Disconnected => tr(
             "No hay conexión con las terminales",
@@ -780,10 +793,33 @@ impl ReviewView {
         }
         let text = message(&place.folder, &unsent);
         let notes = unsent.iter().map(|n| (n.id, n.text.clone())).collect();
+        let folder = place.folder.clone();
+        self.deliver(tab, text, Sending::Notes { folder, notes }, cx);
+    }
+
+    pub(in crate::ui) fn notes_waiting(&self) -> bool {
+        self.notes.waiting.is_some()
+    }
+
+    pub(in crate::ui) fn open_feedback_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            self.notes.menu = Some((at, Outgoing::Feedback(root.clone())));
+            cx.notify();
+        }
+    }
+
+    /// The one way into a prompt: the terminal service leaves it there and submits nothing.
+    pub(in crate::ui) fn deliver(
+        &mut self,
+        tab: u64,
+        text: String,
+        sending: Sending,
+        cx: &mut Context<Self>,
+    ) {
         self.notes.asked += 1;
         let id = self.notes.asked;
-        let folder = place.folder.clone();
-        self.notes.sent.insert(id, Sending { folder, notes });
+        let pull = matches!(sending, Sending::Feedback(_));
+        self.notes.sent.insert(id, sending);
         self.notes.waiting = Some(id);
         self.notes.notice = None;
         self.terminals.command(Command::Notes { id, tab, text });
@@ -792,13 +828,14 @@ impl ReviewView {
             timer.await;
             this.update(cx, |v, cx| {
                 if v.notes.waiting.take_if(|w| *w == id).is_some() {
-                    v.notes.notice = Some(
-                        tr(
-                            "El servicio de terminales no contestó: mirá el prompt del agente antes de reenviar. Si es de una versión anterior, cerrá sus terminales para actualizarlo.",
-                            "The terminal service did not answer: look at the agent's prompt before sending again. If it is from an earlier version, close its terminals to update it.",
-                        )
-                        .into(),
+                    let said = tr(
+                        "El servicio de terminales no contestó: mirá el prompt del agente antes de reenviar. Si es de una versión anterior, cerrá sus terminales para actualizarlo.",
+                        "The terminal service did not answer: look at the agent's prompt before sending again. If it is from an earlier version, close its terminals to update it.",
                     );
+                    match pull {
+                        true => v.fail(said.into(), cx),
+                        false => v.notes.notice = Some(said.into()),
+                    }
                     cx.notify();
                 }
             })
@@ -819,19 +856,23 @@ impl ReviewView {
             return;
         };
         self.notes.waiting.take_if(|w| *w == id);
+        let (folder, notes) = match sending {
+            Sending::Notes { folder, notes } => (folder, notes),
+            Sending::Feedback(items) => return self.feedback_answered(items, told, cx),
+        };
         self.notes.notice = told.err().map(|why| {
             let why = undelivered(why);
             localize!("Notas sin enviar: {why}.", "Notes not sent: {why}.")
         });
         if told.is_ok() {
-            for (note, text) in sending.notes {
-                if let Some(note) = self.notes.note_mut(&sending.folder, note)
+            for (note, text) in notes {
+                if let Some(note) = self.notes.note_mut(&folder, note)
                     && note.text == text
                 {
                     note.sent = true;
                 }
             }
-            self.notes_changed(&sending.folder, cx);
+            self.notes_changed(&folder, cx);
         }
         cx.notify();
     }
@@ -840,22 +881,30 @@ impl ReviewView {
         self.notes.menu.is_some()
     }
 
-    pub(super) fn close_notes_menu(&mut self) {
+    pub(in crate::ui) fn close_notes_menu(&mut self) {
         self.notes.menu = None;
     }
 
     /// The agents the notes can be left to.
     pub(super) fn notes_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (at, place) = self.notes.menu.as_ref()?;
-        let agents = self.note_agents(&place.folder);
+        let (at, out) = self.notes.menu.as_ref()?;
+        let folder = match out {
+            Outgoing::Notes(place) => &place.folder,
+            Outgoing::Feedback(folder) => folder,
+        };
+        let agents = self.note_agents(folder);
         let none = agents.is_empty().then(|| {
             let text = tr("Ningún agente corriendo", "No agent is running");
             menu_entry("notes-nobody", text, false)
         });
         let entries = agents.into_iter().map(|(tab, label)| {
-            let place = place.clone();
-            menu_entry(("notes-agent", tab as usize), label, true)
-                .on_click(cx.listener(move |v, _, _, cx| v.send_notes(&place, tab, cx)))
+            let out = out.clone();
+            menu_entry(("notes-agent", tab as usize), label, true).on_click(cx.listener(
+                move |v, _, _, cx| match &out {
+                    Outgoing::Notes(place) => v.send_notes(place, tab, cx),
+                    Outgoing::Feedback(_) => v.send_feedback(tab, cx),
+                },
+            ))
         });
         let panel = menu_panel("notes-menu")
             .on_mouse_down_out(cx.listener(|v, _, _, cx| {
@@ -1025,7 +1074,7 @@ impl ReviewView {
                 el.child(
                     small_button("notes-send", label.into(), sendable).when(sendable, |el| {
                         el.on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
-                            v.notes.menu = Some((e.position(), target.clone()));
+                            v.notes.menu = Some((e.position(), Outgoing::Notes(target.clone())));
                             cx.notify();
                         }))
                     }),

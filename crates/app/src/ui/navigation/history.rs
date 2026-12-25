@@ -22,6 +22,8 @@ pub(super) struct HistoryState {
     loading: bool,
     /// The same for the commit being opened.
     opening: u64,
+    /// Where the comparison being opened has to be shown.
+    pub(super) goto: Option<super::git::Goto>,
     /// The change that was marked before a commit took the comparison.
     before: Option<Key>,
     /// The file whose versions are listed; `None` lists the commits of the branch.
@@ -33,6 +35,7 @@ pub(super) struct HistoryState {
 impl HistoryState {
     pub(super) fn cancel_opening(&mut self) {
         self.opening += 1;
+        self.goto = None;
     }
 
     /// Tells the newest comparison asked for from earlier ones.
@@ -346,6 +349,7 @@ impl ReviewView {
                         v.nav.git.history.before = changes;
                     }
                 }
+                let goto = v.nav.git.history.goto.take();
                 v.drop_git_view(cx);
                 v.nav.git.views += 1;
                 let split = v.nav.git.one_column != Some(true);
@@ -365,6 +369,7 @@ impl ReviewView {
                     pull,
                     only,
                 });
+                view.goto = goto;
                 let empty = view.sections.is_empty();
                 v.nav.git.view = Some(view);
                 v.refocus = true;
@@ -372,6 +377,7 @@ impl ReviewView {
                     v.git_show(0, cx);
                     v.git_load_near(cx);
                 }
+                v.git_goto(cx);
                 cx.notify();
             })
             .ok();

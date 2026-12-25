@@ -22,9 +22,9 @@ Out of scope: replying, resolving, approving, merging, running checks again, dow
 
 - T1 S1 S6 S8: checks in `ports/pull_request.rs` and `adapters/src/github.rs`. Inline. Done: this commit. Risk: none.
 - T2 S2 S6: review threads and reviews, with pages. Inline. Done: this commit. Risk: none.
-- T3 S1 S2 S3 S6 S8: both lists in `ui/navigation/pulls.rs`. Depends on T1 and T2. Inline. Pending. Risk: none.
-- T4 S4 S5 S7: choose and send. Depends on T3 and on `diff-notes.md`. Inline. Pending. Risk: item 2 (text of third parties reaches an agent).
-- T5: README and both languages. Inline. Pending. Risk: none.
+- T3 S1 S2 S3 S6 S8: both lists in `ui/navigation/pulls.rs`. Depends on T1 and T2. Inline. Done: the commit that adds `ui/navigation/feedback.rs`. Risk: none.
+- T4 S4 S5 S7: choose and send. Depends on T3 and on `diff-notes.md`. Inline. Done: same commit as T3. Risk: item 2 (text of third parties reaches an agent).
+- T5: README and both languages. Inline. Done: same commit as T3. Risk: none.
 
 T1 to T3 are useful by themselves and do not wait for `diff-notes.md`.
 
@@ -53,3 +53,5 @@ T1 to T3 are useful by themselves and do not wait for `diff-notes.md`.
 - L2: 2026-12-24, reference: [Orca, hosted reviews](https://orca.dev/docs/review/github), read but not tried. "Fix broken checks" sends the names and links of the failed checks to an agent, not their logs. It also approves and merges; that is left out.
 - L3: 2026-12-24, checked in the help of the installed `gh`: the fields of `gh pr checks` and `gh pr view`, and exit code 8. No request was made to GitHub.
 - L4: 2026-12-25, user, verbatim: "dale, arrancá con pr-feedback", in answer to the proposal to implement this plan. It accepts S1 to S8 and authorizes T1 to T5 on `feature/pr-feedback`.
+- L5: 2026-12-25, T1 and T2 in `490c86c`, T3 to T5 after it. Tests were written beside the code: RED was not observed. Not confirmed: the `reviewThreads` query against a real request (it needs the user's `gh` session), nor the 30 seconds of S8 in a test. The path of a comment is matched to the open folder without reading the disk, as the interface may not.
+- L6: 2026-12-25, user, while T1 was done, with a picture of two worktrees listed as gone: "Estas deberian desaparecer". Delivered apart on this branch: a deleted folder without a branch is not listed. Also fixed apart, found by the first test that drew the **PR** tab: the **Create PR** button set two hover styles.

@@ -297,6 +297,17 @@ This needs the [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`)
 its session and stores no token. Only branches of the same GitHub repository are supported: forks
 and GitLab are not. Without `gh`, everything local keeps working.
 
+**Checks and comments.** An open request lists its checks (failed, running, cancelled, skipped or
+passed, with their link), its reviews and the review threads that are not resolved, each with the
+commit it is about; it says so when the local branch of the request has other commits. They are
+read again on **Refresh** and, while a check is running and the window is active, every 30 seconds.
+A press on the file and line of a comment opens the comparison there; when that line is not of the
+version at hand, the file is shown from its top and it says so. Choose what you want with its box
+and press **Send to an agent**: one message goes to that agent's prompt, never submitted. What
+others wrote goes quoted, under a heading that says it is a third party's text; read it before you
+submit it, because it may hold instructions. A passed check is only what GitHub reports: it proves
+nothing and changes no verdict.
+
 
 Git must be installed. External diff commands and text conversion are disabled, and the
 view is unavailable when the repository itself configures clean or process filters, or Git LFS

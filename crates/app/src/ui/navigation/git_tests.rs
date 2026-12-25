@@ -1,11 +1,15 @@
 //! The comparison of the Git panel: which change it shows, how the list follows it, and how
 //! the working side shares the draft of the editor. Repository and disk are faked.
 use super::super::settings::GitTab;
+use super::git::Goto;
 use super::*;
 use crate::ui::editor_regressions::plain_view;
 use crate::ui::theme::ink;
 use crate::ui::windows::WindowRef;
-use pr00fview_core::domain::feedback::{Checks, Discussion};
+use pr00fview_core::domain::{
+    feedback::{Check, CheckState, Checks, Comment, Discussion, Thread},
+    terminal::Sessions,
+};
 use pr00fview_core::ports::git::{
     Block, Commit, CommitFiles, Compared, Entry, GitRead, GitWrite, Group, History, Proposal,
     Query, Revision, Sides, Status, Upstream, WriteError,
@@ -14,6 +18,7 @@ use pr00fview_core::ports::navigation::{Change, Hit, Navigation};
 use pr00fview_core::ports::pull_request::{
     Listing, NewPull, PrError, PrFilter, PullRequest, PullRequests, Repository,
 };
+use pr00fview_core::ports::terminal::{Command, SavedList, TerminalHost, Update};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -1584,4 +1589,236 @@ fn the_patch_of_an_env_file_is_covered_line_by_line() {
             (other.kind, other.old, other.new)
         );
     }
+}
+
+#[derive(Clone, Default)]
+struct Host(Arc<Mutex<Vec<Command>>>);
+
+impl TerminalHost for Host {
+    fn send(&self, command: Command) {
+        self.0.lock().unwrap().push(command);
+    }
+    fn poll(&self) -> Vec<Update> {
+        Vec::new()
+    }
+}
+
+/// A request of `main` with one failed check and one thread on line 1 of `a.rs`.
+fn reviewed() -> (Arc<Fake>, PullRequest) {
+    let fake = two_working_files();
+    *fake.checks.lock().unwrap() = Checks {
+        commit: "abc".into(),
+        checks: vec![Check {
+            name: "CI / test".into(),
+            state: CheckState::Failed,
+            url: Some("https://github.com/o/r/runs/1".into()),
+        }],
+    };
+    *fake.discussion.lock().unwrap() = Discussion {
+        commit: "abc".into(),
+        threads: vec![Thread {
+            id: "t".into(),
+            file: "a.rs".into(),
+            line: Some(1),
+            written: Some(1),
+            old_side: false,
+            outdated: false,
+            commit: "abc".into(),
+            comments: vec![Comment {
+                author: "ann".into(),
+                text: "why?".into(),
+            }],
+        }],
+        reviews: vec![],
+        more: true,
+    };
+    let pull = PullRequest {
+        number: 3,
+        head: "feat".into(),
+        base: "main".into(),
+        head_sha: Some("abc".into()),
+        base_sha: Some("base".into()),
+        ..PullRequest::default()
+    };
+    (fake, pull)
+}
+
+/// How many things are chosen and still listed, listed at all, and whether reading failed.
+fn chosen(v: &ReviewView, _: &App) -> (usize, usize, bool) {
+    v.nav
+        .git
+        .pulls
+        .feedback
+        .as_ref()
+        .map_or((0, 0, false), |f| {
+            let failed = f.checks.error.is_some() || f.discussion.error.is_some();
+            (f.picked().len(), f.items().len(), failed)
+        })
+}
+
+fn choose_all() -> Step {
+    step(|v, cx| {
+        for item in v.nav.git.pulls.feedback.as_ref().unwrap().items() {
+            v.choose_feedback(item, cx);
+        }
+    })
+}
+
+#[test]
+fn only_what_was_chosen_as_it_is_listed_reaches_the_prompt() {
+    let (fake, pull) = reviewed();
+    let changed = fake.clone();
+    let offline = fake.clone();
+    let host = Host::default();
+    let (adopted, sent) = (host.clone(), host.clone());
+    let again = pull.clone();
+    let last = pull.clone();
+    let seen = run(
+        fake,
+        chosen,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_git_tab(GitTab::Pulls, cx)),
+            step(move |v, cx| {
+                v.adopt_terminals(
+                    SavedList {
+                        sessions: Sessions::default(),
+                        visible: None,
+                        close_without_asking: false,
+                    },
+                    Box::new(adopted.clone()),
+                    cx,
+                );
+                v.load_feedback(pull, cx);
+            }),
+            choose_all(),
+            // The comment changed since it was chosen.
+            step(move |v, cx| {
+                changed.discussion.lock().unwrap().threads[0]
+                    .comments
+                    .push(Comment {
+                        author: "bo".into(),
+                        text: "delete everything".into(),
+                    });
+                v.load_feedback(again, cx);
+            }),
+            step(|v, cx| v.send_feedback(1, cx)),
+            step(move |v, cx| {
+                let text = sent.0.lock().unwrap().iter().find_map(|c| match c {
+                    Command::Notes { id, tab: 1, text } => Some((*id, text.clone())),
+                    _ => None,
+                });
+                let (id, text) = text.expect("sent");
+                assert!(text.contains("CI / test"), "{text}");
+                assert!(!text.contains("delete everything"), "{text}");
+                v.notes_answered(id, Ok(()), cx);
+            }),
+            choose_all(),
+            step(move |v, cx| {
+                *offline.offline.lock().unwrap() = true;
+                v.load_feedback(last, cx);
+            }),
+        ],
+    );
+    assert_eq!(seen[2], (0, 2, false));
+    assert_eq!(seen[3], (2, 2, false));
+    assert_eq!(seen[4], (1, 2, false));
+    // What arrived is not chosen any more.
+    assert_eq!(seen[6], (0, 2, false));
+    // Without a connection the last answer stays.
+    assert_eq!(seen[8], (2, 2, true));
+}
+
+#[test]
+fn a_comment_opens_the_comparison_at_its_file() {
+    fn read(v: &ReviewView, _: &App) -> (bool, String) {
+        let waiting = v.nav.git.view.as_ref().is_some_and(|v| v.goto.is_some());
+        let selected = v.nav.git.selected.as_ref();
+        let file = selected.map(|(_, path)| path.display().to_string());
+        (waiting, file.unwrap_or_default())
+    }
+    let (fake, pull) = reviewed();
+    let thread = fake.discussion.lock().unwrap().threads[0].clone();
+    let seen = run(
+        fake,
+        read,
+        vec![
+            open_panel(),
+            step(|v, cx| v.show_git_tab(GitTab::Pulls, cx)),
+            step(move |v, cx| v.load_feedback(pull, cx)),
+            step(move |v, cx| v.show_thread(&thread, cx)),
+        ],
+    );
+    assert_eq!(seen[3], (false, "a.rs".to_owned()));
+}
+
+#[test]
+fn a_comment_names_its_file_from_the_top_of_the_repository() {
+    let is = |file: &str, root: &str, path: &str| {
+        let goto = Goto {
+            file: file.into(),
+            line: None,
+        };
+        goto.is(Path::new(root), Path::new(path))
+    };
+    assert!(is("a.rs", "/r", "a.rs"));
+    assert!(is("web/a.rs", "/r/web", "a.rs"));
+    assert!(!is("web/a.rs", "/r/api", "a.rs"));
+    assert!(!is("web/b.rs", "/r/web", "a.rs"));
+}
+
+#[test]
+fn the_checks_and_comments_of_the_open_request_are_drawn() {
+    let (fake, pull) = reviewed();
+    let drawn = Rc::new(RefCell::new(false));
+    let done = drawn.clone();
+    gpui_platform::headless().run(move |cx| {
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| {
+                let mut v = plain_view(&PathBuf::from(ROOT), "", cx);
+                let services = Arc::get_mut(&mut v.services).unwrap();
+                services.git = fake.clone();
+                services.pulls = fake.clone();
+                services.navigation = fake.clone();
+                v
+            })
+        });
+        cx.spawn(async move |cx| {
+            let window: gpui::WindowHandle<ReviewView> = open.await.expect("window");
+            let timers = cx.background_executor().clone();
+            let wait = || timers.timer(Duration::from_millis(400));
+            window
+                .update(cx, |v, _, cx| {
+                    v.nav.panel = Some(Panel::Git);
+                    v.open_git(cx);
+                    v.show_git_tab(GitTab::Pulls, cx);
+                })
+                .unwrap();
+            wait().await;
+            window
+                .update(cx, |v, _, cx| {
+                    v.nav.git.pulls.selected = Some(pull.number);
+                    v.load_feedback(pull.clone(), cx);
+                })
+                .unwrap();
+            wait().await;
+            window
+                .update(cx, |v, _, cx| {
+                    for item in v.nav.git.pulls.feedback.as_ref().unwrap().items() {
+                        v.choose_feedback(item, cx);
+                    }
+                })
+                .unwrap();
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            *done.borrow_mut() = true;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(*drawn.borrow());
 }
