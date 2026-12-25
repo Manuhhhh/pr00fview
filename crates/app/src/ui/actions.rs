@@ -70,8 +70,8 @@ fn runnable(action: &Action, programs: &Programs) -> Option<Vec<PathBuf>> {
     }
 }
 
-/// Adds what `action` types in `folder`, once: with Flint as the compiler, the Rust commands
-/// are already its own.
+/// Adds what `action` types in `folder`, once: two extensions of one toolchain offer the same,
+/// and with Flint as the compiler the Rust commands are already its own.
 fn offer(out: &mut Vec<Offer>, source: &Source, action: &Action, folder: PathBuf, file: &str) {
     let offer = Offer {
         kind: action.kind,
@@ -86,7 +86,7 @@ fn offer(out: &mut Vec<Offer>, source: &Source, action: &Action, folder: PathBuf
         of_file: action.needs_file(),
     };
     let same = |o: &Offer| (o.kind, &o.folder, &o.line) == (offer.kind, &offer.folder, &offer.line);
-    if source.id != FLINT || !out.iter().any(same) {
+    if !out.iter().any(same) {
         out.push(offer);
     }
 }
@@ -213,17 +213,17 @@ fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> 
 
 impl ReviewView {
     pub(super) fn offered(&self, cx: &gpui::App) -> Vec<Offer> {
-        let Some(root) = self.scoped_root() else {
+        // Always those of the open project, whichever terminal is on screen.
+        let Some(root) = &self.root else {
             return Vec::new();
         };
-        let visited = self.visited_commands();
         // Its path is typed as it reads; one that cannot be is not offered.
         let local = root.join(FLINT);
         let flint = match local.is_file() {
             true => local.to_str().map(quoted),
             false => Some(FLINT.to_owned()),
         };
-        let compiler = match self.scoped_settings().get(FLINT).map(|p| p.0) {
+        let compiler = match self.ext.settings.get(FLINT).map(|p| p.0) {
             Some(Mode::On) => flint.clone(),
             _ => Some("cargo".to_owned()),
         };
@@ -259,20 +259,14 @@ impl ReviewView {
             .filter(|s| {
                 // Flint's mode only says which compiler takes Cargo's place.
                 let on = match s.id {
-                    FLINT => self.scoped_active(FLINT),
-                    id => self.scoped_mode(id) != Mode::Off,
+                    FLINT => self.active(FLINT),
+                    id => self.extension_mode(id) != Mode::Off,
                 };
                 on && !s.actions.is_empty()
             })
             .collect();
         if sources.is_empty() {
             return Vec::new();
-        }
-        // The open file is of the project, not of the workspace on screen.
-        if let Some(commands) = visited {
-            return commands.map_or_else(Vec::new, |c| {
-                project_offers(&sources, &c.programs, &c.folders, &c.suffixes)
-            });
         }
         let open = self.editor.as_ref().and_then(|draft| {
             let file = draft.path.strip_prefix(root).ok()?.to_str()?;
@@ -299,7 +293,7 @@ impl ReviewView {
         self.terminals.actions_menu = None;
         match way {
             Way::Type(offer) => {
-                if let Some(root) = self.scoped_root().cloned() {
+                if let Some(root) = self.root.clone() {
                     let folder = root.join(offer.folder);
                     let then = super::trust::Then::Command {
                         folder: folder.clone(),
@@ -312,18 +306,20 @@ impl ReviewView {
             }
             Way::AllTests => self.run_all_tests(cx),
             Way::FileTests => self.run_file_tests(cx),
-            Way::Linters => self.lint_open(cx),
+            Way::Linters => {
+                // The findings are under the code, so it comes back on screen.
+                self.leave_terminal(cx);
+                self.lint_open(cx);
+            }
         }
         cx.notify();
     }
 
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
-        // The panel and the linters are of the project.
-        let here = self.ext.visited.is_none();
-        let lintable = here && self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
-        let tested = here && self.file_tests().is_some();
-        let listed = here && !self.runnable_tests().is_empty();
+        let lintable = self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
+        let tested = self.file_tests().is_some();
+        let listed = !self.runnable_tests().is_empty();
         let kinds = [
             (
                 ActionKind::Run,
@@ -690,6 +686,32 @@ mod tests {
             [("cargo test".into(), true), ("flint test".into(), false)]
         );
         assert_eq!(shown("flint"), [("flint test".into(), true)]);
+    }
+
+    #[test]
+    fn two_extensions_with_the_same_command_offer_it_once_in_each_folder() {
+        let of = |suffix: &str| Action {
+            suffixes: vec![suffix.into()],
+            ..action(ActionKind::Run, "Run", "dotnet run", false)
+        };
+        let (csharp, dotnet) = ([of(".cs")], [of(".fsproj")]);
+        let source = |id, actions| Source {
+            id,
+            built_in: false,
+            actions,
+            cargo: "cargo",
+        };
+        let sources = [source("csharp", &csharp), source("dotnet", &dotnet)];
+        let shown = |folders: &HashMap<String, Vec<PathBuf>>| -> Vec<PathBuf> {
+            let suffixes = [".cs".to_owned(), ".fsproj".to_owned()].into();
+            let found = project_offers(&sources, &cargo(&[]), folders, &suffixes);
+            assert!(found.iter().all(|o| o.line == "dotnet run"));
+            found.into_iter().map(|o| o.folder).collect()
+        };
+        assert_eq!(shown(&HashMap::new()), [PathBuf::new()]);
+        // In another folder it is another command.
+        let apart = [("dotnet".to_owned(), vec!["api".into()])].into();
+        assert_eq!(shown(&apart), [PathBuf::new(), "api".into()]);
     }
 
     #[test]

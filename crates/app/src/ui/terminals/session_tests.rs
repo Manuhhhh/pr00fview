@@ -1193,15 +1193,12 @@ fn what_a_ctrl_click_opens_is_underlined_under_the_pointer() {
     assert!(done.get(), "the script did not finish");
 }
 
-/// `/w/web` holds a Cargo program; any other folder is empty.
-struct WebProject;
+/// No folder has files.
+struct NoFiles;
 
-impl pr00fview_core::ports::navigation::Navigation for WebProject {
-    fn files(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
-        Ok(match root == Path::new("/w/web") {
-            true => ["Cargo.toml", "src/main.rs"].map(PathBuf::from).into(),
-            false => vec![],
-        })
+impl pr00fview_core::ports::navigation::Navigation for NoFiles {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec![])
     }
     fn search(
         &self,
@@ -1223,7 +1220,7 @@ impl pr00fview_core::ports::navigation::Navigation for WebProject {
 }
 
 #[test]
-fn a_terminal_of_another_workspace_brings_its_extensions_and_leaves_the_projects_alone() {
+fn a_terminal_of_another_workspace_brings_its_extensions_and_the_commands_stay_the_projects() {
     use crate::ui::{Activations, Pending, settings::COLORED, trust::Then};
     use pr00fview_core::domain::{actions::*, activation::*};
     type Stored = Arc<Mutex<Vec<(Option<PathBuf>, Vec<String>, Scope)>>>;
@@ -1236,19 +1233,21 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_leaves_the_projects
             no_statements().accept,
             no_statements().undo,
         );
-        services.navigation = Arc::new(WebProject);
-        services.external.actions = vec![(
-            "rust-tests".into(),
-            vec![Action {
-                kind: ActionKind::Run,
-                label: "Dev".into(),
-                command: "{cargo} run".into(),
-                suffixes: vec![".rs".into()],
-                contains: None,
-                in_package: true,
-                project: false,
-            }],
-        )];
+        services.navigation = Arc::new(NoFiles);
+        services.external.actions = [("bun", "bun start"), ("rust-tests", "cargo run")]
+            .map(|(id, command)| {
+                let action = Action {
+                    kind: ActionKind::Run,
+                    label: "Dev".into(),
+                    command: command.into(),
+                    suffixes: vec![".rs".into()],
+                    contains: None,
+                    in_package: true,
+                    project: false,
+                };
+                (id.into(), vec![action])
+            })
+            .into();
         let activation = |project: &[&str]| Activation {
             // The switches of the coloring are the process's: every test finds them on.
             global: COLORED.map(String::from).into(),
@@ -1274,6 +1273,9 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_leaves_the_projects
         let view = cx.new(|cx| test_view(services, Path::new("/w/api"), vec![], cx));
         let ids = view.update(cx, |v, cx| {
             v.load_activation(cx);
+            for id in ["bun", "rust-tests"] {
+                v.ext.folders.insert(id.into(), vec![PathBuf::new()]);
+            }
             connected(v, cx).1
         });
         cx.spawn(async move |cx| {
@@ -1288,34 +1290,45 @@ fn a_terminal_of_another_workspace_brings_its_extensions_and_leaves_the_projects
                 v.show_terminal(ids[0].0, cx);
                 v.follow_terminal(cx);
                 assert!(v.ext.visited.is_none() && v.scoped_active("bun"));
-                assert!(lines(v, cx).is_empty());
+                assert_eq!(lines(v, cx), ["bun start"]);
                 v.show_terminal(ids[1].0, cx);
                 v.follow_terminal(cx);
                 // Until it is read, nothing of the project passes for the workspace's.
-                assert!(lines(v, cx).is_empty() && !v.scoped_active("bun"));
+                assert!(!v.scoped_active("bun"));
+                assert_eq!(lines(v, cx), ["bun start"]);
             });
             wait().await;
             view.update(cx, |v, cx| {
                 assert!(v.scoped_active("rust-tests") && !v.scoped_active("bun"));
                 assert!(v.active("bun") && !v.active("rust-tests"));
-                assert_eq!(lines(v, cx), ["cargo run"]);
                 assert_eq!(v.scoped_root(), Some(&PathBuf::from("/w/web")));
-                // Trusting the project says nothing of the workspace.
-                assert!(v.folder_trusted && v.trusted_for(Then::Verify, cx));
+                // The buttons are of the open project, and so is where they type.
+                assert_eq!(lines(v, cx), ["bun start"]);
                 let then = Then::Command {
-                    folder: "/w/web".into(),
-                    line: "cargo run".into(),
+                    folder: "/w/api".into(),
+                    line: "bun start".into(),
                 };
-                assert!(!v.trusted_for(then.clone(), cx));
+                assert!(v.trusted_for(then.clone(), cx));
+                v.folder_trusted = false;
+                assert!(!v.trusted_for(then, cx));
                 let Some(Pending::Trust(ask)) = v.discard.take() else {
                     panic!("it did not ask");
                 };
-                assert_eq!(ask.root, Path::new("/w/web"));
+                assert_eq!(ask.root, Path::new("/w/api"));
                 v.remember_trust(&ask, true, cx);
-                assert!(v.folder_trusted && v.trusted_for(then, cx));
+                assert!(v.folder_trusted);
+                let (tab, _) = v.command_tab(Path::new("/w/api"), "bun start", cx).unwrap();
+                let id = v.terminals.session_of(tab).unwrap();
+                let run = v.terminals.sessions.get(id).unwrap();
+                assert_eq!(
+                    (run.name.as_str(), run.cwd.as_path()),
+                    ("api · run", Path::new("/w/api"))
+                );
+                v.show_terminal(ids[1].0, cx);
                 // What is switched here is stored there.
                 v.place(vec!["rust-tests".into()], Scope::Off, cx);
-                assert!(lines(v, cx).is_empty());
+                assert!(!v.scoped_active("rust-tests"));
+                assert_eq!(lines(v, cx), ["bun start"]);
             });
             wait().await;
             assert_eq!(

@@ -1,13 +1,12 @@
 //! The extensions of the workspace whose terminal is on screen, when it is not the open
-//! project: what is on there, and the commands its files offer. The project keeps its own.
-use super::{Prefs, Programs};
-use crate::ui::{Context, ReviewView, home, localize, panel, settings};
+//! project: what is on there. The project keeps its own, and the commands of the footer are its.
+use super::Prefs;
+use crate::ui::{Context, ReviewView, localize, settings};
 use pr00fview_core::domain::{
     activation::{Activation, Scope},
     panel::Mode,
 };
 use std::{
-    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -16,25 +15,10 @@ pub(in crate::ui) struct Visited {
     pub(in crate::ui) folder: PathBuf,
     /// It was read; until then nothing is offered nor changed.
     ready: bool,
-    pub(in crate::ui) trusted: bool,
     activation: Activation,
     settings: Prefs,
-    commands: Commands,
     /// Tells its answer from that of an earlier visit.
     ticket: Arc<()>,
-}
-
-/// Where the commands of a project run.
-#[derive(Default)]
-pub(in crate::ui) struct Commands {
-    pub(in crate::ui) programs: Programs,
-    pub(in crate::ui) folders: HashMap<String, Vec<PathBuf>>,
-    pub(in crate::ui) suffixes: HashSet<String>,
-}
-
-/// Whether listing the files of `folder` would go through everything the user has.
-fn holds_home(folder: &Path) -> bool {
-    home().is_some_and(|home| home.starts_with(folder))
 }
 
 impl ReviewView {
@@ -71,10 +55,8 @@ impl ReviewView {
         self.ext.visited = Some(Visited {
             folder: folder.clone(),
             ready: false,
-            trusted: false,
             activation: Activation::default(),
             settings: Prefs::new(),
-            commands: Commands::default(),
             ticket: ticket.clone(),
         });
         let services = self.services.clone();
@@ -84,25 +66,18 @@ impl ReviewView {
                 None => Default::default(),
             };
             let (settings, _) = (services.load_prefs)(&folder);
-            let trusted = (services.external.trust)(&folder) == Some(true);
-            let commands = match holds_home(&folder) {
-                true => Commands::default(),
-                false => panel::project_commands(&services, &folder),
-            };
-            (activation, problems, settings, trusted, commands)
+            (activation, problems, settings)
         });
         cx.spawn(async move |this, cx| {
-            let (activation, problems, settings, trusted, commands) = job.await;
+            let (activation, problems, settings) = job.await;
             this.update(cx, |v, cx| {
                 let visited = v.ext.visited.as_mut();
                 let Some(visited) = visited.filter(|v| Arc::ptr_eq(&v.ticket, &ticket)) else {
                     return;
                 };
                 visited.ready = true;
-                visited.trusted = trusted;
                 visited.activation = activation;
                 visited.settings = settings;
-                visited.commands = commands;
                 if let Some(problem) = problems.first() {
                     v.notice = Some(localize!(
                         "Activación de extensiones ignorada en parte: {problem}",
@@ -115,12 +90,6 @@ impl ReviewView {
             .ok();
         })
         .detach();
-    }
-
-    /// The visited workspace once read, for the commands of the footer.
-    pub(in crate::ui) fn visited_commands(&self) -> Option<Option<&Commands>> {
-        let visited = self.ext.visited.as_ref()?;
-        Some(visited.ready.then_some(&visited.commands))
     }
 
     /// The workspace whose extensions are on screen.

@@ -366,11 +366,11 @@ explorer. That file travels with a checkout, so it only says what is on: permiss
 language server or a linter is kept in the user configuration and is still asked for.
 
 A terminal over the whole window whose workspace is outside the open project brings the extensions
-of its own folder: the panel shows and changes what is on there, the coloring of its diff follows
-it, and **Run**, **Check**, **Tests** and **Lint** type the commands of that folder, once you trust
-it. The open project keeps its own, back as soon as you leave the terminal. Results in the test
-panel, linters and language servers stay with the open project, and installed providers do not run
-for a workspace seen only through its terminal.
+of its own folder: the panel shows and changes what is on there, and the coloring of its diff
+follows it. The open project keeps its own, back as soon as you leave the terminal. **Run**,
+**Check**, **Tests** and **Lint** always act on the open project, whichever terminal is on screen.
+Results in the test panel, linters and language servers stay with it too, and installed providers
+do not run for a workspace seen only through its terminal.
 
 ## Terminals
 

@@ -128,36 +128,6 @@ fn present_suffixes(external: &super::External, files: &[PathBuf]) -> HashSet<St
         .collect()
 }
 
-/// Where the commands of the project in `root` run, from its files alone: only built-in
-/// providers look at it, and nothing of the project is run. Blocking.
-pub(super) fn project_commands(
-    services: &super::Services,
-    root: &Path,
-) -> super::extensions::visited::Commands {
-    let files = services.navigation.files(root).unwrap_or_default();
-    let reader = ServiceReader {
-        root: root.to_owned(),
-        read: services.read_text.clone(),
-    };
-    let inventory = Inventory {
-        root,
-        files: &files,
-    };
-    let found: Vec<_> = services
-        .providers
-        .iter()
-        .filter_map(|p| Some((p.id().to_owned(), p.detect(&inventory).ok()?)))
-        .collect();
-    super::extensions::visited::Commands {
-        programs: Programs {
-            cargo: cargo_programs(&files, &reader),
-            blood: blood_programs(&files, &reader),
-        },
-        folders: project_folders(&files, &found),
-        suffixes: present_suffixes(&services.external, &files),
-    }
-}
-
 /// The Cargo packages with a program to run: Cargo's usual files, or a `[[bin]]`.
 fn cargo_programs(files: &[PathBuf], reader: &dyn FileReader) -> Vec<PathBuf> {
     let named: HashSet<PathBuf> = files
