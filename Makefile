@@ -4,8 +4,10 @@
 COMPILER ?= flint
 ifeq ($(COMPILER),flint)
 runner := ./flint
+target := target/flint
 else ifeq ($(COMPILER),cargo)
 runner := cargo
+target := target
 else
 $(error COMPILER must be flint or cargo)
 endif
@@ -31,13 +33,14 @@ lint:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 release:
-	cargo build --locked --release -p pr00fview
+	$(runner) build --locked --release -p pr00fview
+	@echo 'Built $(or $(CARGO_TARGET_DIR),$(target))/release/pr00fview'
 
 appimage:
 	bash ci/appimage.sh
 
 ci:
-	bash ci/quality.sh
+	COMPILER=$(COMPILER) bash ci/quality.sh
 
 # Other experiments and benchmark reports may live under target/.
 clean:
@@ -52,8 +55,8 @@ help:
 	  'make clean  Remove only workspace package artifacts' \
 	  'make fmt    Format the workspace with Cargo' \
 	  'make lint   Run Cargo Clippy with warnings as errors' \
-	  'make release  Build the release binary with Cargo' \
+	  'make release  Build the release binary' \
 	  'make appimage  Package HEAD as a Linux AppImage (needs Docker)' \
-	  'make ci     Run the standard Cargo quality gate' \
+	  'make ci     Run the quality gate' \
 	  'make help   Show these commands' \
-	  'Use COMPILER=cargo instead of Flint for run, build, check, test or clean.'
+	  'Use COMPILER=cargo instead of Flint for run, build, check, test, release, ci or clean.'

@@ -65,7 +65,7 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
     make run COMPILER=cargo  # use Cargo for this invocation
     make help                # list all commands
 
-`COMPILER=cargo` also works with `build`, `check`, `test` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, `make lint`, `make release` and `make ci` always use standard Cargo.
+`COMPILER=cargo` also works with `build`, `check`, `test`, `release`, `ci` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt` and `make lint`, also inside `make ci`, use standard Cargo: Flint has no rustfmt or Clippy.
 
 ### Updates
 
@@ -131,7 +131,7 @@ Projects on network drives have not been tried.
 
 `./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
 
-Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. The launcher never replaces `cargo`: use standard Cargo for release builds, reference benchmarks and the final `bash ci/quality.sh` check, just like CI. Cargo uses the Rust version pinned in `rust-toolchain.toml` (1.100.1; GPUI needs 1.100 or newer).
+Build output defaults to `target/flint/` unless you set `CARGO_TARGET_DIR`. A change that passes with Flint needs no second pass with Cargo. Cargo still builds where Flint is not installed: GitLab CI, the container of `make appimage` and Windows. Cargo uses the Rust version pinned in `rust-toolchain.toml` (1.100.1; GPUI needs 1.100 or newer).
 
 Open a workspace and let Pr00fview find the files:
 

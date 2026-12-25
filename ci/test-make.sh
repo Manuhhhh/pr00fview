@@ -5,12 +5,13 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp Makefile "$work/"
+gate=$PWD/ci/quality.sh
 cd "$work"
 mkdir ci
 printf '%s\n' '#!/bin/sh' 'printf "%s" "${0##*/}"; printf " <%s>" "$@"; echo' > flint
 chmod +x flint
 cp flint cargo
-cp flint ci/quality.sh
+printf '%s\n' '#!/bin/sh' 'echo "quality.sh $COMPILER"' > ci/quality.sh
 cp flint ci/appimage.sh
 export PATH="$work:$PATH"
 unset COMPILER ARGS MAKEFLAGS MAKELEVEL
@@ -31,9 +32,25 @@ expect 'cargo <check> <--locked> <--workspace>' check COMPILER=cargo
 expect 'flint <test> <--locked> <--workspace>' test
 expect 'cargo <fmt> <--all>' fmt
 expect 'cargo <clippy> <--workspace> <--all-targets> <--locked> <--> <-D> <warnings>' lint
-expect 'cargo <build> <--locked> <--release> <-p> <pr00fview>' release
+expect $'flint <build> <--locked> <--release> <-p> <pr00fview>\nBuilt target/flint/release/pr00fview' release
+expect $'cargo <build> <--locked> <--release> <-p> <pr00fview>\nBuilt target/release/pr00fview' release COMPILER=cargo
+expect $'flint <build> <--locked> <--release> <-p> <pr00fview>\nBuilt /elsewhere/release/pr00fview' release CARGO_TARGET_DIR=/elsewhere
 expect 'appimage.sh <>' appimage
-expect 'quality.sh <>' ci
+expect 'quality.sh flint' ci
+expect 'quality.sh cargo' ci COMPILER=cargo
 expect 'flint <clean> <-p> <pr00fview> <-p> <pr00fview-core> <-p> <verify-core>' clean
 make -s help >out
 for name in run build check test fmt lint release appimage ci clean help; do grep -qw "$name" out; done
+
+# The real gate, with every tool replaced: which compiler builds the tests.
+cp "$gate" ci/quality.sh
+cp flint rustc
+cp flint pkg-config
+tests() { bash ci/quality.sh | grep -x '[a-z]* <test>.*'; }
+[ "$(tests)" = 'cargo <test> <--workspace> <--locked>' ]
+[ "$(COMPILER=cargo tests)" = 'cargo <test> <--workspace> <--locked>' ]
+[ "$(COMPILER=flint tests)" = 'flint <test> <--workspace> <--locked>' ]
+code=0
+COMPILER=other bash ci/quality.sh >out 2>err || code=$?
+[ "$code" = 2 ]
+grep -q 'COMPILER must be flint or cargo' err

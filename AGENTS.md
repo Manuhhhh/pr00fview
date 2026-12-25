@@ -5,9 +5,9 @@ Pr00fview helps people review code in any language beside what checks it: tests,
 ## Default local compiler: Flint
 
 - Use GNU Make from the workspace root as the primary interface for developers and agents. `make check`, `make build`, `make test` and `make run` use `./flint` by default. Bare `make` opens the GUI; use `make build` for headless work. See `make help` for all targets.
-- Use `COMPILER=cargo` only for an explicit override. `make fmt`, `make lint`, `make release` and `make ci` always use Cargo. After changing the Makefile, run `bash ci/test-make.sh`.
-- The launcher uses the project-local installation or Flint on `PATH`. See [Local development](README.md#local-development) for setup. If Flint is unavailable or fails, report it explicitly; a Cargo pass is not a Flint pass. Do not change global toolchains or install tools without authorization.
-- Keep standard Cargo for GitLab CI, `bash ci/quality.sh`, release builds and reference benchmarks. Never replace the final Cargo gate with Flint.
+- Use `COMPILER=cargo` only for an explicit override. `make fmt` and `make lint` always use Cargo, also inside `make ci`: Flint has no rustfmt or Clippy. After changing the Makefile, run `bash ci/test-make.sh`.
+- The launcher uses the project-local installation or Flint on `PATH`. See [Local development](README.md#local-development) for setup. If Flint is unavailable or fails, report it explicitly; do not switch to Cargo in silence. Do not change global toolchains or install tools without authorization.
+- A pass with Flint is enough: do not repeat a build or a test with Cargo. Cargo builds only where Flint is not installed: GitLab CI, the container of `make appimage` and Windows. Before packaging a release, run Clippy on Windows first: it sees code that Linux does not compile.
 
 ## Branches
 
@@ -50,7 +50,7 @@ To create or change an extension, follow [`skills/pr00fview-extension/SKILL.md`]
    | High | Data or effects that cannot be undone; security (permissions, credentials, running programs); contracts others use (CLI, config formats, public API); concurrency; delivery or environment (install, CI, dependencies); anything no test would catch. | `make ci`. |
 
    When a change could be two levels, take the higher one.
-4. For performance claims, run `cargo bench --locked -p verify-core --bench contracts` before and after on the same machine. Record the toolchain, workload and results; do not compare a debug run with a release run.
+4. For performance claims, run `./flint bench --locked -p verify-core --bench contracts` before and after on the same machine and with the same compiler. Record the toolchain, workload and results; do not compare a debug run with a release run.
 
 The normal suite skips the real Lean fixture. Only run the [opt-in integration check](README.md#contract-verification-verify) with a trusted, explicitly authorized checkout. Report skipped checks and their reasons separately from passing tests.
 

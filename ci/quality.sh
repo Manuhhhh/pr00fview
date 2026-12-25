@@ -5,6 +5,7 @@
 # Usage (from any directory):
 #   bash ci/quality.sh                          # online, as in GitLab CI
 #   CARGO_NET_OFFLINE=true bash ci/quality.sh   # offline; needs a warm cargo cache
+#   COMPILER=flint bash ci/quality.sh           # tests built with Flint, as `make ci` does
 #
 # Fails fast: the first failing step stops the run with its exit code.
 set -euo pipefail
@@ -34,12 +35,21 @@ run() {
   printf '==> %s: ok (%ds)\n' "$label" "$((end - start))"
 }
 
+# Flint has no rustfmt or clippy of its own, so those two always come from Cargo.
+case "${COMPILER:-cargo}" in
+  cargo) compiler=cargo ;;
+  flint) compiler=./flint ;;
+  *) die "COMPILER must be flint or cargo" ;;
+esac
+
 # ---- Preflight: toolchain and Linux native dev libraries (fail before any build) ----
 
 command -v cargo >/dev/null || die "cargo not found; install the Rust toolchain (see ci/README.md)"
 command -v rustc >/dev/null || die "rustc not found; install the Rust toolchain (see ci/README.md)"
 cargo fmt --version >/dev/null 2>&1 || die "rustfmt component missing (cargo fmt unavailable)"
 cargo clippy --version >/dev/null 2>&1 || die "clippy component missing (cargo clippy unavailable)"
+"$compiler" --version >/dev/null || die "$compiler does not run (see Local development in README.md)"
+echo "tests built with: $compiler"
 echo "toolchain: $(rustc --version) | $(cargo --version)"
 
 if [[ "$(uname -s)" == Linux ]]; then
@@ -61,7 +71,7 @@ run "clippy (workspace, all targets, deny warnings)" \
   cargo clippy --workspace --all-targets --locked -- -D warnings
 # The architecture suite (crates/core/tests/architecture.rs) runs inside this step;
 # it shells out to `cargo tree --offline --locked`, which the fetch above prepares.
-run "tests (workspace, incl. architecture suite)" cargo test --workspace --locked
+run "tests (workspace, incl. architecture suite)" "$compiler" test --workspace --locked
 
 echo
 echo "quality: all gates passed"
