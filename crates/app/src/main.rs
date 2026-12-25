@@ -35,7 +35,7 @@ use pr00fview_core::{
 };
 use verify_core::{
     baseline::FsBaseline,
-    extension_repository, extension_watch, external,
+    extension_releases, extension_repository, extension_watch, external,
     files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
@@ -455,7 +455,15 @@ fn load_extensions(
             appearances: appearance_extensions(),
             actions: verify_core::actions::built_in(),
             add: Arc::new(add_extension),
-            add_link: Arc::new(|link| extension_repository::install(link, &add_extension)),
+            fetch_link: Arc::new(|link| {
+                let found = extension_repository::fetch(link)?;
+                Ok((
+                    found.offer()?,
+                    Arc::new(move || found.install(&add_extension)),
+                ))
+            }),
+            check_releases: Arc::new(extension_releases::check),
+            install_release: Arc::new(extension_releases::install),
             uninstall: Arc::new({
                 move |folder| {
                     let dir = extensions_dir().ok_or(std::io::ErrorKind::NotFound)?;
@@ -475,7 +483,7 @@ fn load_extensions(
     }
 }
 
-/// The installed palettes and icons, which can only be removed.
+/// The installed extensions of data, which can only be removed.
 fn appearance_extensions() -> Vec<ui::AppearanceInfo> {
     verify_core::appearance::installed(extensions_dir().as_deref())
         .into_iter()
@@ -483,6 +491,7 @@ fn appearance_extensions() -> Vec<ui::AppearanceInfo> {
             folder: p.folder,
             palettes: p.palettes,
             icons: p.icons,
+            coloring: p.coloring,
             actions: p.actions,
         })
         .collect()
@@ -690,13 +699,19 @@ fn external_services(
 
 /// Copies the extension in `folder` where its kind lives. Runs nothing from it.
 fn add_extension(folder: &std::path::Path) -> std::io::Result<PathBuf> {
-    if folder.join(external::MANIFEST).exists() {
-        return external::install(folder, &external::directory()?);
+    let installed = if folder.join(external::MANIFEST).exists() {
+        external::install(folder, &external::directory()?)?
+    } else {
+        let dir = extensions_dir().ok_or_else(|| {
+            std::io::Error::other("cannot find the extensions directory; set PR00FVIEW_EXTENSIONS")
+        })?;
+        install(folder, &dir)?
+    };
+    // One that was there before may have come from a repository.
+    if let Err(e) = extension_releases::forget(&installed) {
+        eprintln!("pr00fview: the releases of the extensions cannot be read: {e}");
     }
-    let dir = extensions_dir().ok_or_else(|| {
-        std::io::Error::other("cannot find the extensions directory; set PR00FVIEW_EXTENSIONS")
-    })?;
-    install(folder, &dir)
+    Ok(installed)
 }
 
 /// `pr00fview --install <folder or link>`: the exit code, with errors on stderr. A folder that

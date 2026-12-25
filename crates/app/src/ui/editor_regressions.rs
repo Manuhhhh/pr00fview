@@ -3696,7 +3696,9 @@ mod installed_providers {
             actions: Vec::new(),
             uninstall: Arc::new(|_| Ok(Vec::new())),
             add: Arc::new(|_| Ok(PathBuf::new())),
-            add_link: Arc::new(|_| Ok(vec![])),
+            fetch_link: Arc::new(|_| Err(io::ErrorKind::Unsupported.into())),
+            check_releases: Arc::new(|| Ok(Default::default())),
+            install_release: Arc::new(|_| Err(io::ErrorKind::Unsupported.into())),
             bundled: Default::default(),
             missing: Arc::new(|_| Default::default()),
             install: Arc::new(|_, _| Ok(())),
@@ -5002,19 +5004,20 @@ mod native_switches {
     }
 
     #[test]
-    fn a_written_link_installs_its_extensions_and_anything_else_stays_to_be_corrected() {
+    fn a_link_shows_what_it_brings_and_only_then_installs_it() {
         use super::gathered_panel::later;
-        use crate::ui::navigation::Field;
+        use crate::ui::{navigation::Field, own_extensions::Found};
+        use pr00fview_core::domain::remote::{Offer, OfferedExtension};
         fn write(text: &str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
             v.ask_extension_link(w, cx);
             let field = v.nav.field(Field::ExtensionLink).clone();
             field.update(cx, |f, cx| f.type_text(text, cx));
-            v.add_extension_link(w, cx);
         }
-        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-        let installed = asked.clone();
-        let seen = Rc::new(RefCell::new(String::new()));
-        let report = seen.clone();
+        fn found(v: &ReviewView) -> &Found {
+            &v.ext.linking.as_ref().expect("the window is open").found
+        }
+        let calls: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let log = calls.clone();
         gpui_platform::headless().run(move |cx| {
             let mut services = services_with(
                 Arc::new(|_| Err(io::Error::other("unused"))),
@@ -5022,55 +5025,195 @@ mod native_switches {
                 Arc::new(|_, _, _| Ok(())),
                 Arc::new(|_, _| Ok(())),
             );
-            services.external.add = Arc::new(|_| Ok("/installed/folder".into()));
-            services.external.add_link = Arc::new(move |link| {
-                installed.lock().unwrap().push(link.repository.clone());
-                std::thread::sleep(Duration::from_millis(300));
-                Ok(vec!["/installed/one".into(), "/installed/two".into()])
+            services.external.appearances = vec![crate::ui::AppearanceInfo {
+                folder: "here".into(),
+                palettes: true,
+                icons: false,
+                coloring: false,
+                actions: Vec::new(),
+            }];
+            services.external.fetch_link = Arc::new(move |link| {
+                let (log, name) = (log.clone(), link.repository.clone());
+                log.lock().unwrap().push(format!("fetch {name}"));
+                let folder = name.strip_prefix("o/").unwrap_or_default().to_owned();
+                if folder == "gone" {
+                    return Err(io::Error::other("nothing there"));
+                }
+                let offer = Offer {
+                    title: "Tools".into(),
+                    extensions: vec![OfferedExtension {
+                        name: folder.clone(),
+                        folder,
+                        brings: vec!["icons"],
+                        runs: false,
+                        logo: None,
+                    }],
+                    ..Offer::default()
+                };
+                let install = move || {
+                    log.lock().unwrap().push(format!("install {name}"));
+                    Ok(vec!["/installed/one".into()])
+                };
+                Ok((offer, Arc::new(install) as _))
             });
             let open = cx.open_window(Default::default(), |_, cx| {
                 cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx))
             });
             cx.spawn(async move |cx| {
                 let window = open.await.expect("window");
-                window
-                    .update(cx, |v, w, cx| {
-                        write("https://example.org/o/r", v, w, cx);
-                        assert!(v.ext.linking && v.ext.bad_link);
-                        write("https://github.com/o/r", v, w, cx);
-                        assert!(!v.ext.adding && v.ext.downloading);
-                        // Another one waits for its turn where it was written.
-                        write("https://github.com/o/other", v, w, cx);
-                        assert!(v.ext.linking && !v.ext.bad_link);
-                        v.add_extension("/mine".into(), cx);
-                    })
-                    .unwrap();
+                let at = move |cx: &mut App,
+                               millis,
+                               step: fn(
+                    &mut ReviewView,
+                    &mut Window,
+                    &mut Context<ReviewView>,
+                )| {
+                    later(cx, millis, move |cx| {
+                        window.update(cx, step).unwrap();
+                    });
+                };
                 cx.update(|cx| {
-                    later(cx, 150, move |cx| {
-                        window
-                            .update(cx, |v, _, _| {
-                                let said = v.notice.clone().unwrap_or_default();
-                                assert!(said.contains("/installed/folder"), "{said}");
-                                assert!(v.ext.downloading, "a folder does not end a download");
-                            })
-                            .unwrap();
+                    at(cx, 1, |v, w, cx| {
+                        write("https://example.org/o/r", v, w, cx);
+                        v.confirm_link(w, cx);
+                        assert!(v.ext.linking.as_ref().unwrap().bad);
+                        write("https://github.com/o/ne", v, w, cx);
                     });
-                    later(cx, 700, move |cx| {
-                        window
-                            .update(cx, |v, _, _| {
-                                assert!(!v.ext.downloading);
-                                *report.borrow_mut() = v.notice.clone().unwrap_or_default();
-                            })
-                            .unwrap();
+                    // What is still being typed is not looked up.
+                    at(cx, 100, |v, w, cx| {
+                        assert!(matches!(found(v), Found::Loading));
+                        v.confirm_link(w, cx);
+                        assert!(v.ext.linking.is_some() && !v.ext.downloading);
+                        write("https://github.com/o/gone", v, w, cx);
                     });
-                    stop_after(cx, 900, |_| {});
+                    at(cx, 700, |v, w, cx| {
+                        assert!(matches!(found(v), Found::Failed(why) if why == "nothing there"));
+                        write("https://github.com/o/here", v, w, cx);
+                    });
+                    at(cx, 1400, |v, w, cx| {
+                        assert!(matches!(found(v), Found::Offer(..)));
+                        // It is there already: nothing to install.
+                        v.confirm_link(w, cx);
+                        assert!(v.ext.linking.is_some() && !v.ext.downloading);
+                        write("https://github.com/o/new", v, w, cx);
+                    });
+                    at(cx, 2100, |v, w, cx| {
+                        assert!(matches!(found(v), Found::Offer(s, _) if s.offer.title == "Tools"));
+                        v.confirm_link(w, cx);
+                        assert!(v.ext.linking.is_none() && v.ext.downloading);
+                    });
+                    at(cx, 2300, |v, w, cx| {
+                        let said = v.notice.clone().unwrap_or_default();
+                        assert!(
+                            said.contains("/installed/one") && !v.ext.downloading,
+                            "{said}"
+                        );
+                        write("https://github.com/o/closed", v, w, cx);
+                    });
+                    at(cx, 2400, |v, w, cx| v.close_link(w, cx));
+                    stop_after(cx, 3000, |_| {});
                 });
             })
             .detach();
         });
-        assert_eq!(*asked.lock().unwrap(), ["o/r"]);
-        let said = seen.borrow();
-        assert!(said.contains("/installed/one, /installed/two"), "{said}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                "fetch o/gone",
+                "fetch o/here",
+                "fetch o/new",
+                "install o/new"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_release_is_offered_on_its_extension_and_gone_once_installed() {
+        use super::gathered_panel::later;
+        use pr00fview_core::domain::remote::{NewerRelease, ReleaseCheck};
+        let installed: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let asked = installed.clone();
+        gpui_platform::headless().run(move |cx| {
+            let mut services = services_with(
+                Arc::new(|_| Err(io::Error::other("unused"))),
+                Arc::new(|_, _| Err("unused".into())),
+                Arc::new(|_, _, _| Ok(())),
+                Arc::new(|_, _| Ok(())),
+            );
+            let pack = |folder: &str| crate::ui::AppearanceInfo {
+                folder: folder.into(),
+                palettes: true,
+                icons: false,
+                coloring: false,
+                actions: Vec::new(),
+            };
+            services.external.appearances = vec![pack("mine"), pack("other")];
+            services.external.check_releases = Arc::new(|| {
+                Ok(ReleaseCheck {
+                    repositories: 1,
+                    newer: vec![NewerRelease {
+                        repository: "o/r".into(),
+                        tag: "v1.1.0".into(),
+                        installed: vec!["/extensions/mine".into()],
+                    }],
+                    problems: Vec::new(),
+                })
+            });
+            // The first try fails: the release is still offered.
+            services.external.install_release = Arc::new(move |newer| {
+                let mut asked = asked.lock().unwrap();
+                asked.push(newer.tag.clone());
+                match asked.len() {
+                    1 => Err(io::Error::other("no network")),
+                    _ => Ok(()),
+                }
+            });
+            let offered = |v: &ReviewView| -> Vec<String> {
+                let listed = v.listed_extensions("").into_iter();
+                let listed = listed.filter(|e| v.newer_release(e).is_some());
+                listed.map(|e| e.id).collect()
+            };
+            let view = cx.new(|cx| test_view(services, Path::new("demo"), vec![], cx));
+            view.update(cx, |v, cx| {
+                assert!(offered(v).is_empty());
+                v.check_releases(true, cx);
+            });
+            let press = move |v: &mut ReviewView, cx: &mut Context<ReviewView>| {
+                let newer = v.ext.newer[0].clone();
+                v.update_extensions(&newer, cx);
+                v.update_extensions(&newer, cx);
+            };
+            let first = view.clone();
+            later(cx, 200, move |cx| {
+                first.update(cx, |v, cx| {
+                    let said = v.notice.clone().unwrap_or_default();
+                    assert!(said.contains("o/r v1.1.0"), "{said}");
+                    assert_eq!(offered(v), ["mine"]);
+                    press(v, cx);
+                    // Neither belongs to the project that is open.
+                    v.enter_workspace(Some("other".into()), Vec::new(), cx);
+                    assert_eq!(offered(v), ["mine"]);
+                    assert!(v.ext.downloading);
+                });
+            });
+            let second = view.clone();
+            later(cx, 400, move |cx| {
+                second.update(cx, |v, cx| {
+                    let said = v.notice.clone().unwrap_or_default();
+                    assert!(said.contains("no network"), "{said}");
+                    assert_eq!(offered(v), ["mine"]);
+                    press(v, cx);
+                });
+            });
+            later(cx, 600, move |cx| {
+                let v = view.read(cx);
+                let said = v.notice.clone().unwrap_or_default();
+                assert!(said.contains("v1.1.0") && !v.ext.downloading, "{said}");
+                assert!(offered(v).is_empty());
+            });
+            stop_after(cx, 800, |_| {});
+        });
+        assert_eq!(installed.lock().unwrap().len(), 2, "one download at a time");
     }
 
     #[test]
@@ -5240,6 +5383,7 @@ mod native_switches {
                 folder: "themes".into(),
                 palettes: true,
                 icons: false,
+                coloring: false,
                 actions: vec![],
             }];
             let view = cx.new(|cx| test_view(services, &root, vec![], cx));

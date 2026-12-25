@@ -275,7 +275,7 @@ impl Navigator {
                     | Field::ImageName
                     | Field::SliderValue
                     | Field::ExtensionSettings => cx.notify(),
-                    Field::ExtensionLink => view.ext.bad_link = false,
+                    Field::ExtensionLink => view.link_changed(cx),
                     Field::PrBase => view.pull_base_changed(cx),
                     Field::History | Field::HistoryFile => view.search_history(cx),
                     Field::Code => view.search_code(query, cx),
@@ -1135,6 +1135,8 @@ impl ReviewView {
             && matches!(key, "enter" | "escape")
         {
             self.finish_typing(key == "enter", cx);
+        } else if self.ext.linking.is_some() && key == "escape" {
+            self.close_link(window, cx);
         } else if self.nav.audio.cutting.is_some() && matches!(key, "enter" | "escape") {
             if key == "enter" {
                 self.save_clip(window, cx);
@@ -1167,7 +1169,6 @@ impl ReviewView {
                 return;
             }
             match key {
-                "escape" if field == Field::ExtensionLink => self.close_add_menu(window, cx),
                 "escape" => {
                     // What was written for a pull request is not thrown away with a key.
                     if !matches!(field, Field::PrTitle | Field::PrBody) {
@@ -1205,7 +1206,7 @@ impl ReviewView {
                     Field::Commit => self.commit_staged(cx),
                     Field::Branch => self.create_pull_branch(cx),
                     Field::PrBase => self.prepare_pull(cx),
-                    Field::ExtensionLink => self.add_extension_link(window, cx),
+                    Field::ExtensionLink => self.confirm_link(window, cx),
                     Field::Picker
                     | Field::Changes
                     | Field::History

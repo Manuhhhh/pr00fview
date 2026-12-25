@@ -817,7 +817,7 @@ rust-analyzer, TypeScript Language Server (`.ts`, `.tsx`) and the Lean server (`
 
 What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring, the monochrome palette and the Ocean and Blood themes. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
 
-The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Installed extensions of data (palettes, icons, grammars with either, or commands) are on in every project until you drag them to **Project** or **Disabled**: then their colors, icons and commands count only there. Uninstalling one deletes its folder after a second press. The built-in palettes are always on.
+The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Installed extensions of data (palettes, icons, grammars or commands) are on in every project until you drag them to **Project** or **Disabled**: then their colors, icons and commands count only there. Uninstalling one deletes its folder after a second press. The built-in palettes are always on.
 
 Extensions installed, changed or removed while Pr00fview is open, from the window, a terminal or an agent, are taken up by themselves once their files stay still for about two seconds. Nothing of them runs because of that: a program whose files changed is stopped and asks for its permission again. A category select filters the list. The **+** beside the title of **Global**, **Project** or **Disabled** gives that list the room of the others, which stay in sight so extensions can still be dragged between them; **−** shares it again.
 
@@ -939,7 +939,7 @@ copies the folder into the extensions directory, prints where it went and exits 
 It exits with 1 and an error on stderr when the folder has no `.sublime-syntax`,
 `.tmTheme`, `icons.json` or `palettes.json` file, when the destination already exists, when the folder is a symlink or
 when a file is larger than 2 MiB. Symlinks and other non-regular files inside it are not
-copied. To remove or update an extension, delete its folder.
+copied. To remove an extension, delete its folder; those from GitHub [can be updated](#installing-from-github).
 
 #### Installing from GitHub
 
@@ -948,15 +948,28 @@ copied. To remove or update an extension, delete its folder.
     pr00fview --install https://github.com/Manuhhhh/pr00fview-csharp
     pr00fview --install https://github.com/Manuhhhh/pr00fview/tree/main/extensions/lean4
 
+**Install from GitHub…** opens a window: paste the link and it shows the logo, the title and first paragraph of the
+README, the release, and each extension with what it brings and whether it runs a program. **Install** copies exactly
+what is shown; closing the window throws it away.
+
 It works for every kind of extension. When the repository, or the folder of the link, is an extension, that one is
 installed; otherwise, every extension directly inside it is, up to 32. If one is refused, for example because it is
-already installed, none is. Git downloads the last commit of the default branch, or of the branch or tag in the link
-(one whose name has no `/`), to a temporary folder. Private repositories need Git to have access to them already.
+already installed, none is. Git downloads the latest release or, when the repository has none, the last commit of its
+default branch, to a temporary folder. A link with a branch or tag (one whose name has no `/`) gets that one instead.
+Private repositories need Git to have access to them already, and count as having no releases.
 **Nothing downloaded runs when it is installed**, and a program still needs **Allow…** in each project. Nothing
-checks who wrote it: read an extension before allowing it. It is not updated by itself.
+checks who wrote it: read an extension before allowing it.
+
+**Updates.** Pr00fview asks GitHub for the latest release of the repositories you installed from when it starts, and when
+you choose **+ → Check for updates**. An extension with a later one shows **Update to v1.2.0**, which replaces every
+extension you installed from that repository, or none if one fails. Nothing is updated by itself, and a program that
+changed needs **Allow…** again. Extensions installed from a folder, from a link to a branch, or before this existed are not
+followed: delete their folder and install them from the link of the repository. One whose files you changed is not
+replaced. `extension-releases.json`, beside the `extensions` folder of your configuration, keeps where each one came from.
 
 To publish yours, put each extension in its own folder of the repository, or a single one at its top level. A program
-there can only have regular files beside it, so with folders such as `.github` it needs a folder of its own.
+there can only have regular files beside it, so with folders such as `.github` it needs a folder of its own. Publish a
+GitHub release for each version, with a tag such as `v1.2.0`, so that who installed it finds out.
 [pr00fview-csharp](https://github.com/Manuhhhh/pr00fview-csharp), for C# and .NET, is an example with five.
 
 The extensions directory is `$PR00FVIEW_EXTENSIONS` if set, else

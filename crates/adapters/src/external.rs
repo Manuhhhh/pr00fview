@@ -239,7 +239,7 @@ fn drawing(value: &Value) -> io::Result<Option<Strokes>> {
     })
 }
 
-fn manifest(folder: &Path) -> io::Result<Installed> {
+pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
     let entries = files(folder)?;
     if !entries.contains_key(MANIFEST) {
         return Err(refuse(format!("no {MANIFEST}")));

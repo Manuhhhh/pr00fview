@@ -6,68 +6,235 @@ use std::{
     time::Duration,
 };
 
-use pr00fview_core::domain::remote::ExtensionLink;
+use pr00fview_core::domain::{
+    markdown::Block,
+    panel::Category,
+    remote::{ExtensionLink, Offer, OfferedExtension},
+};
 
-use crate::{bounded::bounded, external, highlight, platform};
+use crate::{
+    bounded::bounded, extension_releases, external, highlight, icons, markdown, platform, update,
+};
 
+/// SSH only counts for who has Git rewrite the links of GitHub to it.
+pub(crate) const PROTOCOLS: &str = "https:ssh";
 const LIMIT: Duration = Duration::from_secs(120);
 /// Most extensions installed from one repository.
 const MOST: usize = 32;
+const MAX_README: u64 = 1024 * 1024;
+/// Most characters of its title, and of its first paragraph.
+const MAX_INTRODUCTION: usize = 400;
 
-/// Downloads what `link` names and gives each extension of it to `place`, which copies it and
-/// returns where it went. When one is refused, those already placed are removed. Blocks.
+/// Installs what `link` names, like [`fetch`] and [`Download::install`]. Blocks.
 pub fn install(
     link: &ExtensionLink,
     place: &dyn Fn(&Path) -> io::Result<PathBuf>,
 ) -> io::Result<Vec<PathBuf>> {
-    let url = format!("https://github.com/{}.git", link.repository);
-    // SSH only counts for who has Git rewrite the links of GitHub to it.
-    install_from(&url, "https:ssh", link, place)
+    fetch(link)?.install(place)
 }
 
-fn install_from(
-    url: &str,
-    protocols: &str,
-    link: &ExtensionLink,
-    place: &dyn Fn(&Path) -> io::Result<PathBuf>,
-) -> io::Result<Vec<PathBuf>> {
+/// Extensions in a temporary folder, which goes away with this.
+pub struct Download {
+    link: ExtensionLink,
+    /// Whether later releases are looked for once it is installed.
+    followed: bool,
+    root: PathBuf,
+    extensions: Vec<PathBuf>,
+    _staging: tempfile::TempDir,
+}
+
+/// Downloads what `link` names, which is the latest release when it names no branch or tag and
+/// there is one. Installs nothing. Blocks.
+pub fn fetch(link: &ExtensionLink) -> io::Result<Download> {
+    // A link to a branch asks for that branch, not for releases: it has none to follow.
+    let (reference, followed) = match &link.reference {
+        None => (extension_releases::latest(&link.repository)?, true),
+        Some(name) => (Some(name.clone()), update::version(name).is_some()),
+    };
+    let link = ExtensionLink {
+        reference,
+        ..link.clone()
+    };
+    let mut found = fetch_from(&address(&link.repository), PROTOCOLS, link)?;
+    found.followed = followed;
+    Ok(found)
+}
+
+fn fetch_from(url: &str, protocols: &str, link: ExtensionLink) -> io::Result<Download> {
     let staging = tempfile::tempdir()?;
-    // An extension of data is installed under the name of its folder.
-    let name = link.repository.rsplit('/').next().unwrap_or_default();
-    let root = staging.path().join(name);
-    download(url, protocols, link.reference.as_deref(), &root)?;
-    let folder = root.join(&link.folder);
-    // A folder of the repository may be a link to one of this machine.
-    let real = fs::canonicalize(&folder)
-        .ok()
-        .filter(|f| f.is_dir() && fs::canonicalize(&root).is_ok_and(|root| f.starts_with(root)))
-        .ok_or_else(|| refuse(format!("{} has no folder {}", link.repository, link.folder)))?;
-    let mut placed = Vec::new();
-    for extension in extensions(&real)? {
-        match place(&extension) {
-            Ok(to) => placed.push(to),
-            Err(error) => {
-                let name = extension.file_name().unwrap_or_default().to_string_lossy();
-                let mut why = format!("{name}: {error}");
-                // Each was created by this call, so it holds nothing else.
-                for to in placed {
-                    if let Err(left) = fs::remove_dir_all(&to) {
-                        why += &format!("; {} could not be removed: {left}", to.display());
-                    }
-                }
-                return Err(io::Error::new(error.kind(), why));
+    let root = download(url, protocols, &link, staging.path())?;
+    let extensions = extensions(&inside(&root, &link, &link.folder)?)?;
+    Ok(Download {
+        link,
+        followed: false,
+        root,
+        extensions,
+        _staging: staging,
+    })
+}
+
+impl Download {
+    /// Gives each extension to `place`, which copies it and returns where it went. When one is
+    /// refused, those already placed are removed. Blocks.
+    pub fn install(
+        &self,
+        place: &dyn Fn(&Path) -> io::Result<PathBuf>,
+    ) -> io::Result<Vec<PathBuf>> {
+        let placed = self.put(place)?;
+        let repository = &self.link.repository;
+        if self.followed {
+            let release = self.link.reference.as_deref();
+            if let Err(error) = extension_releases::remember(repository, release, &placed) {
+                eprintln!("pr00fview: updates of {repository} will not be found: {error}");
             }
         }
+        Ok(placed.into_iter().map(|one| one.to).collect())
     }
-    Ok(placed)
+
+    fn put(&self, place: &dyn Fn(&Path) -> io::Result<PathBuf>) -> io::Result<Vec<Placed>> {
+        let mut placed: Vec<Placed> = Vec::new();
+        for extension in &self.extensions {
+            match place(extension) {
+                Ok(to) => placed.push(Placed {
+                    to,
+                    folder: extension
+                        .strip_prefix(&self.root)
+                        .ok()
+                        .and_then(platform::portable)
+                        .unwrap_or_default(),
+                }),
+                Err(error) => {
+                    let name = extension.file_name().unwrap_or_default().to_string_lossy();
+                    let mut why = format!("{name}: {error}");
+                    // Each was created by this call, so it holds nothing else.
+                    for Placed { to, .. } in placed {
+                        if let Err(left) = fs::remove_dir_all(&to) {
+                            why += &format!("; {} could not be removed: {left}", to.display());
+                        }
+                    }
+                    return Err(io::Error::new(error.kind(), why));
+                }
+            }
+        }
+        Ok(placed)
+    }
+
+    /// What it would install. An extension that would be refused is an error here too.
+    pub fn offer(&self) -> io::Result<Offer> {
+        let extensions = self.extensions.iter().map(|e| offered(e));
+        let extensions = extensions.collect::<io::Result<Vec<_>>>()?;
+        let (title, description) = introduction(&self.root.join(&self.link.folder));
+        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        let title = title.unwrap_or_else(|| match (&*extensions, &*self.link.folder) {
+            ([only], _) => only.name.clone(),
+            (_, "") => last(&self.link.repository),
+            (_, folder) => last(folder),
+        });
+        Ok(Offer {
+            title,
+            description,
+            reference: self.link.reference.clone(),
+            extensions,
+        })
+    }
 }
 
-fn refuse(message: String) -> io::Error {
+/// What the extension in `folder` says of itself.
+fn offered(folder: &Path) -> io::Result<OfferedExtension> {
+    let own = folder.file_name().unwrap_or_default().to_string_lossy();
+    // A logo that cannot be drawn does not keep it from being installed.
+    let logo = icons::logo(folder).ok().flatten();
+    if !folder.join(external::MANIFEST).is_file() {
+        return Ok(OfferedExtension {
+            folder: own.clone().into_owned(),
+            name: own.into_owned(),
+            brings: highlight::brings(folder)?,
+            runs: false,
+            logo,
+        });
+    }
+    let found = external::manifest(folder)
+        .map_err(|error| io::Error::new(error.kind(), format!("{own}: {error}")))?;
+    let brings = match found.category {
+        Some(Category::Tests) => "tests",
+        Some(_) => "properties",
+        None if found.panel.is_some() => "panel",
+        None if found.language.is_some() => "lsp",
+        None => "linter",
+    };
+    Ok(OfferedExtension {
+        folder: found.id,
+        name: found.name,
+        brings: vec![brings],
+        runs: true,
+        logo,
+    })
+}
+
+/// The title and the first paragraph of the README of `folder`.
+fn introduction(folder: &Path) -> (Option<String>, String) {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let readme = entries
+        .filter(|e| e.file_name().eq_ignore_ascii_case("readme.md"))
+        .find(|e| {
+            let small = |m: fs::Metadata| m.is_file() && m.len() <= MAX_README;
+            fs::symlink_metadata(e.path()).is_ok_and(small)
+        });
+    let text = readme.and_then(|e| fs::read_to_string(e.path()).ok());
+    let blocks = markdown::parse(&text.unwrap_or_default());
+    let short = |text: &str| -> String {
+        let shown = |c: &char| !c.is_control() || c.is_whitespace();
+        let text: String = text.chars().filter(shown).take(MAX_INTRODUCTION).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let title = blocks.iter().find_map(|block| match block {
+        Block::Heading { level: 1, text } => Some(short(&text.text)),
+        _ => None,
+    });
+    let paragraph = blocks.iter().find_map(|block| match block {
+        Block::Paragraph(text) => Some(short(&text.text)).filter(|text| !text.is_empty()),
+        _ => None,
+    });
+    (
+        title.filter(|title| !title.is_empty()),
+        paragraph.unwrap_or_default(),
+    )
+}
+
+pub(crate) fn address(repository: &str) -> String {
+    format!("https://github.com/{repository}.git")
+}
+
+/// An installed extension, and its folder in the repository, with `/`.
+pub(crate) struct Placed {
+    pub to: PathBuf,
+    pub folder: String,
+}
+
+pub(crate) fn refuse(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Leaves the files of the last commit in `to`, without the data of Git.
-fn download(url: &str, protocols: &str, reference: Option<&str>, to: &Path) -> io::Result<()> {
+/// The real path of `folder` of the repository downloaded to `root`.
+pub(crate) fn inside(root: &Path, link: &ExtensionLink, folder: &str) -> io::Result<PathBuf> {
+    // It may be a link to one of this machine.
+    fs::canonicalize(root.join(folder))
+        .ok()
+        .filter(|f| f.is_dir() && f.starts_with(root))
+        .ok_or_else(|| refuse(format!("{} has no folder {folder}", link.repository)))
+}
+
+/// Leaves the files of the last commit of what `link` names in a folder of `staging`, without
+/// the data of Git, and returns its real path.
+pub(crate) fn download(
+    url: &str,
+    protocols: &str,
+    link: &ExtensionLink,
+    staging: &Path,
+) -> io::Result<PathBuf> {
+    // An extension of data is installed under the name of its folder.
+    let name = link.repository.rsplit('/').next().unwrap_or_default();
+    let to = staging.join(name);
     let mut git = platform::program("git");
     git.args(["-c", "core.hooksPath=/dev/null"])
         // The files as they were published, whatever the system writes at the end of a line.
@@ -75,10 +242,10 @@ fn download(url: &str, protocols: &str, reference: Option<&str>, to: &Path) -> i
         .args(platform::GIT_OPTIONS)
         .args(["clone", "--quiet", "--depth", "1", "--no-tags"])
         .args(["--no-recurse-submodules", "--template="])
-        .args(reference.map(|name| format!("--branch={name}")))
+        .args(link.reference.iter().map(|name| format!("--branch={name}")))
         .arg("--")
         .arg(url)
-        .arg(to)
+        .arg(&to)
         // Nothing can answer a prompt here.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -103,7 +270,8 @@ fn download(url: &str, protocols: &str, reference: Option<&str>, to: &Path) -> i
         }
         return Err(io::Error::other(cause(&said).to_owned()));
     }
-    fs::remove_dir_all(to.join(".git"))
+    fs::remove_dir_all(to.join(".git"))?;
+    fs::canonicalize(to)
 }
 
 /// What went wrong in what Git said: its last lines may only be advice.
@@ -134,11 +302,11 @@ fn extensions(folder: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::Command;
 
-    fn git(root: &Path, args: &[&str]) {
+    pub(crate) fn git(root: &Path, args: &[&str]) {
         let out = Command::new("git")
             .current_dir(root)
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
@@ -149,7 +317,7 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
     }
 
-    fn write(root: &Path, files: &[(&str, &str)]) {
+    pub(crate) fn write(root: &Path, files: &[(&str, &str)]) {
         for (name, text) in files {
             let path = root.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -157,12 +325,12 @@ mod tests {
         }
     }
 
-    fn commit(root: &Path) {
+    pub(crate) fn commit(root: &Path) {
         git(root, &["add", "-A"]);
         git(root, &["commit", "-qm", "step"]);
     }
 
-    fn repository(files: &[(&str, &str)]) -> tempfile::TempDir {
+    pub(crate) fn repository(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]);
         write(dir.path(), files);
@@ -184,16 +352,16 @@ mod tests {
             true => external::install(folder, to),
             false => highlight::install(folder, to),
         };
-        let done = install_from(from.to_str().unwrap(), "file", link, &place)?;
+        let done = fetch_from(from.to_str().unwrap(), "file", link.clone())?.put(&place)?;
         let name = |p: PathBuf| p.file_name().unwrap().to_str().unwrap().to_owned();
-        Ok(done.into_iter().map(name).collect())
+        Ok(done.into_iter().map(|one| name(one.to)).collect())
     }
 
     fn left(to: &Path) -> usize {
         fs::read_dir(to).map_or(0, |entries| entries.count())
     }
 
-    const ICONS: &str = r#"{"icons":{}}"#;
+    pub(crate) const ICONS: &str = r#"{"icons":{}}"#;
 
     #[test]
     fn a_repository_that_is_an_extension_takes_its_name_and_leaves_git_out() {
@@ -220,6 +388,55 @@ mod tests {
         let done = installed(from.path(), &link(None, ""), to.path()).unwrap();
         assert_eq!(done, ["one", "two"]);
         assert_eq!(left(to.path()), 2);
+    }
+
+    fn offer(files: &[(&str, &str)], folder: &str) -> io::Result<Offer> {
+        let from = repository(files);
+        fetch_from(from.path().to_str().unwrap(), "file", link(None, folder))?.offer()
+    }
+
+    #[test]
+    fn a_repository_is_shown_by_its_readme_and_by_what_it_brings() {
+        let icons = r##"{"logo":{"label":"T","background":"#000000","color":"#ffffff"}}"##;
+        let panel = r#"{"manifest":1,"protocol":1,"id":"board","name":"Board","category":"panel",
+            "icon":[[[0,0],[1,1]]],"command":["run.sh"]}"#;
+        let from = repository(&[
+            (
+                "README.md",
+                "![badge](b.png)\n\n# My *tools*\n\nTwo\nthings.\n\nMore.",
+            ),
+            ("colors/a.sublime-syntax", ""),
+            ("colors/icons.json", icons),
+            ("panel/pr00fview-extension.json", panel),
+            ("panel/run.sh", ""),
+            ("panel/run.cmd", ""),
+        ]);
+        git(from.path(), &["update-index", "--chmod=+x", "panel/run.sh"]);
+        git(from.path(), &["commit", "-qm", "mode"]);
+        let url = from.path().to_str().unwrap();
+        let offer = fetch_from(url, "file", link(None, "")).unwrap().offer();
+        let offer = offer.unwrap();
+        assert_eq!(
+            (&*offer.title, &*offer.description),
+            ("My tools", "Two things.")
+        );
+        let [colors, panel] = &offer.extensions[..] else {
+            panic!("{offer:?}");
+        };
+        assert_eq!(colors.brings, ["coloring", "icons"]);
+        assert!(colors.logo.is_some() && !colors.runs);
+        assert_eq!((&*panel.folder, &*panel.name), ("board", "Board"));
+        assert!(panel.brings == ["panel"] && panel.runs && panel.logo.is_none());
+    }
+
+    #[test]
+    fn without_a_readme_it_goes_by_its_name_and_a_wrong_one_is_told_before_installing() {
+        let found = offer(&[("one/icons.json", ICONS), ("two/icons.json", ICONS)], "").unwrap();
+        assert_eq!((&*found.title, &*found.description), ("pack", ""));
+        let found = offer(&[("in/one/icons.json", ICONS)], "in/one").unwrap();
+        assert_eq!(found.title, "one");
+        let error = offer(&[("bad/pr00fview-extension.json", "{}")], "").unwrap_err();
+        assert!(error.to_string().starts_with("bad: "), "{error}");
     }
 
     #[test]
@@ -259,7 +476,11 @@ mod tests {
             false => Err(refuse("no".into())),
         };
         let from = from.path().to_str().unwrap();
-        let error = install_from(from, "file", &link(None, ""), &place).unwrap_err();
+        let error = fetch_from(from, "file", link(None, ""))
+            .unwrap()
+            .put(&place)
+            .err()
+            .unwrap();
         assert!(
             error.to_string().contains("/nowhere/a could not be"),
             "{error}"

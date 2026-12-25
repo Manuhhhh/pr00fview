@@ -22,7 +22,7 @@ const NAMESPACE: &str = "pr00fview-release";
 const MAX_TEXT: &str = "1048576";
 const MAX_APP: &str = "314572800";
 
-fn version(text: &str) -> Option<[u64; 3]> {
+pub(crate) fn version(text: &str) -> Option<[u64; 3]> {
     let mut parts = text.strip_prefix('v').unwrap_or(text).split('.');
     let mut next = || parts.next()?.parse().ok();
     let version = [next()?, next()?, next()?];
@@ -58,7 +58,7 @@ fn missing(program: &str) -> impl Fn(io::Error) -> io::Error {
     }
 }
 
-fn fetch(url: &str) -> io::Result<Vec<u8>> {
+pub(crate) fn fetch(url: &str) -> io::Result<Vec<u8>> {
     let out = curl(url, MAX_TEXT).output().map_err(missing("curl"))?;
     match out.status.success() {
         true => Ok(out.stdout),

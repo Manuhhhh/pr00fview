@@ -1,4 +1,5 @@
-//! Installed data extensions: folders declaring palettes, file icons or commands. They can
+//! Installed data extensions: folders with palettes, file icons, commands or syntax
+//! colors. They can
 //! only be listed and removed.
 use pr00fview_core::domain::actions::Action;
 use std::{fs, io, path::Path};
@@ -11,6 +12,8 @@ pub struct Pack {
     pub folder: String,
     pub palettes: bool,
     pub icons: bool,
+    /// It colors some language.
+    pub coloring: bool,
     /// The commands it offers.
     pub actions: Vec<Action>,
 }
@@ -27,9 +30,12 @@ pub fn installed(dir: Option<&Path>) -> Vec<Pack> {
                 folder: path.file_name()?.to_str()?.to_owned(),
                 palettes: declares(&path, crate::palettes::MANIFEST),
                 icons: declares(&path, crate::icons::MANIFEST),
+                coloring: crate::highlight::brings(&path)
+                    .is_ok_and(|brings| brings.contains(&"coloring")),
                 actions: crate::actions::read(&path),
             };
-            (pack.palettes || pack.icons || !pack.actions.is_empty()).then_some(pack)
+            (pack.palettes || pack.icons || pack.coloring || !pack.actions.is_empty())
+                .then_some(pack)
         })
         .collect()
 }
@@ -50,20 +56,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_appearance_extension_of_the_directory_is_removed() {
+    fn only_a_data_extension_of_the_directory_is_listed_and_removed() {
         let dir = tempfile::tempdir().unwrap();
-        for (folder, file) in [("colors", "palettes.json"), ("grammar", "a.sublime-syntax")] {
+        for (folder, file) in [
+            ("colors", "palettes.json"),
+            ("grammar", "a.sublime-syntax"),
+            ("notes", "a.txt"),
+        ] {
             fs::create_dir(dir.path().join(folder)).unwrap();
             fs::write(dir.path().join(folder).join(file), "{}").unwrap();
         }
         let listed = installed(Some(dir.path()));
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].folder, "colors");
-        for refused in ["grammar", "..", "colors/..", "missing"] {
+        let listed: Vec<_> = listed.iter().map(|p| (&*p.folder, p.coloring)).collect();
+        assert_eq!(listed, [("colors", false), ("grammar", true)]);
+        for refused in ["notes", "..", "colors/..", "missing"] {
             assert!(uninstall(dir.path(), refused).is_err(), "{refused}");
         }
         uninstall(dir.path(), "colors").unwrap();
         assert!(!dir.path().join("colors").exists());
-        assert!(dir.path().join("grammar").exists());
+        uninstall(dir.path(), "grammar").unwrap();
+        assert!(!dir.path().join("grammar").exists() && dir.path().join("notes").exists());
     }
 }

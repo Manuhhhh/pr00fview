@@ -1,4 +1,7 @@
 //! Where a Git remote can be read in a browser.
+use std::{path::PathBuf, sync::Arc};
+
+use super::icons::Art;
 
 /// The web page of the repository at `url`, for the hosts whose links are known. Credentials
 /// written in the URL never reach the result.
@@ -46,6 +49,56 @@ pub struct ExtensionLink {
     pub folder: String,
 }
 
+/// What a link would install, to be seen before it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub title: String,
+    /// The first paragraph of its README; may be empty.
+    pub description: String,
+    /// The branch or tag; `None` is the default branch.
+    pub reference: Option<String>,
+    pub extensions: Vec<OfferedExtension>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedExtension {
+    /// The name of its folder once installed.
+    pub folder: String,
+    pub name: String,
+    /// What it brings, as a manifest names it: "panel", "coloring"…
+    pub brings: Vec<&'static str>,
+    /// It has a program, which runs once it is allowed.
+    pub runs: bool,
+    pub logo: Option<Arc<Art>>,
+}
+
+/// A later release of a repository that extensions were installed from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewerRelease {
+    /// `owner/name`.
+    pub repository: String,
+    pub tag: String,
+    /// The folders of the extensions it updates.
+    pub installed: Vec<PathBuf>,
+}
+
+/// What looking for later releases found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReleaseCheck {
+    /// How many repositories were asked about.
+    pub repositories: usize,
+    pub newer: Vec<NewerRelease>,
+    /// Why some of them could not be asked.
+    pub problems: Vec<String>,
+}
+
+/// Whether `text` can name a branch or tag, or a part of a folder: never an option, a relative
+/// path or the data of Git.
+pub fn plain_name(text: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.+".contains(c);
+    !text.is_empty() && !text.starts_with(['-', '.']) && text.chars().all(plain)
+}
+
 /// Reads what is copied from GitHub: a repository, with or without `https://`, or the page of
 /// one of its folders (`/tree/<branch>/<folder>`, for a branch without `/` in its name).
 pub fn extension_link(text: &str) -> Option<ExtensionLink> {
@@ -67,10 +120,7 @@ pub fn extension_link(text: &str) -> Option<ExtensionLink> {
     let mut parts = rest.split('/');
     let reference = parts.next()?;
     let folder: Vec<&str> = parts.collect();
-    // No part may read as an option, a relative path or the data of Git.
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.+".contains(c);
-    let safe = |p: &str| !p.is_empty() && !p.starts_with(['-', '.']) && p.chars().all(plain);
-    (safe(reference) && folder.iter().all(|p| safe(p))).then_some(())?;
+    (plain_name(reference) && folder.iter().all(|p| plain_name(p))).then_some(())?;
     Some(ExtensionLink {
         reference: Some(reference.to_owned()),
         folder: folder.join("/"),

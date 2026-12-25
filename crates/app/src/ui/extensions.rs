@@ -10,7 +10,7 @@ use pr00fview_core::{
     application::panel::Settings,
     domain::{
         panel::{Category, Mode},
-        remote::ExtensionLink,
+        remote::{ExtensionLink, NewerRelease, Offer, ReleaseCheck},
     },
     ports::{
         extension::{Detection, Provider},
@@ -72,6 +72,7 @@ pub struct AppearanceInfo {
     pub folder: String,
     pub palettes: bool,
     pub icons: bool,
+    pub coloring: bool,
     pub actions: Vec<Action>,
 }
 
@@ -87,9 +88,17 @@ pub type Install = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>
 
 /// Installs the extension in a folder and returns where it went. Blocking.
 pub type Add = Arc<dyn Fn(&Path) -> std::io::Result<PathBuf> + Send + Sync>;
-/// Installs the extensions of a GitHub repository and returns where each went. Blocking, and
-/// it goes to the network.
-pub type AddLink = Arc<dyn Fn(&ExtensionLink) -> std::io::Result<Vec<PathBuf>> + Send + Sync>;
+/// Installs what was downloaded and returns where each extension went. Blocking.
+pub type InstallOffer = Arc<dyn Fn() -> std::io::Result<Vec<PathBuf>> + Send + Sync>;
+/// Downloads the extensions of a GitHub repository, to be seen before they are installed.
+/// Blocking, and it goes to the network.
+pub type FetchLink =
+    Arc<dyn Fn(&ExtensionLink) -> std::io::Result<(Offer, InstallOffer)> + Send + Sync>;
+
+/// Looks for later releases of what came from GitHub. Blocking, and it goes to the network.
+pub type CheckReleases = Arc<dyn Fn() -> std::io::Result<ReleaseCheck> + Send + Sync>;
+/// Puts a release in the place of what is installed. Blocking, and it goes to the network.
+pub type InstallRelease = Arc<dyn Fn(&NewerRelease) -> std::io::Result<()> + Send + Sync>;
 
 /// Installed providers and their per-project permission to run.
 type Trusted = Arc<dyn Fn(&Path) -> Option<bool> + Send + Sync>;
@@ -105,7 +114,9 @@ pub struct External {
     pub actions: Vec<(String, Vec<Action>)>,
     pub uninstall: Uninstall,
     pub add: Add,
-    pub add_link: AddLink,
+    pub fetch_link: FetchLink,
+    pub check_releases: CheckReleases,
+    pub install_release: InstallRelease,
     /// Ids of the linters and servers that ship with Pr00fview.
     pub bundled: HashSet<String>,
     pub missing: Missing,
@@ -145,7 +156,9 @@ impl Default for External {
             actions: Vec::new(),
             uninstall: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             add: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
-            add_link: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
+            fetch_link: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
+            check_releases: Arc::new(|| Ok(ReleaseCheck::default())),
+            install_release: Arc::new(|_| Err(std::io::ErrorKind::Unsupported.into())),
             bundled: HashSet::new(),
             missing: Arc::new(|_| HashMap::new()),
             install: Arc::new(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
@@ -226,12 +239,16 @@ pub(super) struct Extensions {
     select: ScrollHandle,
     /// The menu of the «+», which installs or creates an extension, is open.
     pub adding: bool,
-    /// The link of a repository is being written in that menu.
-    pub linking: bool,
-    /// What was written is not a link to GitHub.
-    pub bad_link: bool,
-    /// A repository is being downloaded.
+    /// The window where the link of a repository is written.
+    pub linking: Option<super::own_extensions::Linking>,
+    /// Counts the links looked up; only what the last one names is shown.
+    pub link_epoch: u64,
+    /// An extension from a repository is being installed or updated.
     pub downloading: bool,
+    /// The later releases found and not installed yet.
+    pub newer: Vec<NewerRelease>,
+    /// Counts the looks for them; only what the last one found is used.
+    pub release_epoch: u64,
     /// Where the «+» is, like `select`.
     pub plus: ScrollHandle,
     /// Appearance extensions removed since they were last read.
@@ -248,6 +265,22 @@ pub(super) struct Extensions {
     /// Built-in tools not found, as of the last look.
     pub missing: HashMap<String, Option<String>>,
     pub installing: HashSet<String>,
+}
+
+impl Extensions {
+    /// Forgets everything but what is of this machine, not of a project: what is being
+    /// installed and the releases found.
+    pub fn leave_project(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self {
+            linking: old.linking,
+            link_epoch: old.link_epoch,
+            downloading: old.downloading,
+            newer: old.newer,
+            release_epoch: old.release_epoch,
+            ..Self::default()
+        };
+    }
 }
 
 /// The languages whose parts share one entry: id, name and parts, in the order shown.
@@ -278,6 +311,15 @@ const STACKS: [(&str, &str, &[&str]); 5] = [
 ];
 
 impl Listed {
+    /// The names of the installed folders it stands for.
+    pub(super) fn folders(&self) -> Vec<&str> {
+        match &self.kind {
+            Kind::Stack(parts) => parts.iter().flat_map(Self::folders).collect(),
+            _ if self.built_in => Vec::new(),
+            _ => vec![&self.id],
+        }
+    }
+
     /// Its categories, or those of its parts.
     fn categories(&self) -> Vec<&str> {
         match &self.kind {
@@ -376,7 +418,7 @@ fn built_in() -> &'static str {
     tr("Extensión nativa", "Built-in extension")
 }
 
-fn category_label(category: &str) -> &'static str {
+pub(super) fn category_label(category: &str) -> &'static str {
     match category {
         "actions" => tr("Comandos", "Commands"),
         "compiler" => tr("Compiladores", "Compilers"),
@@ -1124,12 +1166,14 @@ impl ReviewView {
                     (true, true) => tr("Paleta e iconos", "Palette and icons"),
                     (true, false) => tr("Paleta de colores", "Color palette"),
                     (false, true) => tr("Iconos de archivos", "File icons"),
+                    _ if p.coloring => tr("Coloreado de sintaxis", "Syntax coloring"),
                     _ => tr("Comandos", "Commands"),
                 }
                 .into(),
                 category: match (p.palettes, p.icons) {
                     (true, _) => "palette",
                     (_, true) => "icons",
+                    _ if p.coloring => "coloring",
                     _ => "actions",
                 }
                 .into(),
@@ -1406,6 +1450,17 @@ impl ReviewView {
     fn listed_entry(&self, entry: Listed, card: bool, cx: &mut Context<Self>) -> Div {
         let switch = card.then(|| self.entry_switch(&entry, cx)).flatten();
         let lock = (!card && entry.fixed()).then(|| board::padlock(&entry.id));
+        let update = self.newer_release(&entry).map(|newer| {
+            let id = SharedString::from(format!("ext-update-{}", entry.id));
+            let tag = &newer.tag;
+            let label = match self.ext.downloading {
+                true => tr("Descargando…", "Downloading…").into(),
+                false => localize!("Actualizar a {tag}", "Update to {tag}"),
+            };
+            let newer = newer.clone();
+            self.small_button(id, label)
+                .on_click(cx.listener(move |v, _, _, cx| v.update_extensions(&newer, cx)))
+        });
         let Listed {
             id,
             name,
@@ -1423,9 +1478,11 @@ impl ReviewView {
                 .text_color(rgb(ink::muted()))
                 .child(text)
         };
-        let publisher = match built_in {
-            true => tr("nativa", "built-in"),
-            false => tr("local", "local"),
+        // In the place of the publisher, or the side panel would cut it.
+        let origin = match (update, built_in) {
+            (Some(update), _) => row().child(update),
+            (None, true) => muted(tr("nativa", "built-in").into()),
+            (None, false) => muted(tr("local", "local").into()),
         };
         let configured = id.clone();
         let gear =
@@ -1471,7 +1528,7 @@ impl ReviewView {
                     .child(muted(description))
                     .child(
                         row()
-                            .child(div().flex_1().min_w_0().child(muted(publisher.into())))
+                            .child(div().flex_1().min_w_0().child(origin))
                             .children(lock)
                             .children(gear),
                     )

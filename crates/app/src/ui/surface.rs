@@ -2251,6 +2251,7 @@ mod tests {
                             folder: "icons".into(),
                             palettes: false,
                             icons: true,
+                            coloring: false,
                             actions: Vec::new(),
                         }];
                     });
@@ -2295,6 +2296,7 @@ mod tests {
                             folder: "icons".into(),
                             palettes: false,
                             icons: true,
+                            coloring: false,
                             actions: Vec::new(),
                         }];
                     });
@@ -2339,6 +2341,7 @@ mod tests {
                             folder: "icons".into(),
                             palettes: false,
                             icons: true,
+                            coloring: false,
                             actions: Vec::new(),
                         }];
                     });
@@ -2386,6 +2389,7 @@ mod tests {
                         folder: folder.into(),
                         palettes: false,
                         icons: true,
+                        coloring: false,
                         actions: Vec::new(),
                     };
                     let listed = listed.clone();

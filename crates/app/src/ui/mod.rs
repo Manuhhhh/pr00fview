@@ -1506,7 +1506,7 @@ impl ReviewView {
         // Late answers for the old project must not reach the new one.
         self.gather_epoch += 1;
         self.gathered = Default::default();
-        self.ext = Default::default();
+        self.ext.leave_project();
         self.load_activation(cx);
         self.load_extension_prefs(cx);
         self.setup_navigation(cx);
@@ -3139,6 +3139,7 @@ impl Render for ReviewView {
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))
             .children(self.sound_modal(window, cx))
+            .children(self.link_modal(cx))
             .children(self.toasts(cx))
             .children(self.flash_message())
             .children(self.font_warning(cx))
@@ -3346,6 +3347,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     };
                     view.load_activation(cx);
                     view.check_update(cx);
+                    view.check_releases(false, cx);
                     view.terminals.window_active = window.is_window_active();
                     view.guard_servers(cx);
                     view

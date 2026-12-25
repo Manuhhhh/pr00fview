@@ -633,6 +633,21 @@ fn declares(file: &Path) -> bool {
             || file == Path::new(crate::actions::MANIFEST))
 }
 
+/// What an extension of data brings, as a manifest names it.
+pub(crate) fn brings(folder: &Path) -> io::Result<Vec<&'static str>> {
+    let files = files_in(folder)?;
+    let named = |name: &str| files.iter().any(|f| f.file_name() == Some(name.as_ref()));
+    let colors = |f: &PathBuf| f.extension().is_some_and(|e| e == SYNTAX || e == THEME);
+    let kinds = [
+        ("coloring", files.iter().any(colors)),
+        ("palette", named(crate::palettes::MANIFEST)),
+        ("icons", named(crate::icons::MANIFEST)),
+        ("actions", named(crate::actions::MANIFEST)),
+    ];
+    let kinds = kinds.into_iter().filter(|(_, there)| *there);
+    Ok(kinds.map(|(kind, _)| kind).collect())
+}
+
 /// Whether `folder` has something [`install`] accepts at its top level.
 pub(crate) fn is_extension(folder: &Path) -> bool {
     files_in(folder).is_ok_and(|files| {

@@ -915,6 +915,7 @@ fn drawn(mark: &Mark, size: f32, fallback: impl Fn() -> AnyElement + 'static) ->
         Mark::Label(text, background, color) => {
             // Three letters are about twice as wide as they are high, and stay in the square.
             let text_size = match (size > 16., text.chars().count()) {
+                (true, _) if size > 32. => size * 0.35,
                 (true, _) => 12.,
                 (false, 1) => 12.,
                 (false, 2) => 10.,
@@ -953,6 +954,28 @@ pub fn file_icon(path: &std::path::Path) -> Div {
     match declared(|set| set.files.find(path)) {
         Some(mark) => drawn(&mark, 16., || plain(Icon::File).into_any_element()),
         None => plain(Icon::File),
+    }
+}
+
+/// A logo that is not of an installed extension, ready to draw.
+pub struct Logo(Mark);
+
+impl Logo {
+    pub fn new(art: &Art) -> Self {
+        Self(mark(art))
+    }
+}
+
+/// `logo` in a square of `size`, or the drawing of the extensions.
+pub fn logo_square(logo: Option<&Logo>, size: f32) -> Div {
+    let glyph = move || sized_icon(Icon::Extensions, ink::text(), size / 16.);
+    match logo {
+        Some(Logo(mark)) => drawn(mark, size, move || glyph().into_any_element()),
+        None => row()
+            .size(zpx(size))
+            .flex_none()
+            .justify_center()
+            .child(glyph()),
     }
 }
 

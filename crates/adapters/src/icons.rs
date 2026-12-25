@@ -81,31 +81,33 @@ pub fn load_without(dir: Option<&Path>, off: &BTreeSet<String>) -> (IconSet, Vec
 pub fn logos(dir: Option<&Path>) -> (HashMap<String, Arc<Art>>, Vec<String>) {
     let (mut found, mut problems) = (HashMap::new(), Vec::new());
     for folder in folders_without(dir, &BTreeSet::new()) {
-        let manifest = folder.join(MANIFEST);
-        if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let declared = read_capped(&manifest)
-            .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
-        let declared = match declared {
-            Ok(declared) => declared,
-            Err(e) => {
-                problems.push(format!("{}: {e}", manifest.display()));
-                continue;
-            }
-        };
-        let (Some(logo), Some(name)) = (
-            declared.get("logo"),
-            folder.file_name().and_then(OsStr::to_str),
-        ) else {
+        let Some(name) = folder.file_name().and_then(OsStr::to_str) else {
             continue;
         };
-        match art(logo, |file| read_icon(&folder, file)) {
-            Ok(logo) => drop(found.insert(name.to_owned(), Arc::new(logo))),
-            Err(e) => problems.push(format!("{}: logo: {e}", manifest.display())),
+        match logo(&folder) {
+            Ok(Some(logo)) => drop(found.insert(name.to_owned(), logo)),
+            Ok(None) => {}
+            Err(problem) => problems.push(problem),
         }
     }
     (found, problems)
+}
+
+/// The `logo` that the extension in `folder` declares, if any.
+pub(crate) fn logo(folder: &Path) -> Result<Option<Arc<Art>>, String> {
+    let manifest = folder.join(MANIFEST);
+    if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let declared = read_capped(&manifest)
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let Some(logo) = declared.get("logo") else {
+        return Ok(None);
+    };
+    art(logo, |file| read_icon(folder, file))
+        .map(|logo| Some(Arc::new(logo)))
+        .map_err(|e| format!("{}: logo: {e}", manifest.display()))
 }
 
 macro_rules! built_in {
