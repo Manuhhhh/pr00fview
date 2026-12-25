@@ -24,6 +24,8 @@ struct Folder {
     /// Its name now and before.
     names: (&'static str, Option<&'static str>),
     now: Mutex<(String, String)>,
+    /// The name a staged rename gave it.
+    moved: Mutex<Option<&'static str>>,
 }
 
 impl Folder {
@@ -32,6 +34,7 @@ impl Folder {
             old: "one\ntwo\nend\n",
             names: ("a.rs", None),
             now: Mutex::default(),
+            moved: Mutex::default(),
         };
         folder.write(
             "one\nTWO\nend\n",
@@ -62,7 +65,7 @@ impl Navigation for Folder {
     }
     fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
         let change = Change {
-            path: "a.rs".into(),
+            path: self.moved.lock().unwrap().unwrap_or("a.rs").into(),
             status: 'M',
         };
         Ok(self.changed().then_some(change).into_iter().collect())
@@ -74,10 +77,12 @@ impl Navigation for Folder {
 
 impl GitRead for Folder {
     fn status(&self, _: &Path) -> io::Result<Status> {
+        let moved = *self.moved.lock().unwrap();
+        let old = moved.map(|_| self.names.0).or(self.names.1);
         let entry = Entry {
             group: Group::Unstaged,
-            path: self.names.0.into(),
-            old_path: self.names.1.map(PathBuf::from),
+            path: moved.unwrap_or(self.names.0).into(),
+            old_path: old.map(PathBuf::from),
             status: 'M',
             lines: Some((1, 1)),
         };
@@ -516,11 +521,61 @@ fn the_box_closes_when_its_file_is_committed_and_stays_while_it_has_changes() {
 }
 
 #[test]
+fn the_box_stays_with_its_text_when_its_file_is_renamed() {
+    // From the panel of the terminal and from that of Git.
+    for terminal in [true, false] {
+        let host = FakeHost::default();
+        let folder = Folder::new();
+        let (renamed, committed) = (folder.clone(), folder.clone());
+        let look = move |v: &mut ReviewView, cx: &mut Context<ReviewView>| match terminal {
+            true => v.load_terminal_diff(cx),
+            false => v.load_changes(cx),
+        };
+        let open = match terminal {
+            true => open_terminals(&host).0,
+            false => step(|v, _, cx| {
+                v.nav.panel = Some(crate::ui::navigation::Panel::Git);
+                v.open_git(cx);
+            }),
+        };
+        run(
+            folder,
+            vec![
+                open,
+                step(move |v, w, cx| {
+                    if terminal {
+                        v.terminals.diff.select_from((0, 3, 0), 1);
+                        v.start_note(false, w, cx);
+                    } else {
+                        v.git_select(0, 4..8, cx);
+                        v.start_git_note(0, w, cx);
+                    }
+                    write("why", v, cx);
+                    *renamed.moved.lock().unwrap() = Some("b.rs");
+                    look(v, cx);
+                }),
+                step(move |v, _, cx| {
+                    let writing = v.notes.writing.as_ref().expect("the box");
+                    assert!(
+                        matches!(&writing.subject, Subject::New { file, .. } if file == "b.rs")
+                    );
+                    assert_eq!(v.notes.input.read(cx).text(), "why");
+                    committed.write("one\ntwo\nend\n", "");
+                    look(v, cx);
+                }),
+                step(|v, _, _| assert!(v.notes.writing.is_none())),
+            ],
+        );
+    }
+}
+
+#[test]
 fn a_renamed_dotenv_is_covered_in_its_notes_as_in_the_comparison() {
     let folder = Folder {
         old: "TOKEN=s3cret\n",
         names: ("env.sample", Some(".env")),
         now: Mutex::new(("TOKEN=s3cret\n".into(), String::new())),
+        moved: Mutex::default(),
     };
     run(
         Arc::new(folder),
