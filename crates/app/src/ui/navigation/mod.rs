@@ -35,6 +35,7 @@ const SEARCH_REDRAW: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
+    Projects,
     Files,
     Git,
     Search,

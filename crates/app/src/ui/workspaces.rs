@@ -1,18 +1,19 @@
-//! The workspace selector of the top bar: the open folder and the recent ones.
+//! The projects of the side bar and the worktree selector of the top bar.
 use std::path::PathBuf;
 
 use super::settings::zpx;
 use crate::ui::theme::ink;
 use gpui::{
-    Context, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, Render, ScrollHandle,
-    Window, div, prelude::*, rgb,
+    Context, Div, FocusHandle, KeystrokeEvent, MouseButton, MouseDownEvent, Render, ScrollHandle,
+    Stateful, Window, div, prelude::*, rgb,
 };
-use pr00fview_core::ports::recent::Recent;
+use pr00fview_core::ports::{recent::Recent, worktree::Worktree};
 
 use super::{
     Pending, ReviewView,
     menubar::{MenuKey, menu_key, step_entry},
     style::*,
+    worktrees::short,
 };
 use crate::language::{localize, tr};
 
@@ -41,13 +42,16 @@ impl Render for DraggedWorkspace {
 #[derive(Default)]
 pub(super) struct Selector {
     pub(super) open: bool,
+    /// The projects of the side bar.
     pub(super) entries: Vec<Recent>,
-    /// Entry chosen with the arrows; `entries.len()` is «Open folder…».
+    /// The worktrees of the open folder; none outside Git.
+    pub(super) trees: Vec<Worktree>,
+    /// The one the open folder is in.
+    pub(super) here: Option<usize>,
+    /// Entry chosen with the arrows; `trees.len()` is «Manage worktrees…».
     highlight: Option<usize>,
     /// Who had the keyboard before the list took it.
     pub(super) back: Option<FocusHandle>,
-    /// The name of the open workspace, once read.
-    pub(super) name: Option<String>,
     /// Where the button is: a press there is not a press outside the list.
     button: ScrollHandle,
     list: ScrollHandle,
@@ -79,19 +83,19 @@ impl ReviewView {
         .detach();
     }
 
-    /// Stores the folder just opened and reads its name.
+    /// Stores the folder just opened and reads the projects and its worktrees.
     pub(super) fn remember_workspace(&mut self, cx: &mut Context<Self>) {
-        self.selector.name = None;
+        self.selector.trees.clear();
+        self.selector.here = None;
         let Some(root) = self.root.clone() else {
             return;
         };
         let recent = self.services.recent.clone();
-        let workspace = self.workspace;
         let task = cx
             .background_executor()
-            .spawn(async move { (recent.remember(&root), recent.name(&root)) });
+            .spawn(async move { recent.remember(&root) });
         cx.spawn(async move |this, cx| {
-            let (stored, name) = task.await;
+            let stored = task.await;
             this.update(cx, |this, cx| {
                 if let Err(e) = stored {
                     this.notice = Some(localize!(
@@ -99,9 +103,8 @@ impl ReviewView {
                         "Could not save the recent workspace: {e}"
                     ));
                 }
-                if this.workspace == workspace {
-                    this.selector.name = Some(name);
-                }
+                this.load_projects(cx);
+                this.load_trees(cx);
                 cx.notify();
             })
             .ok();
@@ -109,14 +112,73 @@ impl ReviewView {
         .detach();
     }
 
-    /// The name of the open workspace; the folder name until the manifest is read.
-    fn workspace_name(&self) -> String {
-        match (&self.selector.name, &self.root) {
-            (_, None) => tr("Sin workspace", "No workspace").into(),
-            (Some(name), _) => name.clone(),
-            (None, Some(root)) => root
+    pub(super) fn load_projects(&mut self, cx: &mut Context<Self>) {
+        let recent = self.services.recent.clone();
+        let root = self.root.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { recent.list(root.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let entries = task.await;
+            this.update(cx, |this, cx| {
+                this.selector.entries = entries;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn load_trees(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let worktrees = self.services.worktrees.clone();
+        let workspace = self.workspace;
+        let task = cx.background_executor().spawn(async move {
+            let mut trees = worktrees.list(&root).unwrap_or_default();
+            trees.retain(|tree| !tree.missing);
+            // The open folder may be below one, or reached through a link.
+            let real = |folder: &std::path::Path| {
+                folder.canonicalize().unwrap_or_else(|_| folder.to_owned())
+            };
+            let open = real(&root);
+            let here = trees
+                .iter()
+                .map(|tree| real(&tree.folder))
+                .enumerate()
+                .filter(|(_, folder)| open.starts_with(folder))
+                .max_by_key(|(_, folder)| folder.as_os_str().len())
+                .map(|(at, _)| at);
+            (trees, here)
+        });
+        cx.spawn(async move |this, cx| {
+            let (trees, here) = task.await;
+            this.update(cx, |this, cx| {
+                if this.workspace != workspace {
+                    return;
+                }
+                // The arrows may already be on «Manage worktrees…», which moves down.
+                if this.selector.highlight.is_some() {
+                    this.selector.highlight = Some(trees.len());
+                }
+                this.selector.trees = trees;
+                this.selector.here = here;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The branch of a worktree, or else the name of its folder.
+    fn tree_name(tree: &Worktree) -> String {
+        match &tree.branch {
+            Some(branch) => short(branch).to_owned(),
+            None => tree
+                .folder
                 .file_name()
-                .unwrap_or(root.as_os_str())
+                .unwrap_or(tree.folder.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
         }
@@ -127,25 +189,7 @@ impl ReviewView {
         self.selector.back = self.take_keys(window, cx);
         self.selector.open = true;
         self.selector.highlight = None;
-        self.selector.entries.clear();
-        let recent = self.services.recent.clone();
-        let root = self.root.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { recent.list(root.as_deref()) });
-        cx.spawn(async move |this, cx| {
-            let entries = task.await;
-            this.update(cx, |this, cx| {
-                // The arrows may already be on «Open folder…», which moves down.
-                if this.selector.highlight.is_some() {
-                    this.selector.highlight = Some(entries.len());
-                }
-                this.selector.entries = entries;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.load_trees(cx);
         cx.notify();
     }
 
@@ -170,7 +214,12 @@ impl ReviewView {
             event.keystroke.key.as_str(),
             event.keystroke.modifiers.modified(),
         );
-        if self.selector_key(key, cx) {
+        // «Manage worktrees…», after the last one, needs the window.
+        if matches!(key, MenuKey::Run) && self.selector.highlight == Some(self.selector.trees.len())
+        {
+            self.close_selector(window, cx);
+            self.open_worktrees(window, cx);
+        } else if self.selector_key(key, cx) {
             self.close_selector(window, cx);
         }
     }
@@ -180,11 +229,11 @@ impl ReviewView {
         match key {
             MenuKey::Close => true,
             MenuKey::Step(step) => {
-                let entries = vec![true; self.selector.entries.len() + 1];
+                let entries = vec![true; self.selector.trees.len() + 1];
                 self.selector.highlight = step_entry(&entries, self.selector.highlight, step);
-                // «Open folder…» is always in view.
+                // «Manage worktrees…» is always in view.
                 if let Some(at) = self.selector.highlight
-                    && at < self.selector.entries.len()
+                    && at < self.selector.trees.len()
                 {
                     self.selector.list.scroll_to_item(at);
                 }
@@ -193,7 +242,7 @@ impl ReviewView {
             }
             MenuKey::Run => match self.selector.highlight {
                 Some(at) => {
-                    self.choose_workspace(at, cx);
+                    self.choose_worktree(at, cx);
                     true
                 }
                 None => false,
@@ -202,7 +251,18 @@ impl ReviewView {
         }
     }
 
-    /// A press on an entry of the list.
+    /// Opens the folder of a worktree of the list.
+    pub(super) fn choose_worktree(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Reopening this one would only drop what is on screen.
+        if self.selector.here == Some(index) {
+            return;
+        }
+        if let Some(tree) = self.selector.trees.get(index) {
+            self.request_open_workspace(tree.folder.clone(), cx);
+        }
+    }
+
+    /// A press on a project; past the last one, «Open folder…».
     pub(super) fn choose_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         match self.selector.entries.get(index) {
             // Reopening it would only drop what is on screen.
@@ -253,6 +313,8 @@ impl ReviewView {
                     ));
                     cx.notify();
                 }
+                // The open one is still in the panel until the list is read again.
+                this.load_projects(cx);
             })
             .ok();
         })
@@ -291,69 +353,24 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The button of the top bar; while open it carries the list.
-    pub(super) fn workspace_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.selector.open;
-        div()
-            .id("workspace-anchor")
-            .relative()
-            .flex_none()
-            .track_scroll(&self.selector.button)
-            .child(
-                div()
-                    .id("workspace-selector")
-                    .max_w(zpx(220.))
-                    .truncate()
-                    .px(zpx(8.))
-                    .line_height(zpx(22.))
-                    .rounded(zpx(4.))
-                    .border_1()
-                    .border_color(rgb(ink::line()))
-                    .text_size(zpx(12.))
-                    .text_color(rgb(if open { ink::white() } else { ink::text() }))
-                    .when(open, |el| el.bg(rgb(ink::selected())))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::selected())))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, window, cx| {
-                            // The root would take the keyboard before it is remembered.
-                            window.prevent_default();
-                            if v.selector.open {
-                                v.close_selector(window, cx);
-                            } else {
-                                v.open_selector(window, cx);
-                            }
-                        }),
-                    )
-                    .child(format!("{} ▾", self.workspace_name())),
-            )
-            .when(open, |el| el.child(dropdown(self.workspace_list(cx))))
-    }
-
-    fn workspace_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let highlight = self.selector.highlight;
+    /// The side bar panel: the projects opened before, in the order the user keeps them.
+    pub(super) fn projects_panel(&self, cx: &mut Context<Self>) -> Div {
         let count = self.selector.entries.len();
-        menu_panel("workspace-list")
-            .min_w(zpx(280.))
-            .max_w(zpx(360.))
-            // The smallest window still reaches every entry.
-            .max_h(zpx(300.))
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .text_size(zpx(12.))
             .whitespace_nowrap()
-            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, window, cx| {
-                // The button opens and closes by itself.
-                if !v.selector.button.bounds().contains(&e.position) {
-                    v.close_selector(window, cx);
-                }
-            }))
             .child(
                 div()
-                    .id("workspace-folders")
+                    .id("projects")
                     .flex()
                     .flex_col()
                     .min_h_0()
+                    .flex_1()
                     .overflow_y_scroll()
-                    .track_scroll(&self.selector.list)
                     .children(
                         self.selector
                             .entries
@@ -372,13 +389,9 @@ impl ReviewView {
                                         s.bg(rgb(ink::active())).text_color(rgb(ink::white()))
                                     })
                                     .child("×")
-                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                    .on_click(cx.listener(move |v, _, _, cx| {
                                         // The row under it would open the folder.
                                         cx.stop_propagation();
-                                        // The question takes the place of the list.
-                                        if current {
-                                            v.close_selector(window, cx);
-                                        }
                                         v.forget_workspace(index, cx);
                                     }));
                                 row()
@@ -389,9 +402,7 @@ impl ReviewView {
                                     .py(zpx(4.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(ink::selected())))
-                                    .when(highlight == Some(index), |el| {
-                                        el.bg(rgb(ink::selected()))
-                                    })
+                                    .when(current, |el| el.bg(rgb(ink::selected())))
                                     .child(
                                         div()
                                             .flex_1()
@@ -426,7 +437,7 @@ impl ReviewView {
                                     ))
                                     .child(remove)
                                     .on_click(cx.listener(move |v, _, window, cx| {
-                                        v.close_selector(window, cx);
+                                        window.focus(&v.focus, cx);
                                         v.choose_workspace(index, cx);
                                     }))
                             }),
@@ -437,11 +448,122 @@ impl ReviewView {
                     .flex_none()
                     .border_t_1()
                     .border_color(rgb(ink::line()))
-                    .when(highlight == Some(count), |el| el.bg(rgb(ink::selected())))
                     .on_click(cx.listener(move |v, _, window, cx| {
-                        v.close_selector(window, cx);
+                        window.focus(&v.focus, cx);
                         v.choose_workspace(count, cx);
                     })),
+            )
+    }
+
+    /// The button of the top bar; while open it carries the list. None outside Git.
+    pub(super) fn worktree_selector(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let selector = &self.selector;
+        let tree = selector.here.and_then(|at| selector.trees.get(at))?;
+        let open = selector.open;
+        let anchor = div()
+            .id("worktree-anchor")
+            .relative()
+            .flex_none()
+            .track_scroll(&selector.button)
+            .child(
+                div()
+                    .id("worktree-selector")
+                    .max_w(zpx(220.))
+                    .truncate()
+                    .px(zpx(8.))
+                    .line_height(zpx(22.))
+                    .rounded(zpx(4.))
+                    .border_1()
+                    .border_color(rgb(ink::line()))
+                    .text_size(zpx(12.))
+                    .text_color(rgb(if open { ink::white() } else { ink::text() }))
+                    .when(open, |el| el.bg(rgb(ink::selected())))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, window, cx| {
+                            // The root would take the keyboard before it is remembered.
+                            window.prevent_default();
+                            if v.selector.open {
+                                v.close_selector(window, cx);
+                            } else {
+                                v.open_selector(window, cx);
+                            }
+                        }),
+                    )
+                    .child(format!("{} ▾", Self::tree_name(tree))),
+            )
+            .when(open, |el| el.child(dropdown(self.worktree_list(cx))));
+        Some(anchor)
+    }
+
+    fn worktree_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let highlight = self.selector.highlight;
+        let count = self.selector.trees.len();
+        menu_panel("worktree-list")
+            .min_w(zpx(280.))
+            .max_w(zpx(360.))
+            // The smallest window still reaches every entry.
+            .max_h(zpx(300.))
+            .whitespace_nowrap()
+            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, window, cx| {
+                // The button opens and closes by itself.
+                if !v.selector.button.bounds().contains(&e.position) {
+                    v.close_selector(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .id("worktree-folders")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.selector.list)
+                    .children(self.selector.trees.iter().enumerate().map(|(index, tree)| {
+                        let here = self.selector.here == Some(index);
+                        let mark = if here { "✓ " } else { "" };
+                        div()
+                            .id(("worktree", index))
+                            .flex_none()
+                            .px(zpx(14.))
+                            .py(zpx(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(ink::selected())))
+                            .when(highlight == Some(index), |el| el.bg(rgb(ink::selected())))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(ink::white()))
+                                    .child(format!("{mark}{}", Self::tree_name(tree))),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(ink::muted()))
+                                    .child(tree.folder.display().to_string()),
+                            )
+                            .on_click(cx.listener(move |v, _, window, cx| {
+                                v.close_selector(window, cx);
+                                v.choose_worktree(index, cx);
+                            }))
+                    })),
+            )
+            .child(
+                menu_entry(
+                    "worktree-manage",
+                    tr("Administrar worktrees…", "Manage worktrees…"),
+                    true,
+                )
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(ink::line()))
+                .when(highlight == Some(count), |el| el.bg(rgb(ink::selected())))
+                .on_click(cx.listener(|v, _, window, cx| {
+                    v.close_selector(window, cx);
+                    v.open_worktrees(window, cx);
+                })),
             )
     }
 }
@@ -460,7 +582,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let list = self
                 .0
-                .update(cx, |v, cx| v.workspace_list(cx).into_any_element());
+                .update(cx, |v, cx| v.worktree_list(cx).into_any_element());
             let seen = self.1.clone();
             let measure = canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {});
             div().flex().items_start().child(
@@ -480,11 +602,10 @@ mod tests {
         gpui_platform::headless().run(move |cx| {
             let view = cx.new(|cx| plain_view(Path::new("demo"), "x", cx));
             view.update(cx, |v, _| {
-                v.selector.entries = (0..folders)
-                    .map(|n| Recent {
-                        root: format!("/projects/{n}").into(),
-                        name: n.to_string(),
-                        current: false,
+                v.selector.trees = (0..folders)
+                    .map(|n| Worktree {
+                        folder: format!("/projects/{n}").into(),
+                        ..Worktree::default()
                     })
                     .collect();
                 *kept.borrow_mut() = Some(v.selector.list.clone());

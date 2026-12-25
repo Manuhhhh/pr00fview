@@ -1551,7 +1551,8 @@ impl ReviewView {
         self.notice = None;
         self.statements_epoch += 1;
         self.statements = StatementsView::NoWorkspace;
-        self.selector.name = None;
+        self.selector.trees.clear();
+        self.selector.here = None;
         self.forget_drafts(root.clone(), cx);
         self.forget_recent(root, cx);
         cx.notify();
@@ -2591,7 +2592,7 @@ impl ReviewView {
                     ),
             )
             .child(self.menu_titles(cx))
-            .child(self.workspace_selector(cx))
+            .children(self.worktree_selector(cx))
             .children(self.header_tools(cx))
             .child(
                 div()
