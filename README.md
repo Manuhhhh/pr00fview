@@ -496,7 +496,7 @@ To add one, write the name of a new branch and press **Create worktree**. It sta
 
 - Files that Git ignores, such as `.env`, are not in the new folder. The form names them and copies only the ones you choose; ignored folders are not offered. The build folder starts empty, so the first build is a full one.
 - The repository's `post-checkout` hook runs only in the open folder and once you trust it; the form says whether it will. A repository that configures its own filters is refused, because writing the files would run them. In a partial clone without trust, files that were not downloaded yet are not fetched and the creation fails.
-- If the creation fails halfway, it says what was left and offers to remove only that.
+- If the creation fails halfway, it says what was left and offers to remove only that, also the next time the list is opened from that folder.
 
 **Remove…** first shows what would be lost: files that Git ignores, any repository of its own among them, the terminals open there, which are closed, and the commits that are only on its branch. The branch always stays. It never forces: a worktree with modified or untracked files, with files in the folder of a submodule, with another worktree inside or with an unfinished merge, is not removed; neither is the main one, a locked one or the one open in the window. If anything changes after the question, it asks again. A program running in a terminal of another folder is not looked for.
 
@@ -506,7 +506,7 @@ Beside the terminal, a panel shows the Git changes of **that terminal's folder**
 
 Write what you see in a diff on its lines and leave all of it, together, in the prompt of an agent.
 
-1. In the diff beside the terminal, select lines of one file and press **Ctrl+Shift+N** or **Add note**; after a click, **Add note** takes that line. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels. The box also closes, without saving, when its file has no changes any more, as after a commit.
+1. In the diff beside the terminal, select lines of one file and press **Ctrl+Shift+N** or **Add note**; after a click, **Add note** takes that line. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels. The box also closes, without saving, when its file has no changes any more, as after a commit; if the file was renamed, it stays.
 2. **Send notes to…** lists the running agents, those in the diff's folder first. Every unsent note of that diff goes in one message, each with its file, lines and code.
 3. The message stays in that agent's prompt: you read it and press **Enter**. **Sent** means left there, not that the agent read it or solved anything, and no verdict changes.
 

@@ -638,8 +638,19 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// The file the box is about.
+    fn written_file(&self, w: &Writing) -> Option<String> {
+        match &w.subject {
+            Subject::New { file, .. } => Some(file.clone()),
+            Subject::Edit(id) => (self.notes.of(&w.place).into_iter())
+                .find(|note| note.id == *id)
+                .map(|note| note.anchor.file.clone()),
+        }
+    }
+
     /// Closes the box when its file, one of those `before`, has no changes `now`: it was
-    /// committed, or left as it was. A note that was already kept stays.
+    /// committed, or left as it was. One that was renamed keeps the box and its text. A note
+    /// that was already kept stays.
     pub(super) fn close_settled_box(
         &mut self,
         folder: &Path,
@@ -647,24 +658,58 @@ impl ReviewView {
         now: &HashSet<String>,
         cx: &mut Context<Self>,
     ) {
-        let settled = |w: &Writing| {
-            let file = match &w.subject {
-                Subject::New { file, .. } => Some(file),
-                Subject::Edit(id) => (self.notes.of(&w.place).into_iter())
-                    .find(|note| note.id == *id)
-                    .map(|note| &note.anchor.file),
-            };
-            w.place.source.is_none()
-                && w.place.folder == folder
-                && file.is_some_and(|f| before.contains(f) && !now.contains(f))
+        let about = |v: &Self| {
+            let writing = v.notes.writing.as_ref()?;
+            let here = writing.place.source.is_none() && writing.place.folder == folder;
+            here.then(|| v.written_file(writing)).flatten()
         };
-        if self.notes.writing.as_ref().is_some_and(settled) {
-            self.notes.writing = None;
-            self.notes.notice = None;
-            self.notes.closed = true;
-            self.terminals.diff.clear_selection();
-            cx.notify();
-        }
+        let gone = about(self).filter(|file| before.contains(file) && !now.contains(file));
+        let Some(file) = gone else {
+            return;
+        };
+        let (git, folder) = (self.services.git.clone(), folder.to_path_buf());
+        let job = cx.background_executor().spawn({
+            let folder = folder.clone();
+            async move { git.status(&folder) }
+        });
+        cx.spawn(async move |this, cx| {
+            // Without an answer the text is not thrown away.
+            let Ok(status) = job.await else {
+                return;
+            };
+            this.update(cx, |v, cx| {
+                let same = |w: &Writing| {
+                    w.place.source.is_none()
+                        && w.place.folder == folder
+                        && v.written_file(w).as_ref() == Some(&file)
+                };
+                if !v.notes.writing.as_ref().is_some_and(same) {
+                    return;
+                }
+                let old = Path::new(&file);
+                let mut entries = status.entries.iter();
+                let renamed = entries.find(|e| e.path == old || e.old_path.as_deref() == Some(old));
+                if let Some(entry) = renamed {
+                    // The removed lines are still those of the old name.
+                    if let Some(Writing {
+                        subject: Subject::New { file, pick, .. },
+                        ..
+                    }) = &mut v.notes.writing
+                        && pick.side == Side::New
+                    {
+                        *file = entry.path.display().to_string();
+                    }
+                } else {
+                    v.notes.writing = None;
+                    v.notes.notice = None;
+                    v.notes.closed = true;
+                    v.terminals.diff.clear_selection();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Gives back the keyboard of a box that closed by itself.

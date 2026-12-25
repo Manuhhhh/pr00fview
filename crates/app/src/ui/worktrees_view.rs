@@ -2,7 +2,7 @@
 //! removing one.
 use super::style::*;
 use super::theme::ink;
-use super::worktrees::{Removal, Row, Sheet, short, some_of};
+use super::worktrees::{Removal, Row, Sheet, left_behind, short, some_of};
 use super::*;
 use gpui::{Div, FontWeight, SharedString, Stateful};
 use pr00fview_core::domain::agent::Agent;
@@ -335,19 +335,10 @@ impl ReviewView {
         left: &pr00fview_core::ports::worktree::Left,
         cx: &mut Context<Self>,
     ) -> Div {
-        let folder = left.folder.iter().map(|f| f.display().to_string());
-        let branch = left.branch.iter();
-        let branch = branch.map(|b| localize!("la rama {b}", "the branch {b}"));
-        let what = folder.chain(branch).collect::<Vec<_>>().join(", ");
         let label = tr("Quitar lo que quedó", "Remove what was left").into();
         row()
             .gap(zpx(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(localize!("Quedó creado: {what}", "Left behind: {what}")),
-            )
+            .child(div().flex_1().min_w_0().child(left_behind(left)))
             .child(
                 small_button("worktree-undo", label, true)
                     .on_click(cx.listener(|v, _, _, cx| v.undo_worktree(cx))),
