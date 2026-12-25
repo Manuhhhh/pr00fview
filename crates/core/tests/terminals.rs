@@ -147,3 +147,85 @@ fn a_session_moves_to_the_start_or_the_end_of_the_list() {
     assert!(!sessions.move_session(99, true));
     assert_eq!(order(&sessions), [ids[2], ids[1], ids[0]]);
 }
+
+fn shown(sessions: &Sessions, query: &str) -> Vec<(u64, Vec<bool>)> {
+    let rows = sessions.rows(query).into_iter();
+    rows.map(|(session, guides)| (session.id, guides)).collect()
+}
+
+/// An orchestrator, a terminal of its own, two workers and a worker of the first worker.
+fn orchestrated() -> (Sessions, [u64; 5]) {
+    let mut sessions = Sessions::default();
+    let ids = ["/w/main", "/w/other", "/w/one", "/w/two", "/w/deep"]
+        .map(|folder| sessions.create(Path::new(folder)));
+    let tab = |sessions: &Sessions, id| sessions.get(id).unwrap().active_tab().id;
+    for (worker, spawner) in [(ids[2], ids[0]), (ids[3], ids[0]), (ids[4], ids[2])] {
+        let spawner = tab(&sessions, spawner);
+        sessions.set_spawner(worker, spawner);
+    }
+    (sessions, ids)
+}
+
+#[test]
+fn workers_are_shown_right_under_whoever_spawned_them() {
+    let (sessions, [main, other, one, two, deep]) = orchestrated();
+    assert_eq!(
+        shown(&sessions, ""),
+        [
+            (main, vec![]),
+            (one, vec![true]),
+            (deep, vec![true, false]),
+            (two, vec![false]),
+            (other, vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_worker_whose_orchestrator_is_not_listed_is_a_normal_row() {
+    let (mut sessions, [main, other, one, two, deep]) = orchestrated();
+    // Filtered out.
+    assert_eq!(shown(&sessions, "two"), [(two, vec![])]);
+    sessions.remove(main);
+    assert_eq!(
+        shown(&sessions, ""),
+        [
+            (other, vec![]),
+            (one, vec![]),
+            (deep, vec![false]),
+            (two, vec![]),
+        ]
+    );
+}
+
+#[test]
+fn closing_the_tab_that_spawned_frees_its_workers() {
+    let mut sessions = Sessions::default();
+    let main = sessions.create(Path::new("/w/main"));
+    let second = sessions.open_tab(main).unwrap();
+    let worker = sessions.create(Path::new("/w/one"));
+    sessions.set_spawner(worker, second);
+    assert_eq!(sessions.orchestrator(worker), Some(main));
+    sessions.close_tab(main, second);
+    assert_eq!(sessions.orchestrator(worker), None);
+}
+
+#[test]
+fn rows_that_spawned_each_other_are_all_still_shown() {
+    let mut sessions = Sessions::default();
+    let a = sessions.create(Path::new("/w/a"));
+    let b = sessions.create(Path::new("/w/b"));
+    let tab = |sessions: &Sessions, id| sessions.get(id).unwrap().active_tab().id;
+    let (of_a, of_b) = (tab(&sessions, a), tab(&sessions, b));
+    sessions.set_spawner(a, of_b);
+    sessions.set_spawner(b, of_a);
+    assert_eq!(shown(&sessions, "").len(), 2);
+}
+
+#[test]
+fn the_arrows_and_the_row_that_takes_a_place_follow_what_is_on_screen() {
+    let (sessions, [main, other, one, _, _]) = orchestrated();
+    assert_eq!(sessions.neighbor("", Some(main), 1), Some(one));
+    assert_eq!(sessions.neighbor("", Some(other), 1), Some(other));
+    assert_eq!(sessions.successor(main), Some(one));
+}

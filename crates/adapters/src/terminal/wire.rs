@@ -304,9 +304,13 @@ pub fn read_presence(value: &Value) -> Option<Presence> {
 pub fn encode_update(update: &Update) -> Option<Value> {
     Some(match update {
         Update::Link(_) => return None,
-        Update::Spawn { folder, name } => {
-            json!({"is": "spawn", "folder": folder.to_string_lossy(), "name": name})
-        }
+        Update::Spawn {
+            folder,
+            name,
+            spawner,
+        } => json!({
+            "is": "spawn", "folder": folder.to_string_lossy(), "name": name, "spawner": spawner,
+        }),
         Update::Snapshot(records) => {
             let records: Vec<Value> = records
                 .iter()
@@ -366,6 +370,8 @@ pub fn decode_update(value: &Value) -> Option<Update> {
         "spawn" => Update::Spawn {
             folder: value["folder"].as_str()?.into(),
             name: value["name"].as_str()?.into(),
+            // Added later: a service from before sends none.
+            spawner: number(&value["spawner"]),
         },
         "screen" => {
             let lines = value["lines"]
@@ -592,6 +598,18 @@ mod tests {
         }
         let sent = encode_update(&Update::Agent(3, None)).unwrap();
         assert!(matches!(decode_update(&sent), Some(Update::Agent(3, None))));
+        for spawner in [None, Some(4)] {
+            let spawn = Update::Spawn {
+                folder: "/w".into(),
+                name: "w".into(),
+                spawner,
+            };
+            let sent = encode_update(&spawn).unwrap();
+            assert!(matches!(
+                decode_update(&sent),
+                Some(Update::Spawn { spawner: read, .. }) if read == spawner
+            ));
+        }
         let fault = Fault::MissingFolder("/gone".into());
         let sent = encode_update(&Update::Failed(fault.clone())).unwrap();
         assert!(matches!(decode_update(&sent), Some(Update::Failed(f)) if f == fault));

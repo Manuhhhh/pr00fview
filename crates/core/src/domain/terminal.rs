@@ -1,6 +1,6 @@
 //! The list of terminals: names, folders, tabs, states, filtering and selection. Pure rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// What is known about the process of a tab.
@@ -72,6 +72,41 @@ impl CloseAnswer {
     }
 }
 
+/// Puts each row right under its parent, when that one is among them; the others keep their
+/// order. Each row comes with the guides of the tree: one per level below the top, telling
+/// whether the line of that level goes on under it. The last one is that of the row itself.
+pub fn nest(rows: &[(u64, Option<u64>)]) -> Vec<(u64, Vec<bool>)> {
+    let listed: BTreeSet<u64> = rows.iter().map(|row| row.0).collect();
+    let mut children: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut tops = Vec::new();
+    for &(id, parent) in rows {
+        match parent.filter(|p| *p != id && listed.contains(p)) {
+            Some(parent) => children.entry(parent).or_default().push(id),
+            None => tops.push(id),
+        }
+    }
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    // Those left after the tops spawned each other: none is ever hidden.
+    for top in tops.into_iter().chain(rows.iter().map(|row| row.0)) {
+        let mut next = vec![(top, Vec::new())];
+        while let Some((id, guides)) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let own = children.get(&id).map_or(&[][..], Vec::as_slice);
+            // Last first, so the first one is taken next.
+            for (at, &child) in own.iter().enumerate().rev() {
+                let mut below = guides.clone();
+                below.push(at + 1 < own.len());
+                next.push((child, below));
+            }
+            found.push((id, guides));
+        }
+    }
+    found
+}
+
 /// One window of a session, with its own process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tab {
@@ -94,6 +129,8 @@ pub struct Session {
     last_number: u32,
     /// Only the tabs the user named; the others show their number.
     tab_names: BTreeMap<u64, String>,
+    /// The tab whose agent asked for this terminal.
+    spawned_by: Option<u64>,
 }
 
 impl Session {
@@ -114,7 +151,12 @@ impl Session {
             active,
             last_number,
             tab_names: BTreeMap::new(),
+            spawned_by: None,
         })
+    }
+
+    pub fn spawned_by(&self) -> Option<u64> {
+        self.spawned_by
     }
 
     pub fn last_number(&self) -> u32 {
@@ -230,11 +272,11 @@ impl Sessions {
 
     /// The row that takes the place of `id` when it goes: the next one, else the previous.
     pub fn successor(&self, id: u64) -> Option<u64> {
-        let at = self.list.iter().position(|s| s.id == id)?;
-        self.list
-            .get(at + 1)
-            .or_else(|| at.checked_sub(1).and_then(|before| self.list.get(before)))
-            .map(|s| s.id)
+        let rows = self.rows("");
+        let at = rows.iter().position(|(s, _)| s.id == id)?;
+        rows.get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|before| rows.get(before)))
+            .map(|(s, _)| s.id)
     }
 
     /// Removes a row and returns its tabs.
@@ -280,6 +322,7 @@ impl Sessions {
             active: self.last_tab,
             last_number: 1,
             tab_names: BTreeMap::new(),
+            spawned_by: None,
         });
         self.last_id
     }
@@ -403,6 +446,35 @@ impl Sessions {
         true
     }
 
+    /// Notes that the agent in `tab` asked for the terminal `id`.
+    pub fn set_spawner(&mut self, id: u64, tab: u64) {
+        if let Some(session) = self.session_mut(id) {
+            session.spawned_by = Some(tab);
+        }
+    }
+
+    /// The terminal that spawned `id`, while the tab that did is listed.
+    pub fn orchestrator(&self, id: u64) -> Option<u64> {
+        let tab = self.get(id)?.spawned_by?;
+        self.list
+            .iter()
+            .find(|s| s.id != id && s.tabs.iter().any(|t| t.id == tab))
+            .map(|s| s.id)
+    }
+
+    /// The matching sessions as they are listed: each worker right under its orchestrator,
+    /// with the guides of [`nest`].
+    pub fn rows(&self, query: &str) -> Vec<(&Session, Vec<bool>)> {
+        let found: Vec<(u64, Option<u64>)> = self
+            .matching(query)
+            .map(|s| (s.id, self.orchestrator(s.id)))
+            .collect();
+        nest(&found)
+            .into_iter()
+            .filter_map(|(id, guides)| Some((self.get(id)?, guides)))
+            .collect()
+    }
+
     /// Sessions whose name contains `query`, ignoring case.
     pub fn matching<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Session> + 'a {
         let query = query.trim().to_lowercase();
@@ -414,7 +486,7 @@ impl Sessions {
     /// The row `step` away from `selected` among the filtered ones, stopping at both ends.
     /// The first row when the selection is filtered out or absent.
     pub fn neighbor(&self, query: &str, selected: Option<u64>, step: isize) -> Option<u64> {
-        let ids: Vec<u64> = self.matching(query).map(|s| s.id).collect();
+        let ids: Vec<u64> = self.rows(query).iter().map(|(s, _)| s.id).collect();
         let last = ids.len().checked_sub(1)?;
         let next = match ids.iter().position(|id| Some(*id) == selected) {
             Some(at) => at.saturating_add_signed(step).min(last),

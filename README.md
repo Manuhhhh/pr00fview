@@ -502,6 +502,8 @@ pr00fview --agents report "<summary>"        # run by a worker, for whoever spaw
 
 `spawn` runs in the repository it is called from and needs an open window. It creates the worktree as [the window does](#a-worktree-per-agent), without running its hooks or copying ignored files, keeps the task in your state folder, and starts the orchestrator's agent (Claude Code or Codex, else Claude Code) with it. Unlike `send`, **the task is submitted**: approve each `spawn` where your agent asks to run it, and do not add it to the commands it runs unasked. The worker may still stop to ask whether it trusts the new folder. A terminal that does not start within 30 seconds is given up. A report is what an agent says, not proof evidence. Nothing is merged, pushed or removed.
 
+The lists of terminals show each worker right under whoever spawned it, indented and joined by a tree line, also in the Terminals panel when it works in another worktree. It becomes a normal row when the tab that spawned it is closed.
+
 It covers every terminal of your list, in any project, and only works inside one, opened by a terminal service of this version. It exits with 0 when done, 1 when it could not and 2 on a wrong command. Agents do not discover it by themselves; put something like this in your `AGENTS.md` or `CLAUDE.md`:
 
 ```text

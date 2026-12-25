@@ -1466,12 +1466,20 @@ fn a_spawned_terminal_is_listed_and_started_while_the_shown_one_stays() {
         host.answer([Update::Spawn {
             folder: folder.clone(),
             name: "feat/x".into(),
+            spawner: Some(first),
         }]);
         v.poll_terminals(cx);
 
         assert_eq!(v.terminals.selected, Some(first_id));
         assert_eq!(v.terminals.sessions.len(), 3);
         let spawned = v.terminals.sessions.all().last().unwrap();
+        assert_eq!(
+            v.terminals.sessions.orchestrator(spawned.id),
+            Some(first_id)
+        );
+        // Listed under it, also where the side bar is closed.
+        let listed: Vec<u64> = v.terminal_marks().iter().map(|m| m.id).collect();
+        assert_eq!(listed[..2], [first_id, spawned.id]);
         assert_eq!((spawned.name.as_str(), &spawned.cwd), ("feat/x", &folder));
         let tab = spawned.active_tab().id;
         assert_ne!(tab, first);
