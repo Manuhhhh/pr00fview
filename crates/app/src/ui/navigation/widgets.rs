@@ -183,11 +183,6 @@ impl ReviewView {
                         Icon::Extensions,
                         tr("Extensiones", "Extensions"),
                     ),
-                    (
-                        Panel::Terminals,
-                        Icon::Terminal,
-                        tr("Terminales", "Terminals"),
-                    ),
                 ]
                 .map(|(panel, glyph, label)| {
                     let active = self.nav.panel == Some(panel);
@@ -221,6 +216,7 @@ impl ReviewView {
                 false => el.child(div().flex_1()),
             })
             .child(self.projects_button(cx))
+            .child(self.terminals_button(cx))
             .child(self.settings_button(cx))
     }
 
@@ -237,6 +233,21 @@ impl ReviewView {
             .when(active, |el| el.bg(rgb(ink::selected())))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_panel(Panel::Projects, w, cx)))
             .child(icon(Icon::Projects, ink::text()))
+    }
+
+    fn terminals_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.nav.panel == Some(Panel::Terminals);
+        row()
+            .id("terminals-button")
+            .size(zpx(40.))
+            .flex_none()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .tooltip(|_, cx| cx.new(|_| Hint(tr("Terminales", "Terminals"))).into())
+            .when(active, |el| el.bg(rgb(ink::selected())))
+            .on_click(cx.listener(|v, _, w, cx| v.toggle_panel(Panel::Terminals, w, cx)))
+            .child(icon(Icon::Terminal, ink::text()))
     }
 
     fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {

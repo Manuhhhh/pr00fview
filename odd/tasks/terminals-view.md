@@ -21,6 +21,7 @@ Assumption: a header's close needs a second press unless the user chose not to b
 - T4 (S6) change counters. inline. done, `feat(ui)` commit (RED 1 failed, GREEN 1 passed)
 - T5 (S1-S3) move the view to a side bar panel, replacing T2. inline. done, `feat(ui)` commit
 - T6 visual polish of the panel. inline. done
+- T7 rail button between Projects and Settings. inline. done
 
 ## Log
 
@@ -29,3 +30,4 @@ Assumption: a header's close needs a second press unless the user chose not to b
 - 2026-12-25: "agregá los contadores de cambios por worktree".
 - 2026-12-25: "No me gusta que te agra una ventana entera, el selector debe desplegarse a la izquierda, en la ventana estan las terminales o chats".
 - 2026-12-25: "El boton close es muy feo, diseña la UI pensando en transmitir una buena experiencia, UI estetica y que mantenga el profesionalismo y formalidad". Branch `feat/terminals-panel-polish`.
+- 2026-12-25: "Agrega una separeacion entre worktrees por una linea blanca recta"; "el boton de terminals movelo entre settings y projects".
