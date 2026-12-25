@@ -1,7 +1,13 @@
 //! The workers an agent spawned: what to type in the shell of each, what they report, how
 //! they are doing and closing them.
 use super::*;
-use crate::terminal::agents::{Commands, Worker, WorkerState, WorkerStatus};
+use crate::terminal::agents::{self, Commands, Worker, WorkerState, WorkerStatus};
+use pr00fview_core::domain::agent::AiFeature;
+
+/// Whether the user left `feature` on. A choice that cannot be read allows nothing.
+fn allowed(feature: AiFeature) -> bool {
+    agents::enabled(feature).unwrap_or(false)
+}
 
 /// How long a window has to start a terminal it was asked for. Past it, nothing is typed.
 const START_WITHIN: Duration = Duration::from_secs(30);
@@ -110,6 +116,9 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
 impl Service {
     /// Why a worker of `from` cannot be opened now.
     pub(super) fn ready(&self, list: &str, from: u64) -> Result<(), agents::Refused> {
+        if !allowed(AiFeature::Spawn) {
+            return Err(agents::Refused::SpawnOff);
+        }
         let sender = self.terminals.get(&(list.to_owned(), from));
         if !sender.is_some_and(|t| t.state == TabState::Live) {
             return Err(agents::Refused::UnknownSender);
@@ -219,6 +228,15 @@ impl Service {
         }
     }
 
+    /// The sounds of a terminal: its own when another one spawned it.
+    pub(super) fn role(&self, name: &Name) -> Role {
+        let spawned = |s: &Spawned| s.list == name.0 && s.tab == Some(name.1);
+        match self.spawned.iter().any(spawned) {
+            true => Role::Subagent,
+            false => Role::Orchestrator,
+        }
+    }
+
     /// The agent of a terminal came, left or came to do something else. Noted when it happens,
     /// not when somebody asks: what nobody saw must not be told as something else.
     pub(super) fn note_worker(
@@ -301,6 +319,10 @@ impl Service {
             if !self.idle(&name) {
                 continue;
             }
+            // Kept untold: turned on again, it is told.
+            if !allowed(AiFeature::Notify) {
+                return;
+            }
             // What the last look saw may be over.
             self.probe(&name);
             if !self.idle(&name) {
@@ -375,7 +397,12 @@ impl Service {
         agents::News {
             reports: mine.into_iter().map(|r| (r.folder, r.text)).collect(),
             workers,
-            closable,
+            // Nothing is offered that would be refused.
+            closable: if allowed(AiFeature::Close) {
+                closable
+            } else {
+                0
+            },
         }
     }
 
@@ -431,6 +458,9 @@ impl Service {
         from: u64,
         folder: Option<&Path>,
     ) -> Result<agents::Closed, agents::Refused> {
+        if !allowed(AiFeature::Close) {
+            return Err(agents::Refused::CloseOff);
+        }
         let sender = self.terminals.get(&(list.to_owned(), from));
         if !sender.is_some_and(|t| t.state == TabState::Live) {
             return Err(agents::Refused::UnknownSender);

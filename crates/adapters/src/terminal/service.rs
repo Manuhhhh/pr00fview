@@ -11,7 +11,7 @@ use super::{
 use crate::{preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
-        agent::{Activity, Agent, Chime, Presence, Records, chime, clean, letter},
+        agent::{Activity, Agent, Chime, Presence, Records, Role, chime, clean, letter},
         keys::{KeyPress, encode_key, encode_paste},
         terminal::TabState,
     },
@@ -181,12 +181,12 @@ impl Terminal {
 
 /// Plays what the user chose for `chime`, if anything, without holding up the service.
 /// With no window there is nobody to tell that it failed.
-fn ring(chime: Chime) {
+fn ring(chime: Chime, role: Role) {
     thread::spawn(move || {
         let Ok(stored) = preferences::preference("sounds") else {
             return;
         };
-        if let Some(path) = chime.sound(&stored) {
+        if let Some(path) = chime.sound(role, &stored) {
             let _ = LocalSounds.play(path);
         }
     });
@@ -633,7 +633,7 @@ impl Service {
             if !self.listened(&name.0)
                 && let Some(worth) = worth
             {
-                ring(worth);
+                ring(worth, self.role(name));
             }
             self.announce(&name.0, &Update::Agent(name.1, presence));
         }

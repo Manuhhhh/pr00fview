@@ -199,6 +199,7 @@ pub(super) struct Navigator {
     /// The page of settings on screen.
     pub(in crate::ui) category: super::preferences_view::Category,
     pub(in crate::ui) audio: super::sounds::Audio,
+    pub(in crate::ui) instructions: super::ai::Instructions,
     pub(in crate::ui) keys: super::keys::KeySettings,
     /// The brief message at the bottom, and how many have been shown.
     pub(in crate::ui) banner: Option<String>,
@@ -320,6 +321,7 @@ impl Navigator {
             before_settings: None,
             category: Default::default(),
             audio: Default::default(),
+            instructions: Default::default(),
             keys: Default::default(),
             banner: None,
             banners: 0,

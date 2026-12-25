@@ -1326,6 +1326,13 @@ impl Editor {
         }
     }
 
+    /// Replaces the whole text, with nothing to undo back to.
+    pub fn reset(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buffer = Buffer::new(text);
+        self.marked = None;
+        self.changed(cx);
+    }
+
     pub fn clear_query(&mut self, cx: &mut Context<Self>) {
         debug_assert!(self.single_line || self.bare);
         self.buffer = Buffer::new("");

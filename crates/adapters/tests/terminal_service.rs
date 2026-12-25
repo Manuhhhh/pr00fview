@@ -1229,16 +1229,23 @@ fn an_agent_spawns_a_worker_hears_its_report_and_learns_that_it_left() {
 
 /// A window with a shell in tab 1, and the environment of any tab of its list.
 fn boss(sandbox: &mut Sandbox, script: &str) -> (Host, Seen, impl Fn(u64) -> Env + use<>) {
+    let bin = sandbox.root.path().join("bin");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    boss_with_path(sandbox, script, &path)
+}
+
+fn boss_with_path(
+    sandbox: &mut Sandbox,
+    script: &str,
+    path: &str,
+) -> (Host, Seen, impl Fn(u64) -> Env + use<>) {
     let work = sandbox.work();
     let bin = sandbox.root.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let claude = bin.join("claude");
     fs::write(&claude, script).unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    sandbox.env.insert(
-        "PATH".into(),
-        format!("{}:/usr/bin:/bin", bin.display()).into(),
-    );
+    sandbox.env.insert("PATH".into(), path.into());
     let (_, host) = sandbox.window("c");
     let mut seen = Seen::default();
     open(&host, &mut seen, 1, &work);
@@ -1705,6 +1712,129 @@ fn a_reported_turn_that_ends_in_error_does_not_silence_the_next_one() {
     fs::write(folder.join("again"), "").unwrap();
     seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Done));
     assert!(agents::news(&inside(1)).unwrap().workers[0].fresh);
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}
+
+/// Turns off features in the user's configuration of the sandbox.
+fn switched_off(sandbox: &Sandbox, lines: &str) {
+    let config = sandbox.root.path().join("h/.config/pr00fview");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("ai"), lines).unwrap();
+}
+
+#[test]
+fn an_orchestrator_is_refused_what_the_user_turned_off() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    let task = sandbox.work().join("task.md");
+    switched_off(&sandbox, "spawn=off\n");
+    for refused in [
+        agents::ready(&inside(1), &task),
+        agents::spawn(&inside(1), &folder, &task),
+    ] {
+        assert!(
+            matches!(
+                refused,
+                Err(agents::Error::Spawn(agents::Refused::SpawnOff))
+            ),
+            "{refused:?}"
+        );
+    }
+    // Read at each request: nothing has to restart.
+    switched_off(&sandbox, "close=off\n");
+    agents::spawn(&inside(1), &folder, &task).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    seen.until(&host, "the worker", |s| s.state(2) == Some(TabState::Live));
+    for target in [None, Some(folder.as_path())] {
+        let closed = agents::close(&inside(1), target);
+        assert!(
+            matches!(closed, Err(agents::Error::Spawn(agents::Refused::CloseOff))),
+            "{closed:?}"
+        );
+    }
+    assert_eq!(agents::news(&inside(1)).unwrap().closable, 0);
+    for tab in [1, 2] {
+        host.send(Command::Close { tab });
+    }
+}
+
+#[test]
+fn with_notifications_off_nothing_is_typed_to_the_orchestrator() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    switched_off(&sandbox, "notify=off\n");
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "done").unwrap();
+    it.says("done", Activity::Done);
+    it.holds("");
+    // The report was not lost.
+    switched_off(&sandbox, "");
+    it.holds(&it.told());
+}
+
+#[test]
+fn a_subagent_has_its_own_sound_when_there_is_no_window() {
+    let mut sandbox = Sandbox::new();
+    let root = sandbox.root.path().to_owned();
+    let played = root.join("played");
+    let [main, worker] = ["main.oga", "worker.oga"].map(|name| root.join(name));
+    for sound in [&main, &worker] {
+        fs::write(sound, b"ding").unwrap();
+    }
+    fs::create_dir_all(root.join("h/.config/pr00fview")).unwrap();
+    fs::write(
+        root.join("h/.config/pr00fview/sounds"),
+        format!(
+            "finished={}\nsubagent.finished={}\n",
+            main.display(),
+            worker.display()
+        ),
+    )
+    .unwrap();
+    let player = root.join("pw-play");
+    fs::write(
+        &player,
+        format!("#!/bin/sh\necho \"$1\" >>{}\n", played.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).unwrap();
+    // `boss` puts its own folder first in PATH.
+    let bin = root.join("players");
+    fs::create_dir(&bin).unwrap();
+    fs::rename(player, bin.join("pw-play")).unwrap();
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        root.join("bin").display(),
+        bin.display()
+    );
+    let (host, mut seen, inside) = boss_with_path(
+        &mut sandbox,
+        "#!/bin/sh\nsay() { printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }\n\
+         say working\nwhile [ ! -e go ]; do sleep 0.05; done\nsay done\nsleep 30\n",
+        &path,
+    );
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
+    drop(host);
+    until("no window", || agents::ready(&inside(1), &folder).is_err());
+    fs::write(folder.join("go"), "").unwrap();
+    until("the sound", || {
+        fs::read_to_string(&played).is_ok_and(|p| p == format!("{}\n", worker.display()))
+    });
+    let (_, host) = sandbox.window("c");
     for tab in [1, 2] {
         host.send(Command::Close { tab });
     }

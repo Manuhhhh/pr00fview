@@ -229,3 +229,13 @@ fn the_arrows_and_the_row_that_takes_a_place_follow_what_is_on_screen() {
     assert_eq!(sessions.neighbor("", Some(other), 1), Some(other));
     assert_eq!(sessions.successor(main), Some(one));
 }
+
+#[test]
+fn only_the_terminal_that_was_spawned_is_a_worker() {
+    let (sessions, [main, other, one, ..]) = orchestrated();
+    let tab = |id| sessions.get(id).unwrap().active_tab().id;
+    assert!(sessions.is_worker(tab(one)));
+    assert!(!sessions.is_worker(tab(main)));
+    assert!(!sessions.is_worker(tab(other)));
+    assert!(!sessions.is_worker(999));
+}

@@ -2,8 +2,8 @@
 //! matters most. The process facts are samples of our own.
 
 use pr00fview_core::domain::agent::{
-    Activity, Agent, Chime, Presence, ProcessFacts, Records, Report, ReportState, chime,
-    most_urgent, possibly_stuck, recognize, working,
+    Activity, Agent, AiFeature, Chime, Presence, ProcessFacts, Records, Report, ReportState, Role,
+    chime, most_urgent, possibly_stuck, recognize, working,
 };
 use std::path::{Path, PathBuf};
 
@@ -322,6 +322,45 @@ fn sounds_are_heard_never_from_unseen_terminals_or_always() {
         assert_eq!(hearing.hears(true), seen, "{stored}");
         assert_eq!(hearing.hears(false), unseen, "{stored}");
     }
+}
+
+#[test]
+fn every_ai_feature_is_on_until_the_user_turns_it_off() {
+    for feature in AiFeature::ALL {
+        assert!(feature.enabled(""));
+        assert!(feature.enabled("other=off\n"));
+    }
+    let stored = AiFeature::stored(|f| f != AiFeature::Close);
+    for feature in AiFeature::ALL {
+        assert_eq!(feature.enabled(&stored), feature != AiFeature::Close);
+    }
+}
+
+#[test]
+fn a_sound_chosen_before_there_were_two_roles_is_that_of_both() {
+    let file = std::path::absolute("/s/old.oga").unwrap();
+    let other = std::path::absolute("/s/new.oga").unwrap();
+    let old = format!("finished={}\n", file.display());
+    for role in Role::ALL {
+        assert_eq!(Chime::Finished.sound(role, &old), Some(file.as_path()));
+        assert_eq!(Chime::Question.sound(role, &old), None);
+    }
+    let both = format!("{old}subagent.finished={}\n", other.display());
+    assert_eq!(
+        Chime::Finished.sound(Role::Orchestrator, &both),
+        Some(file.as_path())
+    );
+    assert_eq!(
+        Chime::Finished.sound(Role::Subagent, &both),
+        Some(other.as_path())
+    );
+    // Silent for subagents alone.
+    let quiet = format!("{old}subagent.finished=\n");
+    assert_eq!(Chime::Finished.sound(Role::Subagent, &quiet), None);
+    assert_eq!(
+        Chime::Finished.sound(Role::Orchestrator, &quiet),
+        Some(file.as_path())
+    );
 }
 
 #[test]

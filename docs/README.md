@@ -14,6 +14,10 @@ status: draft
 
 Pr00fview pairs Rust functions with Lean contracts for human review. See the [project README](../README.md) for local execution. The crate layout in 0001 is implemented in commit `d744267`. Every ADR below stays **proposed** until reviewed.
 
+## Research
+
+- [Agent integrations](agent-integrations.md) · proposal, not implemented
+
 ## Architecture decision records
 
 - [0001 — Keep the verification engine independent of the editor](adr/0001-local-first-core.md) · proposed

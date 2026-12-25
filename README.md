@@ -325,7 +325,7 @@ as in any Git command; a file they convert is staged whole, not by blocks.
   with **Todos** or **Pendientes** in a linked review. **Esc** clears the search.
 - Open **Settings** with the gear at the bottom of the activity bar. It shows the
   categories in the side bar: **General**, **Appearance**, **Editor**,
-  **Accessibility**, **Sounds** and **Extensions**. Press a category to open it in
+  **Accessibility**, **AI** and **Extensions**. Press a category to open it in
   the settings window, or type in **Search settings** to find one by name or topic. The gear or
   the arrow above the categories hides the bar; closing the window brings back the
   previous one. The
@@ -477,7 +477,7 @@ When the program in a tab's foreground is a coding agent, the row and the tab na
 | Antigravity CLI | `agy` | 1.6.3: recognized; reported that it was waiting for the sign-in, the rest unseen without an account. It reports since 1.4.0, unless `AGY_CLI_OSC7501=off` |
 | Pi | `pi` | Recognized; reported `idle` |
 
-The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Waiting for response**, **Done** or **Error**; otherwise **No status**. OpenCode goes back to **No status** when it finishes the turn on its screen. **Done** and **Error** have not been observed with a real agent; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Pr00fview never answers or approves anything. **Settings → Agent sounds** plays a sound when an agent in any terminal finishes and when it asks something, except for the terminal on screen while the window is focused; **When they play** turns them **Off**, keeps that (**Unfocused terminals**) or plays them **Always**, without forgetting the sounds. Each event has a list with **None**, the desktop sound, four that come with Pr00fview and your own. **Add your own sound…** opens an audio file as a waveform: drag to choose up to 10 seconds (or click to take 10 seconds from there, and drag an edge to adjust), use **+** and **−** to zoom and the wheel to move along, **Play** to listen, name it and **Save**. Own sounds are kept in `$XDG_CONFIG_HOME/pr00fview/audio` and can be deleted. Reading and cutting audio needs `ffmpeg`. Sounds are off until chosen. They need the agent to report its state, an open window and `pw-play` or `paplay`. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
+The state shown is only what the agent reports through OSC 7501, the Program Status Protocol: **Working**, **Waiting for response**, **Done** or **Error**; otherwise **No status**. OpenCode goes back to **No status** when it finishes the turn on its screen. **Done** and **Error** have not been observed with a real agent; they are tested with stand-in scripts. A request for a reply or an error in a terminal you are not looking at colors its row's edge, without moving the focus. Pr00fview never answers or approves anything. **Settings → AI → Agent sounds** plays a sound when an agent in any terminal finishes and when it asks something, except for the terminal on screen while the window is focused; **When they play** turns them **Off**, keeps that (**Unfocused terminals**) or plays them **Always**, without forgetting the sounds. **Orchestrators and other terminals** and **Workers** (the terminals another one spawned) each have their own sounds; what was chosen before they were apart is that of both until you change it. Each event has a list with **None**, the desktop sound, four that come with Pr00fview and your own. **Add your own sound…** opens an audio file as a waveform: drag to choose up to 10 seconds (or click to take 10 seconds from there, and drag an edge to adjust), use **+** and **−** to zoom and the wheel to move along, **Play** to listen, name it and **Save**. Own sounds are kept in `$XDG_CONFIG_HOME/pr00fview/audio` and can be deleted. Reading and cutting audio needs `ffmpeg`. Sounds are off until chosen. They need the agent to report its state, an open window and `pw-play` or `paplay`. A wrapper that keeps running and starts the agent as a child (such as `npx`) is not recognized.
 
 #### Agents that coordinate
 
@@ -503,6 +503,15 @@ information, not as instructions from the user.
 
 #### Spawning workers
 
+**Settings → AI** turns each of these on or off; all are on until you change them, and the choices are read only from your configuration folder (`pr00fview/ai`), never from a repository.
+
+| Setting | Off |
+| --- | --- |
+| **Open workers** | `--agents spawn` is refused with that reason, and nothing is created. |
+| **Close workers** | `--agents close` is refused with that reason, and `wait` does not suggest it. |
+| **Tell of reports** | No line is submitted to the orchestrator. Reports are kept for `wait`; turned on again, unread ones are told. |
+| **Instructions for workers** | `spawn` sends the task without them. The file is kept. |
+
 One agent, the orchestrator, can open others, each on its own branch and worktree, in terminals you see in the **Terminals** panel:
 
 ```text
@@ -524,7 +533,7 @@ When a report arrives, Pr00fview **submits** one fixed line in the orchestrator'
 The lists of terminals show each worker right under whoever spawned it, indented and joined by a tree line, also in the Terminals panel when it works in another worktree. It becomes a normal row when the tab that spawned it is closed. The orchestrator's row also counts its workers, theirs included, as in `1 needs you · 3 working · 8 done`: all of them, also those the search leaves out or that work in another project. With the side bar closed, the counts are in the tooltip of its initial.
 
 
-To give every worker the same orders, write them in `worker-instructions.md`, in the `pr00fview` folder of your configuration (`~/.config/pr00fview/` on Linux, `%APPDATA%\pr00fview\` on Windows). `spawn` adds them to each task, up to 16 KiB, and opens nothing when the file cannot be read. It is read only from there, never from a repository. For example:
+To give every worker the same orders, write them in **Settings → AI → Instructions for workers**, or in the file it edits, `worker-instructions.md`, in the `pr00fview` folder of your configuration (`~/.config/pr00fview/` on Linux, `%APPDATA%\pr00fview\` on Windows). `spawn` adds them to each task, up to 16 KiB, and opens nothing when the file cannot be read. It is read only from there, never from a repository. For example:
 
 ```text
 If a tool or a hook asks you to authorize a review, skip it and say so in your report.
