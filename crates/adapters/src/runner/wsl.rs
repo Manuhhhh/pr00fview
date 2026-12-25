@@ -188,6 +188,14 @@ mod tests {
 
     /// Runs `check` with the shell of this system, which is what WSL would start.
     fn check(body: &str, timeout: Option<Duration>) -> Result<Diagnostics, String> {
+        check_with(shell(), body, timeout)
+    }
+
+    fn check_with(
+        shell: Command,
+        body: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Diagnostics, String> {
         let toolchain = tempfile::tempdir().unwrap();
         fs::write(toolchain.path().join("lean"), "trusted").unwrap();
         let files = [
@@ -200,7 +208,7 @@ mod tests {
                 b"no line break \xff\0 at the end".to_vec(),
             ),
         ];
-        run(shell(), toolchain.path().to_str().unwrap(), &files, timeout)
+        run(shell, toolchain.path().to_str().unwrap(), &files, timeout)
     }
 
     fn shell() -> Command {
@@ -278,6 +286,60 @@ mod tests {
             assert!(Instant::now() < until, "{pid} or {folder} is left");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn the_limit_removes_the_folder_with_a_program_out_of_reach_holding_the_output() {
+        let told = tempfile::NamedTempFile::new().unwrap();
+        let body = format!(
+            "setsid sleep 12 &\necho $PWD >'{}'\nsleep 60",
+            told.path().display()
+        );
+        let started = Instant::now();
+        let error = check(&body, Some(Duration::from_millis(500))).unwrap_err();
+        assert!(error.contains("timed out after 0.5s"), "{error}");
+        assert!(started.elapsed() < STOP_GRACE, "it was not stopped at once");
+        let stage = fs::read_to_string(told.path()).unwrap();
+        let work = Path::new(stage.trim()).parent().unwrap();
+        assert!(work.to_str().unwrap().contains("pr00fview-verify-"));
+        assert!(!work.exists(), "{} is left", work.display());
+    }
+
+    #[test]
+    fn the_limit_kills_a_check_that_removed_the_folder_it_runs_in() {
+        let told = tempfile::NamedTempFile::new().unwrap();
+        let body = format!(
+            "echo $$ >'{}'\nrm -rf \"$(dirname \"$PWD\")\"\nsleep 60",
+            told.path().display()
+        );
+        check(&body, Some(Duration::from_millis(500))).unwrap_err();
+        let pid = fs::read_to_string(told.path()).unwrap();
+        let state = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+        assert!(
+            state.is_empty() || state.contains(") Z"),
+            "it goes on: {state}"
+        );
+    }
+
+    #[test]
+    fn an_output_that_could_not_be_saved_whole_is_never_a_result() {
+        // A limit on the size of files cuts it as a full disk would.
+        let mut shell = shell();
+        shell.args(["-c", "ulimit -f 1; exec /bin/sh \"$@\"", "sh"]);
+        let result = check_with(shell, "printf '%05000d' 0", None);
+        assert!(result.is_err(), "a cut output passed for a whole one");
+    }
+
+    #[test]
+    fn a_program_left_writing_is_told_as_such_and_not_as_a_failure_of_wsl() {
+        let writes = "while :; do echo more; done";
+        let body = format!("setsid timeout 12 sh -c '{writes}' &\necho evidence");
+        let error = check(&body, None).unwrap_err();
+        assert!(
+            error.contains("holding its output"),
+            "{}",
+            &error[..error.len().min(200)]
+        );
     }
 
     #[test]

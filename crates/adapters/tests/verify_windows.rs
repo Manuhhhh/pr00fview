@@ -116,17 +116,33 @@ fn a_project_in_a_drive_or_inside_linux_is_checked() {
 #[ignore = "needs PR00FVIEW_WSL with the name of a WSL distribution"]
 fn the_limit_kills_the_check_inside_linux() {
     let _alone = alone();
+    // Alone, and with a program out of its reach that holds the output.
+    for also in ["", "setsid sleep 12 &\n"] {
+        let dir = TempDir::new().unwrap();
+        project(dir.path(), &format!("{also}sleep 98765 &\nwait"));
+        fs::create_dir(dir.path().join(".aeneas")).unwrap();
+        let started = Instant::now();
+        let run = verify::check_blocking_with(dir.path(), Some(Duration::from_secs(4)));
+        let error = failed(&run);
+        assert!(error.contains("timed out after 4s"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+        // Written so that it does not find itself.
+        let left = "grep -l '9876[5]' /proc/[0-9]*/cmdline 2>/dev/null | wc -l";
+        assert_eq!(linux(left), "0", "the check goes on");
+        assert_eq!(linux("ls -d /tmp/pr00fview-verify-* 2>/dev/null"), "");
+    }
+}
+
+#[test]
+#[ignore = "needs PR00FVIEW_WSL with the name of a WSL distribution"]
+fn a_program_left_writing_is_told_as_such() {
+    let _alone = alone();
     let dir = TempDir::new().unwrap();
-    project(dir.path(), "sleep 98765 &\nwait");
+    let writes = "setsid timeout 12 sh -c 'while :; do echo more; done' &";
+    project(dir.path(), writes);
     fs::create_dir(dir.path().join(".aeneas")).unwrap();
-    let started = Instant::now();
-    let run = verify::check_blocking_with(dir.path(), Some(Duration::from_secs(4)));
-    let error = failed(&run);
-    assert!(error.contains("timed out after 4s"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(15));
-    // Written so that it does not find itself.
-    let left = "grep -l '9876[5]' /proc/[0-9]*/cmdline 2>/dev/null | wc -l";
-    assert_eq!(linux(left), "0", "the check goes on");
+    let error = failed(&verify::check_blocking(dir.path()));
+    assert!(error.contains("holding its output"), "{error:.200}");
     assert_eq!(linux("ls -d /tmp/pr00fview-verify-* 2>/dev/null"), "");
 }
 
