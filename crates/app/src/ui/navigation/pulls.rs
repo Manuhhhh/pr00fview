@@ -4,6 +4,8 @@
 use super::super::settings::{self, GitTab};
 use super::commit::why;
 use super::commit::wide_button;
+use super::feedback::Feedback;
+use super::git::Goto;
 use super::history::copy_button;
 use super::*;
 use crate::ui::theme::ink;
@@ -62,12 +64,15 @@ pub(super) struct PullsState {
     /// The request just created, or found open.
     pub(super) done: Option<PullRequest>,
     /// The request whose details are open.
-    selected: Option<u64>,
+    pub(super) selected: Option<u64>,
     /// Why the files of the selected request cannot be shown.
     unavailable: Option<String>,
+    /// What GitHub says about the selected request.
+    pub(super) feedback: Option<Feedback>,
+    pub(super) feedback_epoch: u64,
 }
 
-fn pr_why(error: &PrError) -> String {
+pub(super) fn pr_why(error: &PrError) -> String {
     match error {
         PrError::Unsupported => tr(
             "esta rama no se publica en un repositorio de GitHub (los forks todavía no)",
@@ -150,7 +155,7 @@ fn state_label(state: PrState) -> (&'static str, u32) {
     }
 }
 
-fn line(text: impl Into<SharedString>, color: u32) -> Div {
+pub(super) fn line(text: impl Into<SharedString>, color: u32) -> Div {
     div()
         .px(zpx(12.))
         .py(zpx(3.))
@@ -159,7 +164,7 @@ fn line(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-fn buttons() -> Div {
+pub(super) fn buttons() -> Div {
     row()
         .flex_none()
         .flex_wrap()
@@ -217,6 +222,13 @@ impl ReviewView {
                 match read {
                     Ok((repository, listing)) => {
                         pulls.error = None;
+                        // The open request follows what is listed now.
+                        if let Some(feedback) = &mut pulls.feedback
+                            && let Some(pull) =
+                                (listing.pulls.iter()).find(|p| p.number == feedback.pull.number)
+                        {
+                            feedback.pull = pull.clone();
+                        }
                         pulls.listed = Some(Listed {
                             repository,
                             pulls: listing.pulls,
@@ -610,8 +622,20 @@ impl ReviewView {
         cx.notify();
     }
 
+    fn reload_feedback(&mut self, cx: &mut Context<Self>) {
+        let pulls = &self.nav.git.pulls;
+        if let Some(pull) = pulls.feedback.as_ref().map(|f| f.pull.clone()) {
+            self.load_feedback(pull, cx);
+        }
+    }
+
     /// The files of a request, from the common base to its last commit.
-    fn show_pull_files(&mut self, pull: PullRequest, cx: &mut Context<Self>) {
+    pub(super) fn show_pull_files(
+        &mut self,
+        pull: PullRequest,
+        goto: Option<Goto>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -636,6 +660,7 @@ impl ReviewView {
                         let (n, title) = (pull.number, &pull.title);
                         let label = format!("PR #{n} · {title}");
                         v.open_proposal(proposal.head, proposal.merge_base, label, cx);
+                        v.nav.git.history.goto = goto;
                     }
                     Ok(None) => {
                         v.nav.git.pulls.unavailable = Some(
@@ -770,15 +795,18 @@ impl ReviewView {
             .when(!pulls.loading, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(rgb(ink::selected())))
-                    .on_click(cx.listener(|v, _, _, cx| v.load_pulls(false, cx)))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.load_pulls(false, cx);
+                        v.reload_feedback(cx);
+                    }))
             });
-        let new = tool_button(
+        let new = tool_frame(
             "pr-new",
             Icon::Plus,
             tr("Crear PR", "Create PR"),
             ink::white(),
-            true,
         )
+        .cursor_pointer()
         .bg(rgb(ink::blue()))
         .border_color(rgb(ink::blue()))
         // Dark on the blue of a dark theme, light on that of a light one.
@@ -806,7 +834,7 @@ impl ReviewView {
             let view = small_button("pr-view", tr("Ver detalle", "View detail").into(), true)
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.nav.git.pulls.selected = Some(detail.number);
-                    cx.notify();
+                    v.load_feedback(detail.clone(), cx);
                 }));
             out.push(line(format!("#{n} {title}"), ink::green()).into_any_element());
             let actions = buttons().child(view).children(link_buttons(&pull.url));
@@ -885,6 +913,7 @@ impl ReviewView {
                 .text_color(rgb(ink::muted()))
                 .child(text)
         };
+        let opened = pull.clone();
         let head = div()
             .id(("pr", number as usize))
             .flex()
@@ -920,6 +949,10 @@ impl ReviewView {
                 let pulls = &mut v.nav.git.pulls;
                 pulls.selected = (pulls.selected != Some(number)).then_some(number);
                 pulls.unavailable = None;
+                match pulls.selected {
+                    Some(_) => v.load_feedback(opened.clone(), cx),
+                    None => pulls.feedback = None,
+                }
                 cx.notify();
             }));
         let mut card = div().flex().flex_col().flex_none().child(head);
@@ -932,7 +965,7 @@ impl ReviewView {
                 tr("Ver archivos", "View files").into(),
                 revisions,
             )
-            .on_click(cx.listener(move |v, _, _, cx| v.show_pull_files(wanted.clone(), cx)));
+            .on_click(cx.listener(move |v, _, _, cx| v.show_pull_files(wanted.clone(), None, cx)));
             card = card.child(buttons().child(files).children(link_buttons(&pull.url)));
             if let Some(why) = &pulls.unavailable {
                 let remote = pulls.listed.as_ref().map(|l| l.repository.remote.clone());
@@ -949,7 +982,7 @@ impl ReviewView {
                     };
                     let wanted = wanted.clone();
                     let after = move |v: &mut Self, _, cx: &mut Context<Self>| {
-                        v.show_pull_files(wanted, cx);
+                        v.show_pull_files(wanted, None, cx);
                     };
                     v.update_references(remote, branches.clone(), after, cx);
                 }));
@@ -957,6 +990,7 @@ impl ReviewView {
                     .child(line(why.clone(), ink::amber()))
                     .child(buttons().child(update));
             }
+            card = card.children(self.feedback_view(number, cx));
         }
         card.into_any_element()
     }

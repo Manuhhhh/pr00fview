@@ -175,7 +175,7 @@ fn tracked_sides(
 }
 
 /// Where `root` is inside its repository: empty, or a path ending in a slash.
-fn repository_prefix(root: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn repository_prefix(root: &Path) -> io::Result<Vec<u8>> {
     let mut prefix = raw(git(root)
         .env("LC_ALL", "C")
         .args(["rev-parse", "--show-prefix"]))

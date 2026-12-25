@@ -21,6 +21,8 @@ struct Repo {
     loss: Mutex<Loss>,
     fails: bool,
     gone: AtomicBool,
+    /// Git still lists folders that were deleted.
+    stale: bool,
 }
 
 impl Repo {
@@ -50,7 +52,18 @@ impl Port for Repo {
                 false => Ok(vec![tree("/w/web", "main", true)]),
             };
         }
-        Ok(vec![tree("/w/web", "main", true), agent])
+        let mut all = vec![tree("/w/web", "main", true), agent];
+        if self.stale {
+            let missing = |folder: &str, branch: Option<&str>| Worktree {
+                folder: folder.into(),
+                branch: branch.map(Into::into),
+                missing: true,
+                ..Worktree::default()
+            };
+            all.push(missing("/tmp/verify", None));
+            all.push(missing("/w/web-worktrees/old", Some("old")));
+        }
+        Ok(all)
     }
     fn starts(&self, _: &Path) -> io::Result<Vec<String>> {
         Ok(vec![
@@ -463,6 +476,32 @@ fn what_fails_after_the_sheet_is_closed_is_told() {
                 v.close_worktrees(w, cx);
                 v.open_worktrees(w, cx);
                 assert!(sheet(v).left.is_none() && sheet(v).error.is_none());
+            }),
+        ],
+    );
+}
+
+#[test]
+fn a_deleted_folder_without_a_branch_is_not_listed() {
+    let repo = Arc::new(Repo {
+        stale: true,
+        ..Repo::default()
+    });
+    run(
+        repo,
+        Host::default(),
+        vec![
+            name(""),
+            step(|v, _, _| {
+                let Some(Ok(rows)) = &sheet(v).rows else {
+                    panic!("not listed");
+                };
+                let folders: Vec<_> = rows.iter().map(|r| r.tree.folder.clone()).collect();
+                // The one with a branch stays: that branch is taken until Git forgets it.
+                assert_eq!(
+                    folders,
+                    ["/w/web", "/w/web-worktrees/agent", "/w/web-worktrees/old"].map(PathBuf::from)
+                );
             }),
         ],
     );

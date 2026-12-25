@@ -1,8 +1,15 @@
 //! Pull requests through the GitHub CLI and the session it already has. No token is read or
 //! stored here. Every call names its repository, never prompts and is bounded.
-use crate::{bounded::bounded, git::publishing_repository, platform};
-use pr00fview_core::ports::pull_request::{
-    Listing, NewPull, PrError, PrFilter, PrState, PullRequest, PullRequests, Repository,
+use crate::{
+    bounded::bounded,
+    git::{publishing_repository, repository_prefix},
+    platform,
+};
+use pr00fview_core::{
+    domain::feedback::{Check, CheckState, Checks, Comment, Decision, Discussion, Review, Thread},
+    ports::pull_request::{
+        Listing, NewPull, PrError, PrFilter, PrState, PullRequest, PullRequests, Repository,
+    },
 };
 use serde_json::Value;
 use std::{ffi::OsString, io, path::Path, time::Duration};
@@ -10,6 +17,16 @@ use std::{ffi::OsString, io, path::Path, time::Duration};
 const LIMIT: Duration = Duration::from_secs(60);
 const FIELDS: &str = "--json=number,title,headRefName,baseRefName,headRefOid,baseRefOid,\
                       author,state,isDraft,isCrossRepository,updatedAt,url";
+
+/// Pages of review threads read before saying there are more.
+const PAGES: usize = 10;
+const DISCUSSION: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){\
+    repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid \
+    reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor} \
+    nodes{id isResolved isOutdated path line originalLine diffSide \
+    comments(first:50){pageInfo{hasNextPage} nodes{author{login} body originalCommit{oid}}}}} \
+    reviews(last:100){pageInfo{hasPreviousPage} \
+    nodes{id author{login} state body commit{oid}}}}}}";
 
 /// `gh`, or what stands for it.
 pub struct GitHub {
@@ -63,6 +80,114 @@ fn request(value: &Value) -> Option<PullRequest> {
         // Only ever a web page: it is handed to the browser.
         url: text("url").filter(|u| u.starts_with("https://"))?,
     })
+}
+
+/// Only ever a web page: it is handed to the browser.
+fn page(url: &Value) -> Option<String> {
+    let url = url.as_str().filter(|u| u.starts_with("https://"))?;
+    Some(url.to_owned())
+}
+
+/// A name the service does not use here yet is not guessed at.
+fn check(value: &Value) -> Option<Check> {
+    use CheckState::*;
+    let text = |key: &str| value[key].as_str();
+    let (name, state, url) = match text("__typename")? {
+        "CheckRun" => {
+            let state = match text("status")? {
+                "COMPLETED" => match text("conclusion")? {
+                    "SUCCESS" => Passed,
+                    "NEUTRAL" | "SKIPPED" => Skipped,
+                    "CANCELLED" => Cancelled,
+                    "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
+                        Failed
+                    }
+                    _ => return None,
+                },
+                "QUEUED" | "IN_PROGRESS" | "WAITING" | "PENDING" | "REQUESTED" => Running,
+                _ => return None,
+            };
+            let name = text("name")?;
+            let name = match text("workflowName").filter(|w| !w.is_empty()) {
+                Some(workflow) => format!("{workflow} / {name}"),
+                None => name.to_owned(),
+            };
+            (name, state, page(&value["detailsUrl"]))
+        }
+        "StatusContext" => {
+            let state = match text("state")? {
+                "SUCCESS" => Passed,
+                "FAILURE" | "ERROR" => Failed,
+                "PENDING" | "EXPECTED" => Running,
+                _ => return None,
+            };
+            (
+                text("context")?.to_owned(),
+                state,
+                page(&value["targetUrl"]),
+            )
+        }
+        _ => return None,
+    };
+    Some(Check { name, state, url })
+}
+
+/// An account that was deleted has no name left.
+fn author(value: &Value) -> String {
+    value["author"]["login"].as_str().unwrap_or("ghost").into()
+}
+
+fn number(value: &Value) -> Option<usize> {
+    value.as_u64()?.try_into().ok()
+}
+
+fn thread(value: &Value) -> Option<Thread> {
+    let comments = value["comments"]["nodes"].as_array()?;
+    let commit = comments.first()?["originalCommit"]["oid"].as_str();
+    Some(Thread {
+        id: value["id"].as_str()?.into(),
+        file: value["path"].as_str()?.into(),
+        line: number(&value["line"]),
+        written: number(&value["originalLine"]),
+        old_side: value["diffSide"].as_str()? == "LEFT",
+        outdated: value["isOutdated"].as_bool()?,
+        commit: commit.unwrap_or_default().into(),
+        comments: comments
+            .iter()
+            .map(|c| {
+                Some(Comment {
+                    author: author(c),
+                    text: c["body"].as_str()?.into(),
+                })
+            })
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// `None` for one the user has not submitted, and for one that only holds line comments.
+fn review(value: &Value) -> Result<Option<Review>, PrError> {
+    let read = || {
+        let decision = match value["state"].as_str()? {
+            "APPROVED" => Decision::Approved,
+            "CHANGES_REQUESTED" => Decision::ChangesRequested,
+            "COMMENTED" => Decision::Commented,
+            "DISMISSED" => Decision::Dismissed,
+            "PENDING" => return Some(None),
+            _ => return None,
+        };
+        let text = value["body"].as_str()?;
+        if decision == Decision::Commented && text.is_empty() {
+            return Some(None);
+        }
+        Some(Some(Review {
+            id: value["id"].as_str()?.into(),
+            author: author(value),
+            decision,
+            text: text.into(),
+            commit: value["commit"]["oid"].as_str().unwrap_or_default().into(),
+        }))
+    };
+    read().ok_or_else(unreadable)
 }
 
 /// The address and number of a new request of `slug`, as `gh pr create` prints them.
@@ -249,5 +374,96 @@ impl PullRequests for GitHub {
             url: url.to_owned(),
             ..PullRequest::default()
         })
+    }
+
+    fn checks(&self, _: &Path, repository: &Repository, number: u64) -> Result<Checks, PrError> {
+        let args = [
+            "pr".into(),
+            "view".into(),
+            number.to_string(),
+            repo(repository),
+            "--json=headRefOid,statusCheckRollup".into(),
+        ];
+        // Not `gh pr checks`, which fails while one is running.
+        let json = self.run(&args, None)?;
+        let value: Value = serde_json::from_str(&json).map_err(|_| unreadable())?;
+        let read = || {
+            let all = value["statusCheckRollup"].as_array()?;
+            Some(Checks {
+                commit: value["headRefOid"].as_str()?.into(),
+                checks: all.iter().map(check).collect::<Option<_>>()?,
+            })
+        };
+        read().ok_or_else(unreadable)
+    }
+
+    fn discussion(
+        &self,
+        root: &Path,
+        repository: &Repository,
+        number: u64,
+    ) -> Result<Discussion, PrError> {
+        let (owner, name) = repository
+            .slug
+            .split_once('/')
+            .ok_or(PrError::Unsupported)?;
+        let prefix = repository_prefix(root).map_err(|e| PrError::Failed(e.to_string()))?;
+        let mut found = Discussion {
+            folder: String::from_utf8_lossy(&prefix).into_owned(),
+            ..Discussion::default()
+        };
+        let mut after: Option<String> = None;
+        for read in 0..PAGES {
+            // `-f` sends text as it is: a name made of digits is still a name.
+            let mut args: Vec<String> = [
+                "api",
+                "graphql",
+                "--hostname",
+                "github.com",
+                "-f",
+                &format!("query={DISCUSSION}"),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-F",
+                &format!("number={number}"),
+            ]
+            .map(str::to_owned)
+            .into();
+            if let Some(cursor) = &after {
+                args.extend(["-f".into(), format!("after={cursor}")]);
+            }
+            let json = self.run(&args, None)?;
+            let value: Value = serde_json::from_str(&json).map_err(|_| unreadable())?;
+            let request = &value["data"]["repository"]["pullRequest"];
+            let threads = &request["reviewThreads"];
+            let nodes = threads["nodes"].as_array().ok_or_else(unreadable)?;
+            for node in nodes {
+                found.more |= node["comments"]["pageInfo"]["hasNextPage"] == Value::Bool(true);
+                if !node["isResolved"].as_bool().ok_or_else(unreadable)? {
+                    found.threads.push(thread(node).ok_or_else(unreadable)?);
+                }
+            }
+            if read == 0 {
+                let head = request["headRefOid"].as_str().ok_or_else(unreadable)?;
+                found.commit = head.into();
+                let reviews = &request["reviews"];
+                found.more |= reviews["pageInfo"]["hasPreviousPage"] == Value::Bool(true);
+                for node in reviews["nodes"].as_array().ok_or_else(unreadable)? {
+                    found.reviews.extend(review(node)?);
+                }
+            }
+            let next = threads["pageInfo"]["hasNextPage"]
+                .as_bool()
+                .ok_or_else(unreadable)?;
+            if !next {
+                return Ok(found);
+            }
+            let cursor = threads["pageInfo"]["endCursor"].as_str();
+            after = Some(cursor.ok_or_else(unreadable)?.into());
+        }
+        found.more = true;
+        Ok(found)
     }
 }

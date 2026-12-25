@@ -1,4 +1,5 @@
 //! What a branch proposes, new branches and reaching the remote, against a local bare one.
+use pr00fview_core::domain::feedback::{Checks, Discussion};
 use pr00fview_core::{
     application::pull_request::{Request, Submitted, prepare, submit},
     ports::{
@@ -189,6 +190,14 @@ impl PullRequests for Provider {
         };
         *self.0.lock().unwrap() = Some(made.clone());
         Ok(made)
+    }
+
+    fn checks(&self, _: &Path, _: &Repository, _: u64) -> Result<Checks, PrError> {
+        unreachable!()
+    }
+
+    fn discussion(&self, _: &Path, _: &Repository, _: u64) -> Result<Discussion, PrError> {
+        unreachable!()
     }
 }
 

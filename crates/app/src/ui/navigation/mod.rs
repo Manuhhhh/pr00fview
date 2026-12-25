@@ -1,6 +1,7 @@
 //! Workspace tree, quick open, project search and Git diff.
 mod commit;
 mod explorer;
+mod feedback;
 mod files;
 mod git;
 #[cfg(all(test, target_os = "linux"))]

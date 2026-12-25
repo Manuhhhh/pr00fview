@@ -1,4 +1,5 @@
 //! Preparing and creating a pull request, against faked Git and provider.
+use pr00fview_core::domain::feedback::{Checks, Discussion};
 use pr00fview_core::{
     application::pull_request::{Request, SubmitError, Submitted, prepare, submit},
     ports::{
@@ -181,6 +182,14 @@ impl PullRequests for Fake {
         }
         *self.open.lock().unwrap() = Some(made.clone());
         Ok(made)
+    }
+
+    fn checks(&self, _: &Path, _: &Repository, _: u64) -> Result<Checks, PrError> {
+        unreachable!()
+    }
+
+    fn discussion(&self, _: &Path, _: &Repository, _: u64) -> Result<Discussion, PrError> {
+        unreachable!()
     }
 }
 

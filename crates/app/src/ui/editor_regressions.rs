@@ -240,6 +240,30 @@ impl pr00fview_core::ports::pull_request::PullRequests for NoGit {
     > {
         Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
     }
+
+    fn checks(
+        &self,
+        _: &std::path::Path,
+        _: &pr00fview_core::ports::pull_request::Repository,
+        _: u64,
+    ) -> Result<
+        pr00fview_core::domain::feedback::Checks,
+        pr00fview_core::ports::pull_request::PrError,
+    > {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
+
+    fn discussion(
+        &self,
+        _: &std::path::Path,
+        _: &pr00fview_core::ports::pull_request::Repository,
+        _: u64,
+    ) -> Result<
+        pr00fview_core::domain::feedback::Discussion,
+        pr00fview_core::ports::pull_request::PrError,
+    > {
+        Err(pr00fview_core::ports::pull_request::PrError::Unsupported)
+    }
 }
 mod no_worktrees {
     use super::{NoGit, Path, PathBuf, io};
