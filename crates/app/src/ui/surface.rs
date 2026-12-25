@@ -13,14 +13,14 @@ use crate::ui::keys;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight,
     KeystrokeEvent, ListSizingBehavior, Modifiers, MouseButton, MouseDownEvent, Render,
-    ScrollHandle, SharedString, UniformListScrollHandle, Window, div, point, prelude::*, px, rgb,
-    uniform_list,
+    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, point, prelude::*,
+    px, rgb, uniform_list,
 };
 use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::{
     domain::surface::{
-        Action, Block, Button, Event, Glyph, Input, Item, Place, Strokes, Table, Tone, Update,
-        Value, View, column_widths, matching, row_text,
+        Action, Block, Button, Event, Glyph, Input, Item, Layout, Place, Strokes, Table, Tone,
+        Update, Value, View, column_widths, matching, row_text,
     },
     ports::surface::{PanelProgram, PanelSession},
 };
@@ -303,6 +303,16 @@ fn several_lines(input: &Input) -> bool {
     !input.secret && (input.lines > 1 || input.value.contains('\n'))
 }
 
+/// How a select is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Boxed,
+    /// Boxed, as wide as its place.
+    Wide,
+    /// A line of settings.
+    Line,
+}
+
 fn drawn(glyph: Glyph) -> Icon {
     match glyph {
         Glyph::Add => Icon::Plus,
@@ -336,6 +346,8 @@ fn tint(glyph: Glyph) -> u32 {
         Glyph::View => purple,
         Glyph::Server | Glyph::Database => teal,
         Glyph::Key => yellow,
+        Glyph::Console => blue,
+        Glyph::Check => purple,
         _ => ink::muted(),
     }
 }
@@ -409,7 +421,7 @@ impl ReviewView {
         at: usize,
         info: &PanelInfo,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> Stateful<Div> {
         let panel = Panel::Extension(at);
         let active = self.nav.shows(panel);
         let name = SharedString::from(info.name.clone());
@@ -782,7 +794,7 @@ impl ReviewView {
         &self,
         at: usize,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<Div>> {
+    ) -> Option<Stateful<Div>> {
         let info = self.panel_info(at).filter(|p| !p.built_in)?.clone();
         Some(
             div()
@@ -928,9 +940,10 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match block {
+            // Closer to what it names than to what is above.
             Block::Heading(text) => div()
                 .flex_none()
-                .pt(zpx(4.))
+                .pt(zpx(if at.0 > 0 { 10. } else { 4. }))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(ink::white()))
                 .child(text.clone())
@@ -956,44 +969,62 @@ impl ReviewView {
                 }
             }
             Block::Input(input) => self.surface_input(surface, place, input, at.1 > 0, cx),
-            Block::Toggle { id, label, .. } => {
-                let key = (place, id.clone());
-                let on = matches!(surface.fields.get(&key), Some(Field::On(_, true)));
-                let id = id.clone();
-                row()
-                    .flex_none()
-                    .gap(zpx(8.))
-                    .when(at.1 > 0, |el| el.h(zpx(28.)))
-                    .text_size(zpx(12.))
-                    .child(
-                        switch(SharedString::from(format!("{place:?}-{id}")), on).on_click(
-                            cx.listener(move |v, _, _, cx| {
-                                if let Some(surface) = v.surface_mut()
-                                    && let Some(Field::On(_, now)) =
-                                        surface.fields.get_mut(&(place, id.clone()))
-                                {
-                                    *now = !on;
-                                    v.surface_act(place, &id, Action::Turn(!on), cx);
-                                }
-                            }),
-                        ),
-                    )
-                    .child(label.clone())
-                    .into_any_element()
-            }
+            Block::Toggle { id, label, .. } => row()
+                .flex_none()
+                .gap(zpx(8.))
+                .when(at.1 > 0, |el| el.h(zpx(28.)))
+                .text_size(zpx(12.))
+                .child(self.surface_switch(surface, place, id, cx))
+                .child(label.clone())
+                .into_any_element(),
             Block::Select {
                 id, label, options, ..
             } => {
-                // In the column of a form it is as wide as the fields.
-                let wide = at.0 >= 1_000;
-                self.surface_select(surface, place, (id, label), options, wide, cx)
+                // In the column of a form it is as wide as the fields, and at the side as all of it.
+                let wide = at.0 >= 1_000 || (place == Place::Side && at.1 == 0);
+                let shape = if wide { Shape::Wide } else { Shape::Boxed };
+                self.surface_select(surface, place, (id, label), options, shape, cx)
             }
             // As tall as the fields it is beside.
             Block::Button(button) if button.compact && at.1 > 0 => row()
                 .h(zpx(28.))
-                .child(self.surface_press(surface, place, button, cx))
+                .child(self.surface_press(surface, place, button, None, cx))
                 .into_any_element(),
-            Block::Button(button) => self.surface_press(surface, place, button, cx),
+            Block::Button(button) => self.surface_press(surface, place, button, None, cx),
+            Block::Group(layout, inside) => {
+                let inside = inside.iter().enumerate().map(|(i, block)| match block {
+                    Block::Button(button) => {
+                        self.surface_press(surface, place, button, Some(*layout), cx)
+                    }
+                    Block::Select {
+                        id, label, options, ..
+                    } if *layout == Layout::Fields => {
+                        let named = (id.as_str(), label.as_str());
+                        self.surface_select(surface, place, named, options, Shape::Line, cx)
+                    }
+                    Block::Toggle { id, label, .. } if *layout == Layout::Fields => {
+                        settings_line(label.clone())
+                            .child(div().flex_1())
+                            .child(self.surface_switch(surface, place, id, cx))
+                            .into_any_element()
+                    }
+                    block => div()
+                        // As far from its neighbors as the text of a button without a box.
+                        .when(*layout == Layout::Quiet, |el| el.px(zpx(6.)))
+                        .child(self.surface_block(surface, shown, place, (at.0, i + 1), block, cx))
+                        .into_any_element(),
+                });
+                let inside: Vec<AnyElement> = inside.collect();
+                let group = div().flex().flex_none().min_w_0();
+                match layout {
+                    Layout::Fill => group.gap(zpx(6.)),
+                    // What has no box lines up by its text.
+                    Layout::Quiet => group.flex_wrap().items_center().gap(zpx(2.)).mx(zpx(-6.)),
+                    Layout::Fields => group.flex_col().mx(zpx(-6.)),
+                }
+                .children(inside)
+                .into_any_element()
+            }
             Block::Row(inside) => {
                 let inside = inside.iter().enumerate();
                 let inside: Vec<AnyElement> = inside
@@ -1014,7 +1045,7 @@ impl ReviewView {
                 // A form reads from its left; a message, from the middle.
                 let form = inside
                     .iter()
-                    .any(|b| matches!(b, Block::Input(_) | Block::Row(_)));
+                    .any(|b| matches!(b, Block::Input(_) | Block::Row(_) | Block::Group(..)));
                 let inside = inside.iter().enumerate().map(|(i, block)| {
                     // Apart from the numbers of the blocks outside.
                     let at = ((at.0 + 1) * 1_000 + i, 0);
@@ -1049,6 +1080,30 @@ impl ReviewView {
             Block::List { id, .. } => self.surface_list(surface, shown, place, id, cx),
             Block::Table(table) => self.surface_table(shown, place, &table.id, cx),
         }
+    }
+
+    fn surface_switch(
+        &self,
+        surface: &Surface,
+        place: Place,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let on = matches!(
+            surface.fields.get(&(place, id.to_owned())),
+            Some(Field::On(_, true))
+        );
+        let id = id.to_owned();
+        switch(SharedString::from(format!("{place:?}-{id}")), on).on_click(cx.listener(
+            move |v, _, _, cx| {
+                if let Some(surface) = v.surface_mut()
+                    && let Some(Field::On(_, now)) = surface.fields.get_mut(&(place, id.clone()))
+                {
+                    *now = !on;
+                    v.surface_act(place, &id, Action::Turn(!on), cx);
+                }
+            },
+        ))
     }
 
     /// Text to be read as it is, with a button to copy it.
@@ -1179,7 +1234,7 @@ impl ReviewView {
         place: Place,
         (id, label): (&str, &str),
         options: &[(String, String)],
-        wide: bool,
+        shape: Shape,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = (place, id.to_owned());
@@ -1222,8 +1277,15 @@ impl ReviewView {
             })
             .ok();
         });
+        let name = SharedString::from(format!("{place:?}-{id}"));
+        if shape == Shape::Line {
+            let label = label.to_owned();
+            let toggle = Box::new(toggle);
+            return select_line(name, label, chosen, handle, choices, toggle, dismiss)
+                .into_any_element();
+        }
         div()
-            .id(SharedString::from(format!("{place:?}-{id}")))
+            .id(name)
             .flex()
             .flex_col()
             .flex_none()
@@ -1247,7 +1309,7 @@ impl ReviewView {
                     Box::new(toggle),
                     dismiss,
                 )
-                .when(wide, |el| el.w_full())
+                .when(shape == Shape::Wide, |el| el.w_full())
                 .max_w_full(),
             )
             .into_any_element()
@@ -1258,8 +1320,11 @@ impl ReviewView {
         surface: &Surface,
         place: Place,
         button: &Button,
+        layout: Option<Layout>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let fill = layout == Some(Layout::Fill);
+        let quiet = layout == Some(Layout::Quiet);
         if button.compact && button.icon.is_some() {
             return self.surface_tool(surface, place, button, cx);
         }
@@ -1268,6 +1333,7 @@ impl ReviewView {
             let color = match (button.enabled, button.on || strong) {
                 (false, _) => ink::disabled(),
                 (_, true) => ink::white(),
+                _ if quiet => ink::muted(),
                 _ => ink::text(),
             };
             let edge = if button.enabled && strong {
@@ -1276,26 +1342,32 @@ impl ReviewView {
                 ink::line()
             };
             let mark = button.icon.filter(|_| name != "no");
+            // The main actions have the colors of those of the footer.
+            let mark_color = match mark {
+                Some(Glyph::Play) if fill && button.enabled => ink::green(),
+                _ => color,
+            };
             row()
                 .id(SharedString::from(format!(
                     "{place:?}-{}-{name}",
                     button.id
                 )))
                 .flex_none()
-                .self_start()
+                .when(!quiet, |el| el.self_start())
                 .h(zpx(28.))
                 .px(zpx(8.))
                 .gap(zpx(6.))
                 .rounded(zpx(4.))
-                .border_1()
-                .border_color(rgb(edge))
+                .when(fill, |el| el.flex_1().min_w_0().justify_center())
+                .when(quiet && !strong, |el| el.h(zpx(24.)).px(zpx(6.)))
+                .when(!quiet || strong, |el| el.border_1().border_color(rgb(edge)))
                 .when(strong || button.on, |el| el.bg(rgb(ink::selected())))
                 .text_size(zpx(12.))
                 .text_color(rgb(color))
                 .when(button.enabled, |el| {
                     el.cursor_pointer().hover(|s| s.bg(rgb(ink::active())))
                 })
-                .children(mark.map(|mark| sized_icon(drawn(mark), color, 0.85)))
+                .children(mark.map(|mark| sized_icon(drawn(mark), mark_color, 0.85)))
                 .child(label)
         };
         let send = cx.listener({

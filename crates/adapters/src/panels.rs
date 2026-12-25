@@ -17,8 +17,8 @@ use std::{
 
 use pr00fview_core::{
     domain::surface::{
-        Action, Block, Button, Event, Glyph, Input, Item, Place, Strokes, Table, Tone, Update,
-        Value as Held, View,
+        Action, Block, Button, Event, Glyph, Input, Item, Layout, Place, Strokes, Table, Tone,
+        Update, Value as Held, View,
     },
     ports::surface::{PanelSession, Woken},
 };
@@ -482,7 +482,17 @@ fn block(
         },
         "button" => Block::Button(button(value, seen)?),
         "row" if inside != Inside::Row => {
-            Block::Row(blocks(&value["blocks"], Inside::Row, seen, left)?)
+            let inside = blocks(&value["blocks"], Inside::Row, seen, left)?;
+            match value["layout"].as_str() {
+                None => Block::Row(inside),
+                Some(name) => {
+                    let layout = Layout::named(name);
+                    Block::Group(
+                        layout.ok_or_else(|| format!("unknown layout {name:?}"))?,
+                        inside,
+                    )
+                }
+            }
         }
         "center" if inside == Inside::View => {
             Block::Center(blocks(&value["blocks"], Inside::Center, seen, left)?)

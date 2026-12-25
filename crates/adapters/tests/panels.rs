@@ -13,7 +13,7 @@ use std::{
 };
 
 use pr00fview_core::{
-    domain::surface::{Action, Block, Event, Glyph, Place, Update, Value},
+    domain::surface::{Action, Block, Event, Glyph, Layout, Place, Update, Value},
     ports::surface::PanelSession,
 };
 use support::{PROBED, runnable};
@@ -182,10 +182,46 @@ fn a_panel_that_ends_or_sends_something_else_is_reported() {
             r#"{"type":"render","place":"main","blocks":[{"kind":"table","id":"t","columns":["a"],"rows":[["1","2"]]}]}"#,
             "cell per column",
         ),
+        (
+            r#"{"type":"render","place":"side","blocks":[{"kind":"row","layout":"grid","blocks":[]}]}"#,
+            "unknown layout",
+        ),
     ] {
         let said = problem(&format!("echo '{sent}'; sleep 30"));
         assert!(said.contains(why), "{said}");
     }
+}
+
+#[test]
+fn a_row_may_have_a_layout_and_what_it_holds_is_still_found() {
+    let view = r#"{"type":"render","place":"side","title":"T","revision":1,"blocks":[
+        {"kind":"row","layout":"fill","blocks":[{"kind":"button","id":"b","label":"B"}]},
+        {"kind":"row","layout":"quiet","blocks":[{"kind":"button","id":"q","label":"Q"}]},
+        {"kind":"row","layout":"fields","blocks":[{"kind":"toggle","id":"t","label":"T","on":true}]},
+        {"kind":"row","blocks":[{"kind":"heading","text":"H"}]}]}"#;
+    let line = view.replace('\n', "");
+    let (_home, session, woken) = started(&format!("echo '{line}'; sleep 30"));
+    let Some(Update::Show(_, Some(view))) = updates(&*session, &woken, 1).pop() else {
+        panic!("no view");
+    };
+    let layouts = view.blocks.iter().map(|block| match block {
+        Block::Group(layout, _) => Some(*layout),
+        _ => None,
+    });
+    let expected = [Layout::Fill, Layout::Quiet, Layout::Fields].map(Some);
+    assert_eq!(
+        layouts.collect::<Vec<_>>(),
+        [&expected[..], &[None]].concat()
+    );
+    assert!(matches!(
+        view.each().collect::<Vec<_>>()[..],
+        [
+            Block::Button(_),
+            Block::Button(_),
+            Block::Toggle { on: true, .. },
+            Block::Heading(_)
+        ]
+    ));
 }
 
 #[test]

@@ -20,6 +20,28 @@ pub enum Tone {
     Bad,
 }
 
+/// How a row that is more than blocks side by side is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Its blocks share the width: the main actions.
+    Fill,
+    /// Its buttons have no box: what is at hand without asking for attention.
+    Quiet,
+    /// One under another, each name at the left and its value at the right: settings.
+    Fields,
+}
+
+impl Layout {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "fill" => Some(Self::Fill),
+            "quiet" => Some(Self::Quiet),
+            "fields" => Some(Self::Fields),
+            _ => None,
+        }
+    }
+}
+
 /// One thing in a panel. An `id` names a block in what the user does; it is unique in the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -47,6 +69,8 @@ pub enum Block {
     Button(Button),
     /// Blocks side by side.
     Row(Vec<Block>),
+    /// A row with a layout of its own.
+    Group(Layout, Vec<Block>),
     /// Blocks in the middle of the room there is, in a narrow column: an empty state, a form.
     Center(Vec<Block>),
     List {
@@ -232,7 +256,7 @@ impl View {
     pub fn each(&self) -> impl Iterator<Item = &Block> {
         fn flat(block: &Block) -> Vec<&Block> {
             match block {
-                Block::Row(inside) | Block::Center(inside) => {
+                Block::Row(inside) | Block::Group(_, inside) | Block::Center(inside) => {
                     inside.iter().flat_map(flat).collect()
                 }
                 block => vec![block],
@@ -244,7 +268,7 @@ impl View {
     pub fn each_mut(&mut self) -> impl Iterator<Item = &mut Block> {
         fn flat(block: &mut Block) -> Vec<&mut Block> {
             match block {
-                Block::Row(inside) | Block::Center(inside) => {
+                Block::Row(inside) | Block::Group(_, inside) | Block::Center(inside) => {
                     inside.iter_mut().flat_map(flat).collect()
                 }
                 block => vec![block],

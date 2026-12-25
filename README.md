@@ -797,7 +797,7 @@ and the program writes to stdout, whenever it wants:
 | `toggle` | `id`, `label`, `on` | `turn`: `value` |
 | `select` | `id`, `label`, `options` (`value`, `label`), `value` | `choose`: `value` |
 | `button` | `id`, `label`, `enabled`, `primary`, `confirm` (a question asked first), `icon`, `compact` (only the icon, with the label on hover), `on` (the choice in force, as a tab) | `press` |
-| `row` | `blocks`, side by side; no rows or centers inside | |
+| `row` | `blocks`, side by side; no rows or centers inside. `layout` is optional: `fill` (they share the width, for the main actions), `quiet` (buttons without a box, for the secondary ones) or `fields` (one under another, with the name of each select and toggle at the left and its value at the right) | |
 | `center` | `blocks`, in a narrow column in the middle; no centers inside | |
 | `list` | `id`, `items` (`id`, `label`, `detail`, `depth`, `open`, `selected`, `icon`, `dim`, `actions`) | `item`: `item` |
 | `table` | `id`, `columns`, `rows` (text or `null`), `selected` | `cell`: `row`, `column`; `column`: `column` |

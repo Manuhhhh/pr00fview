@@ -308,41 +308,107 @@ pub fn select_box(
         .child(div().flex_1().min_w_0().truncate().child(label))
         .child(icon(Icon::Down, ink::muted()))
         .on_click(toggle);
-    let list = choices.map(|choices| {
-        let at = handle.clone();
-        let mut panel = menu_panel("select-choices")
-            .max_h(zpx(300.))
-            .overflow_y_scroll()
-            .on_mouse_down_out(move |e: &gpui::MouseDownEvent, window, cx| {
-                // The select opens and closes by itself.
-                if !at.bounds().contains(&e.position) {
-                    dismiss(window, cx);
-                }
-            });
-        for (i, (name, chosen, pick)) in choices.into_iter().enumerate() {
-            let mark = if chosen { "✓ " } else { "" };
-            panel = panel.child(
-                div()
-                    .id(("select-choice", i))
-                    .flex_none()
-                    .px(zpx(14.))
-                    .py(zpx(5.))
-                    .text_color(rgb(ink::white()))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::selected())))
-                    .child(format!("{mark}{name}"))
-                    .on_click(pick),
-            );
-        }
-        dropdown(panel)
-    });
-    div()
-        .id((id, 1usize))
-        .relative()
+    let list = choices.map(|choices| dropdown(select_choices(handle, choices, dismiss)));
+    select_frame(id, handle)
         .w(zpx(260.))
-        .track_scroll(handle)
         .child(button)
         .children(list)
+}
+
+/// A select as a line of settings: its name at the left and what is chosen at the right, with
+/// no box until the pointer is on it.
+pub fn select_line(
+    id: SharedString,
+    name: String,
+    chosen: String,
+    handle: &gpui::ScrollHandle,
+    choices: Option<Vec<(String, bool, Press)>>,
+    toggle: Press,
+    dismiss: Dismiss,
+) -> Stateful<Div> {
+    let button = settings_line(name)
+        .id(id)
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::hover())))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .text_color(rgb(ink::white()))
+                .child(chosen),
+        )
+        .child(sized_icon(Icon::Down, ink::muted(), 0.85))
+        .on_click(toggle);
+    let list = choices.map(|choices| {
+        div().absolute().top(relative(1.)).right_0().child(deferred(
+            anchored()
+                .anchor(gpui::Anchor::TopRight)
+                .snap_to_window()
+                .child(select_choices(handle, choices, dismiss)),
+        ))
+    });
+    select_frame("select-line", handle)
+        .w_full()
+        .child(button)
+        .children(list)
+}
+
+/// A line of settings with its `name`; what it holds goes after.
+pub fn settings_line(name: String) -> Div {
+    row()
+        .h(zpx(28.))
+        .w_full()
+        .px(zpx(6.))
+        .gap(zpx(8.))
+        .rounded(zpx(4.))
+        .text_size(zpx(12.))
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.6))
+                .truncate()
+                .text_color(rgb(ink::muted()))
+                .child(name),
+        )
+}
+
+fn select_frame(id: &'static str, handle: &gpui::ScrollHandle) -> Stateful<Div> {
+    div().id((id, 1usize)).relative().track_scroll(handle)
+}
+
+fn select_choices(
+    handle: &gpui::ScrollHandle,
+    choices: Vec<(String, bool, Press)>,
+    dismiss: Dismiss,
+) -> Stateful<Div> {
+    let at = handle.clone();
+    let mut panel = menu_panel("select-choices")
+        .max_h(zpx(300.))
+        .overflow_y_scroll()
+        .on_mouse_down_out(move |e: &gpui::MouseDownEvent, window, cx| {
+            // The select opens and closes by itself.
+            if !at.bounds().contains(&e.position) {
+                dismiss(window, cx);
+            }
+        });
+    for (i, (name, chosen, pick)) in choices.into_iter().enumerate() {
+        let mark = if chosen { "✓ " } else { "" };
+        panel = panel.child(
+            div()
+                .id(("select-choice", i))
+                .flex_none()
+                .px(zpx(14.))
+                .py(zpx(5.))
+                .text_color(rgb(ink::white()))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(format!("{mark}{name}"))
+                .on_click(pick),
+        );
+    }
+    panel
 }
 
 pub fn modal_box(

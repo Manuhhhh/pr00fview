@@ -70,6 +70,7 @@ Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr0
      - Keep answering while slow work runs: render its state with a way to cancel it.
      - Show what is nested as one `list` with `depth`, `open` and `icon`, not as several lists. Put what acts on an item in its `actions`, what is always at hand in the `actions` of the view, and add an `input` with `filters` when the list can be long.
      - With nothing to show yet, say so in a `center` with the button to start. Put long forms in the main place.
+     - Give the room to what the panel is about. Main actions go first, in a `row` with `layout: "fill"` and one `primary`; secondary ones in `layout: "quiet"`; settings in `layout: "fields"`, not as a stack of selects.
      - Ask for secrets with `secret: true` and never store or print them. Put errors above the fields.
      - Show `en` or `es` as `language` says.
    - Flat folder: regular files only, max 64 files, 2 MiB each. The install folder name equals `id`.
