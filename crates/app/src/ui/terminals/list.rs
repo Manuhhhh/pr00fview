@@ -182,6 +182,31 @@ impl ReviewView {
             && agent.is_some_and(|a| a.activity.is_some_and(Activity::needs_attention))
     }
 
+    pub(in crate::ui) fn toggle_workers(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.terminals.sessions.toggle_workers(id);
+        cx.notify();
+    }
+
+    /// The color of what waits on the user in a row: its own, else that of a collapsed
+    /// worker, a failed one first.
+    fn row_attention(&self, session: &Session) -> Option<u32> {
+        let terminals = &self.terminals;
+        let waits = |session: &Session| {
+            let agent = terminals.session_agent(session);
+            agent
+                .filter(|_| self.needs_user(session.id, agent))
+                .and_then(|a| a.activity)
+        };
+        let activity = waits(session).or_else(|| {
+            let workers = terminals.sessions.folded_workers(session.id);
+            workers
+                .into_iter()
+                .filter_map(|id| waits(terminals.sessions.get(id)?))
+                .max_by_key(|&activity| activity == Activity::Error)
+        });
+        activity.map(|a| activity_color(Some(a)))
+    }
+
     /// Counted over every terminal, so one filtered out or in another project counts too.
     pub(in crate::ui) fn worker_summaries(&self) -> WorkerSummaries {
         let terminals = &self.terminals;
@@ -200,24 +225,21 @@ impl ReviewView {
     pub(in crate::ui) fn terminal_marks(&self) -> Vec<Mark> {
         let terminals = &self.terminals;
         let workers = self.worker_summaries();
-        let rows = terminals.sessions.rows("").into_iter();
-        rows.map(|(session, _)| {
-            let agent = terminals.session_agent(session);
-            let color = agent.map(|a| activity_color(a.activity));
-            Mark {
-                id: session.id,
-                initial: initial(&session.name),
-                name: match workers.get(&session.id) {
-                    Some(parts) => {
-                        let parts: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
-                        format!("{} — {}", session.name, parts.join(" · "))
-                    }
-                    None => session.name.clone(),
-                },
-                selected: terminals.selected == Some(session.id),
-                attention: color.filter(|_| self.needs_user(session.id, agent)),
-                busy: terminals.session_working(session) > 0,
-            }
+        let rows = terminals.sessions.shown_rows("", terminals.selected);
+        let rows = rows.into_iter();
+        rows.map(|(session, _)| Mark {
+            id: session.id,
+            initial: initial(&session.name),
+            name: match workers.get(&session.id) {
+                Some(parts) => {
+                    let parts: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+                    format!("{} — {}", session.name, parts.join(" · "))
+                }
+                None => session.name.clone(),
+            },
+            selected: terminals.selected == Some(session.id),
+            attention: self.row_attention(session),
+            busy: terminals.session_working(session) > 0,
         })
         .collect()
     }
@@ -363,7 +385,7 @@ impl ReviewView {
         let query = terminals.query(cx).to_string();
         let mut rows = Vec::new();
         let workers = self.worker_summaries();
-        for (session, guides) in terminals.sessions.rows(&query) {
+        for (session, guides) in terminals.sessions.shown_rows(&query, terminals.selected) {
             rows.push(self.terminal_row(session, false, &guides, &workers, cx));
         }
         let focus = terminals.filter.focus_handle(cx);
@@ -420,6 +442,32 @@ impl ReviewView {
         }
     }
 
+    /// Collapses or expands the workers of the orchestrator `id`.
+    fn fold_toggle(&self, id: u64, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let folded = self.terminals.sessions.is_folded(id);
+        row()
+            .id(("fold-workers", id as usize))
+            .flex_none()
+            .h(zpx(22.))
+            .min_w(zpx(16.))
+            .justify_center()
+            .rounded(zpx(4.))
+            .text_color(rgb(ink::muted()))
+            .hover(|s| s.bg(rgb(ink::hover_strong())))
+            .tooltip(move |_, cx| {
+                let hint = match folded {
+                    true => tr("Mostrar workers", "Show workers"),
+                    false => tr("Ocultar workers", "Hide workers"),
+                };
+                cx.new(|_| Name(hint.into())).into()
+            })
+            .on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.toggle_workers(id, cx);
+            }))
+            .child(if folded { "›" } else { "⌄" })
+    }
+
     /// `grouped` under its folder, which is then not said again. `guides` are those of
     /// [`Sessions::rows`]: a worker is indented and joined to its orchestrator.
     pub(super) fn terminal_row(
@@ -452,8 +500,7 @@ impl ReviewView {
             ),
             None => (row_state(session), ink::muted()),
         };
-        let attention = self.needs_user(id, agent);
-        let edge = if attention {
+        let edge = if let Some(color) = self.row_attention(session) {
             color
         } else if selected {
             ink::white()
@@ -494,6 +541,8 @@ impl ReviewView {
                 row()
                     .id("terminal-name")
                     .gap(zpx(6.))
+                    // Only an orchestrator has workers to collapse.
+                    .children(workers.contains_key(&id).then(|| self.fold_toggle(id, cx)))
                     .child(
                         div()
                             .flex_1()

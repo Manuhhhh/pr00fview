@@ -184,6 +184,8 @@ pub struct Sessions {
     list: Vec<Session>,
     last_id: u64,
     last_tab: u64,
+    /// The orchestrators whose workers are collapsed. Not stored: panel state.
+    folded: BTreeSet<u64>,
 }
 
 impl Sessions {
@@ -199,6 +201,7 @@ impl Sessions {
             list,
             last_id,
             last_tab,
+            folded: BTreeSet::new(),
         }
     }
 
@@ -482,6 +485,78 @@ impl Sessions {
             .collect()
     }
 
+    /// Collapses or expands the workers of `id`.
+    pub fn toggle_workers(&mut self, id: u64) {
+        if !self.folded.remove(&id) {
+            self.folded.insert(id);
+        }
+    }
+
+    pub fn is_folded(&self, id: u64) -> bool {
+        self.folded.contains(&id)
+    }
+
+    /// Who spawned `id`, and who spawned that one, up to the top. Nobody for terminals that
+    /// spawned each other, so none of them is ever hidden.
+    fn above(&self, id: u64) -> Vec<u64> {
+        let mut found = Vec::new();
+        let mut at = id;
+        while let Some(parent) = self.orchestrator(at) {
+            if parent == id || found.contains(&parent) {
+                return Vec::new();
+            }
+            found.push(parent);
+            at = parent;
+        }
+        found
+    }
+
+    /// The workers of `id` that its collapsed row stands for, theirs included.
+    pub fn folded_workers(&self, id: u64) -> Vec<u64> {
+        if !self.is_folded(id) {
+            return Vec::new();
+        }
+        let ids = self.list.iter().map(|s| s.id);
+        ids.filter(|&worker| self.above(worker).contains(&id))
+            .collect()
+    }
+
+    /// The tree of `ids`, listed as [`Self::rows`] does, without the workers of a collapsed
+    /// one among them. `keep` stays in reach, with those above it.
+    pub fn shown_under(&self, ids: &[u64], keep: Option<u64>) -> Vec<(u64, Vec<bool>)> {
+        let mut kept: BTreeSet<u64> = keep
+            .map(|id| self.above(id))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        kept.extend(keep);
+        let listed: BTreeSet<u64> = ids.iter().copied().collect();
+        let hidden = |id| {
+            let above = self.above(id);
+            above
+                .iter()
+                .any(|up| listed.contains(up) && self.is_folded(*up))
+        };
+        let shown: Vec<(u64, Option<u64>)> = ids
+            .iter()
+            .filter(|&&id| kept.contains(&id) || !hidden(id))
+            .map(|&id| (id, self.orchestrator(id)))
+            .collect();
+        nest(&shown)
+    }
+
+    /// [`Self::rows`] without the collapsed workers. A search also finds those.
+    pub fn shown_rows(&self, query: &str, keep: Option<u64>) -> Vec<(&Session, Vec<bool>)> {
+        if !query.trim().is_empty() {
+            return self.rows(query);
+        }
+        let ids: Vec<u64> = self.list.iter().map(|s| s.id).collect();
+        self.shown_under(&ids, keep)
+            .into_iter()
+            .filter_map(|(id, guides)| Some((self.get(id)?, guides)))
+            .collect()
+    }
+
     /// Sessions whose name contains `query`, ignoring case.
     pub fn matching<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Session> + 'a {
         let query = query.trim().to_lowercase();
@@ -493,12 +568,107 @@ impl Sessions {
     /// The row `step` away from `selected` among the filtered ones, stopping at both ends.
     /// The first row when the selection is filtered out or absent.
     pub fn neighbor(&self, query: &str, selected: Option<u64>, step: isize) -> Option<u64> {
-        let ids: Vec<u64> = self.rows(query).iter().map(|(s, _)| s.id).collect();
+        let rows = self.shown_rows(query, selected);
+        let ids: Vec<u64> = rows.iter().map(|(s, _)| s.id).collect();
         let last = ids.len().checked_sub(1)?;
         let next = match ids.iter().position(|id| Some(*id) == selected) {
             Some(at) => at.saturating_add_signed(step).min(last),
             None => 0,
         };
         Some(ids[next])
+    }
+}
+
+#[cfg(test)]
+mod folding_tests {
+    use super::*;
+
+    /// Orchestrator, its worker, the worker of that one, a second worker and a plain row.
+    fn spawned() -> (Sessions, [u64; 5]) {
+        let mut sessions = Sessions::default();
+        let ids = [(); 5].map(|()| sessions.create(Path::new("/w")));
+        let [top, worker, nested, second, _] = ids;
+        for (child, parent) in [(worker, top), (nested, worker), (second, top)] {
+            let tab = sessions.get(parent).unwrap().active_tab().id;
+            sessions.set_spawner(child, tab);
+        }
+        (sessions, ids)
+    }
+
+    fn listed(sessions: &Sessions, query: &str, keep: Option<u64>) -> Vec<u64> {
+        let rows = sessions.shown_rows(query, keep);
+        rows.iter().map(|row| row.0.id).collect()
+    }
+
+    #[test]
+    fn workers_are_listed_until_their_orchestrator_is_collapsed() {
+        let (mut sessions, [top, worker, nested, second, plain]) = spawned();
+        let all = [top, worker, nested, second, plain];
+        assert_eq!(listed(&sessions, "", None), all);
+        assert_eq!(sessions.folded_workers(top), []);
+
+        sessions.toggle_workers(top);
+
+        assert!(sessions.is_folded(top));
+        assert_eq!(listed(&sessions, "", None), [top, plain]);
+        assert_eq!(sessions.folded_workers(top), [worker, nested, second]);
+
+        sessions.toggle_workers(top);
+
+        assert_eq!(listed(&sessions, "", None), all);
+    }
+
+    #[test]
+    fn a_collapsed_worker_takes_only_its_own_workers() {
+        let (mut sessions, [top, worker, _, second, plain]) = spawned();
+        sessions.toggle_workers(worker);
+        assert_eq!(listed(&sessions, "", None), [top, worker, second, plain]);
+    }
+
+    #[test]
+    fn the_kept_worker_stays_with_those_above_it() {
+        let (mut sessions, [top, worker, nested, _, plain]) = spawned();
+        sessions.toggle_workers(top);
+
+        let rows = sessions.shown_rows("", Some(nested));
+
+        let found: Vec<_> = rows.into_iter().map(|(s, g)| (s.id, g)).collect();
+        assert_eq!(
+            found,
+            [
+                (top, vec![]),
+                (worker, vec![false]),
+                (nested, vec![false, false]),
+                (plain, vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_search_finds_collapsed_workers() {
+        let (mut sessions, [top, worker, ..]) = spawned();
+        sessions.rename(worker, "needle");
+        sessions.toggle_workers(top);
+        assert_eq!(listed(&sessions, "needle", None), [worker]);
+    }
+
+    #[test]
+    fn the_arrows_skip_collapsed_workers() {
+        let (mut sessions, [top, .., plain]) = spawned();
+        sessions.toggle_workers(top);
+        assert_eq!(sessions.neighbor("", Some(top), 1), Some(plain));
+        assert_eq!(sessions.neighbor("", Some(plain), -1), Some(top));
+    }
+
+    #[test]
+    fn terminals_that_spawned_each_other_are_never_hidden() {
+        let mut sessions = Sessions::default();
+        let ids = [(); 2].map(|()| sessions.create(Path::new("/w")));
+        for (child, parent) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+            let tab = sessions.get(parent).unwrap().active_tab().id;
+            sessions.set_spawner(child, tab);
+        }
+        sessions.toggle_workers(ids[0]);
+        assert_eq!(listed(&sessions, "", None).len(), 2);
     }
 }
