@@ -9,6 +9,8 @@ mod links;
 mod list;
 mod overview;
 pub(in crate::ui) use list::{ABOVE_WORKSPACES, activity_text};
+#[cfg(test)]
+pub(in crate::ui) use overview::TaskRow;
 mod screen;
 mod view;
 

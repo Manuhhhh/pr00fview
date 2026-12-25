@@ -151,6 +151,12 @@ fn main() {
         cli::Mode::Wait => process::exit(agents::wait()),
         cli::Mode::Status(target) => process::exit(agents::status(target.as_deref())),
         cli::Mode::Close(target) => process::exit(agents::close(target.as_deref())),
+        cli::Mode::TaskAdd {
+            title,
+            batch,
+            branch,
+        } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
+        cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         _ => {}
     }
     // The execution port takes an absolute workspace, including for a CLI-opened project.
@@ -225,6 +231,7 @@ fn main() {
         save_language: verify_core::preferences::save_language,
         save_preference: verify_core::preferences::save_preference,
         worker_instructions: verify_core::terminal::agents::worker_instructions,
+        tasks: verify_core::task_list::load,
         ai_choices: verify_core::preferences::ai_choices,
         pictures: Arc::new(verify_core::picture::LocalPictures),
         sounds: Arc::new(verify_core::sound::LocalSounds),

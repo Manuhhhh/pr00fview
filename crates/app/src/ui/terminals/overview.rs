@@ -6,8 +6,26 @@ use list::Name;
 use pr00fview_core::domain::terminal_overview::{
     Place, ProjectGroup, TabFacts, Tree, arrange, finished, group, place,
 };
+use pr00fview_core::domain::{
+    task_list::{TaskList, TaskState},
+    terminal_overview::{WorkerState, worker_state},
+};
 use pr00fview_core::ports::git::Entry;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+/// A line of the task list of a project.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ui) enum TaskRow {
+    /// The header of a batch with something left.
+    Batch(String),
+    Task {
+        id: u64,
+        title: String,
+        state: TaskState,
+    },
+    /// A finished batch and how many tasks it had: one line, so old ones take no room.
+    Finished(String, usize),
+}
 
 /// What closes together: a whole project, or one of its working folders.
 pub(in crate::ui) type Group = (bool, PathBuf);
@@ -16,6 +34,8 @@ pub(in crate::ui) type Group = (bool, PathBuf);
 pub(in crate::ui) struct Overview {
     /// Where each folder with a terminal belongs; one not read yet is a project of its own.
     places: HashMap<PathBuf, Place>,
+    /// The task list of each project, by its main folder, as last read.
+    tasks: BTreeMap<PathBuf, TaskList>,
     /// By working folder; absent until Git answers, and outside Git.
     changes: HashMap<PathBuf, Changes>,
     /// The group whose close was pressed once.
@@ -82,6 +102,19 @@ fn places(services: &Services, folders: HashSet<PathBuf>) -> HashMap<PathBuf, Pl
         .collect()
 }
 
+/// How often an open panel reads the task lists again.
+const TASK_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn task_state(state: TaskState) -> (&'static str, u32) {
+    match state {
+        TaskState::Pending => (tr("Pendiente", "Pending"), ink::muted()),
+        TaskState::InProgress => (tr("En curso", "In progress"), ink::white()),
+        TaskState::NeedsYou => (tr("Te necesita", "Needs you"), ink::amber()),
+        TaskState::Reported => (tr("Reportada", "Reported"), ink::white()),
+        TaskState::Done => (tr("Hecha", "Done"), ink::green()),
+    }
+}
+
 fn folder_name(folder: &Path) -> String {
     folder
         .file_name()
@@ -95,7 +128,9 @@ impl ReviewView {
     /// before stays on screen meanwhile.
     pub(in crate::ui) fn place_terminals(&mut self, cx: &mut Context<Self>) {
         let sessions = self.terminals.sessions.all();
-        let folders: HashSet<PathBuf> = sessions.iter().map(|s| s.cwd.clone()).collect();
+        let mut folders: HashSet<PathBuf> = sessions.iter().map(|s| s.cwd.clone()).collect();
+        // The open project lists its tasks also without a terminal.
+        folders.extend(self.root.clone());
         let services = self.services.clone();
         let job = cx
             .background_executor()
@@ -106,6 +141,7 @@ impl ReviewView {
                 let folders = found.values().map(|at| at.worktree.clone()).collect();
                 v.terminals.overview.places = found;
                 v.count_changes(folders, cx);
+                v.load_tasks(cx);
                 cx.notify();
             })
             .ok();
@@ -134,6 +170,166 @@ impl ReviewView {
             })
             .detach();
         }
+    }
+
+    /// How the terminals working on `branch` of `project` are: those with an agent or
+    /// spawned by another, with something still running. `None` without any.
+    fn branch_worker(&self, project: &Path, branch: &str) -> Option<WorkerState> {
+        let terminals = &self.terminals;
+        let mut tabs = Vec::new();
+        let mut found = false;
+        for session in terminals.sessions.all() {
+            let on_branch = terminals
+                .overview
+                .places
+                .get(&session.cwd)
+                .is_some_and(|at| at.project == project && at.branch.as_deref() == Some(branch));
+            let running = session
+                .tabs
+                .iter()
+                .any(|t| matches!(t.state, TabState::Starting | TabState::Live));
+            let worker = terminals.sessions.orchestrator(session.id).is_some()
+                || terminals.session_agent(session).is_some();
+            if on_branch && running && worker {
+                found = true;
+                tabs.extend(
+                    session
+                        .tabs
+                        .iter()
+                        .map(|t| terminals.agent(t.id).and_then(|a| a.activity)),
+                );
+            }
+        }
+        found.then(|| worker_state(tabs))
+    }
+
+    /// The task list of `project` as the panel draws it, the current batch first.
+    pub(in crate::ui) fn task_rows(&self, project: &Path) -> Vec<TaskRow> {
+        let Some(list) = self.terminals.overview.tasks.get(project) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        for batch in list.batches() {
+            if batch.finished {
+                rows.push(TaskRow::Finished(batch.name.into(), batch.tasks.len()));
+                continue;
+            }
+            rows.push(TaskRow::Batch(batch.name.into()));
+            for task in batch.tasks {
+                let worker = task.branch.as_deref();
+                let worker = worker.and_then(|branch| self.branch_worker(project, branch));
+                rows.push(TaskRow::Task {
+                    id: task.id,
+                    title: task.title.clone(),
+                    state: task.state(worker),
+                });
+            }
+        }
+        rows
+    }
+
+    /// What Git and the store would have answered.
+    #[cfg(test)]
+    pub(in crate::ui) fn assume_tasks(&mut self, places: &[Place], project: &Path, list: TaskList) {
+        let places = places.iter().map(|at| (at.worktree.clone(), at.clone()));
+        self.terminals.overview.places = places.collect();
+        self.terminals.overview.tasks = BTreeMap::from([(project.to_path_buf(), list)]);
+    }
+
+    /// Reads the task list of every project the panel knows, off the GPUI thread.
+    pub(in crate::ui) fn load_tasks(&mut self, cx: &mut Context<Self>) {
+        let places = self.terminals.overview.places.values();
+        let projects: HashSet<PathBuf> = places.map(|at| at.project.clone()).collect();
+        let read = self.services.tasks;
+        let job = cx.background_executor().spawn(async move {
+            projects
+                .into_iter()
+                .map(|project| (read(&project), project))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            this.update(cx, |v, cx| {
+                let mut tasks = BTreeMap::new();
+                for (read, project) in found {
+                    match read {
+                        Ok(list) if !list.tasks.is_empty() => {
+                            tasks.insert(project, list);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            v.notice = Some(localize!(
+                                "No se pudo leer la lista de tareas: {e}",
+                                "Could not read the task list: {e}"
+                            ));
+                        }
+                    }
+                }
+                if v.terminals.overview.tasks != tasks {
+                    v.terminals.overview.tasks = tasks;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Notices what agents write to the task lists while the panel is open.
+    pub(in crate::ui) fn watch_tasks(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TASK_POLL).await;
+                let looked = this.update(cx, |v, cx| {
+                    if v.nav.shows(Panel::Terminals) {
+                        v.load_tasks(cx);
+                    }
+                });
+                if looked.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The lines of the task list of `project`, under its header.
+    fn task_list_view(&self, project: &Path) -> Vec<gpui::AnyElement> {
+        let line = || row().gap(zpx(6.)).px(zpx(12.)).text_size(zpx(12.));
+        let muted = || line().text_color(rgb(ink::muted()));
+        self.task_rows(project)
+            .into_iter()
+            .map(|found| match found {
+                TaskRow::Batch(name) => muted()
+                    .h(zpx(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(localize!("Tanda {}", "Batch {}", name))
+                    .into_any_element(),
+                TaskRow::Finished(name, count) => muted()
+                    .h(zpx(22.))
+                    .child(localize!(
+                        "Tanda {} · hechas: {}",
+                        "Batch {} · done: {}",
+                        name,
+                        count
+                    ))
+                    .into_any_element(),
+                TaskRow::Task { id, title, state } => {
+                    let (text, color) = task_state(state);
+                    line()
+                        .py(zpx(2.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(ink::muted()))
+                                .child(id.to_string()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(div().flex_none().text_color(rgb(color)).child(text))
+                        .into_any_element()
+                }
+            })
+            .collect()
     }
 
     /// Those a bulk close may end: nothing pinned and no agent in progress.
@@ -272,7 +468,37 @@ impl ReviewView {
         let done = self.finished_terminals().len();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let workers = self.worker_summaries();
-        for (at, project) in self.overview_groups(cx).into_iter().enumerate() {
+        let groups = self.overview_groups(cx);
+        // The open project has its list also when none of its terminals is here.
+        let searched = self
+            .nav
+            .field(Field::Terminals)
+            .read(cx)
+            .text()
+            .trim()
+            .is_empty();
+        let open = self
+            .root
+            .as_ref()
+            .and_then(|root| self.terminals.overview.places.get(root))
+            .map(|at| at.project.clone())
+            .filter(|project| searched && groups.iter().all(|g| g.folder != *project));
+        if let Some(project) = open {
+            let tasks = self.task_list_view(&project);
+            if !tasks.is_empty() {
+                rows.push(
+                    row()
+                        .px(zpx(12.))
+                        .h(zpx(28.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(ink::white()))
+                        .child(folder_name(&project))
+                        .into_any_element(),
+                );
+                rows.extend(tasks);
+            }
+        }
+        for (at, project) in groups.into_iter().enumerate() {
             let sessions = project.worktrees.iter().flat_map(|w| w.sessions.clone());
             let ids: Vec<u64> = sessions.collect();
             let total = ids.len();
@@ -305,6 +531,7 @@ impl ReviewView {
                     .children(self.group_close(element, key, ids, cx))
                     .into_any_element(),
             );
+            rows.extend(self.task_list_view(&project.folder));
             // A worker goes under its orchestrator, whatever folder it works in.
             let sessions = &self.terminals.sessions;
             let arranged = arrange(&project, |id| sessions.orchestrator(id));

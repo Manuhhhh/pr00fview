@@ -134,6 +134,8 @@ pub struct Services {
     pub save_preference: fn(&str, &str) -> io::Result<()>,
     /// What the user wrote for every worker. Blocking.
     pub worker_instructions: fn() -> io::Result<Option<String>>,
+    /// The task list of a project, by its main folder. Blocking.
+    pub tasks: fn(&Path) -> io::Result<pr00fview_core::domain::task_list::TaskList>,
     /// The stored AI choices, after changing one.
     pub ai_choices:
         fn(Option<(pr00fview_core::domain::agent::AiFeature, bool)>) -> io::Result<String>,
@@ -3189,6 +3191,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         v.terminals.window_active = window.is_window_active();
                         v.watch_disk(cx);
                         v.watch_drafts(cx);
+                        v.watch_tasks(cx);
                         v.watch_extensions(cx);
                         let view = cx.entity().downgrade();
                         window.on_window_should_close(cx, move |_, cx| {
@@ -3316,6 +3319,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         | Mode::Close(_)
                         | Mode::Status(_)
                         | Mode::Report(_)
+                        | Mode::TaskAdd { .. }
+                        | Mode::TaskDone(_)
                         | Mode::Wait => {}
                         Mode::Files(target) => {
                             view.targets = vec![target];

@@ -1574,3 +1574,53 @@ fn the_closed_side_bar_names_an_orchestrator_with_its_workers() {
         assert_eq!(name(worker), "web");
     });
 }
+
+fn at(
+    project: &str,
+    folder: &str,
+    branch: &str,
+) -> pr00fview_core::domain::terminal_overview::Place {
+    pr00fview_core::domain::terminal_overview::Place {
+        project: project.into(),
+        worktree: folder.into(),
+        branch: Some(branch.into()),
+    }
+}
+
+#[test]
+fn a_task_shows_how_the_worker_on_its_branch_is() {
+    use crate::ui::terminals::TaskRow;
+    use pr00fview_core::domain::task_list::{TaskList, TaskState};
+    with_view(|v, cx| {
+        with_workers(v, cx);
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("old", Some("0"), None);
+        list.finish(1);
+        list.add("waits", Some("1"), Some("feat/x"));
+        list.add("nobody", Some("1"), Some("main"));
+        // The worker that waits for an answer is in /w/web, a plain shell in /w/api.
+        let places = [
+            at("/w/api", "/w/web", "feat/x"),
+            at("/w/api", "/w/plain", "main"),
+        ];
+        v.assume_tasks(&places, &project, list);
+        v.terminals.sessions.create(Path::new("/w/plain"));
+
+        let task = |id, title: &str, state| TaskRow::Task {
+            id,
+            title: title.into(),
+            state,
+        };
+        assert_eq!(
+            v.task_rows(&project),
+            [
+                TaskRow::Batch("1".into()),
+                task(2, "waits", TaskState::NeedsYou),
+                task(3, "nobody", TaskState::Pending),
+                TaskRow::Finished("0".into(), 1),
+            ]
+        );
+        assert_eq!(v.task_rows(Path::new("/w/web")), []);
+    });
+}

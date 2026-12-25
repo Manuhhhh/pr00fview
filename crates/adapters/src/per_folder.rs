@@ -27,7 +27,7 @@ impl PerFolder {
         }
     }
 
-    fn file(&self, root: &Path) -> io::Result<PathBuf> {
+    pub fn file(&self, root: &Path) -> io::Result<PathBuf> {
         let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
         // One folder has several spellings here, and its file must be found from any.
         #[cfg(windows)]
