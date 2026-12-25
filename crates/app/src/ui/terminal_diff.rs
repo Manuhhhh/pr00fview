@@ -8,6 +8,7 @@ use gpui::{ListOffset, MouseButton, Pixels, Point, ScrollHandle, list};
 use pr00fview_core::domain::diff::{FileOpen, open_file};
 use pr00fview_core::domain::dotenv::{is_dotenv, mask_diff};
 use pr00fview_core::domain::highlight::language_name;
+use pr00fview_core::domain::note::{Anchor, Pick, Side, Unpicked, pick};
 use pr00fview_core::ports::navigation::Change;
 
 struct FileMenu {
@@ -69,6 +70,8 @@ enum DiffRow {
     Title(usize),
     Code(usize, usize),
     Error(usize),
+    /// A note of the user, under its lines.
+    Note(u64),
     Cut,
 }
 
@@ -115,6 +118,9 @@ pub(super) struct DiffPanel {
     selection: Option<(Spot, Spot)>,
     /// The button is down on the diffs: moving extends the selection.
     selecting: bool,
+    /// The notes whose text is in the folder, and those that a row shows.
+    notes: Vec<(u64, Anchor)>,
+    placed: HashSet<u64>,
 }
 
 impl Default for DiffPanel {
@@ -140,6 +146,8 @@ impl Default for DiffPanel {
             collapsed: HashSet::new(),
             selection: None,
             selecting: false,
+            notes: Vec::new(),
+            placed: HashSet::new(),
         }
     }
 }
@@ -378,8 +386,11 @@ impl ReviewView {
         let epoch = diff.epoch;
         if diff.folder.as_ref() != Some(&folder) {
             diff.turn_to(folder.clone());
+            self.load_notes(&folder, cx);
+            self.mark_notes();
         }
-        let seen = diff.seen.filter(|_| only_news);
+        let seen = self.terminals.diff.seen.filter(|_| only_news);
+        let read = folder.clone();
         let git = self.services.navigation.clone();
         let highlight = self.services.highlight.clone();
         let job = cx.background_executor().spawn(async move {
@@ -395,9 +406,10 @@ impl ReviewView {
                     return;
                 }
                 diff.loading = false;
-                if let Some((found, read)) = news {
+                if let Some((found, answer)) = news {
                     diff.seen = Some(found);
-                    diff.show(read);
+                    diff.show(answer);
+                    v.follow_notes(&read, cx);
                     cx.notify();
                 }
             })
@@ -446,7 +458,8 @@ impl ReviewView {
                         .text_color(rgb(ink::muted()))
                         .child(message),
                 )
-                .children(init);
+                .children(init)
+                .children(self.terminal_notes(cx));
         }
         let added = diff.files.iter().map(|f| f.added).sum();
         let removed = diff.files.iter().map(|f| f.removed).sum();
@@ -502,6 +515,15 @@ impl ReviewView {
                         },
                     )),
             )
+            .children(self.terminal_notes(cx))
+    }
+
+    /// Scrolls the diffs to the file at `path`.
+    pub(super) fn jump_to_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let files = &self.terminals.diff.files;
+        if let Some(file) = files.iter().position(|f| f.path == path) {
+            self.jump_to_file(file, cx);
+        }
     }
 
     pub(super) fn has_file_menu(&self) -> bool {
@@ -907,6 +929,11 @@ impl ReviewView {
                 )))
                 .child(diff.files[f].error.clone().unwrap_or_default())
                 .into_any_element(),
+            DiffRow::Note(id) => div()
+                .w_full()
+                .py(zpx(3.))
+                .children(self.inline_note(id, cx))
+                .into_any_element(),
             DiffRow::Cut => line
                 .py(zpx(8.))
                 .text_color(rgb(theme::legible(
@@ -922,7 +949,56 @@ impl ReviewView {
     }
 }
 
+impl FileDiff {
+    /// The last line on screen of those a note is about.
+    fn row_of(&self, note: &Anchor) -> Option<usize> {
+        self.lines.iter().rposition(|line| {
+            let on_side = match note.side {
+                // An unchanged line carries its number in the new file.
+                Side::Old => line.kind == Kind::Removed,
+                Side::New => matches!(line.kind, Kind::Added | Kind::Context),
+            };
+            on_side && (note.first..=note.last()).contains(&line.number)
+        })
+    }
+}
+
 impl DiffPanel {
+    pub(super) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    pub(super) fn placed(&self) -> &HashSet<u64> {
+        &self.placed
+    }
+
+    pub(super) fn set_notes(&mut self, notes: Vec<(u64, Anchor)>) {
+        // Another text or state changes the height of its row too.
+        if !notes.is_empty() || !self.notes.is_empty() {
+            self.notes = notes;
+            self.rebuild();
+        }
+    }
+
+    /// The file and the whole lines the selection touches; a press alone is on its line.
+    pub(super) fn chosen(&self) -> Option<Result<(String, Pick), Unpicked>> {
+        let (anchor, head) = self.selection?;
+        let (start, end) = (anchor.min(head), anchor.max(head));
+        if start.0 != end.0 {
+            return Some(Err(Unpicked::Nothing));
+        }
+        let file = self.files.get(start.0)?;
+        // Dragged down to where a line begins: that line is not chosen.
+        let last = if end.2 == 0 && end.1 > start.1 {
+            end.1 - 1
+        } else {
+            end.1
+        };
+        let lines = file.lines.get(start.1..=last)?;
+        let picked = pick(lines.iter().map(|l| (l.kind, l.number, &*l.text)));
+        Some(picked.map(|pick| (file.path.clone(), pick)))
+    }
+
     pub(super) fn list(&self) -> &ListState {
         &self.list
     }
@@ -985,7 +1061,7 @@ impl DiffPanel {
     }
 
     /// A press at `at`: a double click takes the word there, a single one starts a drag.
-    fn select_from(&mut self, at: Spot, clicks: usize) {
+    pub(super) fn select_from(&mut self, at: Spot, clicks: usize) {
         self.selecting = clicks < 2;
         let (file, line, offset) = at;
         self.selection = Some((at, at));
@@ -999,7 +1075,7 @@ impl DiffPanel {
         }
     }
 
-    fn select_to(&mut self, at: Spot) {
+    pub(super) fn select_to(&mut self, at: Spot) {
         if self.selecting
             && let Some((_, head)) = &mut self.selection
         {
@@ -1060,6 +1136,7 @@ impl DiffPanel {
     fn rebuild(&mut self) {
         let top = self.list.logical_scroll_top();
         let mut rows = Vec::new();
+        let mut placed = HashSet::new();
         for (f, file) in self.files.iter().enumerate() {
             if file.generated && !self.show_generated {
                 continue;
@@ -1067,13 +1144,28 @@ impl DiffPanel {
             rows.push(DiffRow::Title(f));
             if !self.collapsed.contains(&file.path) {
                 rows.extend(file.error.is_some().then_some(DiffRow::Error(f)));
-                rows.extend((0..file.lines.len()).map(|l| DiffRow::Code(f, l)));
+                let mut notes: Vec<_> = self
+                    .notes
+                    .iter()
+                    .filter(|(_, anchor)| anchor.file == file.path)
+                    .filter_map(|(id, anchor)| Some((file.row_of(anchor)?, *id)))
+                    .collect();
+                notes.sort_unstable();
+                let mut notes = notes.into_iter().peekable();
+                for l in 0..file.lines.len() {
+                    rows.push(DiffRow::Code(f, l));
+                    while let Some((_, id)) = notes.next_if(|(at, _)| *at == l) {
+                        rows.push(DiffRow::Note(id));
+                        placed.insert(id);
+                    }
+                }
             }
         }
         rows.extend(self.cut.then_some(DiffRow::Cut));
         self.list.splice(0..self.list.item_count(), rows.len());
         self.list.scroll_to(top);
         self.rows = rows;
+        self.placed = placed;
     }
 }
 

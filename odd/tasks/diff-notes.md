@@ -1,6 +1,6 @@
 # Notes on a diff, sent to an agent
 
-Objective: write notes on lines of a diff and leave them, together, in the prompt of a chosen agent. Status: plan only, nothing implemented or authorized. Order: 1 of 6; `pr-feedback.md` and `compare-attempts.md` build on it. Proposed branch: `feature/diff-notes` from `develop`.
+Objective: write notes on lines of a diff and leave them, together, in the prompt of a chosen agent. Status: authorized on 2026-12-25 (L4); T1 to T6 implemented, not published. Order: 1 of 6; `pr-feedback.md` and `compare-attempts.md` build on it. Branch: `feature/diff-notes` from `develop`.
 Delivery: ask-on-risk. Runner: focused `./flint test --locked -p <crate> <filter>` while iterating, `make ci` before publishing.
 
 ## Specs
@@ -22,12 +22,12 @@ Out of scope: publishing notes as comments of a pull request, replies in threads
 
 ## Tasks
 
-- T1 S1 S3 S7: domain in `crates/core/src/domain/`: note, anchor, following its text, and the message built from several notes. Pure, tested without a window. Inline. Pending. Risk: none.
-- T2 S4 S5 S6: a delivery from the window to a chosen terminal, in the terminal service. Reuse the checks of `Service::tell` instead of copying them. Inline. Pending. Risk: item 3 (messages between window and service).
-- T3 S9: port and adapter that store the notes, following the drafts (`ports/drafts.rs`, `adapters/src/drafts.rs`). Inline. Pending. Risk: none.
-- T4 S1 S2 S4 S8: notes in the diff beside the terminal (`ui/terminal_diff.rs`), which already has line selection. Depends on T1 to T3. Inline. Pending. Risk: none.
-- T5 S2: the same notes in the comparison of **Git changes** (`ui/navigation/git.rs`). Depends on T4. Inline. Pending. Risk: none.
-- T6: README, shortcuts in the keymap and both languages. Inline. Pending. Risk: none.
+- T1 S1 S3 S7: domain in `crates/core/src/domain/`: note, anchor, following its text, and the message built from several notes. Pure, tested without a window. Inline. Done: a128d8f. Risk: none.
+- T2 S4 S5 S6: a delivery from the window to a chosen terminal, in the terminal service. Reuse the checks of `Service::tell` instead of copying them. Inline. Done: 62f214c. Risk: item 3 (messages between window and service).
+- T3 S9: port and adapter that store the notes, following the drafts (`ports/drafts.rs`, `adapters/src/drafts.rs`). Inline. Done: a128d8f. Risk: none.
+- T4 S1 S2 S4 S8: notes in the diff beside the terminal (`ui/terminal_diff.rs`), which already has line selection. Depends on T1 to T3. Inline. Done: the commit that adds `ui/notes.rs`. Risk: none.
+- T5 S2: the same notes in the comparison of **Git changes** (`ui/navigation/git.rs`). Depends on T4. Inline. Done: same commit as T4. Risk: none.
+- T6: README, shortcuts in the keymap and both languages. Inline. Done: same commit as T4. Risk: none.
 
 T1 to T4 are the first usable version.
 
@@ -47,10 +47,13 @@ T1 to T4 are the first usable version.
 
 ## Open points
 
-- Shortcut to add a note: choose one that is free in `domain/keymap.rs`.
+- None. The shortcut is `Ctrl+Shift+N` (`add-note`).
 
 ## Log
 
 - L1: 2026-12-24, original requests, verbatim: "Compara este IDE con el IDE Orca y decime que  poodríamos agregar" and, after the comparison, "Redacta en odd todo lo que agregarías."
 - L2: 2026-12-24, reference: [Orca, Annotate AI Diff](https://orca.dev/docs/review/annotate-ai-diff), read but not tried. It batches comments on purpose, keeps them pinned through edits and lets the user resolve them. Taken from it: S3, S4 and S8. Different here: the message is never submitted.
 - L3: 2026-12-24, read in the code: `Service::tell`, `letter`, `Command::Paste` and the selection of `terminal_diff.rs`. No code was changed.
+- L4: 2026-12-25, user, verbatim: "Vamos con eso", in answer to the proposal to start with this plan. It authorizes T1 to T6.
+- L5: 2026-12-25, T1 to T3. An earlier terminal service ignores the notes command in silence, so `wire::VERSION` stays at 2 and the window says after 4 seconds that nobody answered.
+- L6: 2026-12-25, T4 to T6. Tests were written beside the code: RED was not observed before it. Limits: in **Git changes** only the new side takes notes, because its old side has no selection; two copies of the app on one folder overwrite each other's notes; the interface was tested in headless windows, not looked at on a screen.

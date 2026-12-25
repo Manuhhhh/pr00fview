@@ -337,3 +337,23 @@ fn a_comparison_never_runs_a_configured_filter() {
     assert!(git(root, &["config", "filter.example.clean", "false"]));
     assert!(Project.sides(root, &status.entries[0]).is_err());
 }
+
+#[test]
+fn the_committed_text_of_a_file_is_read_whatever_the_index_and_the_disk_hold() {
+    let dir = repository();
+    let root = dir.path().join("sub [x]");
+    fs::create_dir(&root).unwrap();
+    // Before the first commit there is nothing to read.
+    assert!(Project.committed(&root, Path::new("a b.rs")).is_err());
+    fs::write(root.join("a b.rs"), "one\n").unwrap();
+    fs::write(root.join("bin"), b"\0\x01").unwrap();
+    commit_all(dir.path());
+    fs::write(root.join("a b.rs"), "two\n").unwrap();
+    assert!(git(dir.path(), &["add", "-A"]));
+    fs::remove_file(root.join("a b.rs")).unwrap();
+
+    let read = |path: &str| Project.committed(&root, Path::new(path));
+    assert_eq!(read("a b.rs").unwrap().as_deref(), Some("one\n"));
+    assert_eq!(read("new.rs").unwrap(), None);
+    assert!(read("bin").is_err());
+}

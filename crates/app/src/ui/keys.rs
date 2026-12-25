@@ -226,6 +226,10 @@ fn title(command: Command) -> &'static str {
             "Sangría o aceptar la sugerencia",
             "Indent or take the suggestion",
         ),
+        AddNote => tr(
+            "Nota sobre las líneas del diff",
+            "Note on the lines of the diff",
+        ),
         TerminalCopy => tr("Copiar de la terminal", "Copy from the terminal"),
         TerminalPaste => tr("Pegar en la terminal", "Paste into the terminal"),
         PreviousTheorem => tr("Teorema anterior", "Previous theorem"),

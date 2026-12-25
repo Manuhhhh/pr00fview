@@ -40,6 +40,7 @@ pub use surface::PanelInfo;
 pub use theme::set_palettes;
 pub use update::Updates;
 mod navigation;
+mod notes;
 mod own_extensions;
 mod panel;
 mod panes;
@@ -133,6 +134,8 @@ pub struct Services {
     pub recent: Arc<dyn pr00fview_core::ports::recent::RecentWorkspaces>,
     /// Unsaved edits between runs. Blocking; off the GPUI thread except as the window closes.
     pub drafts: Arc<dyn pr00fview_core::ports::drafts::Drafts>,
+    /// Notes on diffs between runs. Blocking; off the GPUI thread except as the window closes.
+    pub notes: Arc<dyn pr00fview_core::ports::notes::Notes>,
     /// Plays the agents' sounds. Blocking; never called on the GPUI thread.
     pub sounds: Arc<dyn pr00fview_core::ports::sound::Sounds>,
     pub navigation: Arc<dyn Navigation>,
@@ -767,6 +770,7 @@ struct ReviewView {
     /// The open files and where their bar is scrolled.
     windows: windows::Windows,
     kept: drafts::Kept,
+    notes: notes::Notes,
     /// The user's choice in the Lean pane. Not persisted; it acts only with a ready check.
     statement_filter: StatementFilter,
     /// Function index shown at each position of the Lean list. Recomputed only when the filter,
@@ -3139,6 +3143,7 @@ impl Render for ReviewView {
             )
             .child(self.footer(width >= zpx(720.), &verdicts, cx))
             .children(self.file_menu(cx))
+            .children(self.notes_menu(cx))
             .children(self.explorer_menu(cx))
             .children(self.item_menu(cx))
             .children(self.editor_menu(cx))
@@ -3266,7 +3271,11 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         v.watch_extensions(cx);
                         let view = cx.entity().downgrade();
                         window.on_window_should_close(cx, move |_, cx| {
-                            view.update(cx, |v, cx| v.flush_drafts(cx)).ok();
+                            view.update(cx, |v, cx| {
+                                v.flush_drafts(cx);
+                                v.flush_notes();
+                            })
+                            .ok();
                             true
                         });
                         v.watch_git(cx);
@@ -3299,6 +3308,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         execution: Default::default(),
                         nav: Navigator::new(cx),
                         terminals: terminals::Terminals::new(cx),
+                        notes: notes::Notes::new(cx),
                         find: find::Find::new(cx),
                         menus: Default::default(),
                         selector: Default::default(),

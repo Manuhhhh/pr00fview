@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 /// How often changed drafts are written down.
 const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-type Order = Mutex<HashMap<PathBuf, u64>>;
+pub(super) type Order = Mutex<HashMap<PathBuf, u64>>;
 
 #[derive(Default)]
 pub(super) struct Kept {
@@ -26,7 +26,21 @@ pub(super) struct Kept {
     unread: Option<PathBuf>,
 }
 
-/// Writes unless a newer write of the same workspace got there first.
+/// Runs `save` unless a newer write of the same workspace got there first.
+pub(super) fn ordered(
+    order: &Order,
+    number: u64,
+    root: &Path,
+    save: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let mut made = order.lock().unwrap_or_else(PoisonError::into_inner);
+    if made.get(root).is_some_and(|newest| *newest > number) {
+        return Ok(());
+    }
+    made.insert(root.to_path_buf(), number);
+    save()
+}
+
 fn write(
     store: &dyn Drafts,
     order: &Order,
@@ -34,12 +48,7 @@ fn write(
     root: &Path,
     drafts: &[Unsaved],
 ) -> io::Result<()> {
-    let mut made = order.lock().unwrap_or_else(PoisonError::into_inner);
-    if made.get(root).is_some_and(|newest| *newest > number) {
-        return Ok(());
-    }
-    made.insert(root.to_path_buf(), number);
-    store.save(root, drafts)
+    ordered(order, number, root, || store.save(root, drafts))
 }
 
 fn fingerprint(drafts: &[Unsaved]) -> u64 {

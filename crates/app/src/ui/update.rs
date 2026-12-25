@@ -88,6 +88,7 @@ impl ReviewView {
         let program = program.clone();
         // What is being written is kept for the next start.
         self.flush_drafts(cx);
+        self.flush_notes();
         cx.set_restart_path(program);
         cx.restart();
     }

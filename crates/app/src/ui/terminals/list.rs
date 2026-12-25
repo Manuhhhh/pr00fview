@@ -35,7 +35,7 @@ fn row_state(session: &Session) -> Option<&'static str> {
 }
 
 /// What an agent said, or that it said nothing.
-pub(super) fn activity_text(activity: Option<Activity>) -> &'static str {
+pub(in crate::ui) fn activity_text(activity: Option<Activity>) -> &'static str {
     match activity {
         Some(Activity::Working) => tr("Trabajando", "Working"),
         Some(Activity::AwaitingReply) => tr("Esperando respuesta", "Waiting for response"),

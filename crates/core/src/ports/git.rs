@@ -186,6 +186,12 @@ pub trait GitRead: Send + Sync {
     /// a link, a submodule or a file too large. `patch` still describes it.
     fn sides(&self, root: &Path, entry: &Entry) -> io::Result<Option<Sides>>;
 
+    /// The text of a file in the last commit; `None` when it is not there.
+    fn committed(&self, root: &Path, path: &Path) -> io::Result<Option<String>> {
+        let _ = (root, path);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// The commits of the current branch, without using the network.
     fn history(&self, root: &Path, query: &Query) -> io::Result<History>;
     fn show(&self, root: &Path, sha: &str) -> io::Result<Commit>;

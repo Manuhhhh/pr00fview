@@ -314,6 +314,21 @@ impl GitRead for Project {
         }
     }
 
+    fn committed(&self, root: &Path, path: &Path) -> io::Result<Option<String>> {
+        let out = raw(git(root).args(["ls-tree", "-z", "HEAD", "--"]).arg(path))?;
+        // `<mode> <type> <id>`, a tab and the path.
+        let Some(record) = records(&out).next() else {
+            return Ok(None);
+        };
+        let facts = record.split(|b| *b == b'\t').next().unwrap_or_default();
+        let facts = String::from_utf8_lossy(facts);
+        match facts.split(' ').collect::<Vec<_>>()[..] {
+            ["100644" | "100755", "blob", id] => blob(root, id)?.map(Some),
+            _ => None,
+        }
+        .ok_or_else(|| io::Error::other("Not a text to compare"))
+    }
+
     fn history(&self, root: &Path, query: &Query) -> io::Result<History> {
         history::history(root, query)
     }

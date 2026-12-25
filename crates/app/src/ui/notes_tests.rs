@@ -1,0 +1,436 @@
+//! Notes from the keyboard to the prompt of an agent, against a fake folder and service.
+use super::*;
+use crate::ui::editor_regressions::{services_with, test_view};
+use gpui::{InputPreference, Keystroke, KeystrokeEvent, WindowHandle};
+use pr00fview_core::{
+    domain::{
+        agent::{Activity, Agent, Presence},
+        terminal::{Sessions, TabState},
+    },
+    ports::{
+        git::{
+            Commit, CommitFiles, Compared, Entry, GitRead, Group, History, Proposal, Query, Sides,
+            Status,
+        },
+        navigation::{Change, Hit},
+        terminal::{SavedList, TerminalHost, Update},
+    },
+};
+use std::sync::Mutex;
+
+/// One changed file, `a.rs`, that a program can change again.
+struct Folder {
+    old: &'static str,
+    now: Mutex<(String, String)>,
+}
+
+impl Folder {
+    fn new() -> Arc<Self> {
+        let folder = Self {
+            old: "one\ntwo\nend\n",
+            now: Mutex::default(),
+        };
+        folder.write(
+            "one\nTWO\nend\n",
+            "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n end\n",
+        );
+        Arc::new(folder)
+    }
+
+    fn write(&self, text: &str, patch: &str) {
+        *self.now.lock().unwrap() = (text.into(), patch.into());
+    }
+}
+
+impl Navigation for Folder {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec![])
+    }
+    fn search(&self, _: &Path, _: &[PathBuf], _: &str) -> Vec<Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(self.now.lock().unwrap().0.clone())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<Change>> {
+        Ok(vec![Change {
+            path: "a.rs".into(),
+            status: 'M',
+        }])
+    }
+    fn diff(&self, _: &Path, _: &Change) -> io::Result<String> {
+        Ok(self.now.lock().unwrap().1.clone())
+    }
+}
+
+impl GitRead for Folder {
+    fn status(&self, _: &Path) -> io::Result<Status> {
+        Ok(Status {
+            entries: vec![Entry {
+                group: Group::Unstaged,
+                path: "a.rs".into(),
+                old_path: None,
+                status: 'M',
+                lines: Some((1, 1)),
+            }],
+            ..Status::default()
+        })
+    }
+    fn patch(&self, _: &Path, _: &Entry) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn sides(&self, _: &Path, _: &Entry) -> io::Result<Option<Sides>> {
+        Ok(Some(Sides {
+            old: self.old.into(),
+            new: None,
+            modes: None,
+        }))
+    }
+    fn committed(&self, _: &Path, _: &Path) -> io::Result<Option<String>> {
+        Ok(Some(self.old.into()))
+    }
+    fn history(&self, _: &Path, _: &Query) -> io::Result<History> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn show(&self, _: &Path, _: &str) -> io::Result<Commit> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn commit_files(&self, _: &Path, _: &Compared) -> io::Result<CommitFiles> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn commit_patch(&self, _: &Path, _: &Compared, _: &Entry) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn commit_sides(&self, _: &Path, _: &Compared, _: &Entry) -> io::Result<Option<Sides>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn proposal(&self, _: &Path, _: &str, _: &str, _: usize) -> io::Result<Option<Proposal>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeHost {
+    sent: Arc<Mutex<Vec<Command>>>,
+    waiting: Arc<Mutex<Vec<Update>>>,
+}
+
+impl FakeHost {
+    /// What reached a terminal since the last call.
+    fn typed(&self) -> Vec<Command> {
+        let sent = std::mem::take(&mut *self.sent.lock().unwrap());
+        let typed = |c: &Command| matches!(c, Command::Notes { .. } | Command::Key(_));
+        sent.into_iter().filter(typed).collect()
+    }
+
+    fn answer(&self, v: &mut ReviewView, update: Update, cx: &mut Context<ReviewView>) {
+        self.waiting.lock().unwrap().push(update);
+        v.poll_terminals(cx);
+    }
+}
+
+impl TerminalHost for FakeHost {
+    fn send(&self, command: Command) {
+        self.sent.lock().unwrap().push(command);
+    }
+    fn poll(&self) -> Vec<Update> {
+        std::mem::take(&mut self.waiting.lock().unwrap())
+    }
+}
+
+type Script = Box<dyn FnOnce(&mut ReviewView, &mut Window, &mut Context<ReviewView>)>;
+
+fn step(
+    f: impl FnOnce(&mut ReviewView, &mut Window, &mut Context<ReviewView>) + 'static,
+) -> Script {
+    Box::new(f)
+}
+
+/// Runs each step on a window over `folder` and lets what it started land.
+fn run(folder: Arc<Folder>, steps: Vec<Script>) {
+    let ran = Arc::new(Mutex::new(0));
+    let (count, total) = (ran.clone(), steps.len());
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("unused"))),
+            Arc::new(|_, _| Err("unused".into())),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(|_, _| Ok(())),
+        );
+        services.navigation = folder.clone();
+        services.git = folder;
+        crate::ui::editor::bind_keys(cx);
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("/w/web"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window: WindowHandle<ReviewView> = open.await.expect("window");
+            for step in steps {
+                window.update(cx, step).expect("view");
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                *count.lock().unwrap() += 1;
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert_eq!(*ran.lock().unwrap(), total, "a step failed");
+}
+
+fn press(keys: &'static str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
+    let event = KeystrokeEvent {
+        keystroke: Keystroke::parse(keys).expect("keystroke"),
+        input_preference: InputPreference::KeyBindings,
+        action: None,
+        context_stack: Vec::new(),
+    };
+    v.intercept(&event, w, cx);
+}
+
+fn write(text: &str, v: &mut ReviewView, cx: &mut Context<ReviewView>) {
+    v.notes
+        .input
+        .update(cx, |input, cx| input.type_text(text, cx));
+}
+
+fn web() -> Place {
+    Place {
+        folder: "/w/web".into(),
+        source: None,
+    }
+}
+
+/// The notes of the open folder: place, text, sent and outdated.
+fn notes(v: &ReviewView) -> Vec<(String, String, bool, bool)> {
+    let notes = v.notes.of(&web());
+    let read = |n: &&Note| (location(n), n.text.clone(), n.sent, n.anchor.outdated);
+    notes.iter().map(read).collect()
+}
+
+fn one(place: &str, text: &str, sent: bool, outdated: bool) -> Vec<(String, String, bool, bool)> {
+    vec![(place.into(), text.into(), sent, outdated)]
+}
+
+/// Codex in another folder and Claude Code, on screen, in the one with changes.
+fn open_terminals(host: &FakeHost) -> (Script, u64) {
+    let mut sessions = Sessions::default();
+    let [api, web] = ["/w/api", "/w/web"].map(|folder| {
+        let id = sessions.create(Path::new(folder));
+        let tab = sessions.get(id).unwrap().active_tab().id;
+        sessions.set_state(tab, TabState::Live);
+        (id, tab)
+    });
+    let list = SavedList {
+        sessions,
+        visible: None,
+        close_without_asking: false,
+    };
+    let host = host.clone();
+    let open = step(move |v, w, cx| {
+        v.adopt_terminals(list, Box::new(host.clone()), cx);
+        host.answer(
+            v,
+            Update::Link(pr00fview_core::ports::terminal::Link::Connected),
+            cx,
+        );
+        for (tab, agent) in [(api.1, Agent::Codex), (web.1, Agent::ClaudeCode)] {
+            let presence = Presence {
+                agent,
+                activity: Some(Activity::Done),
+            };
+            host.answer(v, Update::Agent(tab, Some(presence)), cx);
+        }
+        v.open_terminal(web.0, w, cx);
+    });
+    (open, web.1)
+}
+
+#[test]
+fn a_note_goes_from_the_chosen_lines_to_the_prompt_and_says_what_became_of_it() {
+    let folder = Folder::new();
+    let host = FakeHost::default();
+    let (open, tab) = open_terminals(&host);
+    let (refused, left, disk) = (host.clone(), host.clone(), folder.clone());
+    run(
+        folder,
+        vec![
+            open,
+            step(move |v, w, cx| {
+                // Without lines chosen the key is the program's.
+                press("ctrl-shift-n", v, w, cx);
+                assert!(matches!(host.typed()[..], [Command::Key(_)]));
+
+                // From inside `one` to inside `TWO`, across the removed line.
+                v.terminals.diff.select_from((0, 1, 1), 1);
+                v.terminals.diff.select_to((0, 3, 2));
+                press("ctrl-shift-n", v, w, cx);
+                write("breaks X", v, cx);
+                press("shift-enter", v, w, cx);
+                write("see L2", v, cx);
+                press("enter", v, w, cx);
+                assert_eq!(host.typed(), []);
+            }),
+            step(|v, _, _| {
+                assert_eq!(notes(v), one("a.rs:1-2", "breaks X\nsee L2", false, false));
+                // It shows under its lines, and is kept.
+                assert_eq!(v.terminals.diff.placed().len(), 1);
+                let kept = v.services.notes.load(Path::new("/w/web")).unwrap();
+                assert_eq!(kept.len(), 1);
+                assert!(v.notes.unwritten.is_empty() && v.notes.writing.is_none());
+            }),
+            step(move |v, _, cx| {
+                // Those of the folder first.
+                let agents = v.note_agents(Path::new("/w/web"));
+                assert_eq!(agents[0].0, tab);
+                assert!(agents[0].1.starts_with("Claude Code") && agents[1].1.starts_with("Codex"));
+
+                v.send_notes(&web(), tab, cx);
+                let sent = refused.typed();
+                let [Command::Notes { id, tab: to, text }] = &sent[..] else {
+                    panic!("{sent:?}");
+                };
+                assert_eq!(*to, tab);
+                assert!(
+                    text.ends_with("a.rs, lines 1-2:\n```\none\nTWO\n```\nbreaks X\nsee L2"),
+                    "{text}"
+                );
+                // One at a time.
+                v.send_notes(&web(), tab, cx);
+                assert_eq!(refused.typed(), []);
+                let why = Err(Undelivered::Refused(Refusal::AwaitingReply));
+                refused.answer(v, Update::Notes(*id, why), cx);
+                assert!(!notes(v)[0].2 && v.notes.notice.is_some());
+            }),
+            step(move |v, w, cx| {
+                v.send_notes(&web(), tab, cx);
+                left.answer(v, Update::Notes(2, Ok(())), cx);
+                assert!(notes(v)[0].2 && v.notes.notice.is_none());
+                // Nothing is left to send.
+                left.typed();
+                v.send_notes(&web(), tab, cx);
+                assert_eq!(left.typed(), []);
+
+                // Another text has not been sent.
+                let id = v.notes.of(&web())[0].id;
+                v.edit_note(web(), id, w, cx);
+                write(".", v, cx);
+                press("enter", v, w, cx);
+                assert!(!notes(v)[0].2);
+            }),
+            step(move |v, _, cx| {
+                disk.write(
+                    "new\none\nTWO\nend\n",
+                    "@@ -1,3 +1,4 @@\n+new\n one\n-two\n+TWO\n end\n",
+                );
+                v.load_terminal_diff(cx);
+                disk.write("new\none\nTWO\nend\n", "@@ -1 +1 @@\n+new\n");
+            }),
+            step(|v, _, _| {
+                let seen = notes(v);
+                assert_eq!((&*seen[0].0, seen[0].3), ("a.rs:2-3", false));
+            }),
+        ],
+    );
+}
+
+#[test]
+fn a_note_whose_lines_were_edited_is_outdated_and_one_on_removed_lines_stays() {
+    let folder = Folder::new();
+    let host = FakeHost::default();
+    let (open, _) = open_terminals(&host);
+    let disk = folder.clone();
+    let note = |line: usize, text: &'static str| {
+        step(move |v, w, cx| {
+            // A press alone is on its line.
+            v.terminals.diff.select_from((0, line, 0), 1);
+            press("ctrl-shift-n", v, w, cx);
+            write(text, v, cx);
+            press("enter", v, w, cx);
+        })
+    };
+    run(
+        folder,
+        vec![
+            open,
+            note(2, "old"),
+            note(3, "new"),
+            step(move |v, _, cx| {
+                assert_eq!(v.terminals.diff.placed().len(), 2);
+                disk.write(
+                    "one\nother\nend\n",
+                    "@@ -1,3 +1,3 @@\n one\n-two\n+other\n end\n",
+                );
+                v.load_terminal_diff(cx);
+            }),
+            step(|v, w, cx| {
+                let states: Vec<_> = notes(v).into_iter().map(|n| (n.1, n.3)).collect();
+                assert_eq!(states, [("old".into(), false), ("new".into(), true)]);
+                assert_eq!(v.terminals.diff.placed().len(), 1);
+
+                // Escape keeps nothing, and the lines of a diff from before are refused.
+                v.terminals.diff.select_from((0, 3, 0), 1);
+                press("ctrl-shift-n", v, w, cx);
+                write("x", v, cx);
+                press("escape", v, w, cx);
+                assert!(v.notes.writing.is_none() && notes(v).len() == 2);
+            }),
+        ],
+    );
+}
+
+#[test]
+fn lines_that_changed_since_they_were_chosen_take_no_note_and_the_text_waits() {
+    let folder = Folder::new();
+    let host = FakeHost::default();
+    let (open, _) = open_terminals(&host);
+    let disk = folder.clone();
+    run(
+        folder,
+        vec![
+            open,
+            step(move |v, w, cx| {
+                v.terminals.diff.select_from((0, 3, 0), 1);
+                press("ctrl-shift-n", v, w, cx);
+                write("why", v, cx);
+                disk.write("one\nother\nend\n", "");
+                press("enter", v, w, cx);
+            }),
+            step(|v, w, cx| {
+                assert_eq!(notes(v), []);
+                assert!(v.notes.notice.is_some());
+                v.terminals.diff.select_from((0, 4, 0), 1);
+                v.start_note(w, cx);
+                assert_eq!(v.notes.input.read(cx).text(), "why");
+                press("enter", v, w, cx);
+            }),
+            step(|v, _, _| assert_eq!(notes(v), one("a.rs:3", "why", false, false))),
+        ],
+    );
+}
+
+#[test]
+fn a_comparison_takes_notes_that_the_diff_beside_the_terminal_shows_too() {
+    let folder = Folder::new();
+    let host = FakeHost::default();
+    let (open, _) = open_terminals(&host);
+    run(
+        folder,
+        vec![
+            step(|v, _, cx| {
+                v.nav.panel = Some(crate::ui::navigation::Panel::Git);
+                v.open_git(cx);
+            }),
+            step(|v, w, cx| {
+                v.git_select(0, 4..8, cx);
+                v.start_git_note(0, w, cx);
+                write("here", v, cx);
+                press("enter", v, w, cx);
+            }),
+            step(|v, _, _| assert_eq!(notes(v), one("a.rs:2", "here", false, false))),
+            open,
+            step(|v, _, _| assert_eq!(v.terminals.diff.placed().len(), 1)),
+        ],
+    );
+}

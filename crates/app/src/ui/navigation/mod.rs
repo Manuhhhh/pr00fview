@@ -979,6 +979,7 @@ impl ReviewView {
             || self.nav.quick.is_some()
             || self.nav.preview.is_some()
             || self.has_file_menu()
+            || self.notes_menu_open()
             || self.explorer_menu_open()
             || self.editor_menu_open();
         let usual = if covered {
@@ -1033,9 +1034,14 @@ impl ReviewView {
         }
         // A menu or a preview over a terminal: nothing typed goes to what is behind it.
         let covering = self.terminals.shown && self.nav.preview.is_some();
-        if self.has_file_menu() || self.explorer_menu_open() || self.editor_menu_open() || covering
+        if self.has_file_menu()
+            || self.notes_menu_open()
+            || self.explorer_menu_open()
+            || self.editor_menu_open()
+            || covering
         {
             if key == "escape" {
+                self.close_notes_menu();
                 self.close_file_menu();
                 self.close_explorer_menu();
                 self.close_editor_menu();
@@ -1052,6 +1058,21 @@ impl ReviewView {
         if self.nav.quick.is_none() {
             if self.root.is_some() && keys::pressed(Command::GoToFile, &event.keystroke) {
                 self.show_picker(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            // The box of a note takes what is typed: Enter and Escape decide.
+            match self.note_box_key(&event.keystroke, window, cx) {
+                Some(true) => {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                Some(false) => return,
+                None => {}
+            }
+            if keys::pressed(Command::AddNote, &event.keystroke) && self.start_note(window, cx) {
                 window.prevent_default();
                 cx.stop_propagation();
                 return;

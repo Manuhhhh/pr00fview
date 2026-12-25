@@ -190,6 +190,7 @@ commands! {
     SwapTab, "swap-tab", Everywhere, ["alt-shift-digit"];
     MoveTabLeft, "move-tab-left", Everywhere, ["alt-shift-left"];
     MoveTabRight, "move-tab-right", Everywhere, ["alt-shift-right"];
+    AddNote, "add-note", Everywhere, ["ctrl-shift-n"];
     ZoomIn, "zoom-in", Everywhere, ["ctrl-+", "ctrl-="];
     ZoomOut, "zoom-out", Everywhere, ["ctrl--"];
     ZoomReset, "zoom-reset", Everywhere, ["ctrl-0"];

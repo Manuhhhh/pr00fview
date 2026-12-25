@@ -10,6 +10,7 @@ use super::super::editor::{Colors, FoldClicked, Placed, Pressed, column_room, wr
 use super::super::{scrollbar, settings};
 use super::*;
 use super::{history, pulls};
+use crate::ui::notes::Place;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
 use crate::ui::windows::{WindowRef, unsaved_dot};
@@ -20,9 +21,14 @@ use pr00fview_core::domain::compare::{
 };
 use pr00fview_core::domain::diff::{PatchKind, PatchLine, patch_view};
 use pr00fview_core::domain::highlight::language_name;
+use pr00fview_core::domain::note::{Pick, Side as NoteSide};
 use pr00fview_core::domain::wrap::{Rows, comparison_rows};
 use pr00fview_core::ports::git::{Block, Entry, Group, Sides, Status};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashSet},
+    rc::Rc,
+};
 
 /// Height of a row of code, the same the editor paints.
 /// Height of a row of a comparison, in designed pixels.
@@ -466,7 +472,7 @@ impl ReviewView {
     }
 
     /// Reads the repository and shows the last chosen change, or the first one.
-    pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_git(&mut self, cx: &mut Context<Self>) {
         // The history has no comparison to open by itself.
         self.nav.git.open_next = self.git_tab() == settings::GitTab::Changes;
         if self.git_tab() == settings::GitTab::Pulls && self.nav.git.pulls.listed.is_none() {
@@ -565,6 +571,10 @@ impl ReviewView {
                         git.status = Status::default();
                         git.read = Some(Err(git_error(&e)));
                     }
+                }
+                if let Some(root) = v.root.clone() {
+                    v.load_notes(&root, cx);
+                    v.follow_notes(&root, cx);
                 }
                 v.publish_pending(cx);
                 v.follow_status(cx);
@@ -1674,6 +1684,90 @@ impl ReviewView {
             .children(self.commit_bar(cx))
             .when(find, |el| el.child(self.find_bar(cx)))
             .child(scroll)
+            .children(
+                self.notes_place()
+                    .and_then(|place| self.notes_strip(&place, &HashSet::new(), false, cx)),
+            )
+    }
+
+    /// What the notes of this comparison are kept under.
+    fn notes_place(&self) -> Option<Place> {
+        let view = self.nav.git.view.as_ref()?;
+        let sha = |c: &history::Opened| history::short(&c.commit.sha);
+        Some(Place {
+            folder: self.root.clone()?,
+            source: view.commit.as_ref().map(|c| format!("commit {}", sha(c))),
+        })
+    }
+
+    /// The lines selected in the new side of section `at`, or in the one with the keyboard,
+    /// with the whole text of that side. Without a selection, the line of the cursor.
+    pub(in crate::ui) fn git_chosen(
+        &self,
+        at: Option<usize>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Place, String, Pick, String)> {
+        if !self.git_view_shown() {
+            return None;
+        }
+        let sections = &self.nav.git.view.as_ref()?.sections;
+        let shown = |at: usize| match &sections[at].body {
+            Body::Text(_) if self.git_drafted(at) => Some(&self.editor.as_ref()?.editor),
+            Body::Text(text) => Some(&text.editor),
+            _ => None,
+        };
+        let focused = |at: &usize| {
+            shown(*at).is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+        };
+        let at = at.or_else(|| (0..sections.len()).find(focused))?;
+        let editor = shown(at)?.read(cx);
+        let (text, chosen) = (editor.text(), editor.selection());
+        let line_of = |offset: usize| text[..offset].matches('\n').count();
+        let first = line_of(chosen.start);
+        let mut last = line_of(chosen.end);
+        // Dragged down to where a line begins: that line is not chosen.
+        if last > first && text[..chosen.end].ends_with('\n') {
+            last -= 1;
+        }
+        let lines = text.split('\n').skip(first).take(last - first + 1);
+        let pick = Pick {
+            side: NoteSide::New,
+            first: first + 1,
+            lines: lines
+                .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+                .collect(),
+        };
+        let file = sections[at].entry.path.display().to_string();
+        Some((self.notes_place()?, file, pick, text.to_owned()))
+    }
+
+    /// Selects `range` in the new side of section `at`.
+    #[cfg(test)]
+    pub(in crate::ui) fn git_select(
+        &mut self,
+        at: usize,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Body::Text(text) = &self.nav.git.view.as_ref().expect("a comparison").sections[at].body
+        else {
+            panic!("a text comparison");
+        };
+        let editor = match self.git_drafted(at) {
+            true => self.editor.as_ref().expect("a draft").editor.clone(),
+            false => text.editor.clone(),
+        };
+        editor.update(cx, |e, cx| e.select_range(range, cx));
+    }
+
+    /// Scrolls the comparison to the file at `path`.
+    pub(in crate::ui) fn git_show_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let view = self.nav.git.view.as_ref();
+        if let Some(at) = view.and_then(|v| v.sections.iter().position(|s| s.entry.path == path)) {
+            self.git_show(at, cx);
+            self.git_load_near(cx);
+        }
     }
 
     /// Opens the fold the cursor of the draft moved into.
@@ -2035,6 +2129,18 @@ impl ReviewView {
                     .text_color(rgb(ink::muted()))
                     .children(location),
             )
+            .when(!deleted && matches!(section.body, Body::Text(_)), |el| {
+                el.child(
+                    tool_button(
+                        ("git-note", at),
+                        Icon::Plus,
+                        tr("Nota", "Note"),
+                        ink::white(),
+                        true,
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| v.start_git_note(at, w, cx))),
+                )
+            })
             .child(self.file_history_button(at, entry, cx))
             .when(!deleted || matches!(section.body, Body::Text(_)), |el| {
                 el.child(if deleted {

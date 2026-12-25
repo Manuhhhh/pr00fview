@@ -122,6 +122,7 @@ impl ReviewView {
             Update::Copied(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
+            Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
     }

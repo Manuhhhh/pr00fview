@@ -92,7 +92,7 @@ fn compared(commit: &Commit, parent: usize) -> Compared {
     }
 }
 
-fn short(sha: &str) -> String {
+pub(super) fn short(sha: &str) -> String {
     sha.chars().take(8).collect()
 }
 

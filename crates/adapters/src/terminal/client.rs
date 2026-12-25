@@ -284,11 +284,9 @@ impl Client {
                     self.push(Update::State(tab, TabState::Interrupted));
                 }
             }
-            Command::Notes { id, .. } => {
-                if !matches!(self.connection, Connection::Up { .. }) {
-                    self.push(Update::Notes(*id, Err(Undelivered::Disconnected)));
-                    return;
-                }
+            Command::Notes { id, .. } if !matches!(self.connection, Connection::Up { .. }) => {
+                self.push(Update::Notes(*id, Err(Undelivered::Disconnected)));
+                return;
             }
             _ => {}
         }

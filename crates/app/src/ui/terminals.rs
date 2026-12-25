@@ -7,6 +7,7 @@ mod grid;
 mod host;
 mod links;
 mod list;
+pub(in crate::ui) use list::activity_text;
 mod screen;
 mod view;
 
@@ -333,7 +334,12 @@ impl Terminals {
         self.link == Link::Connected && self.current_tab().map(|t| t.state) == Some(TabState::Live)
     }
 
-    fn command(&self, command: Command) {
+    /// The agent in the foreground of `tab`.
+    pub(in crate::ui) fn agent(&self, tab: u64) -> Option<Presence> {
+        self.agents.get(&tab).copied()
+    }
+
+    pub(in crate::ui) fn command(&self, command: Command) {
         if let Some(host) = &self.host {
             host.send(command);
         }
@@ -565,7 +571,7 @@ impl ReviewView {
     }
 
     /// The visible terminal takes the keyboard back; otherwise the review does.
-    fn focus_after_list_input(&self, window: &mut Window, cx: &mut App) {
+    pub(in crate::ui) fn focus_after_list_input(&self, window: &mut Window, cx: &mut App) {
         window.focus(
             if self.terminals.shown {
                 &self.terminals.focus

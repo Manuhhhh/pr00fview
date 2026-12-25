@@ -222,6 +222,7 @@ fn main() {
         sounds: Arc::new(verify_core::sound::LocalSounds),
         recent: Arc::new(verify_core::recent::UserRecent::for_user()),
         drafts: Arc::new(verify_core::drafts::UserDrafts::for_user()),
+        notes: Arc::new(verify_core::notes::UserNotes::for_user()),
         navigation: Arc::new(verify_core::navigation::Project),
         git: Arc::new(verify_core::navigation::Project),
         git_write: Arc::new(verify_core::navigation::Project),

@@ -7,7 +7,7 @@ use super::{
 };
 use std::{fmt::Write, path::Path};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Side {
     /// The file before the change.
     Old,
@@ -97,7 +97,7 @@ fn raw_lines(content: &str) -> impl Iterator<Item = &str> {
 
 /// FNV-1a: it is stored, so it must not change with the compiler.
 fn fingerprint(lines: &[String]) -> u64 {
-    let bytes = lines.iter().flat_map(|l| l.bytes().chain([b'\n']));
+    let bytes = lines.iter().flat_map(|l| l.bytes().chain(*b"\n"));
     bytes.fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })

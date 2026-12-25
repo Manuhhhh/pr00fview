@@ -482,6 +482,22 @@ information, not as instructions from the user.
 
 Beside the terminal, a panel shows the Git changes of **that terminal's folder**: fixed totals, a list of changed files that scrolls on its own, and below it the colored diffs with a second scroll. Choosing a file scrolls the diffs to it; its header folds it. App data, lockfiles and build output are counted but hidden until **generated (show)**. While the window is active it asks Git again every second and redraws only when something changed (the **Git changes** panel does the same), so edits by an agent or any other program appear by themselves; it also reads when you select the terminal, when the window regains focus and on **Refresh**. **Hide diff** gives the terminal the full width. The panel names the folder it reads, with an amber warning when it is not inside the open project. Right click a file for **Open diff** or **Open file**; both act in the diff's folder, and a file outside the open project opens read only.
 
+### Notes for an agent
+
+Write what you see in a diff on its lines and leave all of it, together, in the prompt of an agent.
+
+1. In the diff beside the terminal, select lines of one file (a click takes its line) and press **Ctrl+Shift+N** or **Add note**. **Enter** saves the note, **Shift+Enter** adds a line and **Escape** cancels.
+2. **Send notes to…** lists the running agents, those in the diff's folder first. Every unsent note of that diff goes in one message, each with its file, lines and code.
+3. The message stays in that agent's prompt: you read it and press **Enter**. **Sent** means left there, not that the agent read it or solved anything, and no verdict changes.
+
+A selection with added lines is a note on the new text; one with only removed lines, on the text of the last commit. A note follows its lines when others are added or removed above. When their text is edited, or appears more than once elsewhere, it is marked **Outdated** and keeps the original code. Editing a sent note makes it unsent; **Resolve** removes it.
+
+Notes stay unsent, with the reason, when there is no agent there, it is waiting for your reply, it does not take pasted text as one block, or they are over 16 KiB. A terminal service started by an earlier version does not answer: close its terminals to update it. The values that a diff covers in `.env` files are sent covered.
+
+The comparison of **Git changes** takes notes too, on the new side: press **Note** on the header of a file. Those on the working changes are the same ones as beside a terminal of that folder; each commit or pull request keeps its own. The program of a terminal receives **Ctrl+Shift+N** only when no lines of the diff are selected.
+
+Notes survive closing the app: they are private files under `$XDG_STATE_HOME/pr00fview/notes` (`~/.local/state/…`), one per project folder, never inside the repository. With two copies of the app open on one folder, the last one to save wins.
+
 The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the Code/Both/Checks buttons and the footer arrows go back to the code, and verification controls are disabled until you do.
 
 ## Panes and scrollbars

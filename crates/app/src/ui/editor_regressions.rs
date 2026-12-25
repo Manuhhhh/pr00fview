@@ -99,7 +99,7 @@ fn review_with(theorem: &str) -> Review {
     }
 }
 
-fn test_view(
+pub(super) fn test_view(
     services: Services,
     root: &Path,
     targets: Vec<Target>,
@@ -117,6 +117,7 @@ fn test_view(
         execution: Default::default(),
         nav: Navigator::new(cx),
         terminals: terminals::Terminals::new(cx),
+        notes: notes::Notes::new(cx),
         find: find::Find::new(cx),
         menus: Default::default(),
         selector: Default::default(),
@@ -413,7 +414,7 @@ impl Explorer for FakeExplorer {
     }
 }
 
-fn services_with(
+pub(super) fn services_with(
     load: Load,
     check: CheckStatements,
     accept: AcceptStatements,
@@ -440,6 +441,7 @@ fn services_with(
         sounds: Arc::new(NoSounds),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
         drafts: Arc::new(FakeDrafts::default()),
+        notes: Arc::new(FakeNotes::default()),
         navigation: Arc::new(MemoryProject::default()),
         git: Arc::new(NoGit),
         git_write: Arc::new(NoGit),
@@ -716,6 +718,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             sounds: Arc::new(NoSounds),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
             drafts: Arc::new(FakeDrafts::default()),
+            notes: Arc::new(FakeNotes::default()),
             navigation: Arc::new(MemoryProject::default()),
             git: Arc::new(NoGit),
             git_write: Arc::new(NoGit),
@@ -772,6 +775,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 execution: Default::default(),
                 nav: Navigator::new(cx),
                 terminals: terminals::Terminals::new(cx),
+                notes: notes::Notes::new(cx),
                 find: find::Find::new(cx),
                 menus: Default::default(),
                 selector: Default::default(),
@@ -4680,6 +4684,23 @@ fn a_file_takes_the_window_on_screen_unless_asked_beside_or_it_is_edited() {
 }
 
 type Kept = Vec<pr00fview_core::ports::drafts::Unsaved>;
+
+#[derive(Default)]
+pub(super) struct FakeNotes(
+    std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<pr00fview_core::domain::note::Note>>>,
+);
+
+impl pr00fview_core::ports::notes::Notes for FakeNotes {
+    fn load(&self, root: &Path) -> io::Result<Vec<pr00fview_core::domain::note::Note>> {
+        let kept = self.0.lock().unwrap();
+        Ok(kept.get(root).cloned().unwrap_or_default())
+    }
+
+    fn save(&self, root: &Path, notes: &[pr00fview_core::domain::note::Note]) -> io::Result<()> {
+        self.0.lock().unwrap().insert(root.into(), notes.to_vec());
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct FakeDrafts(std::sync::Mutex<std::collections::HashMap<PathBuf, Kept>>);
