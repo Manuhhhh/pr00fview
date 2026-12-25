@@ -196,6 +196,27 @@ read -r line; echo '{"type":"created","revision":7,"path":"../out.cs"}'"#,
 }
 
 #[test]
+fn the_answer_to_a_file_asked_for_is_not_lost_among_notices() {
+    let (_home, session, _woken) = started(
+        r#"read -r open
+for n in $(seq 30); do echo '{"type":"notice","text":"busy"}'; done
+echo '{"type":"created","revision":5,"path":"src/a/Order.cs"}'
+exit 3"#,
+    );
+    // Nothing is read until it has said everything.
+    let end = Instant::now() + Duration::from_secs(10);
+    while session.problem().is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let updates = session.poll();
+    assert_eq!(updates.len(), 21);
+    assert_eq!(
+        updates.last(),
+        Some(&Update::Created(5, Ok("src/a/Order.cs".into())))
+    );
+}
+
+#[test]
 fn a_panel_hears_what_happens_and_answers_with_blocks() {
     // It shows back each line it is sent.
     let (home, session, woken) = started(

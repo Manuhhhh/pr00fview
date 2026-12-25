@@ -292,8 +292,9 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
         .ok_or_else(|| {
             refuse(format!(
                 "creates is for category \"panel\": at most {}, each with an id of its own, a \
-                 label and, if wanted, label_es and beside",
-                panels::MAX_CREATIONS
+                 label and, if wanted, label_es and beside, of up to {} characters",
+                panels::MAX_CREATIONS,
+                panels::MAX_LABEL
             ))
         })?;
     // A panel is opened by the user, not by a file.

@@ -39,10 +39,11 @@ const MAX_DEPTH: usize = 16;
 /// Small buttons of one title or item.
 const MAX_ACTIONS: usize = 8;
 /// Characters of an entry of the menu of the explorer.
-const MAX_LABEL: usize = 60;
+pub(crate) const MAX_LABEL: usize = 60;
 pub(crate) const MAX_CREATIONS: usize = 8;
 const MAX_LINES_SHOWN: usize = 40;
 const MAX_NOTICES: usize = 20;
+const MAX_ANSWERS: usize = 20;
 const STDERR_KEPT: usize = 2 * 1024;
 /// Actions waiting to be written: a program that stops reading is not buffered forever.
 const OUTBOX: usize = 256;
@@ -65,8 +66,18 @@ impl Mailbox {
                 Update::Show(place, _) => {
                     waiting.retain(|u| !matches!(u, Update::Show(p, _) if p == place));
                 }
-                Update::Notice(_) | Update::Created(..) if waiting.len() >= MAX_NOTICES => continue,
-                Update::Notice(_) | Update::Created(..) => {}
+                Update::Notice(_) if waiting.len() >= MAX_NOTICES => continue,
+                Update::Notice(_) => {}
+                // Someone waits for the last one: only older answers make room.
+                Update::Created(..) => {
+                    let mut answers = waiting.iter().filter(|u| matches!(u, Update::Created(..)));
+                    if answers.nth(MAX_ANSWERS - 1).is_some() {
+                        let oldest = waiting
+                            .iter()
+                            .position(|u| matches!(u, Update::Created(..)));
+                        oldest.map(|at| waiting.remove(at));
+                    }
+                }
             }
             waiting.push(update);
         }
