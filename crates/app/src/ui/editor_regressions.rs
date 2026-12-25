@@ -496,6 +496,7 @@ pub(super) fn services_with(
         markdown: |_| vec![],
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
+        worker_instructions: || Ok(None),
         pictures: Arc::new(NoPictures),
         sounds: Arc::new(NoSounds),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
@@ -774,6 +775,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             markdown: |_| vec![],
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
+            worker_instructions: || Ok(None),
             pictures: Arc::new(NoPictures),
             sounds: Arc::new(NoSounds),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
@@ -5032,9 +5034,9 @@ mod native_switches {
                 v.toggle_settings(cx);
                 assert!(v.nav.shows(Panel::Settings));
                 assert!(v.windows.files.is_empty(), "no page until a category");
-                v.choose_category(Category::Sounds, cx);
+                v.choose_category(Category::Ai, cx);
                 assert!(v.settings_shown());
-                assert!(v.nav.category == Category::Sounds);
+                assert!(v.nav.category == Category::Ai);
                 // Pressed again, only the bar goes away.
                 v.toggle_settings(cx);
                 assert!(v.settings_shown());
@@ -5763,4 +5765,63 @@ mod right_click_menu {
             .detach();
         });
     }
+}
+
+#[test]
+fn the_ai_page_stores_each_switch_and_edits_the_instructions_within_their_limit() {
+    use super::preferences_view::Category;
+    use pr00fview_core::domain::agent::AiFeature;
+    static STORED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    gpui_platform::headless().run(|cx| {
+        let view = cx.new(|cx| {
+            let mut view = plain_view(&PathBuf::from("ai-workspace"), "", cx);
+            let services = Arc::get_mut(&mut view.services).unwrap();
+            services.save_preference = |name, value| {
+                STORED.lock().unwrap().push((name.into(), value.into()));
+                Ok(())
+            };
+            services.worker_instructions = || Ok(Some("Skip reviews.".into()));
+            view
+        });
+        view.update(cx, |v, cx| v.choose_category(Category::Ai, cx));
+        let shown = view.clone();
+        let timer = cx.background_executor().timer(Duration::from_millis(400));
+        cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(|cx| {
+                shown.update(cx, |v, cx| {
+                    assert_eq!(v.instructions_text(cx).as_deref(), Some("Skip reviews."));
+                    // Reading them writes nothing.
+                    assert!(STORED.lock().unwrap().is_empty());
+                    v.type_instructions(" Be brief.", cx);
+                    v.toggle_feature(AiFeature::Close, cx);
+                });
+            });
+            // The box tells of its change once an update ends.
+            cx.update(|cx| {
+                shown.update(cx, |v, cx| {
+                    v.type_instructions(&"x".repeat(16 * 1024), cx);
+                });
+            });
+        })
+        .detach();
+        stop_after(cx, 1500, |_| {});
+        cx.on_app_quit(move |_| {
+            let _ = &view;
+            async {}
+        })
+        .detach();
+    });
+    let stored = STORED.lock().unwrap();
+    let of = |name: &str| {
+        let found = stored.iter().filter(|(n, _)| n == name);
+        found.map(|(_, value)| value.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(of("ai"), ["close=off"]);
+    // What is over the limit is not written.
+    assert!(of("worker-instructions.md").iter().all(|t| t.len() < 100));
+    assert_eq!(
+        of("worker-instructions.md").last().unwrap(),
+        "Skip reviews. Be brief."
+    );
 }

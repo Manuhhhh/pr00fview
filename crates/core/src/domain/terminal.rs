@@ -453,6 +453,13 @@ impl Sessions {
         }
     }
 
+    /// Whether `tab` is a terminal that was spawned, not one added beside it.
+    pub fn is_worker(&self, tab: u64) -> bool {
+        self.list
+            .iter()
+            .any(|s| s.spawned_by.is_some() && s.tabs.first().is_some_and(|t| t.id == tab))
+    }
+
     /// The terminal that spawned `id`, while the tab that did is listed.
     pub fn orchestrator(&self, id: u64) -> Option<u64> {
         let tab = self.get(id)?.spawned_by?;

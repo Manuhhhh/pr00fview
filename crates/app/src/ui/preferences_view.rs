@@ -1,6 +1,7 @@
 //! Settings: the categories in the side bar, with a search, and the page of the chosen one.
 use super::slider::Slider;
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, rgb};
+use pr00fview_core::domain::agent::AiFeature;
 
 use super::{
     ReviewView,
@@ -19,7 +20,7 @@ pub(super) enum Category {
     Appearance,
     Editor,
     Accessibility,
-    Sounds,
+    Ai,
     Keys,
     Extensions,
 }
@@ -30,7 +31,7 @@ impl Category {
         Self::Appearance,
         Self::Editor,
         Self::Accessibility,
-        Self::Sounds,
+        Self::Ai,
         Self::Keys,
         Self::Extensions,
     ];
@@ -41,7 +42,7 @@ impl Category {
             Self::Appearance => tr("Apariencia", "Appearance"),
             Self::Editor => tr("Editor", "Editor"),
             Self::Accessibility => tr("Accesibilidad", "Accessibility"),
-            Self::Sounds => tr("Sonidos", "Sounds"),
+            Self::Ai => tr("IA", "AI"),
             Self::Keys => tr("Atajos", "Keybinds"),
             Self::Extensions => tr("Extensiones", "Extensions"),
         }
@@ -53,7 +54,7 @@ impl Category {
             Self::Appearance => Icon::Split,
             Self::Editor => Icon::File,
             Self::Accessibility => Icon::Search,
-            Self::Sounds => Icon::Play,
+            Self::Ai => Icon::Terminal,
             Self::Keys => Icon::Key,
             Self::Extensions => Icon::Extensions,
         }
@@ -73,6 +74,10 @@ pub(super) enum Setting {
     Zoom,
     HighContrast,
     ReducedMotion,
+    AiSpawn,
+    AiClose,
+    AiNotify,
+    AiInstructions,
     Hearing,
     Sounds,
     Keys,
@@ -80,7 +85,7 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 18] = [
         Self::Language,
         Self::HiddenFiles,
         Self::CopyOnSelect,
@@ -91,6 +96,10 @@ impl Setting {
         Self::Zoom,
         Self::HighContrast,
         Self::ReducedMotion,
+        Self::AiSpawn,
+        Self::AiClose,
+        Self::AiNotify,
+        Self::AiInstructions,
         Self::Hearing,
         Self::Sounds,
         Self::Keys,
@@ -103,7 +112,12 @@ impl Setting {
             Self::Fonts | Self::Palette | Self::Background => Category::Appearance,
             Self::LongLines => Category::Editor,
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
-            Self::Hearing | Self::Sounds => Category::Sounds,
+            Self::AiSpawn
+            | Self::AiClose
+            | Self::AiNotify
+            | Self::AiInstructions
+            | Self::Hearing
+            | Self::Sounds => Category::Ai,
             Self::Keys => Category::Keys,
             Self::Extensions => Category::Extensions,
         }
@@ -121,6 +135,10 @@ impl Setting {
             Self::Zoom => tr("Tamaño de todo (zoom)", "Size of everything (zoom)"),
             Self::HighContrast => tr("Alto contraste", "High contrast"),
             Self::ReducedMotion => tr("Reducir movimiento", "Reduce motion"),
+            Self::AiSpawn => tr("Abrir subagentes", "Open workers"),
+            Self::AiClose => tr("Cerrar subagentes", "Close workers"),
+            Self::AiNotify => tr("Avisar los informes", "Tell of reports"),
+            Self::AiInstructions => tr("Instrucciones para subagentes", "Instructions for workers"),
             Self::Hearing => tr("Cuándo suenan", "When they play"),
             Self::Sounds => tr("Sonidos de los agentes", "Agent sounds"),
             Self::Keys => tr("Atajos de teclado", "Keyboard shortcuts"),
@@ -170,6 +188,22 @@ impl Setting {
                 "Los paneles aparecen de una, sin deslizarse ni girar.",
                 "Panels appear at once, without sliding or spinning.",
             ),
+            Self::AiSpawn => tr(
+                "Un agente puede abrir otros en su propio worktree (--agents spawn).",
+                "An agent may open others, each in its own worktree (--agents spawn).",
+            ),
+            Self::AiClose => tr(
+                "El orquestador puede cerrar las terminales de sus subagentes (--agents close).",
+                "An orchestrator may close the terminals of its workers (--agents close).",
+            ),
+            Self::AiNotify => tr(
+                "Cuando un subagente informa, se envía una línea de aviso al orquestador.",
+                "When a worker reports, a line telling so is submitted to the orchestrator.",
+            ),
+            Self::AiInstructions => tr(
+                "Se envían a cada subagente con su tarea. Máximo 16 KiB.",
+                "Sent to every worker with its task. At most 16 KiB.",
+            ),
             Self::Hearing => tr(
                 "Sin foco es toda terminal que no estás mirando, o cualquiera con la ventana atrás.",
                 "Unfocused is any terminal you are not looking at, or all with the window behind.",
@@ -179,8 +213,8 @@ impl Setting {
                 "The keys of each command. Clicks with Ctrl, Alt or Shift do not change.",
             ),
             Self::Sounds => tr(
-                "Qué suena cuando un agente termina o te pregunta algo.",
-                "What plays when an agent finishes or asks you something.",
+                "Qué suena cuando un agente termina o te pregunta algo. Los subagentes tienen los suyos.",
+                "What plays when an agent finishes or asks you something. Workers have their own.",
             ),
             Self::Extensions => tr(
                 "Soporte para lenguajes, tests y herramientas.",
@@ -204,9 +238,13 @@ impl Setting {
             Self::Zoom => "zoom escala scale grande big letra vista",
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
+            Self::AiSpawn => "ia ai agente agent worker subagente orquestador spawn",
+            Self::AiClose => "ia ai agente agent worker subagente orquestador close",
+            Self::AiNotify => "ia ai agente agent informe report aviso notify orquestador",
+            Self::AiInstructions => "ia ai agente agent worker subagente prompt instructions",
             Self::Hearing => "sonido sound silencio mute agente agent foco focus desactivar",
             Self::Keys => "atajo teclado tecla keybind keybinding shortcut hotkey keyboard",
-            Self::Sounds => "sonido sound audio alerta notification",
+            Self::Sounds => "sonido sound audio alerta notification subagente orquestador",
             Self::Extensions => "plugin lenguaje language lint lsp test",
         }
     }
@@ -280,6 +318,7 @@ impl ReviewView {
         self.nav.keys.close();
         self.confirm_clear = false;
         self.load_sounds(cx);
+        self.load_instructions(cx);
     }
 
     /// The settings button and the arrow of the bar: shows or hides the categories.
@@ -297,6 +336,9 @@ impl ReviewView {
         self.ext.marked = None;
         if category == Category::Extensions {
             self.check_tools(cx);
+        }
+        if category == Category::Ai {
+            self.load_instructions(cx);
         }
         self.show_settings(cx);
     }
@@ -497,6 +539,9 @@ impl ReviewView {
             Setting::Zoom => Some(self.zoom_choice(cx)),
             Setting::HighContrast => Some(self.contrast_switch(cx)),
             Setting::ReducedMotion => Some(self.motion_switch(cx)),
+            Setting::AiSpawn => Some(self.feature_switch(AiFeature::Spawn, cx)),
+            Setting::AiClose => Some(self.feature_switch(AiFeature::Close, cx)),
+            Setting::AiNotify => Some(self.feature_switch(AiFeature::Notify, cx)),
             Setting::Hearing => Some(self.hearing_choice(cx)),
             _ => None,
         };
@@ -516,6 +561,7 @@ impl ReviewView {
             Setting::Fonts => card.child(self.font_settings(cx)),
             Setting::Palette => card.child(self.palette_settings(cx)),
             Setting::Background => card.child(self.background_settings(cx)),
+            Setting::AiInstructions => card.child(self.instructions_settings(cx)),
             Setting::Sounds => card.child(self.sound_settings(cx)),
             Setting::Keys => card.child(self.key_settings(cx)),
             _ => card,
@@ -656,5 +702,7 @@ mod tests {
         assert_eq!(found_settings("FONT"), [Setting::Fonts]);
         assert!(found_settings("dark").contains(&Setting::Palette));
         assert!(found_settings("qwerty").is_empty());
+        assert!(found_settings("subagent").contains(&Setting::AiSpawn));
+        assert!(found_settings("sound").contains(&Setting::Sounds));
     }
 }

@@ -1,6 +1,6 @@
 //! What passes between the list on screen and the terminal service.
 use super::*;
-use pr00fview_core::domain::agent::chime;
+use pr00fview_core::domain::agent::{Role, chime};
 use pr00fview_core::ports::terminal::Update;
 use std::path::Path;
 
@@ -111,7 +111,11 @@ impl ReviewView {
                     None => self.terminals.agents.remove(&tab),
                 };
                 if let Some(chime) = chime(before, presence) {
-                    self.chime(chime, self.terminals.on_screen(tab), cx);
+                    let role = match self.terminals.sessions.is_worker(tab) {
+                        true => Role::Subagent,
+                        false => Role::Orchestrator,
+                    };
+                    self.chime(role, chime, self.terminals.on_screen(tab), cx);
                 }
                 // An agent that moved on may have changed its folder.
                 if self.nav.shows(super::Panel::Terminals) {

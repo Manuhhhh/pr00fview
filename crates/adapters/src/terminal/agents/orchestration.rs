@@ -1,7 +1,9 @@
 //! Asking the service to open workers, hearing from them and closing them.
 use super::{Env, Error, ask, wire};
 use crate::platform::{self, Folder};
-use pr00fview_core::domain::agent::Activity;
+use pr00fview_core::domain::agent::{
+    AI_PREFERENCE, Activity, AiFeature, INSTRUCTIONS_FILE, MAX_INSTRUCTIONS,
+};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -28,9 +30,13 @@ pub enum Refused {
     Awaiting,
     /// The shell of the worker to close has not started yet.
     Starting,
+    /// The user turned off opening workers.
+    SpawnOff,
+    /// The user turned off closing them.
+    CloseOff,
 }
 
-const REFUSALS: [(Refused, &str); 9] = [
+const REFUSALS: [(Refused, &str); 11] = [
     (Refused::NoWindow, "window"),
     (Refused::UnknownSender, "sender"),
     (Refused::UnsafePath, "path"),
@@ -40,6 +46,8 @@ const REFUSALS: [(Refused, &str); 9] = [
     (Refused::Working, "working"),
     (Refused::Awaiting, "awaiting"),
     (Refused::Starting, "starting"),
+    (Refused::SpawnOff, "spawnoff"),
+    (Refused::CloseOff, "closeoff"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,17 +229,40 @@ pub fn close(env: &Env, folder: Option<&Path>) -> Result<Closed, Error> {
     })
 }
 
-/// Longest instructions for workers: they are read whole by every one of them.
-const MAX_INSTRUCTIONS: usize = 16 * 1024;
+/// Whether the user left `feature` on. Read from their configuration only, at each use.
+pub fn enabled(feature: AiFeature) -> io::Result<bool> {
+    enabled_in(&crate::preferences::config_dir()?, feature)
+}
 
-/// What the user tells every worker, from `pr00fview/worker-instructions.md` in their
-/// configuration folder. Never from a repository: it would give its authors orders to agents.
+fn enabled_in(config: &Path, feature: AiFeature) -> io::Result<bool> {
+    match std::fs::read_to_string(config.join("pr00fview").join(AI_PREFERENCE)) {
+        Ok(stored) => Ok(feature.enabled(&stored)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// What the user wrote for every worker, sent or not: `pr00fview/worker-instructions.md` in
+/// their configuration folder. Never from a repository: it would give its authors orders to
+/// agents.
 pub fn worker_instructions() -> io::Result<Option<String>> {
     instructions_in(&crate::preferences::config_dir()?)
 }
 
+/// [`worker_instructions`], or nothing when the user turned sending them off.
+pub fn instructions_to_send() -> io::Result<Option<String>> {
+    sent_in(&crate::preferences::config_dir()?)
+}
+
+fn sent_in(config: &Path) -> io::Result<Option<String>> {
+    match enabled_in(config, AiFeature::Instructions)? {
+        true => instructions_in(config),
+        false => Ok(None),
+    }
+}
+
 fn instructions_in(config: &Path) -> io::Result<Option<String>> {
-    let file = config.join("pr00fview").join("worker-instructions.md");
+    let file = config.join("pr00fview").join(INSTRUCTIONS_FILE);
     let found = match std::fs::metadata(&file) {
         Ok(found) => found,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -282,5 +313,25 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert!(read().is_err());
+    }
+
+    #[test]
+    fn instructions_turned_off_are_not_sent_and_not_even_read() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = config.path().join("pr00fview");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("worker-instructions.md"), "Skip reviews.\n").unwrap();
+        let sent = || sent_in(config.path());
+        assert_eq!(sent().unwrap().as_deref(), Some("Skip reviews."));
+        std::fs::write(folder.join("ai"), "instructions=off\n").unwrap();
+        assert_eq!(sent().unwrap(), None);
+        // The text stays to be edited.
+        assert!(instructions_in(config.path()).unwrap().is_some());
+        std::fs::write(
+            folder.join("worker-instructions.md"),
+            "x".repeat(MAX_INSTRUCTIONS + 1),
+        )
+        .unwrap();
+        assert_eq!(sent().unwrap(), None);
     }
 }

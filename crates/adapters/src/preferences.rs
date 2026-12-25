@@ -47,7 +47,9 @@ fn read_in(config: &Path, name: &str) -> io::Result<String> {
 }
 
 fn save_in(config: &Path, name: &str, value: &str) -> io::Result<()> {
-    save(&file_in(config, name), value)
+    let file = file_in(config, name);
+    // A file the user keeps elsewhere and links here stays linked.
+    save(&fs::canonicalize(&file).unwrap_or(file), value)
 }
 
 fn save(path: &Path, code: &str) -> io::Result<()> {
@@ -92,6 +94,19 @@ mod tests {
         save_in(config.path(), "wrap", "on").unwrap();
         assert_eq!(read_in(config.path(), "zoom").unwrap(), "120");
         assert_eq!(read_in(config.path(), "wrap").unwrap(), "on");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_written_through_its_link() {
+        let config = tempfile::tempdir().unwrap();
+        let kept = config.path().join("kept.md");
+        fs::write(&kept, "old\n").unwrap();
+        fs::create_dir(config.path().join("pr00fview")).unwrap();
+        let link = config.path().join("pr00fview/worker-instructions.md");
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+        save_in(config.path(), "worker-instructions.md", "new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "new\n");
     }
     #[test]
     fn changing_language_only_replaces_the_preference() {

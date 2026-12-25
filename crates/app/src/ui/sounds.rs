@@ -8,7 +8,7 @@ use super::{Context, ReviewView, localize, tr};
 use gpui::{Bounds, Div, PathPromptOptions, Pixels, ScrollHandle, Window, div, prelude::*, rgb};
 use pr00fview_core::{
     domain::{
-        agent::{Chime, Hearing},
+        agent::{Chime, Hearing, Role},
         clip::Clip,
     },
     ports::sound::Library,
@@ -39,7 +39,7 @@ pub(super) struct Audio {
     library: Library,
     /// The event whose select is open.
     picking: Option<usize>,
-    selects: [ScrollHandle; 2],
+    selects: [ScrollHandle; 4],
     deleting: Option<PathBuf>,
     reading: bool,
     pub(super) cutting: Option<Cutting>,
@@ -74,12 +74,17 @@ const EVENTS: [(Chime, &str); 2] = [
     ),
 ];
 
-/// The file of each event, in the order of [`EVENTS`]; `None` is silent.
-type Chosen = [Option<PathBuf>; 2];
+/// The file of each event of each role, in the order of [`slot`]; `None` is silent.
+type Chosen = [Option<PathBuf>; 4];
+
+/// The role and the event, as an index of [`EVENTS`], of the choice at `at`.
+fn slot(at: usize) -> (Role, usize) {
+    (Role::ALL[at / EVENTS.len()], at % EVENTS.len())
+}
 
 thread_local! {
     /// Read and written on the GPUI thread only.
-    static CHOSEN: RefCell<Chosen> = const { RefCell::new([None, None]) };
+    static CHOSEN: RefCell<Chosen> = const { RefCell::new([None, None, None, None]) };
     static HEARING: Cell<Hearing> = const { Cell::new(Hearing::Unseen) };
 }
 
@@ -92,16 +97,26 @@ pub(super) fn set_stored(stored: &str) {
     HEARING.set(Hearing::from_stored(stored));
 }
 
-/// Reads stored lines into the file of each event.
+/// Reads stored lines into the file of each choice.
 fn from_stored(stored: &str) -> Chosen {
-    EVENTS.map(|(chime, _)| chime.sound(stored).map(Path::to_path_buf))
+    std::array::from_fn(|at| {
+        let (role, event) = slot(at);
+        let found = EVENTS[event].0.sound(role, stored);
+        found.map(Path::to_path_buf)
+    })
 }
 
 fn to_stored(chosen: &Chosen, hearing: Hearing) -> String {
     let when =
         (hearing != Hearing::default()).then(|| format!("{}={}", Hearing::KEY, hearing.name()));
-    let sounds = EVENTS.iter().zip(chosen).filter_map(|((chime, _), path)| {
-        Some(format!("{}={}", chime.name(), path.as_ref()?.to_str()?))
+    let sounds = chosen.iter().enumerate().filter_map(|(at, path)| {
+        let (role, event) = slot(at);
+        let key = EVENTS[event].0.key(role);
+        match path.as_ref().and_then(|path| path.to_str()) {
+            Some(path) => Some(format!("{key}={path}")),
+            // Said, or a subagent would fall back to the orchestrator's.
+            None => (role == Role::Subagent).then(|| format!("{key}=")),
+        }
     });
     when.into_iter()
         .chain(sounds)
@@ -110,14 +125,23 @@ fn to_stored(chosen: &Chosen, hearing: Hearing) -> String {
 }
 
 impl ReviewView {
-    /// Plays what was chosen for `chime`, if anything. `on_screen`: the user is looking at
-    /// the terminal it comes from.
-    pub(super) fn chime(&mut self, chime: Chime, on_screen: bool, cx: &mut Context<Self>) {
+    /// Plays what was chosen for `chime` of `role`, if anything. `on_screen`: the user is
+    /// looking at the terminal it comes from.
+    pub(super) fn chime(
+        &mut self,
+        role: Role,
+        chime: Chime,
+        on_screen: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !HEARING.get().hears(on_screen) {
             return;
         }
-        let at = EVENTS.iter().position(|e| e.0 == chime);
-        if let Some(path) = at.and_then(|at| chosen()[at].clone()) {
+        let found = (chosen().into_iter().enumerate()).find(|(at, _)| {
+            let (of, event) = slot(*at);
+            of == role && EVENTS[event].0 == chime
+        });
+        if let Some(path) = found.and_then(|(_, path)| path) {
             self.play_sound(path, cx);
         }
     }
@@ -391,19 +415,26 @@ impl ReviewView {
         .detach();
     }
 
-    /// One select per event, then the user's own sounds.
+    /// One select per role and event, then the user's own sounds.
     pub(super) fn sound_settings(&self, cx: &mut Context<Self>) -> Div {
         let chosen = chosen();
-        let events: Vec<Div> = EVENTS
-            .iter()
-            .zip(chosen)
+        let events: Vec<Div> = chosen
+            .into_iter()
             .enumerate()
-            .map(|(at, (event, path))| {
-                let title = match event.0 {
+            .map(|(at, path)| {
+                let (role, event) = slot(at);
+                let title = match EVENTS[event].0 {
                     Chime::Finished => tr("Cuando termina", "When it finishes"),
                     Chime::Question => tr("Cuando tiene una duda", "When it asks"),
                 };
-                row()
+                let heading = (event == 0).then(|| match role {
+                    Role::Orchestrator => tr(
+                        "Orquestadores y demás terminales",
+                        "Orchestrators and other terminals",
+                    ),
+                    Role::Subagent => tr("Subagentes", "Workers"),
+                });
+                let choice = row()
                     .flex_wrap()
                     .gap(zpx(8.))
                     .child(div().w(zpx(180.)).child(title))
@@ -419,7 +450,15 @@ impl ReviewView {
                                 cx.listener(move |v, _, _, cx| v.play_sound(path.clone(), cx)),
                             )
                         }),
-                    )
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(8.))
+                    .when_some(heading, |el, heading| {
+                        el.child(div().text_color(rgb(ink::muted())).child(heading))
+                    })
+                    .child(choice)
             })
             .collect();
         let own: Vec<Div> = self
@@ -484,7 +523,7 @@ impl ReviewView {
             (tr("Ninguno", "None").into(), None),
             (
                 tr("Del sistema", "System").into(),
-                Some(EVENTS[at].1.into()),
+                Some(EVENTS[slot(at).1].1.into()),
             ),
         ];
         options
@@ -510,7 +549,12 @@ impl ReviewView {
         });
         let view = cx.entity().downgrade();
         select_box(
-            ["sound-finished", "sound-question"][at],
+            [
+                "sound-finished",
+                "sound-question",
+                "worker-sound-finished",
+                "worker-sound-question",
+            ][at],
             label,
             &self.nav.audio.selects[at],
             choices,
@@ -554,7 +598,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_sounds_of_windows_are_there_and_can_be_stored() {
-        let chosen = EVENTS.map(|(_, file)| Some(PathBuf::from(file)));
+        let chosen: Chosen = std::array::from_fn(|at| Some(PathBuf::from(EVENTS[slot(at).1].1)));
         assert!(chosen.iter().flatten().all(|file| file.is_file()));
         assert_eq!(from_stored(&to_stored(&chosen, Hearing::Unseen)), chosen);
     }
@@ -562,9 +606,15 @@ mod tests {
     #[test]
     fn chosen_sounds_are_stored_and_read_back() {
         let file = std::path::absolute("/sounds/a b=c.oga").unwrap();
-        let chosen = [None, Some(file.clone())];
+        let chosen = [None, Some(file.clone()), Some(file.clone()), None];
         let stored = to_stored(&chosen, Hearing::Unseen);
-        assert_eq!(stored, format!("question={}", file.display()));
+        assert_eq!(
+            stored,
+            format!(
+                "question={0}\nsubagent.finished={0}\nsubagent.question=",
+                file.display()
+            )
+        );
         assert_eq!(from_stored(&stored), chosen);
         // Off, the sounds are remembered for when they are back.
         let off = to_stored(&chosen, Hearing::Never);
@@ -572,7 +622,14 @@ mod tests {
         assert_eq!(Hearing::from_stored(&off), Hearing::Never);
         assert_eq!(
             from_stored("finished=relative.oga\nother=/x\n"),
-            [None, None]
+            [None, None, None, None]
         );
+    }
+
+    #[test]
+    fn a_preference_from_before_is_heard_by_both_roles() {
+        let file = std::path::absolute("/sounds/done.oga").unwrap();
+        let chosen = from_stored(&format!("finished={}", file.display()));
+        assert_eq!(chosen, [Some(file.clone()), None, Some(file), None]);
     }
 }

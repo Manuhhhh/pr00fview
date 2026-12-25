@@ -475,16 +475,87 @@ impl Chime {
         }
     }
 
-    /// The file chosen for it in `stored`, one `name=path` per line. Anything that is not an
+    /// What the choice for `role` is stored under. The plain name is that of the
+    /// orchestrators and, until they get their own, of the subagents.
+    pub fn key(self, role: Role) -> String {
+        match role {
+            Role::Orchestrator => self.name().into(),
+            Role::Subagent => format!("subagent.{}", self.name()),
+        }
+    }
+
+    /// The file chosen for it in `stored`, one `key=path` per line. Anything that is not an
     /// absolute path leaves it silent.
-    pub fn sound(self, stored: &str) -> Option<&std::path::Path> {
-        stored
+    pub fn sound(self, role: Role, stored: &str) -> Option<&std::path::Path> {
+        let chosen = |key: &str| {
+            let mut lines = stored.lines().rev().filter_map(|l| l.split_once('='));
+            lines.find(|line| line.0 == key).map(|line| line.1)
+        };
+        chosen(&self.key(role))
+            .or_else(|| chosen(self.name()))
+            .map(std::path::Path::new)
+            .filter(|path| path.is_absolute())
+    }
+}
+
+/// The names, in the user's configuration folder, of the choices and of what the user
+/// writes for every worker.
+pub const AI_PREFERENCE: &str = "ai";
+pub const INSTRUCTIONS_FILE: &str = "worker-instructions.md";
+/// Longest instructions for workers: they are read whole by every one of them.
+pub const MAX_INSTRUCTIONS: usize = 16 * 1024;
+
+/// Which sounds a terminal has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Also every terminal that is neither.
+    Orchestrator,
+    /// A terminal another one spawned.
+    Subagent,
+}
+
+impl Role {
+    pub const ALL: [Self; 2] = [Self::Orchestrator, Self::Subagent];
+}
+
+/// What agents may do through Pr00fview. Everything is on until the user turns it off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiFeature {
+    /// Opening workers.
+    Spawn,
+    /// Closing the workers it opened.
+    Close,
+    /// Submitting to an orchestrator the line that tells of a report.
+    Notify,
+    /// Sending every worker what the user wrote for them.
+    Instructions,
+}
+
+impl AiFeature {
+    pub const ALL: [Self; 4] = [Self::Spawn, Self::Close, Self::Notify, Self::Instructions];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Spawn => "spawn",
+            Self::Close => "close",
+            Self::Notify => "notify",
+            Self::Instructions => "instructions",
+        }
+    }
+
+    /// Whether `stored`, one `name=off` per line, leaves it on.
+    pub fn enabled(self, stored: &str) -> bool {
+        !stored
             .lines()
-            .rev()
-            .filter_map(|line| line.split_once('='))
-            .filter(|(name, path)| *name == self.name() && std::path::Path::new(path).is_absolute())
-            .map(|(_, path)| std::path::Path::new(path))
-            .next()
+            .any(|line| line.trim().split_once('=') == Some((self.name(), "off")))
+    }
+
+    /// What is stored for the choices of `on`.
+    pub fn stored(on: impl Fn(Self) -> bool) -> String {
+        let off = Self::ALL.into_iter().filter(|f| !on(*f));
+        off.map(|f| format!("{}=off", f.name()))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

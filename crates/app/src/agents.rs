@@ -1,7 +1,7 @@
 //! `pr00fview --agents`: what an agent in a terminal learns about the others, how it
 //! writes to them, and how it opens, hears and closes its workers. Its readers are programs, so it speaks English only.
 use pr00fview_core::{
-    domain::agent::Activity,
+    domain::agent::{Activity, AiFeature},
     ports::{
         git::{GitRead, Status},
         worktree::{CreateError, Worktrees},
@@ -46,6 +46,15 @@ pub fn tell(to: u64, text: &str) -> i32 {
     }
 }
 
+/// The refusal of `feature` when the user turned it off, or why that cannot be known.
+fn switched_off(feature: AiFeature, refused: Refused) -> Option<Error> {
+    match agents::enabled(feature) {
+        Ok(true) => None,
+        Ok(false) => Some(Error::Spawn(refused)),
+        Err(e) => Some(Error::Io(e)),
+    }
+}
+
 /// What a worker is told besides its task.
 fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     let mut brief = format!(
@@ -65,8 +74,12 @@ fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
 
 pub fn spawn(branch: &str, task: &str) -> i32 {
     let env = std::env::vars_os().collect();
+    // Also refused by the service; asked here for one still running from an earlier version.
+    if let Some(off) = switched_off(AiFeature::Spawn, Refused::SpawnOff) {
+        return fail(&off);
+    }
     // Not opened without what the user tells every worker.
-    let instructions = match agents::worker_instructions() {
+    let instructions = match agents::instructions_to_send() {
         Ok(instructions) => instructions,
         Err(e) => {
             eprintln!("pr00fview: cannot read the instructions for workers: {e}");
@@ -178,6 +191,9 @@ pub fn report(text: &str) -> i32 {
 
 pub fn close(target: Option<&str>) -> i32 {
     let env = std::env::vars_os().collect();
+    if let Some(off) = switched_off(AiFeature::Close, Refused::CloseOff) {
+        return fail(&off);
+    }
     let folder = match target.map(worker_folder).transpose() {
         Ok(folder) => folder,
         Err(e) => return fail(&Error::Io(e)),
@@ -309,6 +325,12 @@ fn explain(error: &Error) -> String {
                 "that worker is waiting for the user: ask them to answer in its terminal"
             }
             Refused::Starting => "that worker is still starting; try again later",
+            Refused::SpawnOff => {
+                "the user turned off opening workers, in Pr00fview's Settings > AI"
+            }
+            Refused::CloseOff => {
+                "the user turned off closing workers, in Pr00fview's Settings > AI"
+            }
         }
         .into(),
         Error::Refused(why) => match why {

@@ -4,6 +4,7 @@ use pr00fview_core::domain::activation::{Activation, Scope};
 use pr00fview_core::domain::keymap::Command;
 use pr00fview_core::domain::terminal::CloseAnswer;
 mod actions;
+mod ai;
 mod aligned;
 mod appearance;
 mod backdrop;
@@ -131,6 +132,8 @@ pub struct Services {
     pub save_language: fn(&str) -> io::Result<()>,
     /// Stores one interface preference by name. Blocking.
     pub save_preference: fn(&str, &str) -> io::Result<()>,
+    /// What the user wrote for every worker. Blocking.
+    pub worker_instructions: fn() -> io::Result<Option<String>>,
     /// Decodes the background images. Blocking; never called on the GPUI thread.
     pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
@@ -3112,6 +3115,9 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     ));
     if let Ok(appearance) = stored(theme::APPEARANCE) {
         theme::set(theme::Appearance::from_stored(&appearance));
+    }
+    if let Ok(chosen) = stored(ai::AI_PREFERENCE) {
+        ai::set_stored(&chosen);
     }
     if let Ok(chosen) = stored(sounds::SOUNDS) {
         sounds::set_stored(&chosen);
