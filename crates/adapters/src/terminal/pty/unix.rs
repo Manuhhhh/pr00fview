@@ -132,7 +132,9 @@ struct Stat {
 }
 
 fn stat(pid: libc::pid_t) -> Option<Stat> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The system cuts the name at 15 bytes, even in the middle of a letter.
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
     // After the name, which may hold spaces: the state is field 3 of `proc(5)`.
     let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
     let number = |field: usize| fields.get(field - 3)?.parse::<u64>().ok();
@@ -183,7 +185,17 @@ pub fn commands(_: &Master, shell: &Leader, front: Front) -> Commands {
     let mut list = Vec::new();
     let mut helpers = 0;
     tree.walk(agent, 0, &mut list, &mut helpers);
-    Commands::Running { list, helpers }
+    let more = list.len().saturating_sub(MAX_PROCESSES);
+    list.truncate(MAX_PROCESSES);
+    let list = list
+        .into_iter()
+        .map(|(depth, pid)| tree.process(depth, pid))
+        .collect();
+    Commands::Running {
+        list,
+        helpers,
+        more,
+    }
 }
 
 struct Tree {
@@ -205,40 +217,33 @@ impl Tree {
         self.all[&pid].cpu + below.map(|child| self.cpu(*child)).sum::<u64>()
     }
 
-    fn count(&self, pid: libc::pid_t) -> usize {
-        let below = self.children.get(&pid).into_iter().flatten();
-        1 + below.map(|child| self.count(*child)).sum::<usize>()
+    fn process(&self, depth: usize, pid: libc::pid_t) -> Process {
+        Process {
+            depth,
+            command: command_line(pid),
+            elapsed: self.now.saturating_sub(self.time(self.all[&pid].started)),
+            cpu: self.time(self.cpu(pid)),
+        }
     }
 
+    /// Lists what started after the agent did, at any depth: a helper may run a command long
+    /// after it came.
     fn walk(
         &self,
         parent: libc::pid_t,
         depth: usize,
-        list: &mut Vec<Process>,
+        list: &mut Vec<(usize, libc::pid_t)>,
         helpers: &mut usize,
     ) {
         for &pid in self.children.get(&parent).into_iter().flatten() {
-            let found = &self.all[&pid];
-            if found.started < self.with_agent {
-                // An agent may run as a launcher and the program it starts: what that one
-                // runs is still the agent's.
-                if agent_of(pid).is_some() {
-                    self.walk(pid, depth, list, helpers);
-                } else {
-                    *helpers += self.count(pid);
-                }
-                continue;
+            if self.all[&pid].started < self.with_agent {
+                // An agent may run as a launcher and the program it starts, which is no helper.
+                *helpers += usize::from(agent_of(pid).is_none());
+                self.walk(pid, depth, list, helpers);
+            } else {
+                list.push((depth, pid));
+                self.walk(pid, depth + 1, list, helpers);
             }
-            if list.len() == MAX_PROCESSES {
-                return;
-            }
-            list.push(Process {
-                depth,
-                command: command_line(pid),
-                elapsed: self.now.saturating_sub(self.time(found.started)),
-                cpu: self.time(self.cpu(pid)),
-            });
-            self.walk(pid, depth + 1, list, helpers);
         }
     }
 }

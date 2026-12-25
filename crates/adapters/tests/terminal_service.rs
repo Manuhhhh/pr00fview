@@ -1713,23 +1713,37 @@ fn a_reported_turn_that_ends_in_error_does_not_silence_the_next_one() {
 #[test]
 fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
     let mut sandbox = Sandbox::new();
-    // A helper starts with the agent, a command well after it.
-    let steps = "say working\nsleep 31 &\nsleep 7\nsh -c 'sleep 42; :' &\nwait";
+    // Helpers start with the agent, one of them running a command much later. Commands come
+    // well after it, one with a name the system cuts in the middle of a letter.
+    let steps = "say working\nsleep 31 &\nsh -c 'sleep 8; sleep 43; :' &\nsleep 7\n\
+                 sh -c 'sleep 42; :' &\ncp /usr/bin/sleep abcdefghijklmnñ\n\
+                 ./abcdefghijklmnñ 44 &\nwait";
     let (host, mut seen, inside, folder) = worker(&mut sandbox, steps);
     seen.says(&host, 2, Agent::ClaudeCode, Some(Activity::Working));
     agents::report(&inside(2), "half way").unwrap();
     let status = || agents::status(&inside(1), None).unwrap().remove(0);
     let commands = || match status().commands {
-        agents::Commands::Running { list, helpers } => (list, helpers),
+        agents::Commands::Running { list, helpers, .. } => (list, helpers),
         other => panic!("{other:?}"),
     };
-    until("the command", || {
-        commands().0.iter().any(|p| p.command == "sleep 42")
+    until("the commands", || {
+        let list = commands().0;
+        ["sleep 42", "sleep 43"]
+            .iter()
+            .all(|wanted| list.iter().any(|p| p.command == *wanted))
     });
     let (list, helpers) = commands();
     let seen_commands: Vec<_> = list.iter().map(|p| (p.depth, p.command.as_str())).collect();
-    assert_eq!(seen_commands, [(0, "sh -c sleep 42; :"), (1, "sleep 42")]);
-    assert_eq!(helpers, 1);
+    assert_eq!(
+        seen_commands,
+        [
+            (0, "sleep 43"),
+            (0, "sh -c sleep 42; :"),
+            (1, "sleep 42"),
+            (0, "./abcdefghijklmnñ 44"),
+        ]
+    );
+    assert_eq!(helpers, 2);
     assert!(list.iter().all(|p| p.elapsed < Duration::from_secs(20)));
     assert!(list.iter().all(|p| p.cpu < Duration::from_secs(2)));
     let worker = status();

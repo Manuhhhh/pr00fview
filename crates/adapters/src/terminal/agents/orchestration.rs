@@ -65,7 +65,7 @@ pub struct Worker {
 }
 
 /// Most processes told of one agent.
-pub const MAX_PROCESSES: usize = 40;
+pub(crate) const MAX_PROCESSES: usize = 40;
 
 /// A process below the agent of a worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +90,8 @@ pub enum Commands {
         list: Vec<Process>,
         /// Left out as started together with the agent, such as MCP servers.
         helpers: usize,
+        /// Left out past [`MAX_PROCESSES`].
+        more: usize,
     },
 }
 
@@ -198,12 +200,16 @@ fn commands_value(commands: &Commands) -> Value {
     match commands {
         Commands::Unavailable => json!("unavailable"),
         Commands::NoAgent => json!("nobody"),
-        Commands::Running { list, helpers } => {
+        Commands::Running {
+            list,
+            helpers,
+            more,
+        } => {
             let list: Vec<Value> = list
                 .iter()
                 .map(|p| json!([p.depth, p.command, p.elapsed.as_secs(), p.cpu.as_secs()]))
                 .collect();
-            json!({"list": list, "helpers": helpers})
+            json!({"list": list, "helpers": helpers, "more": more})
         }
     }
 }
@@ -227,7 +233,12 @@ fn read_commands(value: &Value) -> Commands {
         })
         .collect();
     let helpers = value["helpers"].as_u64().unwrap_or(0) as usize;
-    Commands::Running { list, helpers }
+    let more = value["more"].as_u64().unwrap_or(0) as usize;
+    Commands::Running {
+        list,
+        helpers,
+        more,
+    }
 }
 
 pub(crate) fn encode_status(done: Result<Vec<WorkerStatus>, Refused>) -> Value {

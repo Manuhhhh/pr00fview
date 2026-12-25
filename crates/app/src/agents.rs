@@ -15,8 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use verify_core::terminal::agents::{
-    self, Agents, Closed, Commands, Error, MAX_PROCESSES, News, Refusal, Refused, WorkerState,
-    WorkerStatus,
+    self, Agents, Closed, Commands, Error, News, Refusal, Refused, WorkerState, WorkerStatus,
 };
 
 /// Changed files listed for each agent.
@@ -356,7 +355,7 @@ fn report_status(workers: &[WorkerStatus]) -> String {
 }
 
 fn commands(out: &mut String, commands: &Commands) {
-    let (list, helpers) = match commands {
+    let (list, helpers, more) = match commands {
         Commands::Unavailable => {
             out.push_str("    the commands it runs cannot be read on this system\n");
             return;
@@ -365,9 +364,13 @@ fn commands(out: &mut String, commands: &Commands) {
             out.push_str("    no agent is in front of its terminal\n");
             return;
         }
-        Commands::Running { list, helpers } => (list, *helpers),
+        Commands::Running {
+            list,
+            helpers,
+            more,
+        } => (list, *helpers, *more),
     };
-    if list.is_empty() {
+    if list.is_empty() && more == 0 {
         out.push_str("    no command is running below its agent\n");
     }
     for process in list {
@@ -385,11 +388,8 @@ fn commands(out: &mut String, commands: &Commands) {
         }
         out.push('\n');
     }
-    if list.len() == MAX_PROCESSES {
-        let _ = writeln!(
-            out,
-            "    only the first {MAX_PROCESSES} processes are listed"
-        );
+    if more > 0 {
+        let _ = writeln!(out, "    and {more} more processes, not listed");
     }
     if helpers > 0 {
         let _ = writeln!(
@@ -686,6 +686,7 @@ mod status_tests {
                         process(0, "sleep 1", 40, 0),
                     ],
                     helpers: 2,
+                    more: 0,
                 },
             ),
             worker(
@@ -694,6 +695,7 @@ mod status_tests {
                 Commands::Running {
                     list: vec![],
                     helpers: 0,
+                    more: 0,
                 },
             ),
             worker("/w/c", working, Commands::Unavailable),
@@ -717,22 +719,21 @@ mod status_tests {
     }
 
     #[test]
-    fn a_list_that_was_cut_says_so() {
-        let process = Process {
-            depth: 0,
-            command: "x".into(),
-            elapsed: secs(1),
-            cpu: secs(0),
+    fn a_list_that_was_cut_says_how_many_are_missing() {
+        let text = |more| {
+            report_status(&[worker(
+                "/w/a",
+                WorkerState::Running(None),
+                Commands::Running {
+                    list: vec![],
+                    helpers: 0,
+                    more,
+                },
+            )])
         };
-        let text = report_status(&[worker(
-            "/w/a",
-            WorkerState::Running(None),
-            Commands::Running {
-                list: vec![process; MAX_PROCESSES],
-                helpers: 0,
-            },
-        )]);
-        assert!(text.contains("    only the first 40 processes are listed\n"));
+        assert!(text(3).contains("    and 3 more processes, not listed\n"));
+        assert!(!text(0).contains("more processes"));
+        assert!(!text(3).contains("no command is running"));
     }
 
     #[test]
