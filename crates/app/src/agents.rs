@@ -61,8 +61,18 @@ pub fn spawn(branch: &str, task: &str) -> i32 {
         Ok(saved) => saved,
         Err(e) => return fail(&Error::Io(e)),
     };
+    let code = open(&env, branch, &saved);
+    if code != 0 {
+        // No worker will read it.
+        let _ = std::fs::remove_file(&saved);
+    }
+    code
+}
+
+/// Creates the worktree of `branch` and opens a worker in it on the task of `saved`.
+fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> i32 {
     // Asked first: nothing is created for a terminal that could not be opened.
-    if let Err(e) = agents::ready(&env, &saved) {
+    if let Err(e) = agents::ready(env, saved) {
         return fail(&e);
     }
     let git = verify_core::navigation::Project;
@@ -79,7 +89,7 @@ pub fn spawn(branch: &str, task: &str) -> i32 {
         return not_created(&e);
     }
     let folder = plan.folder.display();
-    match agents::spawn(&env, &plan.folder, &saved) {
+    match agents::spawn(env, &plan.folder, saved) {
         Ok(()) => {
             println!(
                 "Opened a worker on branch {} in {folder}. Run pr00fview --agents wait to \
@@ -91,12 +101,28 @@ pub fn spawn(branch: &str, task: &str) -> i32 {
         Err(e) => {
             eprintln!(
                 "pr00fview: the worktree {folder} was created, with no worker in it. To try \
-                 again, remove it first: git worktree remove {folder} && git branch -d {}",
-                plan.branch
+                 again, remove it first: {}",
+                recovery(&plan.folder.to_string_lossy(), &plan.branch)
             );
             fail(&e)
         }
     }
+}
+
+/// The command that removes the worktree of a worker that was not opened.
+fn recovery(folder: &str, branch: &str) -> String {
+    #[cfg(not(windows))]
+    use crate::shell::quoted;
+    #[cfg(windows)]
+    use crate::shell::quoted_windows as quoted;
+    // Windows PowerShell has no `&&`. Running the second alone is harmless: Git keeps a
+    // branch that a worktree still holds.
+    let then = if cfg!(windows) { "\n" } else { " && " };
+    format!(
+        "git worktree remove {}{then}git branch -d {}",
+        quoted(folder),
+        quoted(branch)
+    )
 }
 
 fn not_created(error: &CreateError) -> i32 {
@@ -346,6 +372,26 @@ mod tests {
 mod orchestration_tests {
     use super::*;
     use verify_core::terminal::agents::Worker;
+
+    // A shell function stands in for Git and prints each word it is given.
+    #[cfg(unix)]
+    #[test]
+    fn the_recovery_command_gives_the_shell_each_name_as_one_word() {
+        let folder = "/w/it's a; $(false) folder";
+        let branch = "a&b$HOME'c";
+        let script = format!(
+            "git() {{ printf '%s\\n' \"$@\"; }}\n{}",
+            recovery(folder, branch)
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("worktree\nremove\n{folder}\nbranch\n-d\n{branch}\n")
+        );
+    }
 
     #[test]
     fn what_wait_prints_marks_a_report_as_a_claim_and_names_each_state() {

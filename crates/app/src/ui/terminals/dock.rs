@@ -1,6 +1,8 @@
 //! The terminal as a panel under the code, and the footer buttons that act on the open file.
 use std::path::Path;
 
+pub(in crate::ui) use crate::shell::quoted;
+
 use gpui::{
     Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful, Window, div, prelude::*,
     rgb,
@@ -26,11 +28,6 @@ use super::super::{
 /// Dragged shorter than this, the panel closes.
 const CLOSES_BELOW: f32 = 60.;
 const MIN_HEIGHT: f32 = 120.;
-
-/// `text` as one word of a shell command.
-pub(in crate::ui) fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
 
 /// `command` after going to `folder`, and not run at all if that fails: one that joins
 /// several is kept as one.

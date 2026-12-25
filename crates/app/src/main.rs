@@ -6,6 +6,7 @@ mod agents;
 mod cli;
 mod language;
 mod reading;
+mod shell;
 mod ui;
 
 use std::{
