@@ -1,8 +1,9 @@
 {
   "active": [
+    "flint",
     "rust",
     "rust-lsp",
     "rust-tests"
   ],
-  "version": 3
+  "version": 4
 }
