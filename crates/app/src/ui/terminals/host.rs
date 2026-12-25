@@ -103,6 +103,7 @@ impl ReviewView {
                 name,
                 spawner,
             } => self.adopt_spawned(&folder, &name, spawner, cx),
+            Update::Dismiss(tab) => self.dismiss_worker(tab, cx),
             // A row changes where it is: nothing takes the focus or answers for the user.
             Update::Agent(tab, presence) => {
                 let before = match presence {
@@ -157,9 +158,22 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// A terminal whose processes are gone closes instead of staying as interrupted.
-    fn close_lost_terminals(&mut self, cx: &mut Context<Self>) {
-        self.terminals.sessions.close_lost();
+    /// The orchestrator closed its worker: its tab goes, and its row unless the user added
+    /// tabs to it.
+    fn dismiss_worker(&mut self, tab: u64, cx: &mut Context<Self>) {
+        let Some(id) = self.terminals.session_of(tab) else {
+            return;
+        };
+        if self.terminals.sessions.close_tab(id, tab) {
+            self.terminals.command(Command::Close { tab });
+        } else {
+            self.close_terminal(id, cx);
+        }
+        self.forget_closed_question();
+    }
+
+    /// Drops the question about closing tabs or a terminal that are gone.
+    fn forget_closed_question(&mut self) {
         let sessions = &self.terminals.sessions;
         let alive = |id: &u64| sessions.get(*id).is_some();
         self.terminals.closing = self.terminals.closing.filter(alive);
@@ -171,6 +185,14 @@ impl ReviewView {
                 self.terminals.closing = None;
             }
         }
+    }
+
+    /// A terminal whose processes are gone closes instead of staying as interrupted.
+    fn close_lost_terminals(&mut self, cx: &mut Context<Self>) {
+        self.terminals.sessions.close_lost();
+        self.forget_closed_question();
+        let sessions = &self.terminals.sessions;
+        let alive = |id: &u64| sessions.get(*id).is_some();
         if self.terminals.selected.is_none_or(|id| alive(&id)) {
             return;
         }

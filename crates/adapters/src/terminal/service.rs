@@ -478,6 +478,9 @@ impl Service {
                 agents::encode_refused("reported", self.report(list, from, &text))
             }
             agents::Question::News { from } => agents::encode_news(&self.news(list, from)),
+            agents::Question::Close { from, folder } => {
+                agents::encode_closed(self.close_workers(list, from, folder.as_deref()))
+            }
         }
     }
 
@@ -666,7 +669,7 @@ impl Service {
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
             }
             Err(fault) => {
-                self.fail_spawned(&name.0, cwd);
+                self.fail_spawned(&name, cwd);
                 self.send(id, &Update::Failed(fault));
                 self.send(id, &Update::State(name.1, TabState::Interrupted));
             }

@@ -1,11 +1,12 @@
 //! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
 //! `pr00fview --install <extension-folder or GitHub link>` or
-//! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait]`.
+//! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait |
+//! close [<branch or folder>]]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | close [<branch or folder>]]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -26,6 +27,8 @@ pub enum Mode {
     Report(String),
     /// Wait for news of the workers and exit.
     Wait,
+    /// Close the terminals of finished workers, or of the one named, and exit.
+    Close(Option<String>),
 }
 
 /// `None` unless there are zero, one or three arguments, `--install <folder or link>` or
@@ -51,6 +54,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
                 Some(Mode::Report(text.clone()))
             }
             [_, wait] if wait == "wait" => Some(Mode::Wait),
+            [_, close] if close == "close" => Some(Mode::Close(None)),
+            [_, close, target] if close == "close" && !target.trim().is_empty() => {
+                Some(Mode::Close(Some(target.clone())))
+            }
             _ => None,
         };
     }
@@ -147,6 +154,12 @@ mod tests {
             Some(Mode::Report("done".into()))
         );
         assert_eq!(parsed(&["--agents", "wait"]), Some(Mode::Wait));
+        assert_eq!(parsed(&["--agents", "close"]), Some(Mode::Close(None)));
+        assert_eq!(
+            parsed(&["--agents", "close", "feat/x"]),
+            Some(Mode::Close(Some("feat/x".into())))
+        );
+        assert_eq!(parsed(&["--agents", "close", " "]), None);
         assert_eq!(parsed(&["--agents", "spawn", "feat/x", " "]), None);
         assert_eq!(parsed(&["--agents", "report"]), None);
     }

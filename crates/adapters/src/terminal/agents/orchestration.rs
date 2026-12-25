@@ -1,4 +1,4 @@
-//! Asking the service to open workers, and hearing from them.
+//! Asking the service to open workers, hearing from them and closing them.
 use super::{Env, Error, ask, wire};
 use crate::platform::{self, Folder};
 use pr00fview_core::domain::agent::Activity;
@@ -20,14 +20,26 @@ pub enum Refused {
     /// The terminal that reports was not spawned by another one.
     NotSpawned,
     TooLong,
+    /// The caller spawned no worker there.
+    NotWorker,
+    /// The worker to close is in a turn.
+    Working,
+    /// The worker to close waits for the user.
+    Awaiting,
+    /// The shell of the worker to close has not started yet.
+    Starting,
 }
 
-const REFUSALS: [(Refused, &str); 5] = [
+const REFUSALS: [(Refused, &str); 9] = [
     (Refused::NoWindow, "window"),
     (Refused::UnknownSender, "sender"),
     (Refused::UnsafePath, "path"),
     (Refused::NotSpawned, "unspawned"),
     (Refused::TooLong, "long"),
+    (Refused::NotWorker, "stranger"),
+    (Refused::Working, "working"),
+    (Refused::Awaiting, "awaiting"),
+    (Refused::Starting, "starting"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +67,17 @@ pub struct News {
     /// The folder of each worker that reported, with what it said.
     pub reports: Vec<(PathBuf, String)>,
     pub workers: Vec<Worker>,
+    /// How many of its workers [`close`] would close without being named.
+    pub closable: usize,
+}
+
+/// What [`close`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Closed {
+    /// The folder of each worker whose terminal was closed. The folders stay.
+    pub folders: Vec<PathBuf>,
+    /// Reports of those workers that [`news`] has not told yet. They stay.
+    pub unread: usize,
 }
 
 pub(crate) fn encode_refused(is: &str, done: Result<(), Refused>) -> Value {
@@ -108,7 +131,19 @@ pub(crate) fn encode_news(news: &News) -> Value {
             })
         })
         .collect();
-    json!({"is": "news", "reports": reports, "workers": workers})
+    json!({
+        "is": "news", "reports": reports, "workers": workers, "closable": news.closable,
+    })
+}
+
+pub(crate) fn encode_closed(done: Result<Closed, Refused>) -> Value {
+    match done {
+        Ok(closed) => {
+            let folders: Vec<_> = closed.folders.iter().map(|f| f.to_string_lossy()).collect();
+            json!({"is": "closed", "folders": folders, "unread": closed.unread})
+        }
+        Err(why) => encode_refused("closed", Err(why)),
+    }
 }
 
 /// Whether the service would open a worker now. Asked before anything is created.
@@ -155,7 +190,35 @@ pub fn news(env: &Env) -> Result<News, Error> {
             })
         })
         .collect();
-    Ok(News { reports, workers })
+    let closable = answer["closable"].as_u64().unwrap_or(0) as usize;
+    Ok(News {
+        reports,
+        workers,
+        closable,
+    })
+}
+
+/// Closes the terminals of the workers this terminal spawned: the one in `folder`, or without
+/// it every one that reported and ended its turn, or whose terminal ended. A worker in a turn
+/// or waiting for the user is never closed. Nothing on disk is removed.
+pub fn close(env: &Env, folder: Option<&Path>) -> Result<Closed, Error> {
+    let question = |from| {
+        json!({
+            "do": "close", "from": from,
+            "folder": folder.map(|f| f.to_string_lossy()),
+        })
+    };
+    let (_, answer) = ask(env, question, "closed")?;
+    done(&answer)?;
+    let folders = answer["folders"].as_array();
+    Ok(Closed {
+        folders: folders
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(Into::into))
+            .collect(),
+        unread: answer["unread"].as_u64().unwrap_or(0) as usize,
+    })
 }
 
 /// Longest instructions for workers: they are read whole by every one of them.

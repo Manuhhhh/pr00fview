@@ -1,5 +1,5 @@
-//! The workers an agent spawned: what to type in the shell of each, what they report and how
-//! they are doing.
+//! The workers an agent spawned: what to type in the shell of each, what they report, how
+//! they are doing and closing them.
 use super::*;
 use crate::terminal::agents::{Worker, WorkerState};
 
@@ -21,6 +21,12 @@ pub(super) struct Spawned {
     unheard: bool,
     /// Its agent left and no other came: the shell alone stays.
     left: bool,
+    /// It reported at least once in its shell.
+    delivered: bool,
+    /// Its shell could not start: the window keeps a row the service holds nothing for.
+    failed: bool,
+    /// Its end was already listed; it is kept only to be closed.
+    ended: bool,
 }
 
 impl Spawned {
@@ -31,6 +37,46 @@ impl Spawned {
             self.line = None;
         }
     }
+
+    fn state(&self, terminals: &HashMap<Name, Terminal>) -> WorkerState {
+        let Some(tab) = self.tab else {
+            return match self.line {
+                Some(_) => WorkerState::Starting,
+                None => WorkerState::Gone,
+            };
+        };
+        terminals
+            .get(&(self.list.clone(), tab))
+            .filter(|t| t.state == TabState::Live)
+            .map_or(WorkerState::Gone, |t| match t.presence {
+                None if self.left => WorkerState::Left,
+                presence => WorkerState::Running(presence.and_then(|p| p.activity)),
+            })
+    }
+
+    /// Whether the window may still list its terminal.
+    fn listed(&self, terminals: &HashMap<Name, Terminal>) -> bool {
+        self.failed
+            || self
+                .tab
+                .is_some_and(|tab| terminals.contains_key(&(self.list.clone(), tab)))
+    }
+
+    /// Whether it can be closed without being named.
+    fn finished(&self, terminals: &HashMap<Name, Terminal>) -> bool {
+        match self.state(terminals) {
+            WorkerState::Gone => self.listed(terminals),
+            WorkerState::Left | WorkerState::Running(Some(Activity::Done | Activity::Error)) => {
+                self.delivered
+            }
+            WorkerState::Starting | WorkerState::Running(_) => false,
+        }
+    }
+}
+
+/// Whether both name one folder, however they are written.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// What waits for the terminal that spawned the workers.
@@ -102,6 +148,9 @@ impl Service {
             tab: None,
             unheard: false,
             left: false,
+            delivered: false,
+            failed: false,
+            ended: false,
         });
         let spawner = Some(from);
         self.announce(
@@ -130,10 +179,11 @@ impl Service {
     }
 
     /// The terminal asked for in `cwd` could not be started.
-    pub(super) fn fail_spawned(&mut self, list: &str, cwd: &Path) {
+    pub(super) fn fail_spawned(&mut self, name: &Name, cwd: &Path) {
         for spawned in &mut self.spawned {
-            if spawned.list == list && spawned.folder == cwd {
-                spawned.line = None;
+            if spawned.list == name.0 && spawned.folder == cwd && spawned.line.take().is_some() {
+                spawned.tab = Some(name.1);
+                spawned.failed = true;
             }
         }
     }
@@ -142,6 +192,14 @@ impl Service {
     pub(super) fn start_spawned(&mut self, name: &Name, cwd: &Path) {
         let now = Instant::now();
         self.spawned.iter_mut().for_each(|s| s.give_up(now));
+        // A shell started again in the tab of a worker is the user's doing: what was
+        // reported or failed before says nothing about it.
+        for spawned in &mut self.spawned {
+            if spawned.list == name.0 && spawned.tab == Some(name.1) {
+                spawned.delivered = false;
+                spawned.failed = false;
+            }
+        }
         let waiting = self
             .spawned
             .iter_mut()
@@ -219,6 +277,7 @@ impl Service {
             .find(|s| s.list == list && s.tab == Some(from))
             .ok_or(agents::Refused::NotSpawned)?;
         spawned.reported = true;
+        spawned.delivered = true;
         self.reports.push(Report {
             list: list.to_owned(),
             to: spawned.spawner,
@@ -287,36 +346,99 @@ impl Service {
         self.reports = others;
         let terminals = &self.terminals;
         let mut workers = Vec::new();
+        let mut closable = 0;
         self.spawned.retain_mut(|spawned| {
             if spawned.list != list || spawned.spawner != from {
                 return true;
             }
             spawned.give_up(Instant::now());
-            let state = match spawned.tab {
-                None if spawned.line.is_some() => WorkerState::Starting,
-                None => WorkerState::Gone,
-                Some(tab) => terminals
-                    .get(&(spawned.list.clone(), tab))
-                    .filter(|t| t.state == TabState::Live)
-                    .map_or(WorkerState::Gone, |t| match t.presence {
-                        None if spawned.left => WorkerState::Left,
-                        presence => WorkerState::Running(presence.and_then(|p| p.activity)),
-                    }),
-            };
+            let state = spawned.state(terminals);
+            let gone = state == WorkerState::Gone;
             // One that is gone is listed once, so it is always news.
-            let fresh = std::mem::take(&mut spawned.unheard) || state == WorkerState::Gone;
-            workers.push(Worker {
-                folder: spawned.folder.clone(),
-                tab: spawned.tab,
-                state,
-                fresh,
-            });
-            state != WorkerState::Gone
+            if !(gone && spawned.ended) {
+                let fresh = std::mem::take(&mut spawned.unheard) || gone;
+                workers.push(Worker {
+                    folder: spawned.folder.clone(),
+                    tab: spawned.tab,
+                    state,
+                    fresh,
+                });
+            }
+            spawned.ended = gone;
+            closable += usize::from(spawned.finished(terminals));
+            !gone || spawned.listed(terminals)
         });
         agents::News {
             reports: mine.into_iter().map(|r| (r.folder, r.text)).collect(),
             workers,
+            closable,
         }
+    }
+
+    /// Closes the workers of `from`: the one in `folder`, which need not have reported, or
+    /// every finished one. Their reports stay for [`Self::news`].
+    pub(super) fn close_workers(
+        &mut self,
+        list: &str,
+        from: u64,
+        folder: Option<&Path>,
+    ) -> Result<agents::Closed, agents::Refused> {
+        let sender = self.terminals.get(&(list.to_owned(), from));
+        if !sender.is_some_and(|t| t.state == TabState::Live) {
+            return Err(agents::Refused::UnknownSender);
+        }
+        let now = Instant::now();
+        self.spawned.iter_mut().for_each(|s| s.give_up(now));
+        let terminals = &self.terminals;
+        let mine = |s: &Spawned| s.list == list && s.spawner == from;
+        let closing: Vec<PathBuf> = match folder {
+            None => self
+                .spawned
+                .iter()
+                .filter(|s| mine(s) && s.finished(terminals))
+                .map(|s| s.folder.clone())
+                .collect(),
+            Some(folder) => {
+                let worker = self
+                    .spawned
+                    .iter()
+                    .find(|s| mine(s) && same_folder(&s.folder, folder))
+                    .ok_or(agents::Refused::NotWorker)?;
+                match worker.state(terminals) {
+                    WorkerState::Starting => return Err(agents::Refused::Starting),
+                    WorkerState::Running(Some(Activity::Working)) => {
+                        return Err(agents::Refused::Working);
+                    }
+                    WorkerState::Running(Some(Activity::AwaitingReply)) => {
+                        return Err(agents::Refused::Awaiting);
+                    }
+                    WorkerState::Gone if !worker.listed(terminals) => {
+                        return Err(agents::Refused::NotWorker);
+                    }
+                    _ => vec![worker.folder.clone()],
+                }
+            }
+        };
+        for folder in &closing {
+            let at = self
+                .spawned
+                .iter()
+                .position(|s| mine(s) && s.folder == *folder);
+            let Some(tab) = at.and_then(|at| self.spawned.remove(at).tab) else {
+                continue;
+            };
+            self.close(&(list.to_owned(), tab));
+            self.announce(list, &Update::Dismiss(tab));
+        }
+        let unread = self
+            .reports
+            .iter()
+            .filter(|r| r.list == list && r.to == from && closing.contains(&r.folder))
+            .count();
+        Ok(agents::Closed {
+            folders: closing,
+            unread,
+        })
     }
 }
 
@@ -337,6 +459,9 @@ mod tests {
             tab: None,
             unheard: false,
             left: false,
+            delivered: false,
+            failed: false,
+            ended: false,
         };
         spawned.give_up(asked + START_WITHIN);
         assert!(spawned.line.is_some());

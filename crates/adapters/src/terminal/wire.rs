@@ -311,6 +311,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         } => json!({
             "is": "spawn", "folder": folder.to_string_lossy(), "name": name, "spawner": spawner,
         }),
+        Update::Dismiss(tab) => json!({"is": "dismiss", "tab": tab}),
         Update::Snapshot(records) => {
             let records: Vec<Value> = records
                 .iter()
@@ -373,6 +374,7 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             // Added later: a service from before sends none.
             spawner: number(&value["spawner"]),
         },
+        "dismiss" => Update::Dismiss(number(&value["tab"])?),
         "screen" => {
             let lines = value["lines"]
                 .as_array()?
