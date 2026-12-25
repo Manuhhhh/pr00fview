@@ -788,7 +788,7 @@ and the program writes to stdout, whenever it wants:
   [`header`](#what-goes-around-the-code). A `render` replaces all of its place; `"blocks": null` empties it.
 - `open` shows a file of the project in the editor. `line` and `column` count from 1 and are optional.
 - `features` is what this Pr00fview has beyond the first version of the protocol. Without one of them, do not
-  send it: an older Pr00fview would stop the program.
+  send it: an older Pr00fview would stop the program. The `warning` tone of a text came with them.
 - `revision` is a number of the program's. It comes back in each event, to drop those about a view
   that is no longer there.
 - `fields` holds what every input, toggle and select of that place has. A field keeps what the
@@ -830,7 +830,7 @@ sent:
   When what is done there is answered with the main place, the panel opens with it.
 - `bottom` is a strip under the code, which stays in view: output, or a list of errors whose items `open` their
   line. Its `actions` with a label are its tabs, and the `compact` ones go at the right. A `text` with `code` fills
-  it and follows its end while that is in view. It shares its room with the terminal panel: the last one asked
+  it, shows its last 2,000 lines and follows its end while that is in view. It shares its room with the terminal panel: the last one asked
   for is seen. Drag its top border to give it another height.
 
 `creates` in the manifest is optional: up to 8 kinds of file for the right-click menu of the explorer.

@@ -3130,7 +3130,7 @@ impl Render for ReviewView {
                                 }
                                 None => self.without_file(view, stacked, widths.lean, cx),
                             })
-                            .children(self.surface_below(cx))
+                            .children(self.surface_below(window, cx))
                             .children(self.terminal_dock(window, cx)),
                     )
                     .when(widths.side > 0. && width < zpx(620.), |el| {

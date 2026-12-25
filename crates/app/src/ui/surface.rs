@@ -155,6 +155,15 @@ fn no_permission() -> String {
     tr("no tiene permiso", "it has no permission").into()
 }
 
+/// Lines of output that are drawn: all of them are laid out each time.
+const OUTPUT_LINES: usize = 2_000;
+
+/// The lines of `text` that are drawn, and how many come before them.
+fn tail(text: &str) -> (usize, Vec<&str>) {
+    let hidden = text.lines().count().saturating_sub(OUTPUT_LINES);
+    (hidden, text.lines().skip(hidden).collect())
+}
+
 /// It is text to be read as it grows, such as that of a build.
 fn is_output(view: &View) -> bool {
     view.each()
@@ -663,8 +672,8 @@ impl ReviewView {
                     if place == Place::Bottom {
                         let asked = std::mem::take(&mut surface.asked_below);
                         below = match &view {
-                            Some(_) => (asked || before.is_none()).then_some(true),
-                            None => Some(false),
+                            Some(_) => (asked || before.is_none()).then_some(Some(asked)),
+                            None => Some(None),
                         };
                     }
                     let last = place == Place::Bottom && follows(before.as_ref());
@@ -694,7 +703,7 @@ impl ReviewView {
             surface.bottom = None;
             surface.header = None;
             surface.fields.clear();
-            below = Some(false);
+            below = Some(None);
         }
         if opened.is_some() {
             // The code is what was asked for.
@@ -705,10 +714,11 @@ impl ReviewView {
             self.notice = said;
         }
         match below {
-            Some(true) => self.show_below(id, cx),
-            Some(false) => self.surfaces.around.leave(id),
+            Some(Some(asked)) => self.show_below(id, asked, cx),
+            Some(None) => self.surfaces.around.leave(id),
             None => {}
         }
+        self.forget_lost_menu();
         if called
             && arrived
             && let Some(at) = self.panel_at(id)
@@ -834,6 +844,7 @@ impl ReviewView {
     pub(super) fn stop_surface(&mut self, id: &str, cx: &mut Context<Self>) {
         let stopped = self.surfaces.open.remove(id);
         self.surfaces.around.leave(id);
+        self.forget_lost_menu();
         if let Some(State::Running(session)) = stopped.map(|s| s.state) {
             // Killing a program waits for it.
             cx.background_executor()
@@ -902,9 +913,15 @@ impl ReviewView {
             action,
             fields: surface.fields(place, cx),
         });
-        let closing = id.is_empty();
-        (surface.asked, surface.asked_below) = (!closing, !closing);
-        surface.outside = matches!(place, Place::Bottom | Place::Header);
+        // Closing one place leaves what the other waits for.
+        match (id.is_empty(), place) {
+            (true, Place::Bottom) => surface.asked_below = false,
+            (true, _) => surface.asked = false,
+            (false, _) => {
+                (surface.asked, surface.asked_below) = (true, true);
+                surface.outside = matches!(place, Place::Bottom | Place::Header);
+            }
+        }
         if let Err(problem) = sent {
             self.notice = Some(problem);
         }
@@ -1371,13 +1388,23 @@ impl ReviewView {
     ) -> AnyElement {
         // All of the room is its own there, and the bar has the button to copy it.
         if spot.place == Place::Bottom {
+            let (hidden, lines) = tail(text);
+            let earlier = (hidden > 0).then(|| {
+                let text = tr(
+                    "líneas antes; Copiar las lleva todas",
+                    "lines before; Copy takes them all",
+                );
+                let text = format!("… {hidden} {text}");
+                div().text_color(rgb(ink::muted())).child(text)
+            });
             return div()
                 .flex_none()
                 .min_w_0()
                 .font_family(self.mono)
                 .text_size(zpx(12.))
                 .text_color(rgb(color))
-                .children(text.lines().map(|line| match line {
+                .children(earlier)
+                .children(lines.into_iter().map(|line| match line {
                     "" => div().child(" "),
                     line => div().child(line.to_owned()),
                 }))
@@ -2759,6 +2786,100 @@ mod tests {
                 }),
             ],
         );
+    }
+
+    #[test]
+    fn a_strip_nobody_asked_for_waits_behind_the_terminal() {
+        let fake = Arc::new(Fake::default());
+        let (first, later) = (fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |v, _, _| {
+                    v.terminals.docked = true;
+                    first.say(Update::Show(Place::Bottom, Some(strip("a"))));
+                }),
+                Box::new(|v, _, _| shows(v, Place::Bottom)),
+                once(move |v, w, cx| {
+                    assert!(v.terminals.docked && v.spot_below().is_none());
+                    // It is there once the terminal leaves.
+                    v.terminals.docked = false;
+                    assert_eq!(v.spot_below(), Some(at(Place::Bottom)));
+                    // The terminal is asked for after what was done in the panel.
+                    v.surface_act(side(), "go", Action::Press, cx);
+                    v.open_dock(w, cx);
+                    later.say(Update::Show(Place::Bottom, Some(strip("b"))));
+                }),
+                Box::new(|v, _, _| {
+                    let shown = v.surface_of(0).unwrap().bottom.as_ref().unwrap();
+                    shown.view == strip("b")
+                }),
+                once(|v, _, _| assert!(v.terminals.docked)),
+            ],
+        );
+    }
+
+    #[test]
+    fn closing_the_strip_leaves_what_was_asked_over_the_code() {
+        let fake = Arc::new(Fake::default());
+        let (first, answer) = (fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |_, _, _| first.say(Update::Show(Place::Bottom, Some(strip("a"))))),
+                Box::new(|v, _, _| v.spot_below().is_some()),
+                once(move |v, _, cx| {
+                    v.surfaces.front = false;
+                    v.surface_act(side(), "go", Action::Press, cx);
+                    v.close_below(cx);
+                    answer.say(Update::Show(Place::Main, Some(strip("answer"))));
+                }),
+                Box::new(|v, _, _| shows(v, Place::Main)),
+                once(|v, _, _| assert!(v.surface_shown())),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_menu_whose_item_left_does_not_come_back_with_it() {
+        let fake = Arc::new(Fake::default());
+        let (gone, back) = (fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            true,
+            vec![
+                once(open),
+                Box::new(|v, _, _| shows(v, Place::Side)),
+                once(move |v, w, cx| {
+                    let place = point(px(9.), px(90.));
+                    v.open_added_menu(side(), "tree".into(), Some("4".into()), place, w, cx);
+                    assert!(v.added_menu_open());
+                    gone.say(Update::Show(Place::Side, Some(strip("loading"))));
+                }),
+                Box::new(|v, _, _| !v.added_menu_open()),
+                once(move |_, _, _| back.say(Update::Show(Place::Side, Some(form("a"))))),
+                Box::new(|v, _, _| {
+                    let shown = v.surface_of(0).unwrap().side.as_ref().unwrap();
+                    shown.items.contains_key("tree")
+                }),
+                once(|v, _, _| assert!(!v.added_menu_open())),
+            ],
+        );
+    }
+
+    #[test]
+    fn long_output_is_drawn_from_its_end() {
+        let text = (0..5_000).map(|n| format!("{n}\n")).collect::<String>();
+        let (hidden, seen) = tail(&text);
+        assert_eq!((hidden, seen.len()), (5_000 - OUTPUT_LINES, OUTPUT_LINES));
+        assert_eq!(seen.last(), Some(&"4999"));
+        assert_eq!(tail("a\n\nb"), (0, vec!["a", "", "b"]));
     }
 
     #[test]

@@ -20,3 +20,4 @@ Ramas: `feat/extension-workbench` (proofview) y `feat/solution-explorer` (pr00fv
 - L3: el panel de .NET pasa a Solution Explorer con menús, header, Error List y Output abajo. Sin `features` conserva los controles al costado y las pestañas sobre el código.
 - L4: verificación: adaptadores (panels 12, sql 6), app completa, clippy y fmt; `npm test` 46 en pr00fview-dotnet; `check/modern.mjs` con el SDK y NuGet reales (modo compatible); prueba a mano en la app real con el mouse: header, menús, compilar, Error List, abrir archivo y NuGet. Las flechas y Escape de los menús solo con tests: el escritorio virtual no entrega teclas.
 - L5: pendiente: `make ci` antes de publicar; publicar e instalar las dos partes.
+- L6: la revisión nativa de 2c2b506 aprobó sin bloqueos; se corrigieron sus avisos (franja no pedida que tapaba la terminal, respuesta perdida al cerrar la franja, menú que volvía solo, salida larga, alto en ventanas chicas), con 4 tests nuevos.

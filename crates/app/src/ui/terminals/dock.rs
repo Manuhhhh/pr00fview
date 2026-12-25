@@ -54,6 +54,7 @@ impl ReviewView {
     /// Shows the panel with the terminal chosen for it, or with a new one.
     pub(in crate::ui) fn open_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_dock_tab(cx);
+        self.terminal_asked();
         self.terminals.docked = true;
         if matches!(self.terminals.link, Link::Unavailable(_)) {
             self.terminals.command(Command::Connect);

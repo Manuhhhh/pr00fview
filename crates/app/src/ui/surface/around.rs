@@ -22,6 +22,11 @@ const LEAST: f32 = 90.;
 /// Let go below it, the strip closes.
 const CLOSES_BELOW: f32 = 60.;
 
+/// The code keeps some room above the strip.
+fn tallest(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().height) - zf(200.)).max(zf(LEAST))
+}
+
 #[derive(Default)]
 pub(super) struct Around {
     /// The extension whose strip is under the code.
@@ -69,14 +74,38 @@ impl ReviewView {
         })
     }
 
-    /// The strip of `id` takes the room under the code, from a terminal too.
-    pub(super) fn show_below(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.surfaces.around.below = Some(id.to_owned());
-        self.refocus |= std::mem::take(&mut self.terminals.docked);
+    /// The strip of `id` takes the room under the code. Only what was asked for takes it
+    /// from a terminal or from another strip.
+    pub(super) fn show_below(&mut self, id: &str, asked: bool, cx: &mut Context<Self>) {
+        let around = &mut self.surfaces.around;
+        if asked || around.below.is_none() {
+            around.below = Some(id.to_owned());
+        }
+        if asked {
+            self.refocus |= std::mem::take(&mut self.terminals.docked);
+        }
         cx.notify();
     }
 
-    pub(in crate::ui) fn surface_below(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// A terminal was asked for: what was done before in a panel no longer takes its room.
+    pub(in crate::ui) fn terminal_asked(&mut self) {
+        for surface in self.surfaces.open.values_mut() {
+            surface.asked_below = false;
+        }
+    }
+
+    /// A menu whose item or program left does not come back with them.
+    pub(super) fn forget_lost_menu(&mut self) {
+        if self.opened().is_none() {
+            self.surfaces.around.menu = None;
+        }
+    }
+
+    pub(in crate::ui) fn surface_below(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let spot = self.spot_below()?;
         let surface = self.surface_of(spot.panel)?;
         let shown = surface.shown(Place::Bottom)?;
@@ -149,7 +178,9 @@ impl ReviewView {
                     cx.stop_propagation();
                 }),
             );
+        // The window may be smaller than when it was dragged.
         let height = self.surfaces.around.height.unwrap_or(zf(HEIGHT));
+        let height = height.min(tallest(window));
         Some(
             div()
                 .relative()
@@ -186,8 +217,7 @@ impl ReviewView {
             self.close_below(cx);
             return;
         }
-        let most = f32::from(window.viewport_size().height) - zf(200.);
-        self.surfaces.around.height = Some(height.clamp(zf(LEAST), most.max(zf(LEAST))));
+        self.surfaces.around.height = Some(height.clamp(zf(LEAST), tallest(window)));
         cx.notify();
     }
 
