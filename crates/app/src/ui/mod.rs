@@ -2638,11 +2638,18 @@ impl ReviewView {
         };
         match modal_key(&stroke.key, &stroke.modifiers) {
             ModalKey::Step(step) => {
-                let next = self.modal_choice as isize + step;
-                self.modal_choice = next.rem_euclid(buttons as isize) as usize;
+                let from = match closing {
+                    true => self.close_place(),
+                    false => self.modal_choice,
+                };
+                let next = (from as isize + step).rem_euclid(buttons as isize) as usize;
+                match closing {
+                    true => self.terminals.closing_choice = answers[next],
+                    false => self.modal_choice = next,
+                }
                 cx.notify();
             }
-            ModalKey::Press if closing => self.answer_close(answers[self.modal_choice], cx),
+            ModalKey::Press if closing => self.answer_close(answers[self.close_place()], cx),
             ModalKey::Press if self.modal_choice == SAVE_CHOICE => self.save_and_close(cx),
             ModalKey::Press if self.modal_choice == 1 => self.confirm_modal(window, cx),
             ModalKey::Press => self.cancel_discard(window, cx),

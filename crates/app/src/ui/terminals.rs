@@ -184,7 +184,7 @@ pub(super) struct Terminals {
     /// The screen of the visible tab.
     screen: Option<(u64, Arc<Screen>)>,
     /// The agent in each tab's foreground. Never stored: only the service knows it.
-    agents: HashMap<u64, Presence>,
+    pub(super) agents: HashMap<u64, Presence>,
     /// The folder of each tab whose shell waits for a command.
     pub(super) free: HashMap<u64, PathBuf>,
     /// The tab the service was last told is on screen.
@@ -196,6 +196,8 @@ pub(super) struct Terminals {
     pub(super) closing: Option<u64>,
     /// The tabs that question is about; empty when it is about the whole session.
     pub(super) closing_tabs: Vec<u64>,
+    /// The answer that Enter presses.
+    pub(super) closing_choice: CloseAnswer,
     surface: screen::Surface,
     pub(super) links: links::Links,
 }
@@ -241,6 +243,7 @@ impl Terminals {
             restore: None,
             closing: None,
             closing_tabs: Vec::new(),
+            closing_choice: CloseAnswer::Cancel,
             surface: Default::default(),
             links: Default::default(),
         }
@@ -715,8 +718,7 @@ impl ReviewView {
     pub(super) fn ask_close(&mut self, id: u64, tabs: Vec<u64>, cx: &mut Context<Self>) {
         self.terminals.closing = Some(id);
         self.terminals.closing_tabs = tabs;
-        // It starts on «Cancel», the last one.
-        self.modal_choice = self.close_answers().len() - 1;
+        self.terminals.closing_choice = CloseAnswer::Cancel;
         cx.notify();
     }
 
@@ -755,6 +757,15 @@ impl ReviewView {
                 CloseAnswer::Cancel,
             ]
         }
+    }
+
+    /// Where the chosen answer is now: the ones offered change when an agent stops or starts.
+    /// One that is not offered any more gives way to «Cancel», the last.
+    pub(super) fn close_place(&self) -> usize {
+        let answers = self.close_answers();
+        let chosen = self.terminals.closing_choice;
+        let place = answers.iter().position(|answer| *answer == chosen);
+        place.unwrap_or(answers.len() - 1)
     }
 
     /// Without a connection a process could not be ended.

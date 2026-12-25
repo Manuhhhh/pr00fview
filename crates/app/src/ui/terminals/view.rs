@@ -221,7 +221,7 @@ impl ReviewView {
                         ("close-terminal-accept", tr("Aceptar", "Accept"), ink::red())
                     }
                 };
-                colored_button(id, label, color, self.modal_choice == place)
+                colored_button(id, label, color, self.close_place() == place)
                     .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))
             })
             .collect();

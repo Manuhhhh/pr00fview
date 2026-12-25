@@ -683,11 +683,33 @@ fn arrows_and_tab_choose_a_button_of_the_close_question_and_enter_presses_it() {
                     press(v, "enter", cx);
                     assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
 
+                    // The answers change when the agent stops or starts; the chosen one does not.
+                    let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+                    let working = Presence {
+                        agent: Agent::Codex,
+                        activity: Some(Activity::Working),
+                    };
+                    v.terminals.agents.insert(tab, working);
+                    v.ask_close(id, Vec::new(), cx);
+                    assert_eq!(v.close_answers().len(), 2);
+                    v.terminals.agents.clear();
+                    assert_eq!(v.close_answers().len(), 3);
+                    press(v, "enter", cx);
+                    assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
+                    assert!(!v.terminals.close_without_asking);
+                    // One that is no longer offered gives way to «Cancel».
+                    v.ask_close(id, Vec::new(), cx);
+                    press(v, "left", cx);
+                    v.terminals.agents.insert(tab, working);
+                    press(v, "enter", cx);
+                    assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 1));
+                    v.terminals.agents.clear();
+
                     v.ask_close(id, Vec::new(), cx);
                     for keys in ["right", "tab", "tab", "shift-tab", "left", "down", "left"] {
                         press(v, keys, cx);
                     }
-                    assert_eq!(v.modal_choice, 0);
+                    assert_eq!(v.close_place(), 0);
                     press(v, "enter", cx);
                     assert_eq!((v.terminals.closing, v.terminals.sessions.len()), (None, 0));
                 })
