@@ -52,7 +52,7 @@ const STOP: f32 = 18.;
 /// so extensions can still be dragged out of it and into it.
 const REDUCED: f32 = 108.;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 impl super::Extensions {
     pub(in crate::ui) fn expanded(&self) -> Option<Scope> {
         self.expanded
