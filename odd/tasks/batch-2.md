@@ -66,3 +66,4 @@ Wave C:
 - 2026-12-25 (user, verbatim): "Saca este simbolo el principal" (screenshot of the orchestrator row).
 - 2026-12-25 (user, verbatim): "ahhi termino el otro agente. Aun no implementaste que los reportes lleguen al orquestador?".
 - 2026-12-25 (user, verbatim): "corregi el error de que no te llegan los reportes, quiero que cuando terminan de trabajar siempre envien un reporte".
+- 2026-12-25: T6 verified: blockers B1 (invisible characters reach the approval list) and B2 (a redeclare during a run shows the unapproved line as running), fix on fix/command-approval. Advisories for T10: no log size cap (1.9 GB in 1 s), a hung first run blocks every queue, the store is not revalidated on load, protocol folders not canonical, a recreated worktree keeps approval, a killed service leaves the run unowned. Trade-off for the user: any same-user process can approve over the socket; README and a service comment claim otherwise.
