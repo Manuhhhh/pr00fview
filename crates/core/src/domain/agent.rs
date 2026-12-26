@@ -77,17 +77,6 @@ impl Agent {
             .unwrap_or(&PROFILES[0])
     }
 
-    /// The local executable for an integrated session. An adapter is a separate
-    /// installation from the terminal agent.
-    pub fn acp_program(self) -> &'static str {
-        match self {
-            Self::OpenCode | Self::Antigravity => self.command(),
-            Self::ClaudeCode => self.command(),
-            Self::Codex => self.command(),
-            Self::Pi => "pi-acp",
-        }
-    }
-
     pub fn from_command(command: &str) -> Option<Self> {
         Self::ALL
             .into_iter()

@@ -2,6 +2,7 @@
 //! Each protocol translates frames and user orders into writes and conversation events.
 mod claude;
 mod codex;
+mod pi;
 
 use super::{Order, Tell};
 use pr00fview_core::domain::{agent::Agent, session::Happened};
@@ -34,7 +35,7 @@ pub(super) fn provider(agent: Agent) -> (&'static [&'static str], Option<Box<dyn
     match agent {
         Agent::Codex => (codex::ARGS, Some(Box::<codex::Codex>::default())),
         Agent::ClaudeCode => (claude::ARGS, Some(Box::<claude::Claude>::default())),
-        Agent::Pi => (&[], None),
+        Agent::Pi => (pi::ARGS, Some(Box::<pi::Pi>::default())),
         Agent::OpenCode | Agent::Antigravity => (&["acp"], None),
     }
 }

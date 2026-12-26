@@ -2995,7 +2995,7 @@ fn a_message_between_any_agents_is_submitted() {
     it.worker_holds(&(pasted(3, "a program", &work, "across\nit[201~") + "\r"));
 }
 
-/// A local program that speaks ACP without a model. It notes every line it receives in
+/// A fake for the three CLI protocols and ACP. It notes every line it receives in
 /// `acp.log`, beside itself. The prompt says what its turn does: `ask` asks a permission and
 /// says the answer, `crash` ends it, anything else is answered.
 const FAKE_ACP: &str = r##"#!/usr/bin/env python3
@@ -3065,6 +3065,30 @@ if os.path.basename(__file__) == "claude":
             send({"type": "assistant", "message": {"id": "m", "content": [
                 {"type": "text", "text": "done: " + task}]}})
         send({"type": "result", "subtype": "success", "result": "done: " + task})
+
+if os.path.basename(__file__) == "pi":
+    def ok(command):
+        send({"type": "response", "id": command["id"], "command": command["type"],
+              "success": True, "data": {}})
+    start = receive()
+    assert start["type"] == "get_state"
+    ok(start)
+    while True:
+        command = receive()
+        assert command["type"] == "prompt"
+        ok(command)
+        task = command["message"]
+        if task == "ask":
+            send({"type": "extension_ui_request", "method": "confirm",
+                  "id": "q", "title": "Write?", "message": "file"})
+            assert receive()["cancelled"] == True
+            stop = receive()
+            assert stop["type"] == "abort"
+            ok(stop)
+        else:
+            send({"type": "message_update", "assistantMessageEvent": {
+                "type": "text_delta", "delta": "done: " + task}})
+            send({"type": "agent_settled", "aborted": False})
 
 def update(body):
     send({"method": "session/update", "params": {"sessionId": "s1", "update": body}})
@@ -3139,7 +3163,7 @@ impl Sandbox {
     fn with_fake_acp(mut self) -> Self {
         let bin = self.root.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["opencode", "agy", "claude", "codex", "pi-acp"] {
+        for program in ["opencode", "agy", "claude", "codex", "pi"] {
             let agent = bin.join(program);
             fs::write(&agent, FAKE_ACP).unwrap();
             fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3236,7 +3260,7 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
         ),
         (Agent::Codex, "codex", vec!["app-server"]),
         (Agent::Antigravity, "agy", vec!["acp"]),
-        (Agent::Pi, "pi-acp", vec![]),
+        (Agent::Pi, "pi", vec!["--mode", "rpc", "--no-session"]),
         (Agent::OpenCode, "opencode", vec!["acp"]),
     ] {
         let sandbox = Sandbox::new().with_fake_acp();

@@ -35,7 +35,7 @@ pub(super) struct Chat {
     pub(super) project: Option<PathBuf>,
     /// The agent of the next session; `None` follows the default one.
     pub(super) agent: Option<Starter>,
-    /// Keep the draft until the new ACP session has taken it.
+    /// Keep the draft until the new integrated session has taken it.
     submitted: Option<(u64, String)>,
     /// The prompt is being kept: nothing else is sent meanwhile.
     sending: bool,

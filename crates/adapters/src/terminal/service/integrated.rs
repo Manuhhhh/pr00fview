@@ -134,7 +134,7 @@ impl Service {
         let mut env = endpoint::shell_env(&self.env);
         // It is in no terminal, so it can neither report nor write to other agents.
         env.remove(std::ffi::OsStr::new(TERMINAL_VARIABLE));
-        let program = agent.acp_program();
+        let program = agent.command();
         let started = executable(&env, program).and_then(|path| {
             acp::start_agent(
                 agent,

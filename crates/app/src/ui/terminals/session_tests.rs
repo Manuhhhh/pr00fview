@@ -2985,7 +2985,7 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
                     v.open_terminal(id, window, cx);
                     assert!(!v.chat_in_settings() && v.terminals.shown);
 
-                    // The integrated default receives the request over ACP, never in a shell.
+                    // The integrated default receives the request through the service, never in a shell.
                     v.chat_home(window, cx);
                     crate::ui::ai::set_default_agent("agy-acp");
                     v.chat
@@ -3263,17 +3263,8 @@ fn the_plus_uses_the_default_mode_for_sessions_and_tabs() {
         );
         let view = cx.new(|cx| {
             let mut view = test_view(services, Path::new("plus-menu"), vec![], cx);
-            Arc::get_mut(&mut view.services).unwrap().installed = |program| {
-                [
-                    "codex",
-                    "claude",
-                    "opencode",
-                    "codex-acp",
-                    "claude-agent-acp",
-                    "pi-acp",
-                ]
-                .contains(&program)
-            };
+            Arc::get_mut(&mut view.services).unwrap().installed =
+                |program| ["codex", "claude", "opencode"].contains(&program);
             view
         });
         let shown = view.clone();
@@ -3299,7 +3290,7 @@ fn the_plus_uses_the_default_mode_for_sessions_and_tabs() {
             press(Plus::Session, cx).await;
             window
                 .update(cx, |v, window, cx| {
-                    // The mode applies to all choices. Pi has the adapter alone.
+                    // The mode applies to all choices with just the CLIs installed.
                     let claude = Starter::Integrated(Agent::ClaudeCode);
                     assert_eq!(
                         v.new_menu_entries(),

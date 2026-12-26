@@ -1,6 +1,6 @@
 //! The session and tab menus use the same launch mode as the default agent.
 use gpui::{App, MouseButton, Pixels, Point, Window, prelude::*};
-use pr00fview_core::domain::agent::{Agent, AiFeature};
+use pr00fview_core::domain::agent::AiFeature;
 
 use super::ai::{self, Starter};
 use super::style::*;
@@ -13,42 +13,18 @@ struct Choice {
     missing: Option<&'static str>,
 }
 
-/// A configured mode applies to every agent. With no preference, keep all installed
-/// launchers available. A terminal executable cannot stand in for an ACP adapter.
+/// Both modes now use the same installed CLI. Keep both choices when no mode is set.
 fn choices(default: Option<Starter>, installed: fn(&str) -> bool) -> Vec<Choice> {
     Starter::all()
         .filter_map(|starter| {
-            let missing = match starter {
-                Starter::Terminal(agent) => {
-                    if matches!(default, Some(Starter::Integrated(_)))
-                        || !installed(agent.command())
-                    {
-                        return None;
-                    }
-                    None
-                }
-                Starter::Integrated(agent) => {
-                    if matches!(default, Some(Starter::Terminal(_))) {
-                        return None;
-                    }
-                    // Pi needs its own CLI. Claude and Codex adapters can bundle theirs.
-                    if !installed(agent.acp_program()) {
-                        if default != Some(starter)
-                            && (default.is_none() || !installed(agent.command()))
-                        {
-                            return None;
-                        }
-                        Some(agent.acp_program())
-                    } else if agent == Agent::Pi && !installed(agent.command()) {
-                        if default != Some(starter) {
-                            return None;
-                        }
-                        Some(agent.command())
-                    } else {
-                        None
-                    }
-                }
-            };
+            if default.is_some_and(|d| d.integrated() != starter.integrated()) {
+                return None;
+            }
+            let program = starter.agent().command();
+            let missing = (!installed(program)).then_some(program);
+            if missing.is_some() && default != Some(starter) {
+                return None;
+            }
             Some(Choice { starter, missing })
         })
         .collect()
@@ -182,58 +158,44 @@ impl ReviewView {
 mod tests {
     use super::*;
 
+    use pr00fview_core::domain::agent::Agent;
+
     #[test]
-    fn the_plus_uses_codex_and_claude_directly() {
-        let codex = Starter::Integrated(Agent::Codex);
-        let claude = Starter::Integrated(Agent::ClaudeCode);
+    fn the_plus_uses_the_same_installed_program_in_both_modes() {
+        for make in [Starter::Integrated, Starter::Terminal] {
+            let entries = choices(Some(make(Agent::Codex)), |p| {
+                matches!(p, "codex" | "claude" | "pi")
+            });
+            let expected = [Agent::Codex, Agent::ClaudeCode, Agent::Pi].map(|agent| Choice {
+                starter: make(agent),
+                missing: None,
+            });
+            assert_eq!(entries, expected);
+        }
+        let pi = Starter::Integrated(Agent::Pi);
         assert_eq!(
-            choices(Some(codex), |p| matches!(p, "codex" | "claude")),
-            [
-                Choice {
-                    starter: codex,
-                    missing: None
-                },
-                Choice {
-                    starter: claude,
-                    missing: None
-                },
-            ]
-        );
-        assert_eq!(
-            choices(Some(codex), |p| p == "codex"),
+            choices(Some(pi), |p| p == "pi-acp"),
             [Choice {
-                starter: codex,
-                missing: None
-            },]
-        );
-        assert_eq!(
-            choices(Some(Starter::Integrated(Agent::Pi)), |p| p == "pi-acp"),
-            [Choice {
-                starter: Starter::Integrated(Agent::Pi),
+                starter: pi,
                 missing: Some("pi")
-            },]
+            }]
         );
     }
 
     #[test]
     fn the_plus_without_a_default_keeps_installed_launchers() {
         assert_eq!(
-            choices(None, |p| matches!(p, "codex" | "claude" | "pi-acp")),
+            choices(None, |p| matches!(
+                p,
+                "codex" | "claude-agent-acp" | "pi-acp"
+            )),
             [
                 Choice {
                     starter: Starter::Terminal(Agent::Codex),
                     missing: None
                 },
                 Choice {
-                    starter: Starter::Terminal(Agent::ClaudeCode),
-                    missing: None
-                },
-                Choice {
                     starter: Starter::Integrated(Agent::Codex),
-                    missing: None
-                },
-                Choice {
-                    starter: Starter::Integrated(Agent::ClaudeCode),
                     missing: None
                 },
             ]

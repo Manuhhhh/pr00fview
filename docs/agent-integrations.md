@@ -13,11 +13,9 @@ Research and implementation notes. See [Integrated agents](../README.md#integrat
 
 Installed (**L**): Claude Code 2.1.357, Codex 0.180.0, Pi 1.11.0, OpenCode 2.6.7. `agy` is **not installed** (the Omarchy repository offers 1.6.3), so nothing about it was checked locally.
 
-## Recommendation
+## Current implementation
 
-1. **One protocol, the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), as a new kind of session beside the terminal, not instead of it.** OpenCode and Antigravity speak it natively; Claude Code, Codex and Pi through adapters. No vendor offers a Rust SDK (**D**/**?**), and ACP has an official Rust crate.
-2. **First slice: OpenCode over `opencode acp`**, one session in one worktree: send a prompt from a box, show messages, tool calls and turn state, answer permission requests with buttons.
-3. **Keep the raw terminal** as the default and the fallback. Add a vendor's own protocol later only where ACP falls short, most likely Codex's app server.
+The terminal service starts the installed CLI in both modes. Native chat uses Codex app-server, Claude Code stream-json and Pi RPC. OpenCode and Antigravity use ACP directly. No external adapter, SDK or package download is required. See [Integrated profiles](#integrated-profiles) for compatibility and the limits of the protocol probes.
 
 ## What Pr00fview already has
 
@@ -43,7 +41,7 @@ What the terminal does not give: permission requests as native controls, message
 ### Claude Code
 
 - The [Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) is TypeScript and Python and runs the Claude Code binary; other languages are told to run `claude -p` (**D**).
-- `--input-format stream-json`, `--output-format stream-json`, `--permission-prompts host` (**L**) and [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference) (**D**). The control messages on stdin, permission requests included, have **no public specification** that we found (**?**): do not build a client on them.
+- `--input-format stream-json`, `--output-format stream-json`, `--permission-prompts host` (**L**) and [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference) (**D**). The control messages on stdin have no stable specification that we found. The integration follows the [SDK control protocol](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/query.py). Recheck it on upgrades.
 - [Hooks](https://code.claude.com/docs/en/hooks): `UserPromptSubmit`, `Stop`, `PermissionRequest` and `Notification`, run as commands or HTTP calls (**D**); `PermissionRequest` answers with `hookSpecificOutput.decision.behavior` (**S**). `--settings` can load a file or JSON for one session (**?** that hooks given this way run without further trust).
 - [Headless output](https://code.claude.com/docs/en/headless) has `total_cost_usd`, described as a client-side estimate (**D**). No diff field found (**?**).
 - ACP: [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp), an npm adapter over the Agent SDK (**D**).
@@ -89,7 +87,7 @@ The rule that keeps Pr00fview out of trouble: **run the binary the user installe
 
 | Route | How | Cost |
 | --- | --- | --- |
-| ACP | [`agent-client-protocol`](https://crates.io/crates/agent-client-protocol) 5.10.0, Apache-2.0, Rust 1.88 or newer (**L**, `cargo info`); the workspace pins 1.100.1 | No Tokio. One client for five agents. |
+| ACP | [`agent-client-protocol`](https://crates.io/crates/agent-client-protocol) 5.10.0, Apache-2.0, Rust 1.88 or newer (**L**, `cargo info`); the workspace pins 1.100.1 | No Tokio. Used for OpenCode and Antigravity. |
 | Codex app server | JSON lines on a child process, types written by hand or from its schema | `serde_json` is enough. |
 | Pi RPC, `stream-json` | JSON lines on a child process | One parser each. |
 | OpenCode HTTP | HTTP client and event stream | A moving, experimental API. |
@@ -103,7 +101,7 @@ The Claude Code, Codex and Pi adapters are available as npm packages. Some also 
 
 | Architecture | Gains | Loses |
 | --- | --- | --- |
-| **ACP sessions** (recommended) | Permissions, tool calls, diffs and prompts as data from one client. Other ACP agents come almost free. | The agent's own screen and some of its features. Adapters lag behind their agents. |
+| **ACP sessions** | Permissions, tool calls, diffs and prompts as data from one client. Other ACP agents come almost free. | The agent's own screen and some of its features. Adapters lag behind their agents. |
 | Side channel per agent (hooks, plugins, extensions), terminal kept | The agent's screen stays; native permission buttons on top. | Five integrations in four languages, installed into each agent's configuration. No shared model. |
 | Each agent's own protocol | Everything each one offers. | Five clients to keep up with, some experimental or undocumented. |
 
@@ -114,7 +112,7 @@ ACP gives ([tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls),
 | Layer | What goes there |
 | --- | --- |
 | `pr00fview-core` | Session states, permission request and answer, and a port for a session. No JSON, no processes. |
-| `verify-core` | The ACP client and how to start each agent. The terminal service owns the process, so a session outlives its window like a terminal does. |
+| `verify-core` | The ACP client, native protocols and process supervision. The terminal service owns the process, so a session outlives its window like a terminal does. |
 | `crates/app` | The session view and its buttons. No protocol parsing, nothing blocking on the GPUI thread. |
 
 Rules that do not change:
@@ -138,9 +136,16 @@ Tests run against a fake ACP agent. Pr00fview advertises no file system or termi
 
 ## Integrated profiles
 
-The same ACP v1 client now supports all five agents. The service advertises `acp_profiles` and accepts a fixed profile name in `start-profile`. It chooses the executable and arguments itself. The legacy `start` action and stored `integrated: true` both mean OpenCode. Other tabs store the profile by its terminal command. An old service never receives a new profile or its first prompt.
+The service owns each child process, its environment and its working directory. A native session uses one process for multiple turns. The same conversation model receives text, tools, permission requests, withdrawals, errors and end-of-turn events from all providers.
 
-Only AI can include the first prompt in a launch. The service sends it once after session creation, even if the user switches tabs. The saved list holds no prompt. Separate fake programs exercise the launch commands, working directory, conversation, permission requests and cancellation. No adapter is bundled. Claude Code over ACP is separate from the proposed Claude `/ide` bridge.
+- Codex starts an ephemeral thread with on-request user review and workspace writes. Command and file approvals apply once. Extra permissions apply only to the turn. File approvals need a complete visible patch.
+- Claude Code uses print mode and a bidirectional JSON stream. The CLI skips interactive workspace trust confirmation. Use only trusted projects. A tool approval applies to the displayed input once. Unsupported control requests receive an error.
+- Pi uses RPC without a session file. A prompt acknowledgment starts a turn. Settlement ends it after any retries. Pi extensions can ask for confirmation but ordinary tools do not require permission by default.
+- Native startup has a 60-second timeout and an interrupted turn has 15 seconds to settle. Normal turns have no time limit. Protocol errors end the chat and keep diagnostics.
+
+The service advertises native profiles in `native_agents`. Older services that only know the adapter names do not receive the native launch request or its prompt. The old `-acp` preference suffix stays readable. The legacy `start` and stored `integrated: true` still mean OpenCode. The first prompt is sent once after the session is ready and is never part of the saved tab list.
+
+Local probes initialized Codex 0.180.0, Claude Code 2.1.357 and Pi 1.11.0 without a model prompt. Fake programs exercise launch, first prompt, multiple turns, permissions and cancellation. Claude Code chat is separate from the proposed Claude `/ide` bridge.
 
 ## Not verified
 

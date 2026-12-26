@@ -23,7 +23,7 @@ pub(super) const DEFAULT_AGENT: &str = "default-agent";
 pub(super) enum Starter {
     /// Typed in the session's shell.
     Terminal(Agent),
-    /// An ACP session with no terminal.
+    /// A structured conversation with no terminal.
     Integrated(Agent),
 }
 
@@ -35,10 +35,14 @@ impl Starter {
             .chain(Agent::ALL.into_iter().map(Self::Integrated))
     }
 
-    fn agent(self) -> Agent {
+    pub(super) fn agent(self) -> Agent {
         match self {
             Self::Terminal(agent) | Self::Integrated(agent) => agent,
         }
+    }
+
+    pub(super) fn integrated(self) -> bool {
+        matches!(self, Self::Integrated(_))
     }
 
     fn toggle_mode(self) -> Self {
@@ -48,7 +52,7 @@ impl Starter {
         }
     }
 
-    /// How it is stored, also the id of its buttons.
+    /// Keep the original -acp suffix in saved preferences even for native providers.
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::Terminal(agent) => agent.command(),
@@ -134,7 +138,7 @@ impl ReviewView {
     /// the selected agent again restores an ordinary shell.
     pub(super) fn default_agent_choice(&self, cx: &mut Context<Self>) -> Div {
         let chosen = default_agent();
-        let integrated = matches!(chosen, Some(Starter::Integrated(_)));
+        let integrated = chosen.is_some_and(Starter::integrated);
         let agents = Agent::ALL.into_iter().map(|agent| {
             let selected = chosen.map(Starter::agent) == Some(agent);
             let color = if selected { ink::white() } else { ink::text() };
