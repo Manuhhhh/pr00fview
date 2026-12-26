@@ -5,7 +5,7 @@
 pub mod agents;
 mod client;
 mod emulator;
-mod endpoint;
+pub(crate) mod endpoint;
 mod osc;
 mod pty;
 mod service;

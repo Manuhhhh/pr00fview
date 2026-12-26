@@ -48,7 +48,7 @@ fn private(path: &Path) -> io::Result<()> {
 }
 
 /// The private folder of the service, created when it is missing.
-fn prepare_folder(env: &Env) -> io::Result<PathBuf> {
+pub fn prepare_folder(env: &Env) -> io::Result<PathBuf> {
     let path = folder(env);
     match fs::DirBuilder::new().mode(0o700).create(&path) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
