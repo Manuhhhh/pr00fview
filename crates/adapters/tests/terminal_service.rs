@@ -2621,6 +2621,7 @@ fn a_dismissal_reaches_only_its_list_and_ends_when_the_tab_is_asked_for_again() 
     other.send(Command::Connect);
     other.send(launch(9));
     let mut others = Seen::default();
+    other.send(Command::Connect);
     others.until(&other, "the other list", |s| {
         s.state(9) == Some(TabState::Live)
     });
@@ -3603,6 +3604,12 @@ fn a_window_can_end_the_service_and_all_it_holds() {
     let child = || sandbox.acp_log().iter().find_map(|m| m["child"].as_i64());
     until("the child", || child().is_some());
     let child = i32::try_from(child().unwrap()).unwrap();
+    let (_, other) = sandbox.window("d");
+    let mut others = Seen::default();
+    other.send(Command::Connect);
+    others.until(&other, "the other window", |s| {
+        (s.updates.iter()).any(|u| matches!(u, Update::Link(Link::Connected)))
+    });
     host.send(Command::Shutdown);
     seen.until(&host, "the service to say it left", |s| {
         s.updates.iter().any(|u| matches!(u, Update::ShutDown))
@@ -3610,6 +3617,9 @@ fn a_window_can_end_the_service_and_all_it_holds() {
     // Its window is still there, and nothing else is.
     until("the child to end", || !alive(child));
     until("the service to leave", || sandbox.services().is_empty());
+    // The other window leaves it to the new version to bring the service back.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(sandbox.services().is_empty());
 }
 
 #[test]

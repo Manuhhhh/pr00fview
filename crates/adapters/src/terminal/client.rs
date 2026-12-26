@@ -28,6 +28,8 @@ use std::{
 
 const FIRST_RETRY: Duration = Duration::from_millis(300);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// The wait before looking for a service that was ended on purpose.
+const AFTER_SHUTDOWN: Duration = Duration::from_secs(10);
 /// Longer than the service takes to start or answer.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -60,6 +62,8 @@ pub(super) struct Client {
     shutdown: bool,
     /// It was asked to, and has not left yet.
     stopping: bool,
+    /// It said it is ending because some window asked it to.
+    ending: bool,
 }
 
 /// Starts the service apart, so closing the window or its terminal spares it.
@@ -125,6 +129,7 @@ impl Client {
             agent_mode: false,
             shutdown: false,
             stopping: false,
+            ending: false,
         }
     }
 
@@ -183,12 +188,19 @@ impl Client {
         self.disconnect();
         // Asked to end: its leaving is the answer, and nothing starts another here.
         if std::mem::take(&mut self.stopping) {
+            self.ending = false;
             self.push(Update::ShutDown);
             return;
         }
+        // Another window asked: it brings the new version's service back, and this one
+        // only looks for it later.
+        let delay = match std::mem::take(&mut self.ending) {
+            true => AFTER_SHUTDOWN,
+            false => FIRST_RETRY,
+        };
         self.connection = Connection::Retrying {
-            at: Instant::now() + FIRST_RETRY,
-            delay: FIRST_RETRY,
+            at: Instant::now() + delay,
+            delay,
         };
         self.push(Update::Link(Link::Reconnecting));
     }
@@ -376,6 +388,11 @@ impl Client {
         if self.current() == Some(generation)
             && let Some(mut update) = wire::decode_update(value)
         {
+            // Told to the window that asked once the service is gone, not before.
+            if matches!(update, Update::ShutDown) {
+                self.ending = true;
+                return;
+            }
             match &mut update {
                 Update::State(tab, _) => {
                     self.launching.remove(tab);

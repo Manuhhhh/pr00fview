@@ -286,6 +286,9 @@ struct Service {
     quitting: bool,
 }
 
+/// How long the last words to the windows are given to leave.
+const FAREWELL: Duration = Duration::from_millis(200);
+
 /// Writes a window's mail until it is closed.
 fn deliver(mut stream: Stream, mail: Mailbox) {
     loop {
@@ -1196,6 +1199,10 @@ impl Service {
     /// windows see their connection close.
     fn shut_down(&mut self) {
         self.quitting = true;
+        // Said first, so that no window takes it for a loss and brings the old one back.
+        for id in self.clients.keys().copied().collect::<Vec<_>>() {
+            self.send(id, &Update::ShutDown);
+        }
         let agents: Vec<Name> = self.agents.keys().cloned().collect();
         for name in agents {
             self.close_agent(&name);
@@ -1254,6 +1261,8 @@ impl Service {
             }
             self.tick();
             if self.quitting && !self.busy() {
+                // What was said to the windows is written by other threads.
+                thread::sleep(FAREWELL);
                 return;
             } else if self.busy() {
                 self.idle_since = Instant::now();

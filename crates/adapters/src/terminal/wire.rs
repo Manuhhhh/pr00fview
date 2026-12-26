@@ -333,8 +333,7 @@ pub fn read_presence(value: &Value) -> Option<Presence> {
 /// `None` for what only the window itself reports.
 pub fn encode_update(update: &Update) -> Option<Value> {
     Some(match update {
-        // The window's own client tells it.
-        Update::ShutDown => return None,
+        Update::ShutDown => json!({"is": "shutdown"}),
         Update::Link(_) => return None,
         Update::Spawn {
             folder,
@@ -414,6 +413,7 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 .map(|r| Some((number(&r[0])?, read_state(&r[1])?)))
                 .collect::<Option<_>>()?,
         ),
+        "shutdown" => Update::ShutDown,
         "state" => Update::State(number(&value["tab"])?, read_state(&value["state"])?),
         "spawn" => Update::Spawn {
             folder: value["folder"].as_str()?.into(),
