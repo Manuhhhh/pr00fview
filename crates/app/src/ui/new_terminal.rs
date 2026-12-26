@@ -183,7 +183,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_plus_explains_missing_adapters_instead_of_launching_a_cli() {
+    fn the_plus_uses_codex_and_claude_directly() {
         let codex = Starter::Integrated(Agent::Codex);
         let claude = Starter::Integrated(Agent::ClaudeCode);
         assert_eq!(
@@ -195,7 +195,7 @@ mod tests {
                 },
                 Choice {
                     starter: claude,
-                    missing: Some("claude-agent-acp")
+                    missing: None
                 },
             ]
         );
@@ -218,13 +218,14 @@ mod tests {
     #[test]
     fn the_plus_without_a_default_keeps_installed_launchers() {
         assert_eq!(
-            choices(None, |p| matches!(
-                p,
-                "codex" | "claude-agent-acp" | "pi-acp"
-            )),
+            choices(None, |p| matches!(p, "codex" | "claude" | "pi-acp")),
             [
                 Choice {
                     starter: Starter::Terminal(Agent::Codex),
+                    missing: None
+                },
+                Choice {
+                    starter: Starter::Terminal(Agent::ClaudeCode),
                     missing: None
                 },
                 Choice {

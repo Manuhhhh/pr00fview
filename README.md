@@ -522,13 +522,13 @@ Pr00fview starts the local CLI or an [Agent Client Protocol](https://agentclient
 
 | Agent | Command launched | Setup |
 | --- | --- | --- |
-| Claude Code | `claude-agent-acp` | [Claude Agent adapter](https://github.com/agentclientprotocol/claude-agent-acp), standalone or `@agentclientprotocol/claude-agent-acp` |
+| Claude Code | `claude --print` with streaming JSON in both directions | [Claude Code CLI](https://code.claude.com/docs/en/cli-reference). Use trusted folders. Print mode skips the interactive workspace trust prompt. |
 | Codex | `codex app-server` | [Codex CLI](https://github.com/openai/codex/tree/main/codex-rs/app-server) with app-server v2. Uses an ephemeral thread, workspace writes and on-request review by the user. |
 | Antigravity | `agy acp` | [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) with ACP support |
 | Pi | `pi-acp` | Both `pi` and the [community adapter](https://github.com/svkozak/pi-acp) `pi-acp` |
 | OpenCode | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp) |
 
-Sign in and configure permissions outside Pr00fview. The Claude and Codex adapters may supply their own CLI. Check which account and billing method your adapter uses. Pr00fview downloads nothing, handles no login and grants no ACP file or terminal capabilities. Agents and adapters run with your user permissions and can use their own tools.
+Sign in and configure permissions outside Pr00fview. Claude Code and Codex use their own CLIs directly. Check which account and billing method your adapter uses. Pr00fview downloads nothing, handles no login and grants no ACP file or terminal capabilities. Agents and adapters run with your user permissions and can use their own tools.
 
 - **The agent decides when to ask.** It may change files without asking. Pr00fview displays the permission requests it receives and never approves them for you. Check your setup before starting a session, particularly with Pi, which has no built-in permission prompt.
 - **A permission shows all of what it asks**, the command first, then its whole input, diffs, title and locations, with invisible or direction-changing characters spelled out. One that cannot be shown whole (over 32 KiB, or holding a picture, a sound or a terminal) is marked and can only be rejected.

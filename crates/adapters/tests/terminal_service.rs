@@ -3049,6 +3049,23 @@ if os.path.basename(__file__) == "codex":
         send({"method": "turn/completed", "params": {"threadId": "th", "turn": {
             "id": turn, "status": "interrupted" if task == "ask" else "completed"}}})
 
+if os.path.basename(__file__) == "claude":
+    init = receive()
+    assert init["request"]["subtype"] == "initialize"
+    send({"type": "control_response", "response": {"request_id": init["request_id"],
+          "subtype": "success", "response": {}}})
+    while True:
+        task = receive()["message"]["content"]
+        if task == "ask":
+            send({"type": "control_request", "request_id": "q", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "pwd"}}})
+            assert receive()["response"]["response"]["behavior"] == "deny"
+            assert receive()["request"]["subtype"] == "interrupt"
+        else:
+            send({"type": "assistant", "message": {"id": "m", "content": [
+                {"type": "text", "text": "done: " + task}]}})
+        send({"type": "result", "subtype": "success", "result": "done: " + task})
+
 def update(body):
     send({"method": "session/update", "params": {"sessionId": "s1", "update": body}})
 
@@ -3122,7 +3139,7 @@ impl Sandbox {
     fn with_fake_acp(mut self) -> Self {
         let bin = self.root.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["opencode", "agy", "claude-agent-acp", "codex", "pi-acp"] {
+        for program in ["opencode", "agy", "claude", "codex", "pi-acp"] {
             let agent = bin.join(program);
             fs::write(&agent, FAKE_ACP).unwrap();
             fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3200,7 +3217,23 @@ fn said(conversation: &Conversation) -> Vec<&str> {
 #[test]
 fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once() {
     for (profile, program, args) in [
-        (Agent::ClaudeCode, "claude-agent-acp", vec![]),
+        (
+            Agent::ClaudeCode,
+            "claude",
+            vec![
+                "--print",
+                "--verbose",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--permission-mode",
+                "default",
+                "--permission-prompt-tool",
+                "stdio",
+            ],
+        ),
         (Agent::Codex, "codex", vec!["app-server"]),
         (Agent::Antigravity, "agy", vec!["acp"]),
         (Agent::Pi, "pi-acp", vec![]),

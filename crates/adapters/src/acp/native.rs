@@ -1,5 +1,6 @@
 //! Native CLIs exchange newline-delimited JSON. Only this layer owns the pipes.
 //! Each protocol translates frames and user orders into writes and conversation events.
+mod claude;
 mod codex;
 
 use super::{Order, Tell};
@@ -32,7 +33,8 @@ pub(super) trait Protocol: Send {
 pub(super) fn provider(agent: Agent) -> (&'static [&'static str], Option<Box<dyn Protocol>>) {
     match agent {
         Agent::Codex => (codex::ARGS, Some(Box::<codex::Codex>::default())),
-        Agent::ClaudeCode | Agent::Pi => (&[], None),
+        Agent::ClaudeCode => (claude::ARGS, Some(Box::<claude::Claude>::default())),
+        Agent::Pi => (&[], None),
         Agent::OpenCode | Agent::Antigravity => (&["acp"], None),
     }
 }

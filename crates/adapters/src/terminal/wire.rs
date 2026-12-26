@@ -58,7 +58,7 @@ pub fn hello(list: &str) -> Value {
 }
 
 /// These profiles require a native provider. Never route their prompts to a legacy adapter.
-pub(super) const NATIVE: &[Agent] = &[Agent::Codex];
+pub(super) const NATIVE: &[Agent] = &[Agent::Codex, Agent::ClaudeCode];
 
 pub fn welcome() -> Value {
     // Added later: a window asks a service from before for no integrated agent.

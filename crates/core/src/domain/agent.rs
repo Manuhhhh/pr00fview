@@ -82,7 +82,7 @@ impl Agent {
     pub fn acp_program(self) -> &'static str {
         match self {
             Self::OpenCode | Self::Antigravity => self.command(),
-            Self::ClaudeCode => "claude-agent-acp",
+            Self::ClaudeCode => self.command(),
             Self::Codex => self.command(),
             Self::Pi => "pi-acp",
         }
