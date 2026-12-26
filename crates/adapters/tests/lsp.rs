@@ -287,7 +287,7 @@ fn a_manifest_needs_a_language_and_other_categories_are_refused() {
         ),
         (
             manifest("x").replace(r#""category":"lsp""#, r#""category":"server""#),
-            r#""tests", "properties", "linter", "lsp" or "panel""#,
+            r#""tests", "properties", "linter", "lsp", "panel" or "viewer""#,
         ),
     ] {
         fs::write(folder.join("pr00fview-extension.json"), manifest).unwrap();
