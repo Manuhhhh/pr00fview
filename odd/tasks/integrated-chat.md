@@ -43,3 +43,4 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 - L4 (2026-12-26): "Por cierto, quiero que cuando esta integrado, se pueda ver el usage dentro del chat y haya un boton para elegir el modelo"
 - L5 (2026-12-26): "UNa terminal puede cambiar de rama y eso reflejarse arriba?" "pero creo que solo cuando la creas, cuando switcheas en medio no se actualiza"
 - L6 (2026-12-26): "quiero que si se coloca en progreso una tarea de unn batch posterior a uno que no esta 100% marcado como doone, que pr00fview le de un recordatorio al agente"; "reinstala cuando termines"
+- 2026-12-26 verification: findings 1-11 fixed in ebe5b6d; suites of the three packages and lint passed.
