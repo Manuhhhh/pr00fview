@@ -130,6 +130,8 @@ fn save_document(
     opened: &str,
     edited: &str,
 ) -> Result<(), SaveError> {
+    // A bare name has no folder to speak of until it is made absolute.
+    let path = &std::path::absolute(path).map_err(SaveError::Write)?;
     let folder = root.filter(|root| path.starts_with(root)).or(path.parent());
     let folder = folder.ok_or_else(|| SaveError::Write(std::io::ErrorKind::NotFound.into()))?;
     save_workspace_file(folder, path, opened, edited)
@@ -859,6 +861,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(saved.iter().all(Result::is_ok), "{saved:?}");
         assert_eq!(found, ("new".into(), "newer".into()));
+    }
+
+    #[test]
+    fn a_file_named_without_a_folder_is_saved_where_it_is() {
+        // A bare name is relative to the working folder, which a test must not change.
+        let name = format!("pr00fview-bare-{}.txt", process::id());
+        let file = Path::new(&name);
+        std::fs::write(file, "old").unwrap();
+        let saved = save_document(None, file, "old", "new");
+        let found = std::fs::read_to_string(file);
+        std::fs::remove_file(file).unwrap();
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(found.unwrap(), "new");
     }
 
     #[test]
