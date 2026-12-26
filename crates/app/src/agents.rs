@@ -89,7 +89,8 @@ pub fn refused_without_ai() -> Option<i32> {
 
 /// How agents are told to use declared commands.
 const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents command run \
-    <label>` (`pr00fview --agents command list` shows them). Declare a new one with `command set` \
+    <label>` so progress and results are visible in Commands. First check `pr00fview --agents \
+    command list`. Declare a new one with `command set` \
     only if it will be reused; run one-off things outside it. Delete worktrees only with \
     `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or \
     `git worktree remove`.";
@@ -99,7 +100,10 @@ const KEEP_SPAWNING: &str = "Keep spawning the pending work while you review a r
 
 /// How agents are told to keep the task list.
 const READ_TASKS: &str = "Before adding a task, read the list with `pr00fview --agents task list` \
-    to choose its batch and not add it twice.";
+    to choose its batch and not add it twice. Keep work visible in Tasks, including work given \
+    to internal subagents. Record missing work with `pr00fview --agents task add`. Link each \
+    worker with `spawn --task <number>` when available. The orchestrator marks verified work \
+    with `pr00fview --agents task done <number>`.";
 
 /// What a worker is told besides its task.
 fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
@@ -1257,6 +1261,8 @@ mod orchestration_tests {
         assert!(told.contains("pr00fview --agents report"));
         assert!(told.contains("pr00fview --agents command run <label>"));
         assert!(told.contains("Before adding a task, read the list"));
+        assert!(told.contains("pr00fview --agents task add"));
+        assert!(told.contains("visible in Commands"));
         assert!(told.contains("only if it will be reused; run one-off things outside"));
     }
 

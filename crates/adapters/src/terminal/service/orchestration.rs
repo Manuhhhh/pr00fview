@@ -147,7 +147,10 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
 // Fixed text only. No project data or terminal output is pasted as an instruction.
 const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is turned off, \
     first run pr00fview --agents task list and pr00fview --agents status. \
-    Reuse existing tasks. Split substantial work into independent tasks with disjoint files, \
+    Keep Tasks current even when using internal subagents. Reuse existing tasks. \
+    Check pr00fview --agents command list and use pr00fview --agents command run <label> \
+    whenever available so progress and results appear in Commands. Declare reusable commands \
+    with pr00fview --agents command set and respect user approval. Split substantial work into independent tasks with disjoint files, \
     clear deliverables and checks. Record dependencies by task number in titles and group \
     parallel waves with pr00fview --agents task add \"<title>\" --batch <wave>. \
     For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \

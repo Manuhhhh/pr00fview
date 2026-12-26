@@ -11,7 +11,9 @@ Pr00fview helps people review code in any language beside what checks it: tests,
 
 ## Running commands under Pr00fview
 
-In a Pr00fview terminal, run a [declared command](README.md#commands-agents-declare) with `pr00fview --agents command run <label>` (`command list` shows them) instead of typing its line: the queue runs one at a time, measures it and shows the result. Declare a new one with `command set` only if it will be reused; run one-off things outside it. An orchestrator keeps spawning pending work while it reviews a report. Delete worktrees only with `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or `git worktree remove`.
+In a Pr00fview terminal, check `pr00fview --agents task list` before planning. Keep substantive work visible in [Tasks](README.md#the-task-list), including work delegated to internal subagents. Reuse matching tasks and add missing ones with `pr00fview --agents task add "<title>" --batch "<batch>"`. When spawning a Pr00fview worker, link its task with `--task <number>`. The orchestrator keeps assigning independent work while reviewing reports and marks each verified task with `pr00fview --agents task done <number>`.
+
+Check `pr00fview --agents command list` and use `pr00fview --agents command run <label>` whenever a [declared command](README.md#commands-agents-declare) fits so the user can follow progress, timings and results in Commands. Declare reusable commands with `pr00fview --agents command set` and respect approval. Run one-off commands directly. Delete worktrees only with `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or `git worktree remove`.
 
 ## Branches
 

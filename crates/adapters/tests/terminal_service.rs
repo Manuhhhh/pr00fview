@@ -1723,6 +1723,8 @@ fn parallel_planning_edits_only_the_idle_orchestrators_draft() {
     until("the plan", || it.got().ends_with("\x1b[201~"));
     let draft = it.got();
     assert!(draft.contains("task add") && draft.contains("--batch") && draft.contains("--task"));
+    assert!(draft.contains("pr00fview --agents command list"));
+    assert!(draft.contains("pr00fview --agents command run <label>"));
     assert!(!draft.contains(['\r', '\n']));
     assert!(agents::list_with_planning(&it.boss).unwrap().1);
     assert!(!agents::list_with_planning(&it.worker).unwrap().1);
