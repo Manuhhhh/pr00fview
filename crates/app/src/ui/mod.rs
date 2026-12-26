@@ -45,6 +45,7 @@ pub use surface::{PanelInfo, ViewerInfo};
 pub use theme::set_palettes;
 pub use update::Updates;
 mod navigation;
+mod new_terminal;
 mod notes;
 mod own_extensions;
 mod panel;
@@ -146,6 +147,8 @@ pub struct Services {
     /// The stored AI choices, after changing one.
     pub ai_choices:
         fn(Option<(pr00fview_core::domain::agent::AiFeature, bool)>) -> io::Result<String>,
+    /// Whether a program of this name can be run here. Blocking.
+    pub installed: fn(&str) -> bool,
     /// Decodes the background images. Blocking; never called on the GPUI thread.
     pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
@@ -708,6 +711,7 @@ struct ReviewView {
     lint: lint::Lint,
     lsp: lsp::Lsp,
     editing: editor_menu::EditorMenu,
+    new_terminal: new_terminal::NewTerminal,
     execution: execution::State,
     saving_language: bool,
     /// Preferences waiting to be written, and whether a write is running.
@@ -3104,6 +3108,7 @@ impl Render for ReviewView {
             .children(self.explorer_menu(cx))
             .children(self.item_menu(cx))
             .children(self.editor_menu(cx))
+            .children(self.new_menu(cx))
             .children(self.lsp_menu(cx))
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))
@@ -3169,6 +3174,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         ai::set_stored(&chosen);
     }
     ai::set_default_agent(&stored(ai::DEFAULT_AGENT).unwrap_or_default());
+    new_terminal::set_off(&stored(new_terminal::MENU_OFF).unwrap_or_default());
     welcome::set_stored(
         stored(welcome::LAYOUT).ok().as_deref(),
         stored(welcome::FRONT).ok().as_deref(),
@@ -3279,6 +3285,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         lint: Default::default(),
                         lsp: Default::default(),
                         editing: Default::default(),
+                        new_terminal: Default::default(),
                         execution: Default::default(),
                         nav: Navigator::new(cx),
                         chat: chat::Chat::new(cx),

@@ -7,6 +7,8 @@ mod orchestration;
 pub use orchestration::*;
 mod commands;
 pub use commands::*;
+mod installed;
+pub use installed::installed;
 
 use super::{
     endpoint::{self, Env},

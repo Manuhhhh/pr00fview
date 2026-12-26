@@ -1,5 +1,6 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
+use crate::ui::{ai::Starter, new_terminal::Plus};
 use crate::ui::{navigation::Panel, windows::WindowRef};
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
 use pr00fview_core::{
@@ -3114,4 +3115,84 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
         v.note_beside();
         assert_eq!(dots(v), [false, false, true]);
     });
+}
+
+#[test]
+fn the_plus_offers_what_is_installed_and_enabled() {
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ran = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| {
+            let mut view = test_view(services, Path::new("plus-menu"), vec![], cx);
+            Arc::get_mut(&mut view.services).unwrap().installed =
+                |program| ["codex", "claude", "opencode"].contains(&program);
+            view
+        });
+        let shown = view.clone();
+        let open = cx.open_window(Default::default(), move |_, _| shown);
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let host = FakeHost::default();
+            let press = |place, cx: &mut gpui::AsyncApp| {
+                window
+                    .update(cx, |v, w, cx| {
+                        v.press_plus(place, Default::default(), w, cx)
+                    })
+                    .unwrap();
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+            };
+            window
+                .update(cx, |v, _, cx| {
+                    crate::ui::new_terminal::set_off("codex\n");
+                    v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+                })
+                .unwrap();
+            press(Plus::Session, cx).await;
+            window
+                .update(cx, |v, window, cx| {
+                    // Pi and Antigravity are not installed; Codex was turned off.
+                    let claude = Starter::Terminal(Agent::ClaudeCode);
+                    let opencode = Starter::Terminal(Agent::OpenCode);
+                    assert_eq!(
+                        v.new_menu_entries(),
+                        Some(vec![claude, opencode, Starter::Integrated])
+                    );
+                    assert!(v.terminals.sessions.all().is_empty());
+                    host.asked();
+                    v.choose_new(Some(claude), window, cx);
+                    assert_eq!(v.new_menu_entries(), None);
+                    assert_eq!(v.terminals.sessions.len(), 1);
+                    assert!(host.asked().contains(&Command::Paste("claude".to_string())));
+                })
+                .unwrap();
+            // A plain terminal, and in another tab of the same session.
+            press(Plus::Tab, cx).await;
+            window
+                .update(cx, |v, window, cx| {
+                    v.choose_new(None, window, cx);
+                    assert_eq!(v.terminals.sessions.len(), 1);
+                    assert_eq!(v.terminals.sessions.all()[0].tabs.len(), 2);
+                    assert!(!host.asked().iter().any(|c| matches!(c, Command::Paste(_))));
+                    // With AI off no agent is offered: the terminal opens at once.
+                    crate::ui::ai::set_stored("agents=off");
+                    v.press_plus(Plus::Session, Default::default(), window, cx);
+                    assert_eq!(v.new_menu_entries(), None);
+                    assert_eq!(v.terminals.sessions.len(), 2);
+                    crate::ui::ai::set_stored("");
+                    crate::ui::new_terminal::set_off("");
+                })
+                .unwrap();
+            ran.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
 }
