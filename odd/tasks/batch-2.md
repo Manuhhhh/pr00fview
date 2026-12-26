@@ -36,6 +36,9 @@ Decisions (2026-12-25, user):
 - **S21.** "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo": the diffs of the worktrees of a session's other terminals are kept preloaded in memory, so switching shows them without computing again. Assumption: what is shown from memory is refreshed in the background when the worktree changes, and memory is bounded. Amended: "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo": a diff kept from before is shown at once while the new one is computed; the view is never left empty or loading.
 - **S22.** "me figuraba esto en el chat" (screenshot: an orchestrator message left unsent in a worker's prompt), then "Si" to: messages from an orchestrator to its own workers are submitted by themselves, under the same rule as reports (turn over, empty prompt, quiet time); between other agents `send` stays as it is.
 - **S23.** "Quiero que las tareas y las tandas se puedan visualizar en lo que hoy es unicamente el git diff, quiero que tengas arriba un switch (botones clickeables) para ver el diff o las tareas": the panel that shows only the Git diff beside the terminal gets a switch of clickable buttons at its top, Diff or Tasks; Tasks shows the tasks and their batches.
+- **S24.** "agrega un parametro para lanzar el ide con la pantalla de lets personalize your experience".
+- **S25.** "Esto sigue siendo proofview, el aviso no tiene sentido" (screenshot: "Changes from feat-integrated-agent — the open project is proofview" over the diff of a worktree of the same project).
+- **S26.** "quiero que en el footer abajo a la izquierda figure si corre algun LSP".
 
 ## Tasks
 
@@ -56,6 +59,9 @@ Wave A (independent):
 - T17 (S21) done, in develop
 - T18 (S22) done, in develop
 - T19 (S23) worker. running on feat/tasks-in-diff-panel
+- T20 (S24) inline. pending
+- T21 (S25) inline. pending
+- T22 (S26) inline. pending
 
 Wave B:
 - T4 (S4) done, in develop
@@ -94,3 +100,4 @@ Wave C:
 - 2026-12-26: T10 and T18 approved in native review and verified, no blockers. Left: a new agent in a worker tab still counts as the worker; the sender of send is not verified; held messages are invisible and lost with the service; an older CLI says a submitted message was left; log cap only while running; task add fails without git. Four product decisions of T10 pending (hung first run, recreated worktree approval, killed service runs, dismissals in memory). Not merged into develop: another agent has uncommitted work in the main checkout.
 - 2026-12-26 (user, verbatim): "lanzá T7".
 - 2026-12-26 (user, verbatim, with a screenshot of the diff panel): the request quoted in S23.
+- 2026-12-26 (user, verbatim): the requests quoted in S24, S25 and S26.
