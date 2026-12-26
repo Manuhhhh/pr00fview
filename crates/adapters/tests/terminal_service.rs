@@ -1704,22 +1704,20 @@ impl Orchestrator {
 }
 
 #[test]
-fn parallel_planning_edits_only_the_idle_orchestrators_draft() {
+fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
     it.says("working", Activity::Working);
-    it.host.send(Command::Planning { tab: 1, on: true });
-    it.seen.until(&it.host, "busy refusal", |s| {
-        s.updates.iter().any(|u| matches!(u, Update::Failed(_)))
-    });
-    assert!(it.got().is_empty());
-    it.says("done", Activity::Done);
     it.host.send(Command::Planning { tab: 1, on: true });
     it.seen.until(&it.host, "planning", |s| {
         s.updates
             .iter()
             .any(|u| matches!(u, Update::Planning(tabs) if tabs == &[1]))
     });
+    // Nothing is written while it works: it could answer a question of its own.
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(it.got().is_empty());
+    it.says("done", Activity::Done);
     until("the plan", || it.got().ends_with("\x1b[201~"));
     let draft = it.got();
     assert!(draft.contains("task add") && draft.contains("--batch") && draft.contains("--task"));

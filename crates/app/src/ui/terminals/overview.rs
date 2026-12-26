@@ -570,8 +570,8 @@ impl ReviewView {
         let note = match target {
             Err(why) => why,
             Ok(_) if busy => tr(
-                "Esperá a que el agente esté libre.",
-                "Wait for the agent to be idle.",
+                "Las instrucciones se pegan cuando quede libre, para los próximos pedidos.",
+                "Instructions are pasted once it is idle, for the prompts after.",
             ),
             Ok(_) => tr(
                 "Al cambiar, se pegan instrucciones en esta pestaña. Envialas con tu pedido.",
@@ -585,17 +585,13 @@ impl ReviewView {
                 .child(tr("Planificación en paralelo", "Parallel planning")),
         );
         let header = match target {
-            Ok((tab, on)) => header.child(
-                switch("plan-tasks".into(), on)
-                    .when(busy, |el| el.opacity(0.55).cursor_default())
-                    .when(!busy, |el| {
-                        el.on_click(cx.listener(move |v, _, _, _| {
-                            if v.planning_target() == Ok((tab, on)) {
-                                v.terminals.command(Command::Planning { tab, on: !on });
-                            }
-                        }))
-                    }),
-            ),
+            Ok((tab, on)) => header.child(switch("plan-tasks".into(), on).on_click(cx.listener(
+                move |v, _, _, _| {
+                    if v.planning_target() == Ok((tab, on)) {
+                        v.terminals.command(Command::Planning { tab, on: !on });
+                    }
+                },
+            ))),
             Err(_) => header,
         };
         div()

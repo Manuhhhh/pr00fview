@@ -192,18 +192,59 @@ impl Service {
             .spawned
             .iter()
             .any(|s| s.list == name.0 && s.tab == Some(name.1));
-        let busy = terminal
-            .presence
-            .is_some_and(|p| p.activity == Some(Activity::Working));
+        let busy = terminal.presence.is_some_and(|p| {
+            matches!(
+                p.activity,
+                Some(Activity::Working | Activity::AwaitingReply)
+            )
+        });
         let text = if on { PLAN } else { STOP_PLANNING };
-        if worker || busy || (on && !allowed(AiFeature::Spawn)) || self.leave(name, text).is_err() {
-            self.send(id, &Update::Failed(Fault::Service("Parallel planning requires an idle terminal agent with worker spawning enabled.".into())));
+        // At work it is written later, so it holds from the next prompt on.
+        let refused = worker
+            || (on && !allowed(AiFeature::Spawn))
+            || terminal.presence.is_none()
+            || (!busy && self.leave(name, text).is_err());
+        if refused {
+            self.send(
+                id,
+                &Update::Failed(Fault::Service(
+                    "Parallel planning requires a terminal agent with worker spawning enabled."
+                        .into(),
+                )),
+            );
             return;
         }
         if let Some(terminal) = self.terminals.get_mut(name) {
+            // Turned back before it was written, there is nothing to say.
+            terminal.planning_owed = match terminal.planning_owed.take() {
+                Some(_) => None,
+                None => Some(text).filter(|_| busy),
+            };
             terminal.planning = if on { terminal.instance } else { None };
         }
         self.announce(&name.0, &self.planning_tabs(&name.0));
+    }
+
+    /// Writes what a change of planning owes to the agents that are free again.
+    pub(super) fn leave_planning(&mut self) {
+        let owed: Vec<_> = self
+            .terminals
+            .iter()
+            .filter_map(|(name, t)| Some((name.clone(), t.planning_owed?)))
+            .collect();
+        for (name, text) in owed {
+            self.probe(&name);
+            let free = self.terminals.get(&name).is_some_and(|t| {
+                t.planning_owed == Some(text)
+                    && !matches!(t.presence.and_then(|p| p.activity), Some(Activity::Working))
+            });
+            if free
+                && self.leave(&name, text).is_ok()
+                && let Some(terminal) = self.terminals.get_mut(&name)
+            {
+                terminal.planning_owed = None;
+            }
+        }
     }
 
     /// Why a worker of `from` cannot be opened now.

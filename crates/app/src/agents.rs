@@ -186,7 +186,10 @@ fn link_task(project: &Path, id: u64, branch: &str) {
     let linked = task_list::change(project, |list| {
         let linked = list.link(id, branch);
         let early = list.left_before(id).filter(|_| linked);
-        (linked, early.map(|(batch, left)| early_reminder(id, batch, &left)))
+        (
+            linked,
+            early.map(|(batch, left)| early_reminder(id, batch, &left)),
+        )
     });
     match linked.map(|(linked, reminder)| {
         if let Some(reminder) = reminder {

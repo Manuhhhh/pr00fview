@@ -130,6 +130,8 @@ struct Terminal {
     instance: Option<pty::Front>,
     /// Process that received the planning instruction, never inherited by a new agent.
     planning: Option<pty::Front>,
+    /// What a change of planning made while it worked still has to write in its draft.
+    planning_owed: Option<&'static str>,
     records: Records,
     /// What the windows were last told.
     presence: Option<Presence>,
@@ -748,6 +750,7 @@ impl Service {
             reporter: None,
             instance: None,
             planning: None,
+            planning_owed: None,
             records: Records::default(),
             presence: None,
             free: None,
@@ -771,6 +774,7 @@ impl Service {
         let reset = terminal.planning.is_some() && terminal.planning != terminal.instance;
         if reset {
             terminal.planning = None;
+            terminal.planning_owed = None;
         }
         if presence != terminal.presence {
             let worth = chime(terminal.presence, presence);
@@ -1115,6 +1119,7 @@ impl Service {
         }
         self.tell_reports();
         self.submit_messages();
+        self.leave_planning();
         self.watch_commands();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
