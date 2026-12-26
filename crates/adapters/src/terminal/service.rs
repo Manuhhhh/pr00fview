@@ -710,7 +710,7 @@ impl Service {
             .input
             .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
-        let untouched = matches!(terminal.draft, None | Some(Draft::Left));
+        let untouched = terminal.draft != Some(Draft::Unsent);
         terminal.wrote(Draft::Unsent);
         if untouched && terminal.draft == Some(Draft::Unsent) {
             terminal.draft = Some(Draft::Left);

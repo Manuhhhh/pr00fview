@@ -3786,6 +3786,8 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
                     // Editing takes it back into the box, after what is there.
                     input.update(cx, |input, cx| input.type_text("draft", cx));
                     v.chat_unqueue(tab, 0, true, cx);
+                    // A second edit does not take the place of the one on its way.
+                    v.chat_unqueue(tab, 1, true, cx);
                     // Not before the queue lets go of it: it could be on its way.
                     assert_eq!(input.read(cx).text(), "draft");
                 })

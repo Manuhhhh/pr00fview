@@ -59,7 +59,8 @@ pub(in crate::ui) struct Talks {
     pub(in crate::ui) marked: super::chat_select::Marked,
     /// The tab whose turn Escape was pressed once on, and when.
     armed: Option<(u64, Instant)>,
-    editing: Option<Editing>,
+    /// By tab: the queued prompt on its way back to the box.
+    editing: HashMap<u64, Editing>,
     /// The view is redrawn for the time a turn has been under way.
     ticking: bool,
 }
@@ -271,7 +272,6 @@ fn working(c: &Conversation, armed: bool) -> Div {
 
 /// A queued prompt being taken back to the box.
 struct Editing {
-    tab: u64,
     text: String,
     /// How often it was queued and had been sent when it was asked back.
     queued: usize,
@@ -279,10 +279,9 @@ struct Editing {
 }
 
 impl Editing {
-    fn new(tab: u64, c: &Conversation, text: String) -> Self {
+    fn new(c: &Conversation, text: String) -> Self {
         let (queued, sent) = Self::count(c, &text);
         Self {
-            tab,
             text,
             queued,
             sent,
@@ -421,12 +420,12 @@ impl ReviewView {
 
     /// Writes in the box the queued prompt being edited, once the queue no longer holds it.
     fn take_back(&mut self, tab: u64, now: &Conversation, cx: &mut Context<Self>) {
-        let Some(editing) = self.terminals.talks.editing.take_if(|e| e.tab == tab) else {
+        let Some(editing) = self.terminals.talks.editing.remove(&tab) else {
             return;
         };
         let (queued, sent) = Editing::count(now, &editing.text);
         if queued >= editing.queued {
-            self.terminals.talks.editing = Some(editing);
+            self.terminals.talks.editing.insert(tab, editing);
         } else if sent > editing.sent {
             let late = tr("El mensaje ya se había enviado", "The message was already sent");
             self.notice = Some(late.into());
@@ -482,12 +481,15 @@ impl ReviewView {
         let Some(text) = c.queued.get(at).cloned() else {
             return;
         };
-        if shown != tab || self.terminals.link != Link::Connected {
+        // One edit at a time: a second would forget the first.
+        let pending = edit && self.terminals.talks.editing.contains_key(&tab);
+        if shown != tab || pending || self.terminals.link != Link::Connected {
             return;
         }
         // Written again only once it is known not to have been sent meanwhile.
         if edit {
-            self.terminals.talks.editing = Some(Editing::new(tab, &c, text.clone()));
+            let editing = Editing::new(&c, text.clone());
+            self.terminals.talks.editing.insert(tab, editing);
         }
         let back = AgentCommand::Unqueue { tab, at, text };
         self.terminals.command(Command::Agent(back));
@@ -629,7 +631,7 @@ impl ReviewView {
         }
         // What would not fit in the queue stays in the box.
         let shown = self.terminals.talks.shown.as_ref();
-        if shown.is_some_and(|(_, c)| c.phase == Phase::Working && !c.fits(&text)) {
+        if shown.is_some_and(|(_, c)| matches!(c.phase, Phase::Working | Phase::Starting) && !c.fits(&text)) {
             self.notice = Some(tr("La cola está llena", "The queue is full").into());
             cx.notify();
             return;
