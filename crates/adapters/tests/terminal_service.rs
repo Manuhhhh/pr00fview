@@ -1716,6 +1716,22 @@ fn an_enter_that_may_have_sent_nothing_is_not_released_when_the_turn_ends() {
 }
 
 #[test]
+fn an_enter_after_editing_what_was_typed_is_not_released() {
+    // Either may leave the cursor right after the backslash.
+    for (edit, sent) in [("backspace", "\x7f"), ("left", "\x1b[D")] {
+        let mut sandbox = Sandbox::new();
+        let mut it = Orchestrator::new(&mut sandbox);
+        it.says("working", Activity::Working);
+        for key in ["x", "\\", "a", edit, "enter"] {
+            press(&it.host, key, false);
+        }
+        agents::report(&it.worker, "done").unwrap();
+        it.says("done", Activity::Done);
+        it.holds(&format!("x\\a{sent}\r"));
+    }
+}
+
+#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);

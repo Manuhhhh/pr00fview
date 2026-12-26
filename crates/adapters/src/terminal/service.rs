@@ -578,6 +578,7 @@ impl Service {
             .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
         terminal.wrote(Draft::Unsent);
+        terminal.typed_text(message);
         if terminal.emulator.follow_input() {
             self.redraw(name);
         }
@@ -826,6 +827,12 @@ impl Service {
             "tab" if press.shift => None,
             _ => Some(Draft::Unsent),
         };
+        // Moving or erasing may leave the cursor after a `\`, which nothing here can see.
+        if draft.is_none()
+            && let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n))
+        {
+            terminal.escaped |= terminal.draft.is_some();
+        }
         if let Some(draft) = draft {
             self.wrote(name.as_ref(), draft);
             let text = press.text.as_deref().unwrap_or(&press.key);
