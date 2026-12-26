@@ -66,6 +66,7 @@ impl Category {
 pub(super) enum Setting {
     Language,
     Layout,
+    SessionsView,
     HiddenFiles,
     CopyOnSelect,
     Fonts,
@@ -89,9 +90,10 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Language,
         Self::Layout,
+        Self::SessionsView,
         Self::HiddenFiles,
         Self::CopyOnSelect,
         Self::Fonts,
@@ -116,9 +118,11 @@ impl Setting {
 
     fn category(self) -> Category {
         match self {
-            Self::Language | Self::Layout | Self::HiddenFiles | Self::CopyOnSelect => {
-                Category::General
-            }
+            Self::Language
+            | Self::Layout
+            | Self::SessionsView
+            | Self::HiddenFiles
+            | Self::CopyOnSelect => Category::General,
             Self::Fonts | Self::Palette | Self::Background => Category::Appearance,
             Self::LongLines => Category::Editor,
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
@@ -140,6 +144,7 @@ impl Setting {
         match self {
             Self::Language => tr("Idioma", "Language"),
             Self::Layout => tr("Distribución", "Layout"),
+            Self::SessionsView => tr("Sesiones en la barra lateral", "Sessions in the side bar"),
             Self::Experience => tr("Nivel de IA", "AI level"),
             Self::CopyOnSelect => tr("Copiar al seleccionar", "Copy on select"),
             Self::HiddenFiles => tr("Archivos ocultos", "Hidden files"),
@@ -172,6 +177,10 @@ impl Setting {
             Self::Layout => tr(
                 "Como el IDE del que venís. Se aplica al instante.",
                 "Like the IDE you come from. Applies at once.",
+            ),
+            Self::SessionsView => tr(
+                "En su panel, en la lista debajo de los otros paneles, o en ambos.",
+                "In their panel, in the list under the other panels, or both.",
             ),
             Self::Experience => tr(
                 "Cuánta IA querés alrededor del código. Ningún nivel aprueba comandos solo.",
@@ -261,6 +270,9 @@ impl Setting {
         match self {
             Self::Language => "idioma language español english",
             Self::Layout => "layout distribucion distribución ide vscode jetbrains neovim vim",
+            Self::SessionsView => {
+                "sesiones sessions terminal terminales panel lista list barra side bar"
+            }
             Self::Experience => "ia ai nivel level sin no only solo agentes agents",
             Self::CopyOnSelect => "terminal copiar copy portapapeles clipboard seleccion selección",
             Self::HiddenFiles => "gitignore dotfiles explorador explorer",
@@ -581,6 +593,7 @@ impl ReviewView {
         let short = match setting {
             Setting::Language => Some(self.language_choice(cx)),
             Setting::HiddenFiles => Some(self.hidden_choice(cx)),
+            Setting::SessionsView => Some(self.sessions_view_choice(cx)),
             Setting::LongLines => Some(self.wrap_choice(cx)),
             Setting::CopyOnSelect => Some(self.copy_switch(cx)),
             Setting::Zoom => Some(self.zoom_choice(cx)),
@@ -633,6 +646,23 @@ impl ReviewView {
                     })
             })
             .into(),
+        )
+    }
+
+    fn sessions_view_choice(&self, cx: &mut Context<Self>) -> Div {
+        use settings::SessionsView as At;
+        segments(
+            At::ALL
+                .map(|at| {
+                    let (id, name) = match at {
+                        At::Panel => ("sessions-panel", tr("Panel", "Panel")),
+                        At::List => ("sessions-list", tr("Lista", "List")),
+                        At::Both => ("sessions-both", tr("Ambos", "Both")),
+                    };
+                    segment(id, name, settings::sessions_view() == at)
+                        .on_click(cx.listener(move |v, _, _, cx| v.choose_sessions_view(at, cx)))
+                })
+                .into(),
         )
     }
 
