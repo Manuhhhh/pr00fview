@@ -45,7 +45,7 @@ Wave A (independent):
 - T8 (S9) worker. done, reviewed
 - T9 (S10) worker. done, 23a90ae; rail icon per session moved to T11
 
-- T10 (S11) done on integrate/batch-2; waits for develop
+- T10 (S11) done, in develop
 - T11 (S10 rail, S12, S14) inline. done, 00c4e90
 - T12 (S15, S16) done, in develop (5dd904f); live check after the service restart
 - T13 (S17) worker. done, released in 0.12.0
@@ -53,7 +53,7 @@ Wave A (independent):
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
 - T17 (S21) done, in develop
-- T18 (S22) done on integrate/batch-2; waits for develop
+- T18 (S22) done, in develop
 
 Wave B:
 - T4 (S4) done, in develop
