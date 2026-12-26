@@ -616,7 +616,7 @@ impl ReviewView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn type_in_name(&mut self, text: &str, cx: &mut Context<Self>) {
         self.terminals
             .rename

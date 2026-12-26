@@ -232,7 +232,7 @@ impl ReviewView {
     }
 
     /// What Git and the store would have answered.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::ui) fn assume_tasks(&mut self, places: &[Place], project: &Path, list: TaskList) {
         let places = places.iter().map(|at| (at.worktree.clone(), at.clone()));
         self.terminals.overview.places = places.collect();
