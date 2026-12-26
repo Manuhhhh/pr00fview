@@ -394,15 +394,9 @@ impl ReviewView {
             loop {
                 cx.background_executor().timer(DIFF_POLL).await;
                 let looked = this.update(cx, |v, cx| {
-                    if !v.terminals.window_active {
-                        return;
+                    if v.terminals.window_active {
+                        v.poll_outside(cx);
                     }
-                    if v.terminals.shown && !v.terminals.diff.loading {
-                        v.read_terminal_diff(true, cx);
-                    }
-                    v.preload_diffs(cx);
-                    v.poll_git_changes(cx);
-                    v.poll_files(cx);
                 });
                 if looked.is_err() {
                     return;
@@ -410,6 +404,18 @@ impl ReviewView {
             }
         })
         .detach();
+    }
+
+    /// Reads again what other programs, such as a terminal, may have changed.
+    pub(super) fn poll_outside(&mut self, cx: &mut Context<Self>) {
+        if self.terminals.shown && !self.terminals.diff.loading {
+            self.read_terminal_diff(true, cx);
+        }
+        self.preload_diffs(cx);
+        self.poll_git_changes(cx);
+        self.poll_files(cx);
+        // The branches the header and the terminals are named after.
+        self.load_trees(cx);
     }
 
     pub(super) fn load_terminal_diff(&mut self, cx: &mut Context<Self>) {

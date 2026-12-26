@@ -162,6 +162,11 @@ impl ReviewView {
                 if this.workspace != workspace {
                     return;
                 }
+                // Read every second: only news touch the window.
+                let selector = &this.selector;
+                if selector.trees == trees && selector.real == folders && selector.here == here {
+                    return;
+                }
                 // The arrows may already be on «Manage worktrees…», which moves down.
                 if this.selector.highlight.is_some() {
                     this.selector.highlight = Some(trees.len());

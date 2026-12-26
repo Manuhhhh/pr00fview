@@ -23,6 +23,8 @@ struct Repo {
     loss: Mutex<Loss>,
     fails: bool,
     gone: AtomicBool,
+    /// A terminal switched the branch of the agent's worktree.
+    switched: AtomicBool,
     /// Git still lists folders that were deleted.
     stale: bool,
 }
@@ -55,6 +57,9 @@ impl Port for Repo {
             };
         }
         let mut all = vec![tree("/w/web", "main", true), agent];
+        if self.switched.load(Relaxed) {
+            all[1].branch = Some("fix/other".into());
+        }
         if self.stale {
             let missing = |folder: &str, branch: Option<&str>| Worktree {
                 folder: folder.into(),
@@ -221,6 +226,28 @@ fn name(text: &'static str) -> Step {
 
 fn sheet(v: &ReviewView) -> &Sheet {
     v.worktrees.open.as_ref().expect("the sheet is open")
+}
+
+#[test]
+fn a_branch_switched_in_a_terminal_is_named_without_choosing_it_again() {
+    let repo = Arc::new(Repo::default());
+    let switching = repo.clone();
+    let named = |v: &mut ReviewView| v.branch_of(Path::new("/w/web-worktrees/agent"));
+    run(
+        repo,
+        Host::default(),
+        vec![
+            step(move |v, _, cx| {
+                v.poll_outside(cx);
+            }),
+            step(move |v, _, cx| {
+                assert_eq!(named(v).as_deref(), Some("agent"));
+                switching.switched.store(true, Relaxed);
+                v.poll_outside(cx);
+            }),
+            step(move |v, _, _| assert_eq!(named(v).as_deref(), Some("fix/other"))),
+        ],
+    );
 }
 
 #[test]
