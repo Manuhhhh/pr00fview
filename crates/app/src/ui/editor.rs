@@ -533,6 +533,8 @@ pub struct Editor {
     laid: Laid,
     selecting: bool,
     single_line: bool,
+    /// Lines wrap whatever the setting of the code says.
+    wraps: bool,
     /// Several lines of plain text, without a gutter.
     bare: bool,
     colors: Option<Colors>,
@@ -684,6 +686,7 @@ impl Editor {
             laid: Laid::default(),
             selecting: false,
             single_line: false,
+            wraps: false,
             bare: false,
             colors: None,
             align: Align::default(),
@@ -846,7 +849,7 @@ impl Editor {
 
     /// Cells a line wraps at; 0 when it does not.
     fn wrap_at(&self) -> usize {
-        if self.single_line || !settings::wrapped() {
+        if self.single_line || !(self.wraps || settings::wrapped()) {
             return 0;
         }
         self.diff.as_ref().map_or(self.columns, |d| d.columns)
@@ -921,7 +924,7 @@ impl Editor {
     }
 
     /// Screen rows of everything.
-    fn screen_rows(&self) -> usize {
+    pub(in crate::ui) fn screen_rows(&self) -> usize {
         self.layout
             .rows
             .as_ref()
@@ -1008,7 +1011,7 @@ impl Editor {
         }
         let before = (self.screen_rows(), self.pan.get().offset);
         self.laid.line_height = window.line_height();
-        if self.diff.is_none() && settings::wrapped() {
+        if self.diff.is_none() && (self.wraps || settings::wrapped()) {
             self.columns = wrap_columns(width, advance);
         }
         let columns = self.layout.columns;
@@ -1323,6 +1326,14 @@ impl Editor {
         Self {
             bare: true,
             ..Self::new(String::new(), cx)
+        }
+    }
+
+    /// A text box for prose, such as a message: it always wraps.
+    pub fn message_box(cx: &mut Context<Self>) -> Self {
+        Self {
+            wraps: true,
+            ..Self::text_box(cx)
         }
     }
 

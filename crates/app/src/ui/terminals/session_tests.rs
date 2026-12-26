@@ -2768,11 +2768,12 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                     assert!(v.writing(w, cx));
                     let input = v.terminals.talks.prompts[&tab].clone();
                     input.update(cx, |input, cx| input.type_text("next", cx));
+                    // The turn goes on: it waits in the queue of the service.
                     v.send_prompt(cx);
-                    assert_eq!(input.read(cx).text(), "next");
+                    assert_eq!(input.read(cx).text(), "");
                 })
                 .unwrap();
-            assert_eq!(prompts(), [""; 0]);
+            assert_eq!(prompts(), ["next"]);
             answers.answer([Update::Conversation(
                 tab,
                 conversation(Phase::Ready, Vec::new()),
@@ -2780,12 +2781,13 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
             window
                 .update(cx, |v, _, cx| {
                     v.poll_terminals(cx);
-                    v.send_prompt(cx);
                     let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("then", cx));
+                    v.send_prompt(cx);
                     assert_eq!(input.read(cx).text(), "");
                 })
                 .unwrap();
-            assert_eq!(prompts(), ["next"]);
+            assert_eq!(prompts(), ["then"]);
             cx.update(|cx| cx.quit());
         })
         .detach();
@@ -3620,6 +3622,7 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
 
 #[test]
 fn a_message_that_grows_stays_in_view_once_its_markdown_is_read() {
+    use pr00fview_core::domain::markdown::{Block, Prose};
     let host = FakeHost::default();
     let conversation = |paragraphs: usize| {
         Arc::new(Conversation {
@@ -3639,7 +3642,16 @@ fn a_message_that_grows_stays_in_view_once_its_markdown_is_read() {
             no_statements().accept,
             no_statements().undo,
         );
-        services.markdown = verify_core::markdown::parse;
+        // A paragraph a line, so what is read is as tall as the text.
+        services.markdown = |text| {
+            let lines = text.lines().filter(|line| !line.is_empty());
+            lines
+                .map(|line| Block::Paragraph(Prose {
+                    text: line.into(),
+                    ..Prose::default()
+                }))
+                .collect()
+        };
         let open = cx.open_window(Default::default(), move |_, cx| {
             cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
         });
@@ -3689,6 +3701,95 @@ fn a_message_that_grows_stays_in_view_once_its_markdown_is_read() {
                     })
                     .unwrap();
             }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
+    let host = FakeHost::default();
+    let asked = host.clone();
+    let told = move || {
+        let found = asked.asked().into_iter().filter_map(|c| match c {
+            Command::Agent(AgentCommand::Prompt { text, .. }) => Some(format!("prompt {text}")),
+            Command::Agent(AgentCommand::Unqueue { at, text, .. }) => {
+                Some(format!("unqueue {at} {text}"))
+            }
+            Command::Agent(AgentCommand::Cancel { .. }) => Some("cancel".into()),
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let conversation = Arc::new(Conversation {
+        phase: Phase::Working,
+        queued: vec!["first".into(), "second".into()],
+        ..Conversation::default()
+    });
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::OpenCode)), w, cx);
+                    v.terminals.current_tab().unwrap().id
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+            ]);
+            let draw = |cx: &mut gpui::AsyncApp| {
+                window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+                gpui::AnyWindowHandle::from(window)
+                    .update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+            };
+            draw(cx);
+            answers.answer([Update::Conversation(tab, conversation)]);
+            draw(cx);
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            window
+                .update(cx, |v, _, cx| {
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("third", cx));
+                    v.send_prompt(cx);
+                    assert_eq!(input.read(cx).text(), "");
+                    v.chat_unqueue(tab, 1, false, cx);
+                    // Editing takes it back into the box, after what is there.
+                    input.update(cx, |input, cx| input.type_text("draft", cx));
+                    v.chat_unqueue(tab, 0, true, cx);
+                    assert_eq!(input.read(cx).text(), "draft\nfirst");
+                    assert!(v.menu_key("escape", cx));
+                })
+                .unwrap();
+            assert_eq!(
+                told(),
+                ["prompt third", "unqueue 1 second", "unqueue 0 first"]
+            );
+            window
+                .update(cx, |v, _, cx| assert!(v.menu_key("escape", cx)))
+                .unwrap();
+            assert_eq!(told().last().map(String::as_str), Some("cancel"));
             cx.update(|cx| cx.quit());
         })
         .detach();

@@ -2,7 +2,7 @@
 //! the next prompt. What it says is shown, never taken as evidence.
 use super::*;
 use crate::ui::markdown;
-use crate::ui::theme::ink;
+use crate::ui::theme::{self, Face, ink};
 use gpui::{
     AnyElement, ClipboardEntry, Div, Focusable, ImageFormat, MouseButton, PathPromptOptions,
     Stateful,
@@ -11,14 +11,19 @@ use pr00fview_core::domain::markdown::Block;
 use pr00fview_core::{
     domain::{
         agent::Agent,
-        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage, YOLO},
+        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage, MAX_QUEUED, YOLO},
     },
     ports::terminal::AgentCommand,
 };
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 
 /// Closer to the end than this, new text keeps the end in sight.
 const AT_END: f32 = 40.;
+/// How long a second Escape cancels the turn.
+const AGAIN: Duration = Duration::from_secs(2);
+/// How often the sign of a turn under way moves.
+const TICK: Duration = Duration::from_millis(150);
 /// How wide the conversation and the box for the next prompt get.
 const COLUMN: f32 = 760.;
 
@@ -50,6 +55,10 @@ pub(in crate::ui) struct Talks {
     /// The conversations that can be continued, as last read.
     past: Vec<Past>,
     menu_scroll: ScrollHandle,
+    /// The tab whose turn Escape was pressed once on, and when.
+    armed: Option<(u64, Instant)>,
+    /// The view is redrawn for the time a turn has been under way.
+    ticking: bool,
 }
 
 /// A list opened with a button or a command: it belongs to its tab and to what the box
@@ -214,6 +223,49 @@ fn used(usage: Usage) -> String {
     said.join(" · ")
 }
 
+/// How long something has been going on.
+fn elapsed(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        _ => format!("{}m {:02}s", seconds / 60, seconds % 60),
+    }
+}
+
+/// The sign of a turn under way: what it does now, and for how long.
+fn working(c: &Conversation, armed: bool) -> Div {
+    let doing = match c.entries.last() {
+        Some(Entry::Tool {
+            state: ToolState::Running,
+            ..
+        }) => tr("Ejecutando…", "Running…"),
+        Some(Entry::Message { .. }) => tr("Escribiendo…", "Writing…"),
+        _ => tr("Pensando…", "Thinking…"),
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    // One dot after another lights up.
+    let lit = (now.as_millis() / 300 % 3) as usize;
+    let dots = (0..3).map(|dot| {
+        let color = if dot == lit {
+            ink::amber()
+        } else {
+            ink::border()
+        };
+        div().size(zpx(5.)).rounded_full().bg(rgb(color))
+    });
+    let time = (c.since > 0).then(|| elapsed(now.as_secs().saturating_sub(c.since)));
+    row()
+        .gap(zpx(8.))
+        .child(row().gap(zpx(3.)).children(dots))
+        .child(note(doing, ink::muted()))
+        .children(time.map(|time| note(time, ink::muted())))
+        .children(armed.then(|| {
+            let again = tr("Esc otra vez para cancelar", "Press Esc again to cancel");
+            note(again, ink::amber())
+        }))
+}
+
 /// Entries shown together: a run of tools takes one line.
 fn groups(entries: &[Entry]) -> impl Iterator<Item = &[Entry]> {
     entries.chunk_by(|a, b| matches!(a, Entry::Tool { .. }) && matches!(b, Entry::Tool { .. }))
@@ -311,13 +363,94 @@ impl ReviewView {
         }
         self.follow_chat();
         self.terminals.talks.prompts.entry(tab).or_insert_with(|| {
-            let input = cx.new(Editor::text_box);
+            let input = cx.new(Editor::message_box);
             cx.subscribe(&input, |_, _, _: &editor::TextChanged, cx| cx.notify())
                 .detach();
             input
         });
+        let working = conversation.phase == Phase::Working;
         self.terminals.talks.shown = Some((tab, conversation));
         self.read_messages(cx);
+        if working {
+            self.tick_chat(cx);
+        }
+    }
+
+    /// Redraws while the turn on screen goes on.
+    fn tick_chat(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.terminals.talks.ticking, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let goes_on = this.update(cx, |v, cx| {
+                    let talks = &mut v.terminals.talks;
+                    let working = talks
+                        .shown
+                        .as_ref()
+                        .is_some_and(|(_, c)| c.phase == Phase::Working);
+                    talks.ticking = working;
+                    cx.notify();
+                    working
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Takes a queued prompt back: to write it again, or to drop it.
+    pub(in crate::ui) fn chat_unqueue(
+        &mut self,
+        tab: u64,
+        at: usize,
+        edit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((shown, c, input)) = self.chat_talk() else {
+            return;
+        };
+        let Some(text) = c.queued.get(at).cloned() else {
+            return;
+        };
+        if shown != tab || self.terminals.link != Link::Connected {
+            return;
+        }
+        if edit {
+            input.update(cx, |input, cx| {
+                let joint = if input.text().is_empty() { "" } else { "\n" };
+                input.type_text(&format!("{joint}{text}"), cx);
+            });
+        }
+        let back = AgentCommand::Unqueue { tab, at, text };
+        self.terminals.command(Command::Agent(back));
+        cx.notify();
+    }
+
+    /// Escape on a turn under way: the first says so, a second one soon after stops it.
+    fn escape_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((tab, c, _)) = self.chat_talk() else {
+            return false;
+        };
+        if c.phase != Phase::Working {
+            return false;
+        }
+        let talks = &mut self.terminals.talks;
+        let again = talks
+            .armed
+            .take()
+            .is_some_and(|(armed, at)| armed == tab && at.elapsed() < AGAIN);
+        if again {
+            self.terminals
+                .command(Command::Agent(AgentCommand::Cancel { tab }));
+        } else {
+            talks.armed = Some((tab, Instant::now()));
+        }
+        cx.notify();
+        true
     }
 
     /// Keeps the end of the conversation in view for who was reading it.
@@ -402,7 +535,10 @@ impl ReviewView {
             .talks
             .shown
             .as_ref()
-            .is_some_and(|(shown, c)| *shown == tab && c.phase == Phase::Ready);
+            .is_some_and(|(shown, c)| {
+                // During a turn it waits in the queue.
+                *shown == tab && matches!(c.phase, Phase::Ready | Phase::Working)
+            });
         let Some(input) = self.terminals.talks.prompts.get(&tab).cloned() else {
             return;
         };
@@ -425,6 +561,13 @@ impl ReviewView {
         let files = self.terminals.talks.attached.get(&tab);
         let none = files.is_none_or(Vec::is_empty);
         if !ready || (text.is_empty() && none) || self.terminals.link != Link::Connected {
+            return;
+        }
+        // What would not fit in the queue stays in the box.
+        let shown = self.terminals.talks.shown.as_ref();
+        if shown.is_some_and(|(_, c)| c.queued.len() >= MAX_QUEUED) {
+            self.notice = Some(tr("La cola está llena", "The queue is full").into());
+            cx.notify();
             return;
         }
         // A command of the agent stands alone: the files wait for a prompt.
@@ -771,7 +914,7 @@ impl ReviewView {
         let draft = input.read(cx).text().to_owned();
         let open = self.chat_opened(tab, &draft).is_some();
         if rows == 0 && !open {
-            return false;
+            return key == "escape" && self.escape_turn(cx);
         }
         let chosen = self.chosen(&draft).min(rows.saturating_sub(1));
         let talks = &mut self.terminals.talks;
@@ -996,18 +1139,78 @@ impl ReviewView {
         }
     }
 
+    /// The prompts that wait for the turn to end.
+    fn queue(&self, tab: u64, cx: &mut Context<Self>) -> Option<Div> {
+        let c = self.chat_talk().map(|talk| talk.1)?;
+        if c.queued.is_empty() {
+            return None;
+        }
+        let action = |id: &'static str, at: usize, label: &'static str| {
+            div()
+                .id((id, at))
+                .flex_none()
+                .px(zpx(6.))
+                .rounded(zpx(6.))
+                .text_size(zpx(12.))
+                .text_color(rgb(ink::muted()))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())).text_color(rgb(ink::white())))
+                .child(label)
+        };
+        let rows = c.queued.iter().enumerate().map(|(at, text)| {
+            let first = text.lines().next().unwrap_or_default().to_owned();
+            row()
+                .gap(zpx(6.))
+                .px(zpx(12.))
+                .py(zpx(4.))
+                .border_1()
+                .border_color(rgb(ink::border()))
+                .rounded(zpx(8.))
+                .child(note(tr("En cola", "Queued"), ink::muted()).flex_none())
+                .child(div().flex_1().min_w_0().truncate().child(first))
+                .child(
+                    action("agent-queue-edit", at, tr("Editar", "Edit"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.chat_unqueue(tab, at, true, cx);
+                        })),
+                )
+                .child(
+                    action("agent-queue-remove", at, tr("Quitar", "Remove"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.chat_unqueue(tab, at, false, cx);
+                        })),
+                )
+        });
+        Some(
+            div()
+                .id("agent-queue")
+                .flex()
+                .flex_col()
+                .gap(zpx(4.))
+                .max_h(zpx(160.))
+                .overflow_y_scroll()
+                .child(div().flex().flex_col().gap(zpx(4.)).children(rows))
+                .into_any_element(),
+        )
+        .map(|queue| div().child(queue))
+    }
+
     /// The box for the next prompt, with what it goes to under it.
     fn prompt_box(
         &self,
         tab: u64,
         input: &Entity<Editor>,
         phase: Option<Phase>,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let focus = input.focus_handle(cx);
         let text = input.read(cx).text().to_owned();
         let claude_tab = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
-        let lines = text.split('\n').count().clamp(1, 10) as f32;
+        // Rows on screen, so a long line that wraps makes the box taller too.
+        // A low window keeps room for the conversation above it.
+        let most = ((height / zf(20.) / 6.) as usize).clamp(3, 10);
+        let lines = input.read(cx).screen_rows().clamp(1, most) as f32;
         // One line is as tall as the buttons, so both sit centered; with more, the buttons
         // stay as far from the bottom as from the side.
         let (side, line) = (26., 20.);
@@ -1023,31 +1226,36 @@ impl ReviewView {
                 .hover(|s| s.bg(rgb(ink::selected())))
                 .child(icon(mark, color))
         };
-        let button = match phase {
-            Some(Phase::Working) => Some(round("agent-stop", Icon::Close, ink::amber()).on_click(
-                cx.listener(move |v, _, _, _| {
-                    v.terminals
-                        .command(Command::Agent(AgentCommand::Cancel { tab }));
-                }),
-            )),
-            Some(Phase::Ready) => {
-                let attached = self.terminals.talks.attached.get(&tab);
-                let none = attached.is_none_or(Vec::is_empty);
-                let color = if text.trim().is_empty() && none {
-                    ink::disabled()
-                } else {
-                    ink::white()
-                };
-                Some(
-                    round("agent-send", Icon::Up, color)
-                        .on_click(cx.listener(|v, _, _, cx| v.send_prompt(cx))),
-                )
-            }
-            _ => None,
+        let attached = self.terminals.talks.attached.get(&tab);
+        let written = !text.trim().is_empty() || attached.is_some_and(|a| !a.is_empty());
+        let send = || {
+            let color = if written {
+                ink::white()
+            } else {
+                ink::disabled()
+            };
+            round("agent-send", Icon::Up, color)
+                .on_click(cx.listener(|v, _, _, cx| v.send_prompt(cx)))
         };
+        let mut buttons_in_box = Vec::new();
+        if phase == Some(Phase::Working) {
+            // During a turn what is written is queued.
+            buttons_in_box.extend(written.then(send));
+            buttons_in_box.push(
+                round("agent-stop", Icon::Close, ink::amber()).on_click(cx.listener(
+                    move |v, _, _, _| {
+                        v.terminals
+                            .command(Command::Agent(AgentCommand::Cancel { tab }));
+                    },
+                )),
+            );
+        } else if phase == Some(Phase::Ready) {
+            buttons_in_box.push(send());
+        }
         let status = match phase {
             None | Some(Phase::Starting) => Some(tr("Iniciando…", "Starting…")),
-            Some(Phase::Working) => Some(tr("Trabajando…", "Working…")),
+            // The sign at the end of the conversation says it.
+            Some(Phase::Working) => None,
             Some(Phase::Over) => Some(tr("La sesión terminó.", "The session is over.")),
             Some(Phase::Ready) => None,
         };
@@ -1086,6 +1294,7 @@ impl ReviewView {
             .flex_col()
             .gap(zpx(6.))
             .children(self.chat_list(cx))
+            .children(self.queue(tab, cx))
             .children(self.attached(tab, cx))
             .child(
                 div()
@@ -1113,6 +1322,8 @@ impl ReviewView {
                             .py(zpx(inset))
                             .line_height(zpx(line))
                             .overflow_hidden()
+                            // The editor wraps by cells, which only fit a fixed width font.
+                            .font_family(theme::family(Face::Text, self.mono))
                             .when(text.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -1131,7 +1342,7 @@ impl ReviewView {
                             })
                             .child(input.clone()),
                     )
-                    .children(button),
+                    .children(buttons_in_box),
             )
             .child(
                 row()
@@ -1207,13 +1418,23 @@ impl ReviewView {
                 said
             })
             .collect();
+        let working = conversation
+            .filter(|c| c.phase == Phase::Working && c.asks.is_empty())
+            .map(|c| {
+                let armed = self.terminals.talks.armed;
+                let armed = armed.is_some_and(|(on, at)| on == tab && at.elapsed() < AGAIN);
+                column(working(c, armed))
+            });
         let asks: Vec<Div> = conversation
             .iter()
             .flat_map(|c| &c.asks)
             .map(|ask| column(self.permission(tab, ask, cx)))
             .collect();
         let phase = conversation.map(|c| c.phase);
-        let composer = input.map(|input| column(self.prompt_box(tab, input, phase, cx)));
+        let composer = input.map(|input| {
+            let height = f32::from(window.viewport_size().height);
+            column(self.prompt_box(tab, input, phase, height, cx))
+        });
         // A new conversation has its box in the middle, under a greeting.
         let greeting = column(
             div()
@@ -1244,7 +1465,8 @@ impl ReviewView {
                         .gap(zpx(12.))
                         .overflow_y_scroll()
                         .track_scroll(&talks.scroll)
-                        .children(said),
+                        .children(said)
+                        .children(working),
                 )
             })
             .children(asks)
@@ -1277,5 +1499,14 @@ fn extension(format: ImageFormat) -> &'static str {
         ImageFormat::Tiff => "tiff",
         ImageFormat::Ico => "ico",
         _ => "pnm",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn elapsed_time_reads_in_seconds_and_then_minutes() {
+        assert_eq!(super::elapsed(12), "12s");
+        assert_eq!(super::elapsed(65), "1m 05s");
     }
 }

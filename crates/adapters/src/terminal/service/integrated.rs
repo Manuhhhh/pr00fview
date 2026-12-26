@@ -18,10 +18,9 @@ use pr00fview_core::{
     },
 };
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Resolve the program in the service's PATH, never relative to the project.
@@ -51,8 +50,6 @@ pub(super) struct Integrated {
     pub(super) planning: bool,
     /// What a change of planning says to the agent along with its next prompt.
     pub(super) owed: Option<&'static str>,
-    /// Prompts that came while it could take none, in the order they came.
-    queued: VecDeque<String>,
 }
 
 impl Integrated {
@@ -65,6 +62,8 @@ impl Integrated {
         if !self.conversation.prompt(text) {
             return false;
         }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.conversation.since = now.map_or(0, |since| since.as_secs());
         match self.owed.filter(|_| !text.starts_with('/')) {
             Some(note) => {
                 session.prompt(&format!("{text}\n\n{}", note.trim()));
@@ -155,6 +154,14 @@ impl Service {
                 resume,
             } => self.restart_agent(id, (list.into(), tab), options, resume),
             AgentCommand::Mode { tab, mode } => self.change_mode(&(list.into(), tab), mode),
+            AgentCommand::Unqueue { tab, at, text } => {
+                let name = (list.into(), tab);
+                if let Some(held) = self.agents.get_mut(&name)
+                    && held.conversation.unqueue(at, &text)
+                {
+                    self.redraw(&name);
+                }
+            }
             AgentCommand::Cancel { tab } => {
                 self.act(&(list.into(), tab), |conversation, session| {
                     if conversation.cancel() {
@@ -226,7 +233,7 @@ impl Service {
         // A first prompt still to be given goes to the new one.
         let first = held.first.clone();
         let planning = held.planning;
-        let queued = held.queued.clone();
+        let queued = held.conversation.queued.clone();
         let (session, owed) = (held.conversation.session.clone(), held.owed);
         // Looked for before anything ends: a conversation is not lost to an agent that
         // cannot start.
@@ -271,11 +278,12 @@ impl Service {
         }
         conversation.session = resume;
         conversation.options = options;
+        conversation.queued = queued;
         self.close_agent(&name);
         self.start_agent(id, name.clone(), &cwd, agent, first, &chosen);
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
-            (held.planning, held.owed, held.queued) = (planning, owed, queued);
+            (held.planning, held.owed) = (planning, owed);
             self.changed(&name, None);
             self.announce(&name.0, &self.planning_tabs(&name.0));
         }
@@ -351,7 +359,6 @@ impl Service {
                         state: TabState::Live,
                         planning: false,
                         owed: None,
-                        queued: VecDeque::new(),
                     },
                 );
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
@@ -383,8 +390,10 @@ impl Service {
         if self.say(name, text) {
             return true;
         }
-        if let Some(held) = self.agents.get_mut(name).filter(|held| held.live()) {
-            held.queued.push_back(text.to_owned());
+        if let Some(held) = self.agents.get_mut(name).filter(|held| held.live())
+            && held.conversation.queue(text)
+        {
+            self.redraw(name);
         }
         false
     }
@@ -435,13 +444,15 @@ impl Service {
         // Granted before anyone is told it waits.
         held.grant(all);
         if held.conversation.phase == Phase::Ready
-            && let Some(text) = held.first.take().or_else(|| held.queued.pop_front())
+            && let Some(text) = held
+                .first
+                .take()
+                .or_else(|| held.conversation.next_queued())
         {
             held.say(&text);
         }
         if held.conversation.phase == Phase::Over {
             held.first = None;
-            held.queued.clear();
             held.session = None;
         }
         self.changed(&name, before);

@@ -126,14 +126,20 @@ pub enum AgentCommand {
         options: crate::domain::session::Options,
         resume: Option<String>,
     },
-    /// Stop the turn; the session goes on.
     /// How its permissions are asked from now on, also during a turn.
     Mode {
         tab: u64,
         mode: String,
     },
+    /// Stop the turn; the session goes on.
     Cancel {
         tab: u64,
+    },
+    /// Take back the prompt queued at `at`, when it still reads `text`.
+    Unqueue {
+        tab: u64,
+        at: usize,
+        text: String,
     },
 }
 

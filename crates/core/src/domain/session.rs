@@ -11,6 +11,8 @@ const MAX_ENTRIES: usize = 300;
 /// Text kept in all entries together, so one conversation always fits in one message.
 const MAX_TEXT: usize = 1024 * 1024;
 /// Permissions that wait at once, and choices kept in each.
+/// Prompts kept for later turns.
+pub const MAX_QUEUED: usize = 20;
 pub const MAX_ASKS: usize = 16;
 const MAX_CHOICES: usize = 8;
 /// Text kept in one id, title or option name.
@@ -174,6 +176,10 @@ pub struct Conversation {
     pub models: Vec<Model>,
     pub usage: Option<Usage>,
     pub options: Options,
+    /// Prompts written while it could not take them, oldest first.
+    pub queued: Vec<String>,
+    /// When the turn began, in seconds since the Unix epoch; 0 when not known.
+    pub since: u64,
 }
 
 /// At most `limit` bytes, cut between characters.
@@ -218,8 +224,34 @@ impl Conversation {
             return false;
         }
         self.phase = Phase::Working;
+        self.since = 0;
         self.push(Entry::Prompt(text.into()));
         true
+    }
+
+    /// Keeps a prompt for when the turn is over; false when it is not one to keep.
+    pub fn queue(&mut self, text: &str) -> bool {
+        let busy = matches!(self.phase, Phase::Working | Phase::Starting);
+        let kept = busy && !text.trim().is_empty() && self.queued.len() < MAX_QUEUED;
+        if kept {
+            self.queued.push(text.into());
+        }
+        kept
+    }
+
+    /// Takes back the queued prompt at `at`, only when it is still the one read there.
+    pub fn unqueue(&mut self, at: usize, text: &str) -> bool {
+        let found = self.queued.get(at).is_some_and(|queued| queued == text);
+        if found {
+            self.queued.remove(at);
+        }
+        found
+    }
+
+    /// The prompt whose turn has come.
+    pub fn next_queued(&mut self) -> Option<String> {
+        let ready = self.phase == Phase::Ready && !self.queued.is_empty();
+        ready.then(|| self.queued.remove(0))
     }
 
     /// Takes the user's answer to the permission `ask`; false unless it is still waiting and
@@ -376,6 +408,7 @@ impl Conversation {
             Happened::Failed(why) => {
                 self.phase = Phase::Over;
                 self.asks.clear();
+                self.queued.clear();
                 self.failed = true;
                 self.push(Entry::Notice(clean(&why)));
             }
@@ -711,5 +744,33 @@ mod tests {
         }
         assert_eq!(conversation.grant(), [(1, "once".to_owned())]);
         assert_eq!(conversation.asks[0].id, 2);
+    }
+
+    #[test]
+    fn what_is_sent_during_a_turn_waits_in_order_and_can_be_taken_back() {
+        let mut conversation = Conversation::default();
+        conversation.apply(Happened::Ready);
+        assert!(!conversation.queue("early"), "the agent can take it now");
+        conversation.prompt("go");
+        assert!(conversation.queue("one") && conversation.queue("two"));
+        assert!(!conversation.queue("  "));
+        // The row the user pressed may have been sent meanwhile.
+        assert!(!conversation.unqueue(0, "two"));
+        assert!(conversation.unqueue(0, "one"));
+        assert_eq!(conversation.next_queued(), None, "the turn goes on");
+        conversation.apply(Happened::Stopped { why: None });
+        assert_eq!(conversation.next_queued().as_deref(), Some("two"));
+        assert!(conversation.queued.is_empty());
+    }
+
+    #[test]
+    fn the_queue_is_bounded_and_ends_with_the_session() {
+        let mut conversation = Conversation::default();
+        conversation.apply(Happened::Ready);
+        conversation.prompt("go");
+        let taken = (0..100).filter(|n| conversation.queue(&n.to_string()));
+        assert_eq!(taken.count(), MAX_QUEUED);
+        conversation.apply(Happened::Failed("gone".into()));
+        assert!(conversation.queued.is_empty());
     }
 }

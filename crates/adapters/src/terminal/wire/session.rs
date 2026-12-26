@@ -37,6 +37,9 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
             json!({"do": "agent", "act": "mode", "tab": tab, "mode": mode})
         }
         AgentCommand::Cancel { tab } => json!({"do": "agent", "act": "cancel", "tab": tab}),
+        AgentCommand::Unqueue { tab, at, text } => {
+            json!({"do": "agent", "act": "unqueue", "tab": tab, "at": at, "text": text})
+        }
         AgentCommand::Restart {
             tab,
             options,
@@ -72,6 +75,11 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
             choice: value["choice"].as_str()?.into(),
         },
         "cancel" => AgentCommand::Cancel { tab },
+        "unqueue" => AgentCommand::Unqueue {
+            tab,
+            at: usize::try_from(value["at"].as_u64()?).ok()?,
+            text: value["text"].as_str()?.into(),
+        },
         "mode" => AgentCommand::Mode {
             tab,
             mode: value["mode"].as_str()?.into(),
@@ -175,6 +183,8 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "models": conversation.models.iter().map(|m| json!([m.id, m.name, m.efforts])).collect::<Vec<_>>(),
         "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly])),
         "options": encode_options(&conversation.options),
+        "queued": conversation.queued,
+        "since": conversation.since,
     })
 }
 
@@ -242,6 +252,8 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
             })
         }),
         options: read_options(&value["options"]),
+        queued: read_list(&value["queued"], |q| q.as_str().map(String::from)),
+        since: value["since"].as_u64().unwrap_or(0),
     })
 }
 
@@ -278,6 +290,11 @@ mod tests {
                 choice: "once".into(),
             },
             AgentCommand::Cancel { tab: 1 },
+            AgentCommand::Unqueue {
+                tab: 1,
+                at: 0,
+                text: "later".into(),
+            },
             AgentCommand::Mode {
                 tab: 1,
                 mode: "yolo".into(),
@@ -296,6 +313,8 @@ mod tests {
             assert_eq!(decode_action(&sent), Some(action));
         }
         let conversation = Conversation {
+            queued: vec!["next".into()],
+            since: 7,
             session: Some("one".into()),
             commands: vec![Slash {
                 name: "review".into(),
