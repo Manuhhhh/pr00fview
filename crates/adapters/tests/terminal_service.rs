@@ -3590,10 +3590,34 @@ fn yolo_and_allowing_everything_are_one_setting() {
         })
     };
     seen.until(&host, "nothing allowed", |s| yolo(s) == Some(false));
+    // Accepting edits is one setting too: the footer hears it and every chat follows.
+    let edits = |s: &Seen| {
+        s.updates.iter().rev().find_map(|u| match u {
+            Update::AcceptEdits(on) => Some(*on),
+            _ => None,
+        })
+    };
+    let other = |s: &Seen| s.conversation(2).and_then(mode);
+    host.send(Command::Show(Some(2)));
+    seen.until(&host, "edits accepted everywhere", |s| {
+        edits(s) == Some(true) && other(s).as_deref() == Some("acceptEdits")
+    });
+    host.send(Command::Commands(CommandAction::AcceptEdits(false)));
+    seen.until(&host, "edits asked for again", |s| {
+        edits(s) == Some(false) && other(s).is_none()
+    });
+    host.send(Command::Commands(CommandAction::AcceptEdits(true)));
+    seen.until(&host, "edits accepted from the footer", |s| {
+        other(s).as_deref() == Some("acceptEdits")
+    });
+    host.send(Command::Show(Some(1)));
     agent(&host, choose("yolo"));
     seen.until(&host, "everything allowed", |s| yolo(s) == Some(true));
     host.send(Command::Commands(CommandAction::Yolo(false)));
-    seen.reaches(&host, "the agent asking again", |c| mode(c).is_none());
+    // What was chosen under it is still chosen.
+    seen.reaches(&host, "edits accepted again", |c| {
+        mode(c).as_deref() == Some("acceptEdits")
+    });
 }
 
 #[test]

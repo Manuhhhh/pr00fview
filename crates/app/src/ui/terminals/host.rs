@@ -163,6 +163,7 @@ impl ReviewView {
                 self.terminals.overview.planning = Some(tabs.into_iter().collect())
             }
             Update::Yolo(on) => self.terminals.yolo = on,
+            Update::AcceptEdits(on) => self.terminals.edits = on,
             Update::Processes(found) => {
                 self.hear_processes(found);
             }

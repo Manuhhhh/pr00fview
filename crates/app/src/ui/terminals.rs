@@ -198,6 +198,8 @@ pub(super) struct Terminals {
     pub(super) commands_open: bool,
     /// The service takes every declared command as approved.
     pub(super) yolo: bool,
+    /// Integrated agents edit files without asking, as the service told.
+    pub(super) edits: bool,
     pub(super) commands_button: ScrollHandle,
     /// Commands whose run ended a moment ago, by number: in which order, and how.
     pub(super) ended: HashMap<u64, (u64, crate::ui::commands::Mark)>,
@@ -277,6 +279,7 @@ impl Terminals {
             commands: Vec::new(),
             commands_open: false,
             yolo: false,
+            edits: false,
             commands_button: ScrollHandle::new(),
             ended: HashMap::new(),
             ended_count: 0,

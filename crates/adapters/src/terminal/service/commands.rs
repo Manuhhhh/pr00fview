@@ -299,6 +299,7 @@ impl Service {
             CommandAction::Stop(id) => self.stop_command(id),
             CommandAction::Remove(id) => self.remove_command(id),
             CommandAction::Yolo(on) => self.choose_yolo(on),
+            CommandAction::AcceptEdits(on) => self.choose_edits(on),
             CommandAction::Limit(limit) => {
                 let limit = Limit::from_stored(&limit.stored());
                 match command_store::save_limit(limit) {
@@ -383,10 +384,22 @@ impl Service {
         self.set_yolo(on && allowed(AiFeature::Commands));
     }
 
+    /// Whether integrated agents edit files without asking; yolo covers it while on.
+    pub(super) fn choose_edits(&mut self, on: bool) {
+        if self.accept_edits == on {
+            return;
+        }
+        self.accept_edits = on;
+        self.follow_permissions();
+        for id in self.windows() {
+            self.send(id, &Update::AcceptEdits(on));
+        }
+    }
+
     fn set_yolo(&mut self, on: bool) {
         self.commands.queue.set_yolo(on);
         // The integrated agents show it as their mode.
-        self.follow_yolo();
+        self.follow_permissions();
         // Allowing everything covers what the integrated agents already wait for.
         if on {
             self.grant_agents();
@@ -404,9 +417,13 @@ impl Service {
 
     /// Yolo is on only while there is a window that shows it.
     pub(super) fn end_unseen_yolo(&mut self) {
-        if self.commands.queue.yolo() && self.windows().is_empty() {
+        if !self.windows().is_empty() {
+            return;
+        }
+        if self.commands.queue.yolo() {
             self.set_yolo(false);
         }
+        self.choose_edits(false);
     }
 
     fn enqueue(&mut self, folder: &Path, label: &str, by: Option<Asker>) -> Result<u64, Rejected> {
@@ -625,6 +642,7 @@ impl Service {
         let update = Update::Commands(self.commands.entries(), self.commands.limit);
         self.send(client, &update);
         self.send(client, &Update::Yolo(self.commands.queue.yolo()));
+        self.send(client, &Update::AcceptEdits(self.accept_edits));
         if let Some(why) = self.commands.unreadable.clone() {
             self.send(client, &Update::Failed(Fault::Service(why)));
         }

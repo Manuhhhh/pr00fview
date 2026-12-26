@@ -284,6 +284,8 @@ struct Service {
     quiet: Duration,
     /// A window asked for everything to end.
     quitting: bool,
+    /// Integrated agents edit files without asking.
+    accept_edits: bool,
 }
 
 /// How long the last words to the windows are given to leave.
@@ -1303,6 +1305,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         dismissed: Vec::new(),
         commands: commands::Commands::load(),
         quitting: false,
+        accept_edits: false,
     };
     service.run(received, grace);
     serving.finish()

@@ -164,19 +164,22 @@ pub(in crate::ui) enum Level {
     Blocked,
     /// Each new or changed line waits for a yes.
     Ask,
+    /// As asking, but integrated agents edit files without it.
+    Edits,
     /// Yolo mode: every one runs.
     AllowAll,
 }
 
 impl Level {
-    const ALL: [Self; 3] = [Self::Blocked, Self::Ask, Self::AllowAll];
+    const ALL: [Self; 4] = [Self::Blocked, Self::Ask, Self::Edits, Self::AllowAll];
 
-    fn of(allowed: bool, yolo: bool) -> Self {
+    fn of(allowed: bool, yolo: bool, edits: bool) -> Self {
         // With the feature off the service refuses every command, yolo or not.
-        match (allowed, yolo) {
-            (false, _) => Self::Blocked,
-            (true, false) => Self::Ask,
-            (true, true) => Self::AllowAll,
+        match (allowed, yolo, edits) {
+            (false, ..) => Self::Blocked,
+            (true, true, _) => Self::AllowAll,
+            (true, false, true) => Self::Edits,
+            (true, false, false) => Self::Ask,
         }
     }
 
@@ -184,6 +187,7 @@ impl Level {
         match self {
             Self::Blocked => tr("Bloqueado", "Blocked"),
             Self::Ask => tr("Preguntar", "Ask"),
+            Self::Edits => tr("Aceptar ediciones", "Accept edits"),
             Self::AllowAll => "YOLO",
         }
     }
@@ -198,6 +202,10 @@ impl Level {
                 "Cada comando nuevo o modificado pide un sí",
                 "Each new or changed command needs a yes",
             ),
+            Self::Edits => tr(
+                "El agente integrado edita sin preguntar; los comandos piden un sí",
+                "Integrated agents edit without asking; commands still need a yes",
+            ),
             Self::AllowAll => tr(
                 "No se pide permiso: ni para comandos declarados ni al agente integrado",
                 "Nothing asks permission: declared commands and integrated agents",
@@ -208,7 +216,7 @@ impl Level {
     fn color(self) -> u32 {
         match self {
             Self::Blocked => ink::muted(),
-            Self::Ask => ink::green(),
+            Self::Ask | Self::Edits => ink::green(),
             Self::AllowAll => ink::red(),
         }
     }
@@ -267,7 +275,8 @@ fn revocable(entry: &CommandEntry) -> bool {
 
 impl ReviewView {
     fn permission_level(&self) -> Level {
-        Level::of(super::ai::enabled(AiFeature::Commands), self.terminals.yolo)
+        let (yolo, edits) = (self.terminals.yolo, self.terminals.edits);
+        Level::of(super::ai::enabled(AiFeature::Commands), yolo, edits)
     }
 
     /// Blocked is the feature switched off, which the service obeys, and allowing all is yolo.
@@ -287,12 +296,23 @@ impl ReviewView {
             }
         } else {
             let yolo = level == Level::AllowAll && super::ai::enabled(AiFeature::Commands);
-            if self.terminals.yolo != yolo {
+            // Allowing all covers edits, and leaves that choice as it was.
+            let edits = match level {
+                Level::AllowAll => self.terminals.edits,
+                level => level == Level::Edits,
+            };
+            if (self.terminals.yolo, self.terminals.edits) != (yolo, edits) {
                 // Chosen in Settings or on first run, no terminal may have connected yet.
                 if self.terminals.link != pr00fview_core::ports::terminal::Link::Connected {
                     self.terminals.command(Command::Connect);
                 }
-                self.ask_commands(CommandAction::Yolo(yolo), cx);
+                // Edits first, so agents go from yolo straight to what was chosen.
+                if self.terminals.edits != edits {
+                    self.ask_commands(CommandAction::AcceptEdits(edits), cx);
+                }
+                if self.terminals.yolo != yolo {
+                    self.ask_commands(CommandAction::Yolo(yolo), cx);
+                }
             }
         }
         cx.notify();
@@ -312,6 +332,9 @@ impl ReviewView {
     pub(super) fn end_commands(&mut self, cx: &mut Context<Self>) {
         if self.terminals.yolo {
             self.ask_commands(CommandAction::Yolo(false), cx);
+        }
+        if self.terminals.edits {
+            self.ask_commands(CommandAction::AcceptEdits(false), cx);
         }
         let queued = self.terminals.commands.iter();
         let queued: Vec<_> = queued
@@ -609,7 +632,9 @@ impl ReviewView {
         // With an integrated Claude Code on screen, the button shows and changes its mode.
         let chat = self.footer_mode();
         let (shown, color) = match chat {
-            Some((_, mode)) if level == Level::Ask => (mode_name(mode), level.color()),
+            Some((_, mode)) if matches!(level, Level::Ask | Level::Edits) => {
+                (mode_name(mode), level.color())
+            }
             _ => (level.name(), level.color()),
         };
         let button = footer_button(
@@ -631,12 +656,15 @@ impl ReviewView {
                 color,
             ))
         })
-        .when(waiting > 0 && level == Level::Ask, |el| {
-            el.child(note(
-                localize!("{waiting} por aprobar", "{waiting} to approve"),
-                ink::amber(),
-            ))
-        })
+        .when(
+            waiting > 0 && matches!(level, Level::Ask | Level::Edits),
+            |el| {
+                el.child(note(
+                    localize!("{waiting} por aprobar", "{waiting} to approve"),
+                    ink::amber(),
+                ))
+            },
+        )
         .on_click(cx.listener(move |v, _, _, cx| {
             v.terminals.actions_menu = None;
             v.terminals.commands_open = !open;
@@ -684,7 +712,7 @@ impl ReviewView {
         let entries = &self.terminals.commands;
         let waiting: Vec<_> = entries
             .iter()
-            .filter(|e| level == Level::Ask && !e.declaration.approved)
+            .filter(|e| matches!(level, Level::Ask | Level::Edits) && !e.declaration.approved)
             .collect();
         if !waiting.is_empty() {
             panel = panel.child(heading(tr("Por aprobar", "To approve")));
@@ -694,7 +722,7 @@ impl ReviewView {
         }
         let approved: Vec<_> = entries
             .iter()
-            .filter(|e| level == Level::Ask && e.declaration.approved)
+            .filter(|e| matches!(level, Level::Ask | Level::Edits) && e.declaration.approved)
             .collect();
         if !approved.is_empty() {
             panel = panel.child(heading(tr("Aprobados", "Approved")));
@@ -835,10 +863,11 @@ mod tests {
 
     #[test]
     fn the_level_is_blocked_asking_or_allowing_all() {
-        assert_eq!(Level::of(false, false), Level::Blocked);
-        assert_eq!(Level::of(true, false), Level::Ask);
-        assert_eq!(Level::of(true, true), Level::AllowAll);
-        assert_eq!(Level::of(false, true), Level::Blocked);
+        assert_eq!(Level::of(false, false, false), Level::Blocked);
+        assert_eq!(Level::of(true, false, false), Level::Ask);
+        assert_eq!(Level::of(true, false, true), Level::Edits);
+        assert_eq!(Level::of(true, true, true), Level::AllowAll);
+        assert_eq!(Level::of(false, true, true), Level::Blocked);
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub enum CommandAction {
     Limit(Limit),
     /// Takes every declared command as approved, until turned off or the last window is gone.
     Yolo(bool),
+    /// Whether integrated agents edit files without asking.
+    AcceptEdits(bool),
 }
 
 /// The list as it is stored between runs. It holds no input, output or environment.
@@ -312,6 +314,7 @@ pub enum Update {
     /// Whether every declared command is taken as approved, sent to a window when it
     /// connects and on every change.
     Yolo(bool),
+    AcceptEdits(bool),
     /// Terminal tabs with parallel planning on. Older services never send this.
     Planning(Vec<u64>),
     /// What runs below the agent of each tab asked about that still has a terminal.

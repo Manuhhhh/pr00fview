@@ -377,6 +377,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
         Update::Planning(tabs) => json!({"is":"planning","tabs":tabs}),
         Update::Yolo(on) => json!({"is": "yolo", "on": on}),
+        Update::AcceptEdits(on) => json!({"is": "edits", "on": on}),
         Update::Processes(tabs) => {
             let tabs: Vec<Value> = tabs
                 .iter()
@@ -437,6 +438,7 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 .collect::<Option<_>>()?,
         ),
         "yolo" => Update::Yolo(value["on"].as_bool()?),
+        "edits" => Update::AcceptEdits(value["on"].as_bool()?),
         "commands" => Update::Commands(
             commands::decode_entries(&value["entries"]),
             commands::decode_limit(value),

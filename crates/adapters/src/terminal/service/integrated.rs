@@ -135,6 +135,10 @@ pub(super) fn draw(client: &mut Client, tab: u64, held: &Integrated) {
     }
 }
 
+/// Claude's names for the modes that are told apart here.
+const EDITS: &str = "acceptEdits";
+const PLAN: &str = "plan";
+
 impl Service {
     pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
         match action {
@@ -213,11 +217,19 @@ impl Service {
         if !known || !self.agents.get(name).is_some_and(claude) {
             return;
         }
-        if (mode == YOLO) != self.allows_all() {
-            self.choose_yolo(mode == YOLO);
-        }
         if mode == YOLO {
+            if !self.allows_all() {
+                self.choose_yolo(true);
+            }
             return;
+        }
+        // Planning is of this tab; asking and accepting edits are of all. Said before yolo
+        // ends, so the others go straight to it.
+        if mode != PLAN {
+            self.choose_edits(mode == EDITS);
+        }
+        if self.allows_all() {
+            self.choose_yolo(false);
         }
         let all = self.allows_all();
         let Some(held) = self.agents.get_mut(name) else {
@@ -232,19 +244,26 @@ impl Service {
         self.changed(name, before);
     }
 
-    /// Puts every agent with modes in yolo, or takes them out of it, as is in force.
-    pub(super) fn follow_yolo(&mut self) {
+    /// Puts every agent with modes in the mode in force for all of them. One that plans
+    /// goes on planning, unless everything is allowed.
+    pub(super) fn follow_permissions(&mut self) {
         let all = self.allows_all();
+        let wanted = match (all, self.accept_edits) {
+            (true, _) => Some(YOLO),
+            (false, true) => Some(EDITS),
+            (false, false) => None,
+        };
         let mut changed = Vec::new();
         for (name, held) in &mut self.agents {
-            let yolo = held.conversation.options.mode.as_deref() == Some(YOLO);
-            if held.agent != Agent::ClaudeCode || yolo == all {
+            let mode = held.conversation.options.mode.as_deref();
+            let mode = mode.filter(|&mode| mode != "default");
+            if held.agent != Agent::ClaudeCode || mode == wanted || (!all && mode == Some(PLAN)) {
                 continue;
             }
             if let Some(session) = &held.session {
-                session.mode(if all { YOLO } else { "default" });
+                session.mode(wanted.unwrap_or("default"));
             }
-            held.conversation.options.mode = all.then(|| YOLO.to_owned());
+            held.conversation.options.mode = wanted.map(str::to_owned);
             changed.push(name.clone());
         }
         for name in changed {
@@ -332,7 +351,7 @@ impl Service {
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
             (held.planning, held.owed) = (planning, owed);
-            self.follow_yolo();
+            self.follow_permissions();
             self.changed(&name, None);
             self.announce(&name.0, &self.planning_tabs(&name.0));
         }
@@ -413,7 +432,7 @@ impl Service {
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
                 self.announce(&name.0, &self.planning_tabs(&name.0));
                 self.changed(&name, None);
-                self.follow_yolo();
+                self.follow_permissions();
             }
             Err(error) => {
                 let why = format!("{program} could not start: {error}");
