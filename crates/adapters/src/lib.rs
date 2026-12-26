@@ -4,6 +4,7 @@ pub mod acp;
 pub mod actions;
 pub mod activation;
 pub mod appearance;
+pub mod attachments;
 pub mod baseline;
 pub mod blood_contracts;
 pub mod blood_tests;

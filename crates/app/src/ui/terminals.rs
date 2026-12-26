@@ -1122,6 +1122,9 @@ impl ReviewView {
         if plain && self.prompting(window, cx) && self.menu_key(&key.key, cx) {
             return Some(true);
         }
+        if keys::pressed(Keys::Paste, key) && self.prompting(window, cx) && self.chat_paste(cx) {
+            return Some(true);
+        }
         let target = match target {
             KeyTarget::Elsewhere if self.prompting(window, cx) => KeyTarget::Prompt,
             target => target,

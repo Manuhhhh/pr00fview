@@ -3,7 +3,10 @@
 use super::*;
 use crate::ui::markdown;
 use crate::ui::theme::ink;
-use gpui::{AnyElement, Div, Focusable, MouseButton, Stateful};
+use gpui::{
+    AnyElement, ClipboardEntry, Div, Focusable, ImageFormat, MouseButton, PathPromptOptions,
+    Stateful,
+};
 use pr00fview_core::domain::markdown::Block;
 use pr00fview_core::{
     domain::{
@@ -12,7 +15,7 @@ use pr00fview_core::{
     },
     ports::terminal::AgentCommand,
 };
-use std::{collections::HashSet, rc::Rc, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 
 /// Closer to the end than this, new text keeps the end in sight.
 const AT_END: f32 = 40.;
@@ -29,6 +32,8 @@ pub(in crate::ui) struct Talks {
     /// What the agent said in the conversation on screen, read as Markdown: by the place
     /// of its entry, with the text that was read.
     read: HashMap<usize, (String, Rc<Vec<Block>>)>,
+    /// The files to go with the next prompt of each tab.
+    pub(super) attached: HashMap<u64, Vec<PathBuf>>,
     /// Messages are being read off the window's thread.
     reading: bool,
     /// The groups of tools shown whole, by the id of their first one.
@@ -381,14 +386,131 @@ impl ReviewView {
         if text.starts_with('/') && self.chat_choose(None, cx) {
             return;
         }
-        if !ready || text.is_empty() || self.terminals.link != Link::Connected {
+        let files = self.terminals.talks.attached.get(&tab);
+        let none = files.is_none_or(Vec::is_empty);
+        if !ready || (text.is_empty() && none) || self.terminals.link != Link::Connected {
             return;
         }
+        // A command of the agent stands alone: the files wait for a prompt.
+        let text = match text.starts_with('/') {
+            true => text,
+            false => {
+                let files = self.terminals.talks.attached.remove(&tab);
+                with_attachments(&text, &files.unwrap_or_default())
+            }
+        };
         self.terminals
             .command(Command::Agent(AgentCommand::Prompt { tab, text }));
         input.update(cx, |input, cx| input.reset("", cx));
         self.terminals.talks.scroll.scroll_to_bottom();
         cx.notify();
+    }
+
+    pub(in crate::ui) fn attach(&mut self, tab: u64, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let held = self.terminals.talks.attached.entry(tab).or_default();
+        for file in files {
+            if !held.contains(&file) {
+                held.push(file);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks for files to go with the next prompt.
+    fn pick_attachments(&mut self, tab: u64, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(tr("Adjuntar", "Attach").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(files))) = picked.await {
+                let _ = this.update(cx, |v, cx| v.attach(tab, files, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Attaches the images and files on the clipboard. False when it holds neither, so
+    /// that its text is pasted as usual.
+    pub(in crate::ui) fn chat_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.integrated_tab() else {
+            return false;
+        };
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        for entry in cx
+            .read_from_clipboard()
+            .into_iter()
+            .flat_map(|c| c.into_entries())
+        {
+            match entry {
+                ClipboardEntry::Image(image) => images.push(image),
+                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().to_vec()),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if images.is_empty() && files.is_empty() {
+            return false;
+        }
+        self.attach(tab, files, cx);
+        if images.is_empty() {
+            return true;
+        }
+        let save = self.services.save_attachment;
+        let saved = cx.background_spawn(async move {
+            images
+                .into_iter()
+                .map(|image| save(&image.bytes, extension(image.format)))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            let _ = this.update(cx, |v, cx| match saved {
+                Ok(files) => v.attach(tab, files, cx),
+                Err(e) => {
+                    let why = tr(
+                        "No se pudo adjuntar la imagen",
+                        "The image was not attached",
+                    );
+                    v.notice = Some(format!("{why}: {e}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// The files to go with the next prompt, each with a way to leave it out.
+    fn attached(&self, tab: u64, cx: &mut Context<Self>) -> Option<Div> {
+        let files = self.terminals.talks.attached.get(&tab)?;
+        if files.is_empty() {
+            return None;
+        }
+        let chips = files.iter().enumerate().map(|(at, file)| {
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            div()
+                .id(("agent-attached", at))
+                .px(zpx(8.))
+                .rounded(zpx(6.))
+                .border_1()
+                .border_color(rgb(ink::border()))
+                .text_size(zpx(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(format!("{} ×", name.to_string_lossy()))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(files) = v.terminals.talks.attached.get_mut(&tab)
+                        && at < files.len()
+                    {
+                        files.remove(at);
+                        cx.notify();
+                    }
+                }))
+        });
+        Some(row().gap(zpx(6.)).flex_wrap().children(chips))
     }
 
     /// The conversation of the tab on screen and the box of its next prompt.
@@ -841,7 +963,9 @@ impl ReviewView {
                 }),
             )),
             Some(Phase::Ready) => {
-                let color = if text.trim().is_empty() {
+                let attached = self.terminals.talks.attached.get(&tab);
+                let none = attached.is_none_or(Vec::is_empty);
+                let color = if text.trim().is_empty() && none {
                     ink::disabled()
                 } else {
                     ink::white()
@@ -892,6 +1016,7 @@ impl ReviewView {
             .flex_col()
             .gap(zpx(6.))
             .children(self.chat_list(cx))
+            .children(self.attached(tab, cx))
             .child(
                 div()
                     .id("agent-prompt")
@@ -906,6 +1031,10 @@ impl ReviewView {
                     .bg(rgb(ink::panel()))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+                    .child(
+                        round("agent-attach", Icon::Plus, ink::muted())
+                            .on_click(cx.listener(move |v, _, _, cx| v.pick_attachments(tab, cx))),
+                    )
                     .child(
                         div()
                             .relative()
@@ -943,6 +1072,7 @@ impl ReviewView {
                     .children(status.map(|s| note(s, ink::amber())))
                     .children(usage.map(|u| note(u, ink::muted())))
                     .child(div().flex_1())
+                    .children(self.chat_planning(cx))
                     .children(buttons.into_iter().flatten())
                     .children(
                         self.terminals
@@ -958,6 +1088,25 @@ impl ReviewView {
                 ),
                 ink::muted(),
             ))
+    }
+
+    /// The switch of parallel planning, which an integrated agent has under its box.
+    fn chat_planning(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (tab, on) = self.planning_target().ok()?;
+        let toggle = crate::ui::style::switch("chat-planning".into(), on).on_click(cx.listener(
+            move |v, _, _, _| {
+                if v.planning_target() == Ok((tab, on)) {
+                    v.terminals.command(Command::Planning { tab, on: !on });
+                }
+            },
+        ));
+        let label = tr("Planificación en paralelo", "Parallel planning");
+        Some(
+            row()
+                .gap(zpx(6.))
+                .child(note(label, ink::muted()))
+                .child(toggle),
+        )
     }
 
     /// Where the screen of a shell would be.
@@ -1030,5 +1179,33 @@ impl ReviewView {
             })
             .children(asks)
             .children(composer)
+    }
+}
+
+/// The prompt with the paths of its files, which the agent reads from there.
+fn with_attachments(text: &str, files: &[PathBuf]) -> String {
+    if files.is_empty() {
+        return text.to_owned();
+    }
+    let list: String = files
+        .iter()
+        .map(|file| format!("\n- {}", file.display()))
+        .collect();
+    format!("{text}\n\nAttached files:{list}")
+        .trim_start()
+        .to_owned()
+}
+
+fn extension(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Ico => "ico",
+        _ => "pnm",
     }
 }

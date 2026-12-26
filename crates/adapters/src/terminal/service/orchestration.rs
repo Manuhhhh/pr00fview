@@ -145,7 +145,7 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
 }
 
 // Fixed text only. No project data or terminal output is pasted as an instruction.
-const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is turned off, \
+pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is turned off, \
     first run pr00fview --agents task list and pr00fview --agents status. \
     Keep Tasks current even when using internal subagents. Reuse existing tasks. \
     Check pr00fview --agents command list and use pr00fview --agents command run <label> \
@@ -161,27 +161,70 @@ const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is t
 const STOP_PLANNING: &str = " [Pr00fview] Parallel planning is off. Stop applying the standing \
     parallel planning instruction. Leave current workers and tasks intact. ";
 
+fn refused_planning() -> Fault {
+    Fault::Service("Parallel planning requires an agent with worker spawning enabled.".into())
+}
+
 impl Service {
+    /// The agent that asks from `name`, in a terminal or integrated, while its tab runs:
+    /// which one, when known, and the folder it works in.
+    pub(super) fn sender(&self, name: &Name) -> Option<(Option<Agent>, Option<PathBuf>)> {
+        if let Some(t) = self.terminals.get(name) {
+            let agent = t.presence.map(|p| p.agent);
+            return (t.state == TabState::Live).then(|| (agent, t.cwd()));
+        }
+        let held = self.agents.get(name).filter(|held| held.live())?;
+        Some((Some(held.agent()), Some(held.cwd().to_owned())))
+    }
+
     pub(super) fn planning_tabs(&self, list: &str) -> Update {
-        Update::Planning(
-            self.terminals
-                .iter()
-                .filter(|(name, terminal)| name.0 == list && terminal.planning.is_some())
-                .map(|(name, _)| name.1)
-                .collect(),
-        )
+        let terminals = self
+            .terminals
+            .iter()
+            .filter(|(_, t)| t.planning.is_some())
+            .map(|(name, _)| name);
+        let integrated = self
+            .agents
+            .iter()
+            .filter(|(_, held)| held.planning && held.live())
+            .map(|(name, _)| name);
+        let mut tabs: Vec<u64> = terminals
+            .chain(integrated)
+            .filter(|name| name.0 == list)
+            .map(|name| name.1)
+            .collect();
+        tabs.sort_unstable();
+        Update::Planning(tabs)
     }
 
     pub(super) fn planning_on(&self, name: &Name) -> bool {
-        self.terminals
-            .get(name)
-            .is_some_and(|t| t.planning.is_some())
+        let terminal = self.terminals.get(name);
+        let integrated = self.agents.get(name);
+        (terminal.is_some_and(|t| t.planning.is_some())
+            || integrated.is_some_and(|held| held.planning))
             && allowed(AiFeature::Spawn)
     }
 
     /// A user gesture edits the draft. Only the user submits it with the goal.
     pub(super) fn set_planning(&mut self, id: u64, name: &Name, on: bool) {
         self.probe(name);
+        if let Some(held) = self.agents.get_mut(name) {
+            if held.planning == on {
+                return;
+            }
+            if !held.live() || (on && !allowed(AiFeature::Spawn)) {
+                self.send(id, &Update::Failed(refused_planning()));
+                return;
+            }
+            held.planning = on;
+            // Turned back before it was told, there is nothing to say.
+            held.owed = match held.owed.take() {
+                Some(_) => None,
+                None => Some(if on { PLAN } else { STOP_PLANNING }),
+            };
+            self.announce(&name.0, &self.planning_tabs(&name.0));
+            return;
+        }
         let Some(terminal) = self.terminals.get(name) else {
             return;
         };
@@ -205,13 +248,7 @@ impl Service {
             || terminal.presence.is_none()
             || (!busy && self.leave(name, text).is_err());
         if refused {
-            self.send(
-                id,
-                &Update::Failed(Fault::Service(
-                    "Parallel planning requires a terminal agent with worker spawning enabled."
-                        .into(),
-                )),
-            );
+            self.send(id, &Update::Failed(refused_planning()));
             return;
         }
         if let Some(terminal) = self.terminals.get_mut(name) {
@@ -255,8 +292,7 @@ impl Service {
         if !allowed(AiFeature::Spawn) {
             return Err(agents::Refused::SpawnOff);
         }
-        let sender = self.terminals.get(&(list.to_owned(), from));
-        if !sender.is_some_and(|t| t.state == TabState::Live) {
+        if self.sender(&(list.to_owned(), from)).is_none() {
             return Err(agents::Refused::UnknownSender);
         }
         let shown = self.clients.values().any(|c| c.window && c.list == list);
@@ -281,8 +317,9 @@ impl Service {
         task: &Path,
     ) -> Result<(), agents::Refused> {
         self.ready(list, from)?;
-        let sender = self.terminals.get(&(list.to_owned(), from));
-        let agent = sender.and_then(|t| t.presence).map(|p| p.agent);
+        let agent = self
+            .sender(&(list.to_owned(), from))
+            .and_then(|sender| sender.0);
         let line =
             line(agent.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;
         let name = folder.file_name().unwrap_or(folder.as_os_str());
@@ -601,6 +638,9 @@ impl Service {
         if !self.idle(name) {
             return false;
         }
+        if only.is_none() && self.agents.contains_key(name) {
+            return self.say(name, line);
+        }
         // What the last look saw may be over.
         self.probe(name);
         if !self.idle(name) {
@@ -628,6 +668,9 @@ impl Service {
 
     /// Whether a line can be submitted to the agent of a terminal.
     pub(super) fn idle(&self, name: &Name) -> bool {
+        if let Some(held) = self.agents.get(name) {
+            return held.ready();
+        }
         self.terminals.get(name).is_some_and(|t| {
             t.state == TabState::Live
                 && matches!(
@@ -704,8 +747,7 @@ impl Service {
         from: u64,
         folder: Option<&Path>,
     ) -> Result<Vec<WorkerStatus>, agents::Refused> {
-        let sender = self.terminals.get(&(list.to_owned(), from));
-        if !sender.is_some_and(|t| t.state == TabState::Live) {
+        if self.sender(&(list.to_owned(), from)).is_none() {
             return Err(agents::Refused::UnknownSender);
         }
         let now = Instant::now();
@@ -752,8 +794,7 @@ impl Service {
         if !allowed(AiFeature::Close) {
             return Err(agents::Refused::CloseOff);
         }
-        let sender = self.terminals.get(&(list.to_owned(), from));
-        if !sender.is_some_and(|t| t.state == TabState::Live) {
+        if self.sender(&(list.to_owned(), from)).is_none() {
             return Err(agents::Refused::UnknownSender);
         }
         let now = Instant::now();

@@ -648,13 +648,10 @@ impl Service {
         if text.len() > MAX_MESSAGE {
             return Err(Refusal::TooLong);
         }
-        let sender = self
-            .terminals
-            .get(&(list.to_owned(), from))
-            .filter(|t| t.state == TabState::Live)
+        let (agent, cwd) = self
+            .sender(&(list.to_owned(), from))
             .ok_or(Refusal::UnknownSender)?;
-        let agent = sender.presence.map(|p| p.agent);
-        let message = letter(agent, from, sender.cwd().as_deref(), text);
+        let message = letter(agent, from, cwd.as_deref(), text);
         let to = (list.to_owned(), to);
         // Whose worker it is comes from what was recorded when it was spawned.
         let reports = self

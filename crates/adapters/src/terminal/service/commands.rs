@@ -16,7 +16,6 @@ use pr00fview_core::{
     domain::{
         agent::AiFeature,
         commands::{Asker, Declaration, Grant, Limit, Outcome, Queue, Rejected},
-        terminal::TabState,
     },
     ports::terminal::{CommandAction, CommandEntry, Fault, Progress, Update},
 };
@@ -217,8 +216,7 @@ impl Service {
             Ok(id) => json!({"is": "command", "id": id}),
             Err(why) => agents::encode_refused("command", Err(why)),
         };
-        let sender = self.terminals.get(&(list.to_owned(), from));
-        if !sender.is_some_and(|t| t.state == TabState::Live) {
+        if self.sender(&(list.to_owned(), from)).is_none() {
             return done(Err(Refused::UnknownSender));
         }
         if !allowed(AiFeature::Commands) {

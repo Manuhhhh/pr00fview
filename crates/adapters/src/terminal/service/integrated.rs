@@ -3,7 +3,7 @@
 
 use super::{Client, Name, Service, Work, ring};
 use crate::{
-    acp, claude_sessions, platform,
+    acp, attachments, claude_sessions, platform,
     terminal::{agents::TERMINAL_VARIABLE, endpoint, wire},
 };
 use pr00fview_core::{
@@ -46,6 +46,47 @@ pub(super) struct Integrated {
     session: Option<acp::Session>,
     conversation: Conversation,
     state: TabState,
+    /// Parallel planning is on for it.
+    pub(super) planning: bool,
+    /// What a change of planning says to the agent along with its next prompt.
+    pub(super) owed: Option<&'static str>,
+}
+
+impl Integrated {
+    /// Sends `text` as a prompt, when one can be taken. What is owed goes with it, out of
+    /// the conversation; not with a command of the agent, which must stand alone.
+    fn say(&mut self, text: &str) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        if !self.conversation.prompt(text) {
+            return false;
+        }
+        match self.owed.filter(|_| !text.starts_with('/')) {
+            Some(note) => {
+                session.prompt(&format!("{text}\n\n{}", note.trim()));
+                self.owed = None;
+            }
+            None => session.prompt(text),
+        }
+        true
+    }
+
+    pub(super) fn live(&self) -> bool {
+        self.state == TabState::Live
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.live() && self.session.is_some() && self.conversation.phase == Phase::Ready
+    }
+
+    pub(super) fn agent(&self) -> Agent {
+        self.agent
+    }
+
+    pub(super) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
 }
 
 impl Integrated {
@@ -83,11 +124,7 @@ impl Service {
                 first,
             } => self.start_agent(id, (list.into(), tab), &cwd, agent, first, &[]),
             AgentCommand::Prompt { tab, text } => {
-                self.act(&(list.into(), tab), |conversation, session| {
-                    if conversation.prompt(&text) {
-                        session.prompt(&text);
-                    }
-                });
+                self.say(&(list.into(), tab), &text);
             }
             AgentCommand::Answer { tab, ask, choice } => {
                 self.act(&(list.into(), tab), |conversation, session| {
@@ -124,6 +161,12 @@ impl Service {
         let (agent, cwd) = (held.agent, held.cwd.clone());
         // A first prompt still to be given goes to the new one.
         let first = held.first.clone();
+        let planning = held.planning;
+        // A conversation that starts over has to be told again; a change not told stands.
+        let owed = match &resume {
+            None => planning.then_some(super::orchestration::PLAN),
+            Some(_) => held.owed,
+        };
         // Looked for before anything ends: a conversation is not lost to an agent that
         // cannot start.
         let program = agent.command();
@@ -166,6 +209,7 @@ impl Service {
         self.start_agent(id, name.clone(), &cwd, agent, first, &chosen);
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
+            (held.planning, held.owed) = (planning, owed);
             self.changed(&name, None);
         }
     }
@@ -197,13 +241,24 @@ impl Service {
         let serial = self.serial;
         let (tells, ends) = (self.work.clone(), self.work.clone());
         let mut env = endpoint::shell_env(&self.env);
-        // It is in no terminal, so it can neither report nor write to other agents.
-        env.remove(std::ffi::OsStr::new(TERMINAL_VARIABLE));
+        // Named as a terminal is, so it can coordinate workers and run declared commands.
+        let terminal = format!("{}:{}", name.1, name.0);
+        env.insert(TERMINAL_VARIABLE.into(), terminal.into());
         let program = agent.command();
+        // Claude Code reads the pasted images without asking for that folder each time.
+        let mut chosen = chosen.to_vec();
+        let var = |key: &str| env.get(std::ffi::OsStr::new(key)).cloned();
+        if agent == Agent::ClaudeCode
+            && let Some(folder) = attachments::folder(var)
+            && std::fs::create_dir_all(&folder).is_ok()
+            && let Ok(folder) = folder.into_os_string().into_string()
+        {
+            chosen.extend(["--add-dir".into(), folder]);
+        }
         let started = executable(&env, program).and_then(|path| {
             acp::start_agent(
                 agent,
-                chosen,
+                &chosen,
                 path.into(),
                 env,
                 cwd,
@@ -227,6 +282,8 @@ impl Service {
                         session: Some(session),
                         conversation: Conversation::default(),
                         state: TabState::Live,
+                        planning: false,
+                        owed: None,
                     },
                 );
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
@@ -238,6 +295,17 @@ impl Service {
                 self.send(id, &Update::Failed(Fault::AgentNotStarted { tab, why }));
             }
         }
+    }
+
+    /// Gives a prompt to the agent of `name`; false when it cannot take one.
+    pub(super) fn say(&mut self, name: &Name, text: &str) -> bool {
+        let Some(held) = self.agents.get_mut(name) else {
+            return false;
+        };
+        let before = held.presence();
+        let said = held.say(text);
+        self.changed(name, before);
+        said
     }
 
     /// Lets `act` change a conversation and tell its agent.
@@ -270,10 +338,8 @@ impl Service {
         held.conversation.apply(happened);
         if held.conversation.phase == Phase::Ready
             && let Some(text) = held.first.take()
-            && let Some(session) = &held.session
-            && held.conversation.prompt(&text)
         {
-            session.prompt(&text);
+            held.say(&text);
         }
         if held.conversation.phase == Phase::Over {
             held.first = None;

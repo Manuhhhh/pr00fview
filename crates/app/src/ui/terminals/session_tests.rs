@@ -2870,6 +2870,13 @@ fn the_commands_of_claude_start_over_continue_and_change_the_model() {
                     assert!(v.menu_key("tab", cx));
                     assert_eq!(input.read(cx).text(), "/review ");
                     v.send_prompt(cx);
+                    // Attached files go with the next prompt, not with a command.
+                    v.attach(tab, vec!["/tmp/a.png".into()], cx);
+                    write("/review ", cx);
+                    v.send_prompt(cx);
+                    write("", cx);
+                    v.send_prompt(cx);
+                    v.send_prompt(cx);
                 })
                 .unwrap();
             let sonnet = Options {
@@ -2882,6 +2889,11 @@ fn the_commands_of_claude_start_over_continue_and_change_the_model() {
                     (Options::default(), None),
                     (sonnet, Some("now".into())),
                     (Options::default(), Some("sent /review".into())),
+                    (Options::default(), Some("sent /review".into())),
+                    (
+                        Options::default(),
+                        Some("sent Attached files:\n- /tmp/a.png".into())
+                    ),
                 ]
             );
             cx.update(|cx| cx.quit());

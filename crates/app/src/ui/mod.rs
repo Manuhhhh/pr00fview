@@ -138,6 +138,8 @@ pub struct Services {
     pub markdown: fn(&str) -> Vec<pr00fview_core::domain::markdown::Block>,
     /// The saved conversations of Claude Code in a folder, the last one used first.
     pub past_sessions: fn(&Path) -> Vec<pr00fview_core::domain::session::Past>,
+    /// Keeps a pasted image, by its bytes and extension, where an agent can read it.
+    pub save_attachment: fn(&[u8], &str) -> std::io::Result<PathBuf>,
     pub save_language: fn(&str) -> io::Result<()>,
     /// Stores one interface preference by name. Blocking.
     pub save_preference: fn(&str, &str) -> io::Result<()>,

@@ -534,9 +534,6 @@ impl ReviewView {
             "Open a terminal agent to coordinate tasks.",
         );
         let tab = self.terminals.current_tab().ok_or(terminal)?.id;
-        if self.terminals.sessions.is_integrated(tab) {
-            return Err(terminal);
-        }
         if self.terminals.sessions.is_worker(tab) {
             return Err(tr(
                 "Se configura en el orquestador.",
@@ -640,7 +637,13 @@ impl ReviewView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.planning_control(cx))
+                    // An integrated agent has its switch under its box.
+                    .children(
+                        self.terminals
+                            .current_tab()
+                            .is_none_or(|tab| !self.terminals.sessions.is_integrated(tab.id))
+                            .then(|| self.planning_control(cx)),
+                    )
                     .children(rows),
             )
     }

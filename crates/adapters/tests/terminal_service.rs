@@ -3280,9 +3280,22 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
         seen.says(&host, 1, profile, Some(Activity::Done));
         let log = sandbox.acp_log();
         assert_eq!(log[0]["program"], program);
+        let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        if profile == Agent::ClaudeCode {
+            // Where the sandbox keeps pasted images, which it may read.
+            let given = log[0]["argv"].as_array().unwrap();
+            let folder = given.last().unwrap().as_str().unwrap();
+            assert!(folder.ends_with("pr00fview/attachments"), "{folder}");
+            args.extend(["--add-dir".into(), folder.to_owned()]);
+        }
         assert_eq!(log[0]["argv"], serde_json::json!(args));
         assert_eq!(log[0]["cwd"], sandbox.work().to_str().unwrap());
-        assert!(log[0]["terminal"].is_null());
+        // It is named as a terminal is, so it can coordinate workers.
+        assert!(
+            log[0]["terminal"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("1:"))
+        );
         prompt(&host, "ask");
         seen.reaches(&host, "permission", |c| !c.asks.is_empty());
         seen.says(&host, 1, profile, Some(Activity::AwaitingReply));
@@ -3293,13 +3306,80 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
 }
 
 #[test]
+fn an_integrated_agent_plans_in_parallel_spawns_a_worker_and_hears_its_report() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    let terminal = sandbox.acp_log()[0]["terminal"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, list) = terminal.split_once(':').unwrap();
+    let inside = |tab: u64| {
+        let mut env = sandbox.env.clone();
+        env.insert(TERMINAL_VARIABLE.into(), format!("{tab}:{list}").into());
+        env
+    };
+    let prompts = || -> Vec<String> {
+        let log = sandbox.acp_log();
+        log.iter()
+            .filter(|m| m["method"] == "session/prompt")
+            .filter_map(|m| m["params"]["prompt"][0]["text"].as_str())
+            .map(str::to_owned)
+            .collect()
+    };
+
+    host.send(Command::Planning { tab: 1, on: true });
+    seen.until(&host, "planning on", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::Planning(tabs) if tabs == &[1]))
+    });
+    prompt(&host, "go");
+    until("the instruction with the prompt", || prompts().len() == 1);
+    assert!(
+        prompts()[0].starts_with("go\n\n[Pr00fview]"),
+        "{}",
+        prompts()[0]
+    );
+    // What the user wrote is what the conversation shows.
+    seen.reaches(&host, "the answer", |c| {
+        c.phase == Phase::Ready && !said(c).is_empty()
+    });
+    assert!(
+        seen.conversation(1)
+            .unwrap()
+            .entries
+            .contains(&Entry::Prompt("go".into()))
+    );
+
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    let task = sandbox.work().join("task.md");
+    agents::ready(&inside(1), &task).unwrap();
+    agents::spawn(&inside(1), &folder, &task).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    until("the worker's terminal", || {
+        agents::news(&inside(1)).is_ok_and(|n| n.workers.first().is_some_and(|w| w.tab == Some(2)))
+    });
+    agents::report(&inside(2), "done").unwrap();
+    until("the report submitted as a prompt", || prompts().len() == 2);
+    assert!(prompts()[1].contains("pr00fview"), "{}", prompts()[1]);
+    assert_eq!(
+        agents::news(&inside(1)).unwrap().reports,
+        [(folder, "done".to_owned())]
+    );
+}
+
+#[test]
 fn an_integrated_agent_takes_a_prompt_asks_the_user_and_outlives_its_window() {
     let sandbox = Sandbox::new().with_fake_acp();
     let (host, mut seen) = started(&sandbox);
     assert_eq!(seen.state(1), Some(TabState::Live));
     let log = sandbox.acp_log();
     assert_eq!(log[0]["argv"], serde_json::json!(["acp"]));
-    assert_eq!(log[0]["terminal"], serde_json::Value::Null);
     // Nothing is run or read for the agent: no capability says otherwise.
     let capabilities = &log[1]["params"]["clientCapabilities"];
     assert_ne!(capabilities["terminal"], true, "{capabilities}");
