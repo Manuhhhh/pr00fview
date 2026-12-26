@@ -84,6 +84,8 @@ pub enum Happened {
         state: Option<ToolState>,
     },
     Asked(Ask),
+    /// The agent no longer waits for this permission.
+    Withdrawn(u64),
     /// The turn is over; `why` when it did not end normally.
     Stopped {
         why: Option<String>,
@@ -174,6 +176,7 @@ impl Conversation {
         }
         match happened {
             Happened::Asked(_) if self.asks.len() >= MAX_ASKS => {}
+            Happened::Withdrawn(id) => self.asks.retain(|ask| ask.id != id),
             Happened::Ready => self.phase = Phase::Ready,
             Happened::Said { mut message, text } => {
                 cut(&mut message, MAX_LABEL);
@@ -393,6 +396,19 @@ mod tests {
         conversation.apply(Happened::Asked(ask()));
         assert!(conversation.cancel());
         assert!(conversation.asks.is_empty());
+    }
+
+    #[test]
+    fn a_withdrawn_permission_cannot_be_answered_and_leaves_others_pending() {
+        let mut conversation = ready();
+        conversation.prompt("go");
+        conversation.apply(Happened::Asked(ask()));
+        conversation.apply(Happened::Asked(Ask { id: 8, ..ask() }));
+        conversation.apply(Happened::Withdrawn(7));
+        assert!(!conversation.answer(7, "once"));
+        assert_eq!(conversation.activity(), Some(Activity::AwaitingReply));
+        assert!(conversation.answer(8, "once"));
+        assert_eq!(conversation.activity(), Some(Activity::Working));
     }
 
     #[test]
