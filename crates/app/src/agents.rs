@@ -88,7 +88,9 @@ pub fn refused_without_ai() -> Option<i32> {
 /// How agents are told to use declared commands.
 const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents command run \
     <label>` (`pr00fview --agents command list` shows them). Declare a new one with `command set` \
-    only if it will be reused; run one-off things outside it.";
+    only if it will be reused; run one-off things outside it. Delete worktrees only with \
+    `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or \
+    `git worktree remove`.";
 
 /// What an orchestrator is told besides the news.
 const KEEP_SPAWNING: &str = "Keep spawning the pending work while you review a report.";
@@ -184,7 +186,7 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> i32 {
 fn recovery(folder: &str, branch: &str) -> String {
     use crate::shell::quoted;
     format!(
-        "git worktree remove {} && git branch -d {}",
+        "pr00fview --agents worktree remove {} && git branch -d {}",
         quoted(folder),
         quoted(branch)
     )
@@ -197,7 +199,7 @@ fn recovery(folder: &str, branch: &str) -> String {
     use crate::shell::quoted_windows;
     match (quoted_windows(folder), quoted_windows(branch)) {
         (Some(folder), Some(branch)) => {
-            format!("\ngit worktree remove {folder}\ngit branch -d {branch}")
+            format!("\npr00fview --agents worktree remove {folder}\ngit branch -d {branch}")
         }
         // Nothing to paste: a shell would read part of a name as a command.
         _ => "remove that worktree and its branch by hand, as their names are not safe to \
@@ -420,6 +422,9 @@ pub fn worktree_remove(target: &str) -> i32 {
                 "Removed the worktree {}. The branch {branch} is kept.",
                 folder.display()
             );
+            if !loss.leftovers.is_empty() {
+                println!("Discarded tool leftovers: {}", named(&loss.leftovers));
+            }
             if !loss.ignored.is_empty() {
                 println!("Its ignored files went with it: {}", named(&loss.ignored));
             }
@@ -1064,14 +1069,14 @@ mod orchestration_tests {
     use super::*;
     use verify_core::terminal::agents::Worker;
 
-    // A shell function stands in for Git and prints each word it is given.
+    // Shell functions stand in for Git and Pr00fview and print each word it is given.
     #[cfg(unix)]
     #[test]
     fn the_recovery_command_gives_the_shell_each_name_as_one_word() {
         let folder = "/w/it's a; $(false) folder";
         let branch = "a&b$HOME'c";
         let script = format!(
-            "git() {{ printf '%s\\n' \"$@\"; }}\n{}",
+            "git() {{ printf '%s\\n' \"$@\"; }}\npr00fview() {{ shift; git \"$@\"; }}\n{}",
             recovery(folder, branch)
         );
         let out = std::process::Command::new("sh")

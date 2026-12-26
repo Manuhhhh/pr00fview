@@ -61,6 +61,8 @@ pub struct Loss {
     pub head: Option<String>,
     /// Modified and untracked files: with any, it is not removed.
     pub changed: Vec<PathBuf>,
+    /// Untracked entries that only tools leave behind, discarded before the folder is removed.
+    pub leftovers: Vec<PathBuf>,
     /// Files and folders Git ignores or was told not to look at.
     pub ignored: Vec<PathBuf>,
     /// Repositories of their own in those, with work that may be nowhere else.
