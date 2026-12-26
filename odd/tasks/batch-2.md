@@ -74,9 +74,9 @@ Wave A (independent):
 - T21 (S25) inline. done, in develop
 - T22 (S26) inline. done, in develop
 - T23 (S27) done, in develop
-- T24 (S28) worker. running on feat/sessions-buttons
+- T24 (S28) done, in develop
 - T25 (S29, S31, S33, S34) worker. running on feat/tasks-and-commands
-- T26 (S30) worker. waiting for a free worker
+- T26 (S30) worker. running on feat/only-ai-interface
 - T27 (S32, S36) worker. waiting for a free worker
 - T28 (S35) worker. waits for T25, which changes the same buttons
 - T29 (S37) worker. running on feat/welcome-steps
