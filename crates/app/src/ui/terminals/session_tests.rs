@@ -3546,7 +3546,13 @@ fn each_agent_has_its_own_icon_and_a_shell_the_terminal_one() {
             let mark = v.tab_mark(first);
             assert!(!seen.contains(&mark.icon), "{}", agent.name());
             seen.push(mark.icon);
-            assert_eq!(mark.color, ink::muted());
+            // With no state to tell, its own color and not the shell's grey.
+            let own = match agent {
+                Agent::ClaudeCode => 0xd97757,
+                Agent::Antigravity => 0x3186ff,
+                _ => ink::white(),
+            };
+            assert_eq!(mark.color, own, "{}", agent.name());
             let none = crate::ui::terminals::activity_text(None);
             assert_eq!(mark.hint, format!("{}: {none}", agent.name()));
         }

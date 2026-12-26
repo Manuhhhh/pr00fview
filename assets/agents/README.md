@@ -1,6 +1,6 @@
 # Agent marks
 
-The terminal tabs and dock headers draw each agent with its vendor's mark, tinted with the color of its state. The files are unchanged copies from icon sets that redistribute them.
+The terminal tabs and dock headers draw each agent with its vendor's mark, tinted with the color of its state, or with its own color while no state is known. The files are unchanged copies from icon sets that redistribute them.
 
 | File | Mark | Copied from | License of the file |
 | --- | --- | --- | --- |

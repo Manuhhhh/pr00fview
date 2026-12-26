@@ -126,11 +126,22 @@ impl TabMark {
             icon: agent_icon(agent),
             color: match activity {
                 Some(Activity::Working) => ink::amber(),
+                // With nothing to say about it, the mark keeps its own color.
+                None => brand_color(agent),
                 other => activity_color(other),
             },
             hint: format!("{}: {}", agent.name(), activity_text(activity)),
             asks: activity == Some(Activity::AwaitingReply),
         }
+    }
+}
+
+/// The color a vendor draws its mark in; the ones drawn in black or white take the text's.
+fn brand_color(agent: Agent) -> u32 {
+    match agent {
+        Agent::ClaudeCode => 0xd97757,
+        Agent::Antigravity => 0x3186ff,
+        Agent::Codex | Agent::OpenCode | Agent::Pi => ink::white(),
     }
 }
 
