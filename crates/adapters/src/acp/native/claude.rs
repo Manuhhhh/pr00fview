@@ -91,9 +91,20 @@ fn catalog(answer: &Value) -> Happened {
     }
 }
 
-/// A tool by its name and what it was called on.
-fn called(name: &str, input: &Value) -> String {
-    let on = [
+/// What the list calls a model: the default one says which it stands for, as its
+/// description starts with.
+fn model_name(model: &Value) -> String {
+    let about = model["description"].as_str().unwrap_or_default();
+    match about.split_once('·') {
+        Some((name, _)) if model["value"] == "default" => format!("Default ({})", name.trim()),
+        _ => model["displayName"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// A tool by its name and what it was called on, then on its own lines all else it was
+/// given, so that what was written can be read.
+pub(crate) fn called(name: &str, input: &Value) -> String {
+    let main = [
         "command",
         "file_path",
         "path",
@@ -102,9 +113,22 @@ fn called(name: &str, input: &Value) -> String {
         "url",
         "query",
     ]
-    .iter()
-    .find_map(|key| input[key].as_str());
-    on.map_or_else(|| name.into(), |on| format!("{name} · {on}"))
+    .into_iter()
+    .find(|key| input[*key].is_string());
+    let said = |value: &Value| match value.as_str() {
+        Some(text) => text.to_owned(),
+        None => value.to_string(),
+    };
+    let mut text = match main {
+        Some(key) => format!("{name} · {}", said(&input[key])),
+        None => name.into(),
+    };
+    for (key, value) in input.as_object().into_iter().flatten() {
+        if Some(key.as_str()) != main {
+            text.push_str(&format!("\n{key}: {}", said(value)));
+        }
+    }
+    text
 }
 
 /// What `AskUserQuestion` asks, as it came.
@@ -632,6 +656,29 @@ mod tests {
         let unknown = told(json!({"type":"rate_limit_event",
             "rate_limit_info":{"rateLimitType":"five_hour"}}));
         assert_eq!(unknown, []);
+    }
+
+    #[test]
+    fn a_tool_tells_everything_it_was_given() {
+        let bash = json!({"command": "ls -a\npwd", "description": "Look"});
+        assert_eq!(
+            called("Bash", &bash),
+            "Bash · ls -a\npwd\ndescription: Look"
+        );
+        assert_eq!(called("Other", &json!({"n": 2})), "Other\nn: 2");
+        assert_eq!(called("Bare", &json!({})), "Bare");
+    }
+
+    #[test]
+    fn the_default_model_says_which_one_it_is() {
+        let default = json!({"value": "default", "displayName": "Default (recommended)",
+            "description": "Opus 5.6 · For complex work"});
+        assert_eq!(model_name(&default), "Default (Opus 5.6)");
+        let other = json!({"value": "opus", "displayName": "Opus 5.6",
+            "description": "Opus 5.6 · For complex work"});
+        assert_eq!(model_name(&other), "Opus 5.6");
+        let bare = json!({"value": "default", "displayName": "Default"});
+        assert_eq!(model_name(&bare), "Default");
     }
 
     #[test]

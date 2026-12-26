@@ -169,11 +169,14 @@ pub fn history(config: &Path, folder: &Path, id: &str) -> Vec<Happened> {
                     message: message["id"].as_str().unwrap_or_default().into(),
                     text: block["text"].as_str().unwrap_or_default().into(),
                 }),
-                Some("tool_use") => told.extend(block["id"].as_str().map(|id| Happened::Tool {
-                    id: id.into(),
-                    title: block["name"].as_str().map(String::from),
-                    // Until its result is read it did not end.
-                    state: Some(ToolState::Failed),
+                Some("tool_use") => told.extend(block["id"].as_str().map(|id| {
+                    Happened::Tool {
+                        id: id.into(),
+                        title: (block["name"].as_str())
+                            .map(|name| crate::acp::native::claude::called(name, &block["input"])),
+                        // Until its result is read it did not end.
+                        state: Some(ToolState::Failed),
+                    }
                 })),
                 Some("tool_result") => {
                     told.extend(block["tool_use_id"].as_str().map(|id| Happened::Tool {
@@ -209,7 +212,7 @@ mod tests {
             r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#,
             r#"{"type":"user","message":{"content":"<system-reminder>x</system-reminder>"}}"#,
             r#"{"type":"user","message":{"content":"Fix  the\nbug"}}"#,
-            r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"On it"},{"type":"tool_use","id":"t","name":"Bash"}]}}"#,
+            r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"On it"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#,
             r#"{"type":"user","message":{"content":"<command-name>/review</command-name><command-args>this</command-args>"}}"#,
         ]
@@ -240,6 +243,7 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(&told[2], Happened::Tool { title: Some(t), .. } if t == "Bash · ls"));
         assert!(outside.is_empty());
     }
 }

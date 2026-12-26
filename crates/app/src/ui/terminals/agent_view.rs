@@ -406,7 +406,13 @@ fn seconds() -> u64 {
     now.map_or(0, |since| since.as_secs())
 }
 
-fn tool(title: &str, state: ToolState, since: u64, took: Option<u64>) -> Div {
+fn tool(
+    title: &str,
+    state: ToolState,
+    since: u64,
+    took: Option<u64>,
+    mono: gpui::SharedString,
+) -> Div {
     let kind = state;
     let (state, color) = match state {
         ToolState::Pending => (tr("pendiente", "pending"), ink::muted()),
@@ -421,14 +427,17 @@ fn tool(title: &str, state: ToolState, since: u64, took: Option<u64>) -> Div {
         None => state.to_owned(),
     };
     row()
+        .items_start()
         .min_w_0()
         .gap(zpx(8.))
+        .py(zpx(2.))
         .text_size(zpx(12.))
         .child(div().flex_none().text_color(rgb(color)).child(state))
         .child(
             div()
+                .flex_1()
                 .min_w_0()
-                .truncate()
+                .font_family(mono)
                 .text_color(rgb(ink::muted()))
                 .child(title.to_owned()),
         )
@@ -1430,7 +1439,10 @@ impl ReviewView {
                                     since,
                                     took,
                                     ..
-                                } => Some(tool(title, *state, *since, *took)),
+                                } => {
+                                    let mono = theme::family(Face::Text, self.mono);
+                                    Some(tool(title, *state, *since, *took, mono))
+                                }
                                 _ => None,
                             }))
                     })

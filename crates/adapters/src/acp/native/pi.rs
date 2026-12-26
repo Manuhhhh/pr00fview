@@ -184,7 +184,8 @@ impl Pi {
                         .as_str()
                         .ok_or("Pi tool missing id")?
                         .into(),
-                    title: frame["toolName"].as_str().map(String::from),
+                    title: (frame["toolName"].as_str())
+                        .map(|name| super::claude::called(name, &frame["args"])),
                     state: Some(state),
                 }));
             }

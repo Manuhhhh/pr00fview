@@ -17,6 +17,8 @@ pub const MAX_ASKS: usize = 16;
 const MAX_CHOICES: usize = 8;
 /// Text kept in one id, title or option name.
 const MAX_LABEL: usize = 200;
+/// What a tool was given, shown in full when unfolded.
+const MAX_DETAIL: usize = 4 * 1024;
 /// Commands of the agent kept, and the text of what each is about: they travel with every
 /// picture of the conversation.
 const MAX_COMMANDS: usize = 200;
@@ -256,6 +258,13 @@ fn label(text: &str) -> String {
     label
 }
 
+/// The title of a tool keeps its lines.
+fn detail(text: &str) -> String {
+    let mut detail = readable(text);
+    cut(&mut detail, MAX_DETAIL);
+    detail
+}
+
 /// What is asked, as written, with what hides or reorders it spelled out.
 fn readable(text: &str) -> String {
     let spelled = |c: char| match matches!(c, '\n' | '\t') || !unseen(c) {
@@ -478,14 +487,14 @@ impl Conversation {
                 match known {
                     Some((old, was)) => {
                         if let Some(title) = title {
-                            *old = label(&title);
+                            *old = detail(&title);
                         }
                         if let Some(state) = state {
                             *was = state;
                         }
                     }
                     None => self.push(Entry::Tool {
-                        title: label(title.as_deref().unwrap_or(&id)),
+                        title: detail(title.as_deref().unwrap_or(&id)),
                         state: state.unwrap_or(ToolState::Pending),
                         id,
                         since: 0,
