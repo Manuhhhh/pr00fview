@@ -1,6 +1,9 @@
 //! What the window and the terminal service say to each other: frames of
 //! `[length u32 LE][JSON]`. The greeting must stay readable across versions.
 
+pub(super) mod commands;
+pub(super) use commands::{decode_entries, encode_entries};
+
 use super::agents::{read_refusal, refusal_code};
 use pr00fview_core::{
     domain::{
@@ -111,6 +114,7 @@ pub fn encode_command(command: &Command) -> Option<Value> {
             "at": point(*at), "alt": alt, "control": control,
         }),
         Command::Copy => json!({"do": "copy"}),
+        Command::Commands(action) => commands::encode_action(action)?,
         Command::Notes { id, tab, text } => {
             json!({"do": "notes", "id": id, "tab": tab, "text": text})
         }
@@ -138,6 +142,7 @@ pub fn decode_command(value: &Value) -> Option<Command> {
     let tab = || number(&value["tab"]);
     Some(match value["do"].as_str()? {
         "list" => Command::Connect,
+        "queue" => Command::Commands(commands::decode_action(value)?),
         "launch" => Command::Launch {
             tab: tab()?,
             cwd: value["cwd"].as_str()?.into(),
@@ -342,6 +347,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             "folder": folder.as_ref().map(|f| f.to_string_lossy()),
         }),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
+        Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
         Update::Notes(_, Err(Undelivered::Disconnected)) => return None,
         Update::Notes(id, told) => json!({
             "is": "notes", "id": id,
@@ -375,6 +381,10 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             spawner: number(&value["spawner"]),
         },
         "dismiss" => Update::Dismiss(number(&value["tab"])?),
+        "commands" => Update::Commands(
+            commands::decode_entries(&value["entries"]),
+            commands::decode_limit(value),
+        ),
         "screen" => {
             let lines = value["lines"]
                 .as_array()?

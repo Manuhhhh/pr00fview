@@ -9,6 +9,7 @@ pub mod blood_tests;
 mod bounded;
 pub mod bun;
 mod cache;
+pub mod command_store;
 pub mod drafts;
 pub mod execution;
 pub mod explorer;

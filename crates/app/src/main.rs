@@ -33,6 +33,7 @@ use pr00fview_core::{
         highlight::{LineSpans, fit},
         remote::extension_link,
     },
+    ports::terminal::{Command, SavedList, TerminalHost},
     ports::{files::FileReader, highlight::Highlighter},
 };
 use verify_core::{
@@ -191,6 +192,7 @@ fn main() {
             | cli::Mode::Close(_)
             | cli::Mode::TaskAdd { .. }
             | cli::Mode::TaskDone(_)
+            | cli::Mode::Command(_)
     );
     if asks_agents && let Some(code) = agents::refused_without_ai() {
         process::exit(code);
@@ -209,6 +211,16 @@ fn main() {
             branch,
         } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
+        cli::Mode::Command(command) => process::exit(match command {
+            cli::CommandMode::Set {
+                label,
+                command,
+                overrides,
+            } => agents::command_set(label, command, *overrides),
+            cli::CommandMode::Run(label) => agents::command_run(label),
+            cli::CommandMode::Stop(id) => agents::command_stop(*id),
+            cli::CommandMode::List => agents::command_list(),
+        }),
         _ => {}
     }
     let env: verify_core::terminal::Env = std::env::vars_os().collect();
@@ -391,12 +403,18 @@ fn main() {
         .flat_map(|(_, set)| set.always_shown.clone());
     ui::set_always_shown(shown.collect());
     ui::set_file_icons(extensions.icons, built_in);
-    ui::run(
-        mode,
-        services,
-        verify_core::terminal::start_for_user(),
-        instance(&env),
-    );
+    ui::run(mode, services, terminals(), instance(&env));
+}
+
+/// The stored terminal list and its service.
+fn terminals() -> (SavedList, Box<dyn TerminalHost>) {
+    let (list, host) = verify_core::terminal::start_for_user();
+    // With nothing listed the service is not asked, and the buttons of the declared
+    // commands come from it.
+    if list.sessions.is_empty() && verify_core::command_store::any() {
+        host.send(Command::Connect);
+    }
+    (list, host)
 }
 
 /// The stored extension preferences of `root`, with the reasons part of them was ignored.

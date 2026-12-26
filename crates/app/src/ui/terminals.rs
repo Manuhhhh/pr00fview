@@ -20,7 +20,6 @@ use super::windows;
 use super::windows::WindowRef;
 use super::*;
 use gpui::ScrollHandle;
-use pr00fview_core::domain::actions::ActionKind;
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::keymap::Command as Keys;
 use pr00fview_core::{
@@ -173,9 +172,15 @@ pub(super) struct Terminals {
     rename: Entity<Editor>,
     renaming: Option<Renaming>,
     /// The footer action whose list of ways is open.
-    pub(super) actions_menu: Option<ActionKind>,
+    pub(super) actions_menu: Option<pr00fview_core::domain::commands::Kind>,
     /// Where the button of the open list is: a press there closes it by itself.
     pub(super) actions_button: ScrollHandle,
+    /// The declared commands, as the service last told them.
+    pub(super) commands: Vec<pr00fview_core::ports::terminal::CommandEntry>,
+    pub(super) command_limit: pr00fview_core::domain::commands::Limit,
+    /// The list of declared commands is open above its button.
+    pub(super) commands_open: bool,
+    pub(super) commands_button: ScrollHandle,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
@@ -237,6 +242,10 @@ impl Terminals {
             renaming: None,
             actions_menu: None,
             actions_button: ScrollHandle::new(),
+            commands: Vec::new(),
+            command_limit: Default::default(),
+            commands_open: false,
+            commands_button: ScrollHandle::new(),
             collapsed: false,
             scroll: ScrollHandle::new(),
             height: zf(220.),

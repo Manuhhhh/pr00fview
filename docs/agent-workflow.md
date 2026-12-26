@@ -19,6 +19,10 @@ How coding agents work together inside Pr00fview, and what each word means. The 
 | **Subagent** | A helper an agent starts inside itself. Pr00fview does not list it; it is not a worker. |
 | **Task** | An entry of the project's task list, added with `--agents task add`. |
 | **Batch** | A group of tasks. The oldest unfinished one is the current batch. |
+| **Declared command** | A line an agent declared for a folder, added with `--agents command set`. It runs only once you approve it. |
+| **Label** | The name of a declared command. `build`, `run`, `lint`, `check` and `test` have footer buttons; the others are listed under **Commands**. |
+| **Queue** | Where Pr00fview runs approved commands, one at a time, outside every terminal. `run` commands do not wait. |
+| **Limit** | The longest successful run of a command plus a margin, with a floor. Passing it warns and stops nothing. |
 
 ```text
 Project
@@ -47,6 +51,8 @@ Pr00fview itself merges, pushes and removes nothing. **A report is what an agent
 | Done | Its turn is over. It does not say the work is right. |
 | None | No agent, or one that reports no state. |
 
+A declared command is **not approved**, then **approved**; a run of it is **queued**, **running** and at last **passed**, **failed** or **stopped**. When a running one passes its limit, its orchestrator judges whether it is hung and may stop it.
+
 A task is **pending** until a worker is on its branch, then **in progress** or **needs you** as that worker is, **reported** once it reports and **done** when someone marks it.
 
 ## Other commands
@@ -57,5 +63,6 @@ A task is **pending** until a worker is on its branch, then **in progress** or *
 | `--agents send <terminal> "<text>"` | Leaves a message in that agent's prompt. You decide whether it is sent. |
 | `--agents status [<branch or folder>]` | What each worker runs and for how long. It stops nothing. |
 | `--agents task done <n>` | Marks a task done. |
+| `--agents command set\|run\|list\|stop` | Declares, queues, lists and stops [commands](../README.md#commands-agents-declare). |
 
-**Settings → AI** turns spawning, closing, report notices and the instructions for workers on and off.
+**Settings → AI** turns spawning, closing, report notices, the instructions for workers and declared commands on and off.

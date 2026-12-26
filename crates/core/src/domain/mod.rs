@@ -4,6 +4,7 @@ pub mod activation;
 pub mod agent;
 pub mod buffer;
 pub mod clip;
+pub mod commands;
 pub mod compare;
 pub mod completion;
 pub mod crop;

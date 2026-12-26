@@ -534,15 +534,18 @@ pub enum AiFeature {
     Notify,
     /// Sending every worker what the user wrote for them.
     Instructions,
+    /// Declaring commands and running the approved ones.
+    Commands,
 }
 
 impl AiFeature {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Agents,
         Self::Spawn,
         Self::Close,
         Self::Notify,
         Self::Instructions,
+        Self::Commands,
     ];
 
     fn name(self) -> &'static str {
@@ -552,6 +555,7 @@ impl AiFeature {
             Self::Close => "close",
             Self::Notify => "notify",
             Self::Instructions => "instructions",
+            Self::Commands => "commands",
         }
     }
 

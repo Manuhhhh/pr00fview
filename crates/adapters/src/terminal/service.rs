@@ -1,6 +1,7 @@
 //! The terminal service: a background process that owns the pseudoterminals and their
 //! screens, so they survive the window. One thread holds the state and never blocks: every
-//! descriptor has its own thread. Nothing it sees is written to disk or logged.
+//! descriptor has its own thread. Nothing its terminals show is written to disk or logged;
+//! only what a declared command prints is kept, in its log.
 
 use super::{
     agents::{self, MAX_MESSAGE, Refusal},
@@ -199,6 +200,7 @@ fn ring(chime: Chime, role: Role) {
     });
 }
 
+mod commands;
 mod orchestration;
 
 struct Service {
@@ -216,6 +218,7 @@ struct Service {
     /// Workers that were closed. A window that was not there to hear of it is told when it
     /// connects, or it would keep their rows.
     dismissed: Vec<Name>,
+    commands: commands::Commands,
 }
 
 /// Writes a window's mail until it is closed.
@@ -365,7 +368,11 @@ impl Service {
             return;
         };
         let shown = client.shown.map(|tab| (list.clone(), tab));
+        let window = client.window;
         match command {
+            // Only a window approves, and no program but a window says it is one.
+            Command::Commands(action) if window => self.command_action(action),
+            Command::Commands(_) => {}
             Command::Connect => {
                 client.window = true;
                 let records = self
@@ -384,6 +391,7 @@ impl Service {
                 for tab in gone {
                     self.send(id, &Update::Dismiss(tab));
                 }
+                self.send_commands(id);
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -508,6 +516,7 @@ impl Service {
             agents::Question::Report { from, text } => {
                 agents::encode_refused("reported", self.report(list, from, &text))
             }
+            agents::Question::Command { from, ask } => self.ask_commands(list, from, ask),
             agents::Question::News { from } => agents::encode_news(&self.news(list, from)),
             agents::Question::Status { from, folder } => {
                 agents::encode_status(self.status(list, from, folder.as_deref()))
@@ -915,6 +924,7 @@ impl Service {
             }
         }
         self.tell_reports();
+        self.watch_commands();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
                 continue;
@@ -943,7 +953,7 @@ impl Service {
     }
 
     fn busy(&self) -> bool {
-        !self.clients.is_empty() || !self.processes.is_empty()
+        !self.clients.is_empty() || !self.processes.is_empty() || self.commands.running()
     }
 
     fn next_wake(&self, grace: Duration) -> Duration {
@@ -962,7 +972,8 @@ impl Service {
             .min();
         let idle = (!self.busy()).then(|| self.idle_since + grace);
         let probe = self.watched().next().map(|_| self.probed + PROBE);
-        [kill, frame, sync, idle, probe]
+        let command = self.commands.running().then(|| now + commands::LOOK);
+        [kill, frame, sync, idle, probe, command]
             .into_iter()
             .flatten()
             .min()
@@ -1012,6 +1023,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         spawned: Vec::new(),
         reports: Vec::new(),
         dismissed: Vec::new(),
+        commands: commands::Commands::load(),
     };
     service.run(received, grace);
     serving.finish()
