@@ -46,6 +46,7 @@ impl ReviewView {
             AiFeature::Close => "ai-close",
             AiFeature::Notify => "ai-notify",
             AiFeature::Instructions => "ai-instructions",
+            AiFeature::Commands => "ai-commands",
         };
         let on = enabled(feature);
         row().flex_none().child(

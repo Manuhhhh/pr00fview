@@ -145,9 +145,8 @@ impl Limit {
         };
         let usual = Self::default();
         Self {
-            margin: value("margin").map_or(usual.margin, |m| {
-                m.min(u64::from(Self::MAX_MARGIN)) as u32
-            }),
+            margin: value("margin")
+                .map_or(usual.margin, |m| m.min(u64::from(Self::MAX_MARGIN)) as u32),
             floor: value("floor")
                 .map_or(usual.floor, Duration::from_secs)
                 .min(Self::MAX_FLOOR),
@@ -296,9 +295,7 @@ impl Queue {
     /// Marks as running what may start now and gives their ids. A `run` command stays up, so
     /// it waits for nobody; the others go one at a time.
     pub fn start(&mut self) -> Vec<u64> {
-        let mut taken = self
-            .running()
-            .any(|r| self.kind(r.id) != Kind::Run);
+        let mut taken = self.running().any(|r| self.kind(r.id) != Kind::Run);
         let mut started = Vec::new();
         for at in 0..self.runs.len() {
             let run = &self.runs[at];

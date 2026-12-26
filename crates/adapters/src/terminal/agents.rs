@@ -5,6 +5,8 @@ mod answers;
 pub use answers::*;
 mod orchestration;
 pub use orchestration::*;
+mod commands;
+pub use commands::*;
 
 use super::{
     endpoint::{self, Env},
@@ -76,6 +78,46 @@ pub(super) enum Question {
         from: u64,
         folder: Option<PathBuf>,
     },
+    Command {
+        from: u64,
+        ask: Ask,
+    },
+}
+
+/// What a program asks about the declared commands.
+pub(super) enum Ask {
+    Declare {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        overrides: bool,
+    },
+    Run {
+        folder: PathBuf,
+        label: String,
+    },
+    Stop(u64),
+    List,
+}
+
+fn decode_ask(value: &Value) -> Option<Ask> {
+    let folder = || Some(value["folder"].as_str()?.into());
+    let label = || Some(value["label"].as_str()?.into());
+    Some(match value["what"].as_str()? {
+        "declare" => Ask::Declare {
+            folder: folder()?,
+            label: label()?,
+            command: value["command"].as_str()?.into(),
+            overrides: value["overrides"].as_bool()?,
+        },
+        "run" => Ask::Run {
+            folder: folder()?,
+            label: label()?,
+        },
+        "stop" => Ask::Stop(value["id"].as_u64()?),
+        "list" => Ask::List,
+        _ => return None,
+    })
 }
 
 pub(super) fn terminal_value(list: &str, tab: u64) -> String {
@@ -86,6 +128,10 @@ pub(super) fn decode_question(value: &Value) -> Option<Question> {
     let from = value["from"].as_u64();
     Some(match value["do"].as_str()? {
         "agents" => Question::List { from: from? },
+        "command" => Question::Command {
+            from: from?,
+            ask: decode_ask(value)?,
+        },
         "tell" => Question::Tell {
             from: from?,
             to: value["to"].as_u64()?,

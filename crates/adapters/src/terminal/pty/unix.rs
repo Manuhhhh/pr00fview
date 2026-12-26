@@ -248,6 +248,33 @@ impl Tree {
     }
 }
 
+/// Processor time of a process and of what it started.
+pub fn cpu_time(pid: u32) -> Option<Duration> {
+    // SAFETY: `sysconf` has no memory preconditions.
+    let ticks = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|t| *t > 0)?;
+    let root = libc::pid_t::try_from(pid).ok()?;
+    let all: std::collections::BTreeMap<libc::pid_t, Stat> = std::fs::read_dir("/proc")
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter_map(|pid| Some((pid, stat(pid)?)))
+        .collect();
+    all.contains_key(&root).then_some(())?;
+    let mut children: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>> = Default::default();
+    for (pid, found) in &all {
+        children.entry(found.parent).or_default().push(*pid);
+    }
+    let tree = Tree {
+        all,
+        children,
+        with_agent: 0,
+        now: Duration::ZERO,
+        ticks,
+    };
+    Some(tree.time(tree.cpu(root)))
+}
+
 /// The command line of a process on one line, cut short.
 fn command_line(pid: libc::pid_t) -> String {
     let facts = process_facts(pid);

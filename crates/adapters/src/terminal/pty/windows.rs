@@ -522,6 +522,10 @@ fn start(
 }
 
 /// What runs below the agent is not read on Windows yet.
+pub fn cpu_time(_: u32) -> Option<std::time::Duration> {
+    None
+}
+
 pub fn commands(_: &Master, _: &Leader, _: Front) -> Commands {
     Commands::Unavailable
 }

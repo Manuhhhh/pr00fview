@@ -80,6 +80,7 @@ pub(super) enum Setting {
     AiClose,
     AiNotify,
     AiInstructions,
+    AiCommands,
     Hearing,
     Sounds,
     Keys,
@@ -87,7 +88,7 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::Language,
         Self::Layout,
         Self::HiddenFiles,
@@ -104,6 +105,7 @@ impl Setting {
         Self::AiClose,
         Self::AiNotify,
         Self::AiInstructions,
+        Self::AiCommands,
         Self::Hearing,
         Self::Sounds,
         Self::Keys,
@@ -123,6 +125,7 @@ impl Setting {
             | Self::AiClose
             | Self::AiNotify
             | Self::AiInstructions
+            | Self::AiCommands
             | Self::Hearing
             | Self::Sounds => Category::Ai,
             Self::Keys => Category::Keys,
@@ -148,6 +151,7 @@ impl Setting {
             Self::AiClose => tr("Cerrar subagentes", "Close workers"),
             Self::AiNotify => tr("Avisar los informes", "Tell of reports"),
             Self::AiInstructions => tr("Instrucciones para subagentes", "Instructions for workers"),
+            Self::AiCommands => tr("Comandos declarados", "Declared commands"),
             Self::Hearing => tr("Cuándo suenan", "When they play"),
             Self::Sounds => tr("Sonidos de los agentes", "Agent sounds"),
             Self::Keys => tr("Atajos de teclado", "Keyboard shortcuts"),
@@ -213,6 +217,10 @@ impl Setting {
                 "El orquestador puede cerrar las terminales de sus subagentes (--agents close).",
                 "An orchestrator may close the terminals of its workers (--agents close).",
             ),
+            Self::AiCommands => tr(
+                "Un agente puede declarar comandos; cada uno corre solo si lo aprobás.",
+                "An agent may declare commands; each runs only once you approve it.",
+            ),
             Self::AiNotify => tr(
                 "Cuando un subagente informa, se envía una línea de aviso al orquestador.",
                 "When a worker reports, a line telling so is submitted to the orchestrator.",
@@ -261,6 +269,7 @@ impl Setting {
             Self::AiClose => "ia ai agente agent worker subagente orquestador close",
             Self::AiNotify => "ia ai agente agent informe report aviso notify orquestador",
             Self::AiInstructions => "ia ai agente agent worker subagente prompt instructions",
+            Self::AiCommands => "ia ai agente agent comando command cola queue build test",
             Self::Hearing => "sonido sound silencio mute agente agent foco focus desactivar",
             Self::Keys => "atajo teclado tecla keybind keybinding shortcut hotkey keyboard",
             Self::Sounds => "sonido sound audio alerta notification subagente orquestador",
@@ -567,6 +576,7 @@ impl ReviewView {
             Setting::AiSpawn => Some(self.feature_switch(AiFeature::Spawn, cx)),
             Setting::AiClose => Some(self.feature_switch(AiFeature::Close, cx)),
             Setting::AiNotify => Some(self.feature_switch(AiFeature::Notify, cx)),
+            Setting::AiCommands => Some(self.feature_switch(AiFeature::Commands, cx)),
             Setting::Hearing => Some(self.hearing_choice(cx)),
             _ => None,
         };

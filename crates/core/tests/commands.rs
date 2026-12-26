@@ -1,7 +1,5 @@
 //! The command queue: nothing runs unapproved, and a limit only warns.
-use pr00fview_core::domain::commands::{
-    Kind, Limit, Outcome, Queue, Rejected,
-};
+use pr00fview_core::domain::commands::{Kind, Limit, Outcome, Queue, Rejected};
 use std::{path::Path, time::Duration};
 
 fn secs(n: u64) -> Duration {
@@ -65,7 +63,10 @@ fn what_hides_or_splits_a_line_is_not_declared() {
         assert_eq!(declared, Err(Rejected::Invalid), "{command:?}");
     }
     let label = "y".repeat(41);
-    assert_eq!(queue.declare(w, &label, "ls", false), Err(Rejected::Invalid));
+    assert_eq!(
+        queue.declare(w, &label, "ls", false),
+        Err(Rejected::Invalid)
+    );
     assert_eq!(
         queue.declare(Path::new("w"), "test", "ls", false),
         Err(Rejected::Invalid)

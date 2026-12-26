@@ -3,11 +3,51 @@
 
 use crate::domain::{
     agent::Presence,
+    commands::{Declaration, Limit},
     keys::KeyPress,
     screen::Screen,
     terminal::{Sessions, TabState},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+/// How a queued or running command is, at the moment it was told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub running: bool,
+    pub elapsed: Duration,
+    /// Processor time of it and of what it started, where the system tells it.
+    pub cpu: Option<Duration>,
+    /// It passed its limit. It goes on until somebody stops it.
+    pub overdue: bool,
+}
+
+/// A declared command and what it is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandEntry {
+    pub declaration: Declaration,
+    pub run: Option<Progress>,
+    /// What its last run printed.
+    pub log: Option<PathBuf>,
+}
+
+/// What the user does with the commands. Only a window may ask this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandAction {
+    /// Yes to exactly what was shown; nothing when it changed since.
+    Approve {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        overrides: bool,
+    },
+    Run {
+        folder: PathBuf,
+        label: String,
+    },
+    Stop(u64),
+    Remove(u64),
+    Limit(Limit),
+}
 
 /// The list as it is stored between runs. It holds no input, output or environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,6 +129,7 @@ pub enum Command {
         control: bool,
     },
     Copy,
+    Commands(CommandAction),
     /// Leave the user's notes in the prompt of the agent in `tab`, on screen or not. Answered
     /// with the same `id`, but by a service from before it was added, which says nothing.
     Notes {
@@ -175,6 +216,9 @@ pub enum Update {
     Free(u64, Option<PathBuf>),
     /// The selected text, to be put on the clipboard.
     Copied(String),
+    /// Every declared command, sent when something changes. A service from before it was
+    /// added never says.
+    Commands(Vec<CommandEntry>, Limit),
     /// What became of the notes sent with this `id`.
     Notes(u64, Result<(), Undelivered>),
     Failed(Fault),

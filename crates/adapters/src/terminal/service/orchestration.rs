@@ -5,7 +5,7 @@ use crate::terminal::agents::{self, Commands, Worker, WorkerState, WorkerStatus}
 use pr00fview_core::domain::agent::AiFeature;
 
 /// Whether the user left `feature` on. A choice that cannot be read allows nothing.
-fn allowed(feature: AiFeature) -> bool {
+pub(super) fn allowed(feature: AiFeature) -> bool {
     agents::enabled(feature).unwrap_or(false)
 }
 
@@ -81,7 +81,7 @@ impl Spawned {
 }
 
 /// Whether both name one folder, however they are written.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
@@ -323,31 +323,42 @@ impl Service {
             if !allowed(AiFeature::Notify) {
                 return;
             }
-            // What the last look saw may be over.
-            self.probe(&name);
-            if !self.idle(&name) {
-                continue;
-            }
             let folder = self.reports[index].folder.display().to_string();
             let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
             let line = format!(
                 "[Pr00fview] The worker in {folder} reported. \
                  Run pr00fview --agents wait to read it."
             );
-            let Some(terminal) = self.terminals.get_mut(&name) else {
-                continue;
-            };
-            let mut bytes = encode_paste(&line, true);
-            bytes.push(b'\r');
-            if terminal.input.try_send(bytes).is_ok() {
-                // Until its next turn starts, another line would land on this one.
-                terminal.draft = Some(Draft::Submitted);
+            if self.submit(&name, &line) {
                 self.reports[index].told = true;
-                if terminal.emulator.follow_input() {
-                    self.redraw(&name);
-                }
             }
         }
+    }
+
+    /// Submits `line`, which holds nothing a program wrote, to an agent that can take it.
+    pub(super) fn submit(&mut self, name: &Name, line: &str) -> bool {
+        if !self.idle(name) {
+            return false;
+        }
+        // What the last look saw may be over.
+        self.probe(name);
+        if !self.idle(name) {
+            return false;
+        }
+        let Some(terminal) = self.terminals.get_mut(name) else {
+            return false;
+        };
+        let mut bytes = encode_paste(line, true);
+        bytes.push(b'\r');
+        if terminal.input.try_send(bytes).is_err() {
+            return false;
+        }
+        // Until its next turn starts, another line would land on this one.
+        terminal.draft = Some(Draft::Submitted);
+        if terminal.emulator.follow_input() {
+            self.redraw(name);
+        }
+        true
     }
 
     /// Whether a line can be submitted to the agent of a terminal.
@@ -395,7 +406,9 @@ impl Service {
             closable += usize::from(spawned.finished(terminals));
             !gone || spawned.listed(terminals)
         });
+        let overdue = self.overdue_news(list, from);
         agents::News {
+            overdue,
             reports: mine.into_iter().map(|r| (r.folder, r.text)).collect(),
             workers,
             // Nothing is offered that would be refused.
@@ -547,5 +560,15 @@ mod tests {
         assert!(spawned.line.is_some());
         spawned.give_up(asked + START_WITHIN + Duration::from_secs(1));
         assert!(spawned.line.is_none());
+    }
+}
+
+impl Service {
+    /// Who judges a command that `list`'s terminal `tab` asked for: whoever spawned it, or
+    /// itself.
+    pub(super) fn judge(&self, list: &str, tab: u64) -> Name {
+        let spawned = |s: &&Spawned| s.list == list && s.tab == Some(tab);
+        let tab = self.spawned.iter().find(spawned).map_or(tab, |s| s.spawner);
+        (list.to_owned(), tab)
     }
 }

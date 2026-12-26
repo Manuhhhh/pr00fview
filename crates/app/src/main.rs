@@ -189,6 +189,7 @@ fn main() {
             | cli::Mode::Close(_)
             | cli::Mode::TaskAdd { .. }
             | cli::Mode::TaskDone(_)
+            | cli::Mode::Command(_)
     );
     if asks_agents && let Some(code) = agents::refused_without_ai() {
         process::exit(code);
@@ -207,6 +208,16 @@ fn main() {
             branch,
         } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
+        cli::Mode::Command(command) => process::exit(match command {
+            cli::CommandMode::Set {
+                label,
+                command,
+                overrides,
+            } => agents::command_set(label, command, *overrides),
+            cli::CommandMode::Run(label) => agents::command_run(label),
+            cli::CommandMode::Stop(id) => agents::command_stop(*id),
+            cli::CommandMode::List => agents::command_list(),
+        }),
         _ => {}
     }
     let env: verify_core::terminal::Env = std::env::vars_os().collect();

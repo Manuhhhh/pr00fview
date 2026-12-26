@@ -5,13 +5,14 @@
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
+        commands::Outcome,
         keys::KeyPress,
         screen::Screen,
         terminal::TabState,
     },
     ports::terminal::{
-        Command, Link, MouseAction, MouseButton, SavedList, SelectPoint, TerminalHost, Unavailable,
-        Undelivered, Update,
+        Command, CommandAction, CommandEntry, Link, MouseAction, MouseButton, SavedList,
+        SelectPoint, TerminalHost, Unavailable, Undelivered, Update,
     },
 };
 use std::{
@@ -2043,4 +2044,197 @@ fn a_dismissal_reaches_only_its_list_and_ends_when_the_tab_is_asked_for_again() 
         host.send(Command::Close { tab });
     }
     other.send(Command::Close { tab: 9 });
+}
+
+/// The last list of commands the window was told.
+fn commands(seen: &Seen) -> &[CommandEntry] {
+    seen.updates
+        .iter()
+        .rev()
+        .find_map(|u| match u {
+            Update::Commands(entries, _) => Some(entries.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The user's yes, in the window, to what `entry` shows.
+fn approve(host: &Host, entry: &CommandEntry) {
+    let shown = &entry.declaration;
+    host.send(Command::Commands(CommandAction::Approve {
+        folder: shown.folder.clone(),
+        label: shown.label.clone(),
+        command: shown.command.clone(),
+        overrides: shown.overrides,
+    }));
+}
+
+fn refused<T: std::fmt::Debug>(done: Result<T, agents::Error>, why: agents::Refused) {
+    assert!(
+        matches!(done, Err(agents::Error::Spawn(r)) if r == why),
+        "{done:?} is not {why:?}"
+    );
+}
+
+#[test]
+fn a_declared_command_runs_only_as_the_user_approved_it() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    let ran = work.join("ran");
+    let line = "echo said-$((2+3)); touch ran";
+
+    let id = agents::declare(&me, &work, "test", line, false).unwrap();
+    refused(
+        agents::run_command(&me, &work, "test"),
+        agents::Refused::NotApproved,
+    );
+    seen.until(&host, "the declaration", |s| commands(s).len() == 1);
+    assert!(!commands(&seen)[0].declaration.approved);
+    assert!(!ran.exists());
+
+    approve(&host, &commands(&seen)[0]);
+    seen.until(&host, "the approval", |s| {
+        commands(s)[0].declaration.approved
+    });
+    // Approving runs nothing.
+    assert!(!ran.exists());
+    assert_eq!(agents::run_command(&me, &work, "test").unwrap(), id);
+    seen.until(&host, "its end", |s| {
+        matches!(commands(s)[0].declaration.last, Some(Outcome::Passed(_)))
+    });
+    assert!(ran.exists());
+    let listed = agents::listed(&me).unwrap();
+    let log = listed[0].log.clone().unwrap();
+    assert!(log.starts_with(sandbox.root.path()));
+    assert_eq!(fs::read_to_string(log).unwrap(), "said-5\n");
+    assert!(listed[0].declaration.longest.is_some());
+
+    // Changed: asked again, and the old yes does not cover it.
+    agents::declare(&me, &work, "test", "touch other", false).unwrap();
+    refused(
+        agents::run_command(&me, &work, "test"),
+        agents::Refused::NotApproved,
+    );
+    refused(
+        agents::declare(&me, &work, "test", "a\nb", false),
+        agents::Refused::InvalidCommand,
+    );
+    assert!(!work.join("other").exists());
+
+    // Turned off: nothing is declared or run.
+    switched_off(&sandbox, "commands=off\n");
+    refused(
+        agents::declare(&me, &work, "lint", "true", false),
+        agents::Refused::CommandsOff,
+    );
+    refused(
+        agents::run_command(&me, &work, "test"),
+        agents::Refused::CommandsOff,
+    );
+    switched_off(&sandbox, "");
+
+    // Kept for the next service: the declaration and whether it was approved.
+    host.send(Command::Close { tab: 1 });
+    drop(host);
+    until("the service to leave", || sandbox.services().is_empty());
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    let mut seen = Seen::default();
+    seen.until(&host, "what was stored", |s| {
+        commands(s)
+            .first()
+            .is_some_and(|e| e.declaration.command == "touch other" && !e.declaration.approved)
+    });
+}
+
+#[test]
+fn past_its_limit_the_orchestrator_is_told_and_nothing_stops_until_it_says() {
+    let mut sandbox = Sandbox::new();
+    let config = sandbox.root.path().join("h/.config/pr00fview");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("command-limit"), "margin=20\nfloor=1\n").unwrap();
+    let mut it = Orchestrator::new(&mut sandbox);
+    let folder = it.folder.canonicalize().unwrap();
+    // As long as the file says: quick to be measured, then hung.
+    fs::write(folder.join("how-long"), "0").unwrap();
+    let id = agents::declare(&it.worker, &folder, "test", "sleep $(cat how-long)", false).unwrap();
+    it.seen
+        .until(&it.host, "the declaration", |s| !commands(s).is_empty());
+    approve(&it.host, &commands(&it.seen)[0]);
+    agents::run_command(&it.worker, &folder, "test").unwrap();
+    it.seen.until(&it.host, "a passing run", |s| {
+        commands(s)[0].declaration.longest.is_some()
+    });
+
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    fs::write(folder.join("how-long"), "60").unwrap();
+    agents::run_command(&it.worker, &folder, "test").unwrap();
+    refused(
+        agents::run_command(&it.worker, &folder, "test"),
+        agents::Refused::BusyCommand,
+    );
+    until("the line", || {
+        it.got().contains("pr00fview --agents command")
+    });
+    assert!(it.got().contains(&format!("Command {id} ")), "{}", it.got());
+    // Its text is not typed to anyone: an agent wrote it.
+    assert!(!it.got().contains("how-long"));
+    let news = agents::news(&it.boss).unwrap();
+    assert_eq!(news.overdue.len(), 1);
+    let run = news.overdue[0].run.as_ref().unwrap();
+    assert!(run.running && run.overdue && run.elapsed >= Duration::from_secs(1));
+    assert!(run.cpu.is_some());
+    // Told once, and still running.
+    assert!(agents::news(&it.boss).unwrap().overdue.is_empty());
+    assert!(agents::listed(&it.boss).unwrap()[0].run.is_some());
+
+    agents::stop_command(&it.boss, id).unwrap();
+    it.seen.until(&it.host, "the stop", |s| {
+        matches!(commands(s)[0].declaration.last, Some(Outcome::Stopped(_)))
+    });
+}
+
+#[test]
+fn only_who_asked_and_its_orchestrator_stop_a_command_and_the_user_always() {
+    let mut sandbox = Sandbox::new();
+    let it = &mut Orchestrator::new(&mut sandbox);
+    let folder = it.folder.canonicalize().unwrap();
+    let id = agents::declare(&it.boss, &folder, "watch", "sleep 60", false).unwrap();
+    it.seen
+        .until(&it.host, "the declaration", |s| !commands(s).is_empty());
+    approve(&it.host, &commands(&it.seen)[0]);
+    agents::run_command(&it.boss, &folder, "watch").unwrap();
+    // The worker neither asked nor spawned who did.
+    refused(
+        agents::stop_command(&it.worker, id),
+        agents::Refused::NotYourCommand,
+    );
+    it.seen
+        .until(&it.host, "it running", |s| commands(s)[0].run.is_some());
+    it.host.send(Command::Commands(CommandAction::Stop(id)));
+    it.seen.until(&it.host, "the stop", |s| {
+        matches!(commands(s)[0].declaration.last, Some(Outcome::Stopped(_)))
+    });
+
+    // The footer button asks the same way, with nobody to have stopped it but the user.
+    it.host.send(Command::Commands(CommandAction::Run {
+        folder: folder.clone(),
+        label: "watch".into(),
+    }));
+    it.seen
+        .until(&it.host, "it running", |s| commands(s)[0].run.is_some());
+    refused(
+        agents::stop_command(&it.boss, id),
+        agents::Refused::NotYourCommand,
+    );
+    // With the window's list, the service must not wait for it to leave.
+    it.host.send(Command::Commands(CommandAction::Stop(id)));
+    it.seen
+        .until(&it.host, "its end", |s| commands(s)[0].run.is_none());
+    it.host.send(Command::Commands(CommandAction::Remove(id)));
+    it.seen
+        .until(&it.host, "it gone", |s| commands(s).is_empty());
 }

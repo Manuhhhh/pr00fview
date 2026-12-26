@@ -74,6 +74,7 @@ impl ReviewView {
                     // What an unreachable service said last is no longer current.
                     self.terminals.agents.clear();
                     self.terminals.free.clear();
+                    self.terminals.commands.clear();
                 }
                 self.terminals.link = link;
             }
@@ -140,6 +141,10 @@ impl ReviewView {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
+            Update::Commands(entries, limit) => {
+                self.terminals.commands = entries;
+                self.terminals.command_limit = limit;
+            }
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
     }

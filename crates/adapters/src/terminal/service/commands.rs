@@ -1,0 +1,477 @@
+//! The command queue: the declarations, the processes of the approved ones and the warning of
+//! one that takes too long. Nothing here ends a command on its own.
+use super::{
+    super::{
+        agents::{self, Ask, Refused},
+        pty,
+    },
+    Name, Service,
+    orchestration::allowed,
+};
+use crate::{
+    command_store, platform,
+    terminal::{endpoint, wire::encode_entries},
+};
+use pr00fview_core::{
+    domain::{
+        agent::AiFeature,
+        commands::{Asker, Limit, Outcome, Queue, Rejected},
+        terminal::TabState,
+    },
+    ports::terminal::{CommandAction, CommandEntry, Fault, Progress, Update},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+/// How often a running command is looked at.
+pub(super) const LOOK: Duration = Duration::from_millis(100);
+/// How often the windows hear how long it has run.
+const TELL_EVERY: Duration = Duration::from_secs(1);
+
+struct Running {
+    leader: platform::Leader,
+    started: Instant,
+    /// Somebody asked to end it.
+    stopped: bool,
+}
+
+/// A command that passed its limit, for who judges it.
+struct Warning {
+    id: u64,
+    to: Name,
+    /// The line was submitted to its prompt.
+    typed: bool,
+    /// Its `wait` was told.
+    heard: bool,
+}
+
+pub(super) struct Commands {
+    queue: Queue,
+    processes: HashMap<u64, Running>,
+    limit: Limit,
+    warnings: Vec<Warning>,
+    /// Why what was stored could not be read: it is then not written over.
+    unreadable: Option<String>,
+    told: Instant,
+}
+
+impl Commands {
+    pub(super) fn load() -> Self {
+        let (stored, unreadable) = match command_store::load() {
+            Ok(stored) => (stored, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        // A damaged file was set aside, so writing a new one loses nothing.
+        let unreadable = unreadable
+            .filter(|e| e.kind() != io::ErrorKind::InvalidData)
+            .map(|e| format!("cannot read the declared commands: {e}"));
+        Self {
+            queue: Queue::stored(stored),
+            processes: HashMap::new(),
+            limit: command_store::limit(),
+            warnings: Vec::new(),
+            unreadable,
+            told: Instant::now(),
+        }
+    }
+
+    pub(super) fn running(&self) -> bool {
+        !self.processes.is_empty()
+    }
+
+    fn entry(&self, id: u64) -> Option<CommandEntry> {
+        let declaration = self.queue.declaration(id)?.clone();
+        let process = self.processes.get(&id);
+        let run = self.queue.run(id).map(|run| Progress {
+            running: run.running,
+            elapsed: process.map_or(Duration::ZERO, |p| p.started.elapsed()),
+            cpu: process.and_then(|p| pty::cpu_time(p.leader.id())),
+            overdue: run.overdue,
+        });
+        let printed = declaration.last.is_some() || process.is_some();
+        let log = printed.then(|| command_store::log_file(id).ok()).flatten();
+        Some(CommandEntry {
+            declaration,
+            run,
+            log,
+        })
+    }
+
+    fn entries(&self) -> Vec<CommandEntry> {
+        let declared = self.queue.declarations().iter();
+        declared.filter_map(|d| self.entry(d.id)).collect()
+    }
+}
+
+/// Starts `line` in `folder` through the user's shell, writing what it prints to `log`.
+fn spawn(
+    env: &endpoint::Env,
+    line: &str,
+    folder: &Path,
+    log: std::fs::File,
+) -> io::Result<platform::Leader> {
+    #[cfg(unix)]
+    let mut command = {
+        let shell = env
+            .get(std::ffi::OsStr::new("SHELL"))
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| "/bin/sh".into());
+        let mut command = Command::new(shell);
+        command.arg("-c").arg(line);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        // Absolute: the folder of a project is searched for a bare name.
+        let shell = env
+            .get(std::ffi::OsStr::new("ComSpec"))
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
+        let mut command = Command::new(shell);
+        command.raw_arg(format!("/d /s /c \"{line}\""));
+        command
+    };
+    command
+        .current_dir(folder)
+        .env_clear()
+        .envs(endpoint::shell_env(env))
+        .env_remove(agents::TERMINAL_VARIABLE)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
+    platform::spawn_group(&mut command)
+}
+
+fn refused(why: Rejected) -> Refused {
+    match why {
+        Rejected::Invalid => Refused::InvalidCommand,
+        Rejected::Full => Refused::TooManyCommands,
+        Rejected::Unknown => Refused::UnknownCommand,
+        Rejected::Unapproved => Refused::NotApproved,
+        Rejected::Busy => Refused::BusyCommand,
+    }
+}
+
+/// `1h02m`, `4m10s` or `7s`.
+fn span(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (hours, minutes) {
+        (0, 0) => format!("{rest}s"),
+        (0, _) => format!("{minutes}m{rest:02}s"),
+        _ => format!("{hours}h{minutes:02}m"),
+    }
+}
+
+impl Service {
+    pub(super) fn ask_commands(&mut self, list: &str, from: u64, ask: Ask) -> Value {
+        let done = |refusal: Result<u64, Refused>| match refusal {
+            Ok(id) => json!({"is": "command", "id": id}),
+            Err(why) => agents::encode_refused("command", Err(why)),
+        };
+        let sender = self.terminals.get(&(list.to_owned(), from));
+        if !sender.is_some_and(|t| t.state == TabState::Live) {
+            return done(Err(Refused::UnknownSender));
+        }
+        if !allowed(AiFeature::Commands) {
+            return done(Err(Refused::CommandsOff));
+        }
+        match ask {
+            Ask::Declare {
+                folder,
+                label,
+                command,
+                overrides,
+            } => {
+                if !folder.is_dir() {
+                    return done(Err(Refused::InvalidCommand));
+                }
+                let declared = self
+                    .commands
+                    .queue
+                    .declare(&folder, &label, &command, overrides);
+                if declared.is_ok() {
+                    self.save_commands();
+                }
+                done(declared.map_err(refused))
+            }
+            Ask::Run { folder, label } => {
+                let by = Asker {
+                    list: list.to_owned(),
+                    tab: from,
+                };
+                done(self.enqueue(&folder, &label, Some(by)).map_err(refused))
+            }
+            Ask::Stop(id) => {
+                let me = (list.to_owned(), from);
+                let by = self.commands.queue.run(id).and_then(|run| run.by.clone());
+                let mine = by.is_some_and(|by| {
+                    (by.list == me.0 && by.tab == me.1) || self.judge(&by.list, by.tab) == me
+                });
+                if !mine {
+                    return done(Err(Refused::NotYourCommand));
+                }
+                self.stop_command(id);
+                done(Ok(id))
+            }
+            Ask::List => encode_entries("command", &self.commands.entries(), self.commands.limit),
+        }
+    }
+
+    /// What the user did in a window.
+    pub(super) fn command_action(&mut self, action: CommandAction) {
+        match action {
+            CommandAction::Approve {
+                folder,
+                label,
+                command,
+                overrides,
+            } => {
+                let queue = &mut self.commands.queue;
+                if allowed(AiFeature::Commands)
+                    && queue.approve(&folder, &label, &command, overrides)
+                {
+                    self.save_commands();
+                } else {
+                    self.announce_commands();
+                }
+            }
+            CommandAction::Run { folder, label } => {
+                if allowed(AiFeature::Commands) {
+                    // Refused only when what was shown is over: the list says how it is.
+                    let _ = self.enqueue(&folder, &label, None);
+                }
+                self.announce_commands();
+            }
+            CommandAction::Stop(id) => self.stop_command(id),
+            CommandAction::Remove(id) => {
+                if self.commands.queue.remove(id) {
+                    self.save_commands();
+                }
+            }
+            CommandAction::Limit(limit) => {
+                let limit = Limit::from_stored(&limit.stored());
+                match command_store::save_limit(limit) {
+                    Ok(()) => self.commands.limit = limit,
+                    Err(e) => self.commands_failed(format!("cannot save the limit: {e}")),
+                }
+                self.announce_commands();
+            }
+        }
+    }
+
+    fn enqueue(&mut self, folder: &Path, label: &str, by: Option<Asker>) -> Result<u64, Rejected> {
+        let id = self.commands.queue.request(folder, label, by)?;
+        self.start_commands();
+        self.announce_commands();
+        Ok(id)
+    }
+
+    fn stop_command(&mut self, id: u64) {
+        if self.commands.queue.cancel(id)
+            && let Some(process) = self.commands.processes.get_mut(&id)
+        {
+            process.stopped = true;
+            platform::kill_group(&process.leader);
+        }
+        self.announce_commands();
+    }
+
+    /// Starts whatever its turn has come to.
+    fn start_commands(&mut self) {
+        loop {
+            let started = self.commands.queue.start();
+            if started.is_empty() {
+                return;
+            }
+            for id in started {
+                if let Err(e) = self.start_command(id) {
+                    let failed = Outcome::Failed(None, Duration::ZERO);
+                    self.commands.queue.finish(id, failed);
+                    self.commands_failed(format!("cannot run command {id}: {e}"));
+                }
+            }
+        }
+    }
+
+    fn start_command(&mut self, id: u64) -> io::Result<()> {
+        // Turned off while it waited.
+        if !allowed(AiFeature::Commands) {
+            return Err(io::Error::other("declared commands are turned off"));
+        }
+        let declared = self
+            .commands
+            .queue
+            .declaration(id)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let path = command_store::log_file(id)?;
+        let mut log = command_store::new_log(&path)?;
+        let started = spawn(
+            &self.env,
+            &declared.command,
+            &declared.folder,
+            log.try_clone()?,
+        );
+        let leader = started.inspect_err(|e| {
+            let _ = writeln!(log, "pr00fview: cannot start: {e}");
+        })?;
+        self.commands.processes.insert(
+            id,
+            Running {
+                leader,
+                started: Instant::now(),
+                stopped: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// Ends what finished, and warns about what takes too long.
+    pub(super) fn watch_commands(&mut self) {
+        let mut ended = Vec::new();
+        let mut late = Vec::new();
+        let commands = &mut self.commands;
+        for (&id, process) in &mut commands.processes {
+            let elapsed = process.started.elapsed();
+            let outcome = match process.leader.try_wait() {
+                Ok(None) => {
+                    if commands.queue.overdue(id, elapsed, commands.limit) {
+                        late.push(id);
+                    }
+                    continue;
+                }
+                _ if process.stopped => Outcome::Stopped(elapsed),
+                Ok(Some(status)) if status.success() => Outcome::Passed(elapsed),
+                Ok(Some(status)) => Outcome::Failed(status.code(), elapsed),
+                Err(_) => Outcome::Failed(None, elapsed),
+            };
+            ended.push((id, outcome));
+        }
+        let changed = !ended.is_empty() || !late.is_empty();
+        for &(id, outcome) in &ended {
+            self.commands.processes.remove(&id);
+            self.commands.warnings.retain(|w| w.id != id);
+            self.commands.queue.finish(id, outcome);
+        }
+        for id in late {
+            let by = self.commands.queue.run(id).and_then(|run| run.by.clone());
+            // The user's own run has no orchestrator: the window warns.
+            if let Some(by) = by {
+                let to = self.judge(&by.list, by.tab);
+                self.commands.warnings.push(Warning {
+                    id,
+                    to,
+                    typed: false,
+                    heard: false,
+                });
+            }
+        }
+        if !ended.is_empty() {
+            self.start_commands();
+            self.save_commands();
+        } else if changed || (self.commands.running() && self.commands.told.elapsed() >= TELL_EVERY)
+        {
+            self.announce_commands();
+        }
+        self.type_warnings();
+    }
+
+    /// Submits the warning to the prompt of who judges, once it can take it. It holds only
+    /// numbers: the command is text a program wrote.
+    fn type_warnings(&mut self) {
+        for index in 0..self.commands.warnings.len() {
+            let warning = &self.commands.warnings[index];
+            if warning.typed || warning.heard || !allowed(AiFeature::Notify) {
+                continue;
+            }
+            let (id, to) = (warning.id, warning.to.clone());
+            let Some(run) = self.commands.entry(id).and_then(|e| e.run) else {
+                continue;
+            };
+            let longest = self
+                .commands
+                .queue
+                .declaration(id)
+                .and_then(|d| d.longest)
+                .map_or_else(String::new, span);
+            let cpu = run.cpu.map_or_else(|| "an unknown".into(), span);
+            let line = format!(
+                "[Pr00fview] Command {id} has run {}, past its longest passing run of \
+                 {longest}, with {cpu} of processor time. It goes on. Run pr00fview --agents \
+                 command list to judge it, and pr00fview --agents command stop {id} only if \
+                 it is hung.",
+                span(run.elapsed)
+            );
+            if self.submit(&to, &line) {
+                self.commands.warnings[index].typed = true;
+            }
+        }
+    }
+
+    /// The commands `from` judges that passed their limit and it has not heard of.
+    pub(super) fn overdue_news(&mut self, list: &str, from: u64) -> Vec<CommandEntry> {
+        let mut fresh = Vec::new();
+        for warning in &mut self.commands.warnings {
+            if !warning.heard && warning.to.0 == list && warning.to.1 == from {
+                warning.heard = true;
+                fresh.push(warning.id);
+            }
+        }
+        fresh
+            .into_iter()
+            .filter_map(|id| self.commands.entry(id))
+            .collect()
+    }
+
+    fn save_commands(&mut self) {
+        let saved = match &self.commands.unreadable {
+            Some(why) => Err(why.clone()),
+            None => command_store::save(self.commands.queue.declarations())
+                .map_err(|e| format!("cannot save the declared commands: {e}")),
+        };
+        if let Err(why) = saved {
+            self.commands_failed(why);
+        }
+        self.announce_commands();
+    }
+
+    fn windows(&self) -> Vec<u64> {
+        let windows = self.clients.iter().filter(|(_, c)| c.window);
+        windows.map(|(id, _)| *id).collect()
+    }
+
+    fn commands_failed(&mut self, why: String) {
+        for id in self.windows() {
+            self.send(id, &Update::Failed(Fault::Service(why.clone())));
+        }
+    }
+
+    pub(super) fn send_commands(&mut self, client: u64) {
+        let update = Update::Commands(self.commands.entries(), self.commands.limit);
+        self.send(client, &update);
+        if let Some(why) = self.commands.unreadable.clone() {
+            self.send(client, &Update::Failed(Fault::Service(why)));
+        }
+    }
+
+    fn announce_commands(&mut self) {
+        self.commands.told = Instant::now();
+        let windows = self.windows();
+        if windows.is_empty() {
+            return;
+        }
+        let update = Update::Commands(self.commands.entries(), self.commands.limit);
+        for id in windows {
+            self.send(id, &update);
+        }
+    }
+}

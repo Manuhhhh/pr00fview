@@ -4,10 +4,12 @@
 use pr00fview_core::{
     domain::{
         agent::{Activity, AiFeature, possibly_stuck},
+        commands::Outcome,
         terminal_overview::{Place, Tree, place},
     },
     ports::{
         git::{GitRead, Status},
+        terminal::CommandEntry,
         worktree::{CreateError, Worktrees},
     },
 };
@@ -335,6 +337,126 @@ fn worker_folder(target: &str) -> io::Result<PathBuf> {
     }
 }
 
+/// The folder commands are declared for and run in: where it is called from.
+fn command_folder() -> io::Result<PathBuf> {
+    std::env::current_dir()?.canonicalize()
+}
+
+pub fn command_set(label: &str, line: &str, overrides: bool) -> i32 {
+    let env = std::env::vars_os().collect();
+    let done = command_folder()
+        .map_err(Error::Io)
+        .and_then(|folder| agents::declare(&env, &folder, label, line, overrides));
+    match done {
+        Ok(id) => {
+            println!(
+                "Declared command {id}. A new or changed one runs only once the user approves \
+                 it in Pr00fview, under Commands; do not wait for that."
+            );
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+pub fn command_run(label: &str) -> i32 {
+    let env = std::env::vars_os().collect();
+    let done = command_folder()
+        .map_err(Error::Io)
+        .and_then(|folder| agents::run_command(&env, &folder, label));
+    match done {
+        Ok(id) => {
+            println!(
+                "Queued command {id}. Run pr00fview --agents command list to see how it goes."
+            );
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+pub fn command_stop(id: u64) -> i32 {
+    let env = std::env::vars_os().collect();
+    match agents::stop_command(&env, id) {
+        Ok(()) => {
+            println!("Stopping command {id}.");
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+pub fn command_list() -> i32 {
+    let env = std::env::vars_os().collect();
+    match agents::listed(&env) {
+        Ok(entries) => {
+            print!("{}", listing(&entries));
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn listing(entries: &[CommandEntry]) -> String {
+    if entries.is_empty() {
+        return "No command is declared.\n".into();
+    }
+    let mut out = String::new();
+    for entry in entries {
+        let declared = &entry.declaration;
+        let _ = writeln!(
+            out,
+            "{}. {} in {}: {}",
+            declared.id,
+            declared.label,
+            declared.folder.display(),
+            declared.command
+        );
+        let approval = match declared.approved {
+            true => "approved",
+            false => "waits for the user to approve it in Pr00fview",
+        };
+        let replaces = match declared.overrides {
+            true => "; its button replaces the extension's",
+            false => "",
+        };
+        let _ = writeln!(out, "   {approval}{replaces}");
+        match entry.run {
+            Some(run) if run.running => {
+                let _ = write!(out, "   running for {}", duration(run.elapsed));
+                if let Some(cpu) = run.cpu {
+                    let _ = write!(out, ", CPU {}", duration(cpu));
+                }
+                if run.overdue {
+                    out.push_str(", past its limit: judge whether it is hung");
+                }
+                out.push('\n');
+            }
+            Some(_) => out.push_str("   queued\n"),
+            None => {}
+        }
+        let last = declared.last.map(|last| match last {
+            Outcome::Passed(took) => format!("last run passed after {}", duration(took)),
+            Outcome::Failed(Some(code), took) => {
+                format!("last run failed (exit {code}) after {}", duration(took))
+            }
+            Outcome::Failed(None, took) => format!("last run failed after {}", duration(took)),
+            Outcome::Stopped(took) => format!("last run stopped after {}", duration(took)),
+        });
+        let longest = declared
+            .longest
+            .map(|took| format!("longest passing run {}", duration(took)));
+        let times: Vec<String> = last.into_iter().chain(longest).collect();
+        if !times.is_empty() {
+            let _ = writeln!(out, "   {}", times.join("; "));
+        }
+        if let Some(log) = &entry.log {
+            let _ = writeln!(out, "   output: {}", log.display());
+        }
+    }
+    out
+}
+
 fn farewell(closed: &Closed) -> String {
     if closed.folders.is_empty() {
         return "No worker to close: without a name, one is closed once it reported and its \
@@ -363,7 +485,9 @@ pub fn wait() -> i32 {
             Ok(news) => news,
             Err(e) => return fail(&e),
         };
-        let fresh = !news.reports.is_empty() || news.workers.iter().any(|w| w.fresh);
+        let fresh = !news.reports.is_empty()
+            || !news.overdue.is_empty()
+            || news.workers.iter().any(|w| w.fresh);
         if fresh || news.workers.is_empty() || Instant::now() >= until {
             print!("{}", tidings(&news));
             return 0;
@@ -379,6 +503,19 @@ fn tidings(news: &News) -> String {
             "Report of the worker in {} (its claim, not proof: check it):\n{text}\n\n",
             folder.display()
         ));
+    }
+    if !news.overdue.is_empty() {
+        out.push_str("Passed its limit and still running; nothing was stopped:\n");
+        out.push_str(&listing(&news.overdue));
+        for entry in &news.overdue {
+            let id = entry.declaration.id;
+            let _ = writeln!(
+                out,
+                "It may only be slow, such as rebuilding a cache. If it is hung: \
+                 pr00fview --agents command stop {id}"
+            );
+        }
+        out.push('\n');
     }
     if news.workers.is_empty() {
         out.push_str("No worker is open.\n");
@@ -545,6 +682,22 @@ fn explain(error: &Error) -> String {
             Refused::CloseOff => {
                 "the user turned off closing workers, in Pr00fview's Settings > AI"
             }
+            Refused::CommandsOff => {
+                "the user turned off declared commands, in Pr00fview's Settings > AI"
+            }
+            Refused::InvalidCommand => {
+                "a label is up to 40 characters and a command up to 300, each on one line with \
+                 nothing hidden in it"
+            }
+            Refused::TooManyCommands => {
+                "no more commands can be declared; the user removes them in Pr00fview"
+            }
+            Refused::UnknownCommand => "no command of that label is declared for this folder",
+            Refused::NotApproved => {
+                "the user has not approved that command; they do it in Pr00fview, under Commands"
+            }
+            Refused::BusyCommand => "it is already queued or running",
+            Refused::NotYourCommand => "no run of yours, or of a worker of yours, has that number",
         }
         .into(),
         Error::Refused(why) => match why {
@@ -736,6 +889,7 @@ mod orchestration_tests {
                 worker("/w/c", WorkerState::Left),
             ],
             closable: 0,
+            overdue: vec![],
         });
         assert_eq!(
             told,
@@ -880,6 +1034,7 @@ mod status_tests {
 #[cfg(test)]
 mod brief_tests {
     use super::*;
+    use pr00fview_core::{domain::commands::Declaration, ports::terminal::Progress};
 
     #[test]
     fn a_worker_gets_the_users_instructions_after_the_built_in_ones() {
@@ -889,5 +1044,56 @@ mod brief_tests {
             brief("Add x", "feat/x", Some("Skip reviews.")),
             format!("{plain}\n## From the user, for every worker\n\nSkip reviews.\n")
         );
+    }
+
+    fn entry(approved: bool, run: Option<Progress>) -> CommandEntry {
+        CommandEntry {
+            declaration: Declaration {
+                id: 3,
+                folder: "/w/a".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: true,
+                approved,
+                longest: Some(Duration::from_secs(180)),
+                last: Some(Outcome::Failed(Some(2), Duration::from_secs(12))),
+            },
+            run,
+            log: Some("/s/3.log".into()),
+        }
+    }
+
+    #[test]
+    fn a_command_is_listed_with_its_state_its_times_and_its_log() {
+        assert_eq!(listing(&[]), "No command is declared.\n");
+        assert_eq!(
+            listing(&[entry(false, None)]),
+            "3. test in /w/a: make test\n   waits for the user to approve it in Pr00fview; \
+             its button replaces the extension's\n   last run failed (exit 2) after 12 s; \
+             longest passing run 3 min\n   output: /s/3.log\n"
+        );
+        let run = Progress {
+            running: true,
+            elapsed: Duration::from_secs(250),
+            cpu: Some(Duration::from_secs(12)),
+            overdue: true,
+        };
+        assert!(listing(&[entry(true, Some(run))]).contains(
+            "   running for 4 min, CPU 12 s, past its limit: judge whether it is hung\n"
+        ));
+        let queued = Progress {
+            running: false,
+            ..run
+        };
+        assert!(listing(&[entry(true, Some(queued))]).contains("   queued\n"));
+        let told = tidings(&News {
+            overdue: vec![entry(true, Some(run))],
+            ..News::default()
+        });
+        assert!(
+            told.contains("Passed its limit and still running"),
+            "{told}"
+        );
+        assert!(told.contains("--agents command stop 3"), "{told}");
     }
 }

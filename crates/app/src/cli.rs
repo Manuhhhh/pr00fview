@@ -3,12 +3,14 @@
 //! `pr00fview --install <extension-folder or GitHub link>` or
 //! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
-//! [--branch <branch>] | task done <number>]`.
+//! [--branch <branch>] | task done <number> |
+//! command set <label> <command> [--overrides] | command run <label> | command stop <number> |
+//! command list]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number>]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -43,6 +45,20 @@ pub enum Mode {
     },
     /// Mark a task of this project done and exit.
     TaskDone(u64),
+    /// Declare, queue, stop or list commands and exit.
+    Command(CommandMode),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CommandMode {
+    Set {
+        label: String,
+        command: String,
+        overrides: bool,
+    },
+    Run(String),
+    Stop(u64),
+    List,
 }
 
 /// The files to open when every argument names one: what a file manager passes.
@@ -90,6 +106,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
             [_, task, done, id] if task == "task" && done == "done" => {
                 Some(Mode::TaskDone(id.parse().ok()?))
             }
+            [_, command, rest @ ..] if command == "command" => {
+                command_mode(rest).map(Mode::Command)
+            }
             _ => None,
         };
     }
@@ -104,6 +123,29 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
             [root] => Some(Mode::Workspace(Some(root.into()))),
             _ => None,
         },
+    }
+}
+
+/// What follows `--agents command`.
+fn command_mode(args: &[String]) -> Option<CommandMode> {
+    let said = |text: &String| !text.trim().is_empty();
+    match args {
+        [set, label, command, flags @ ..] if set == "set" && said(label) && said(command) => {
+            let overrides = match flags {
+                [] => false,
+                [flag] if flag == "--overrides" => true,
+                _ => return None,
+            };
+            Some(CommandMode::Set {
+                label: label.clone(),
+                command: command.clone(),
+                overrides,
+            })
+        }
+        [run, label] if run == "run" && said(label) => Some(CommandMode::Run(label.clone())),
+        [stop, id] if stop == "stop" => Some(CommandMode::Stop(id.parse().ok()?)),
+        [list] if list == "list" => Some(CommandMode::List),
+        _ => None,
     }
 }
 
@@ -277,5 +319,47 @@ mod tests {
         assert_eq!(parsed(&["--agents", "close", " "]), None);
         assert_eq!(parsed(&["--agents", "spawn", "feat/x", " "]), None);
         assert_eq!(parsed(&["--agents", "report"]), None);
+    }
+
+    #[test]
+    fn commands_are_declared_run_stopped_and_listed() {
+        let parsed = |items: &[&str]| parse(argv(items));
+        let asked = |command| Some(Mode::Command(command));
+        let declared = |overrides| {
+            asked(CommandMode::Set {
+                label: "test".into(),
+                command: "make test".into(),
+                overrides,
+            })
+        };
+        let set = ["--agents", "command", "set", "test", "make test"];
+        assert_eq!(parsed(&set), declared(false));
+        assert_eq!(
+            parsed(&[&set[..], &["--overrides"]].concat()),
+            declared(true)
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test"]),
+            asked(CommandMode::Run("test".into()))
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "stop", "3"]),
+            asked(CommandMode::Stop(3))
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "list"]),
+            asked(CommandMode::List)
+        );
+        for wrong in [
+            &["--agents", "command"][..],
+            &["--agents", "command", "set", "test"],
+            &["--agents", "command", "set", " ", "ls"],
+            &["--agents", "command", "set", "test", " "],
+            &["--agents", "command", "set", "test", "ls", "--yes"],
+            &["--agents", "command", "stop", "x"],
+            &["--agents", "command", "approve", "1"],
+        ] {
+            assert_eq!(parsed(wrong), None, "{wrong:?}");
+        }
     }
 }

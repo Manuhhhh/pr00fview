@@ -176,6 +176,9 @@ pub(super) struct Terminals {
     pub(super) actions_menu: Option<ActionKind>,
     /// Where the button of the open list is: a press there closes it by itself.
     pub(super) actions_button: ScrollHandle,
+    /// The declared commands, as the service last told them.
+    pub(super) commands: Vec<pr00fview_core::ports::terminal::CommandEntry>,
+    pub(super) command_limit: pr00fview_core::domain::commands::Limit,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
@@ -237,6 +240,8 @@ impl Terminals {
             renaming: None,
             actions_menu: None,
             actions_button: ScrollHandle::new(),
+            commands: Vec::new(),
+            command_limit: Default::default(),
             collapsed: false,
             scroll: ScrollHandle::new(),
             height: zf(220.),

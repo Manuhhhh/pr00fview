@@ -1,8 +1,13 @@
 //! Asking the service to open workers, hearing from them and closing them.
 use super::{Env, Error, ask, wire};
 use crate::platform::{self, Folder};
-use pr00fview_core::domain::agent::{
-    AI_PREFERENCE, Activity, AiFeature, INSTRUCTIONS_FILE, MAX_INSTRUCTIONS,
+use crate::terminal::wire::{decode_entries, encode_entries};
+use pr00fview_core::{
+    domain::{
+        agent::{AI_PREFERENCE, Activity, AiFeature, INSTRUCTIONS_FILE, MAX_INSTRUCTIONS},
+        commands::Limit,
+    },
+    ports::terminal::CommandEntry,
 };
 use serde_json::{Value, json};
 use std::{
@@ -34,9 +39,22 @@ pub enum Refused {
     SpawnOff,
     /// The user turned off closing them.
     CloseOff,
+    /// The user turned off declared commands.
+    CommandsOff,
+    /// The folder, label or command cannot be shown as it would run.
+    InvalidCommand,
+    /// No more commands can be declared.
+    TooManyCommands,
+    UnknownCommand,
+    /// The user did not say yes to this command yet.
+    NotApproved,
+    /// It is already queued or running.
+    BusyCommand,
+    /// Neither the caller nor a worker of its asked for that run.
+    NotYourCommand,
 }
 
-const REFUSALS: [(Refused, &str); 11] = [
+const REFUSALS: [(Refused, &str); 18] = [
     (Refused::NoWindow, "window"),
     (Refused::UnknownSender, "sender"),
     (Refused::UnsafePath, "path"),
@@ -48,6 +66,13 @@ const REFUSALS: [(Refused, &str); 11] = [
     (Refused::Starting, "starting"),
     (Refused::SpawnOff, "spawnoff"),
     (Refused::CloseOff, "closeoff"),
+    (Refused::CommandsOff, "commandsoff"),
+    (Refused::InvalidCommand, "invalidcommand"),
+    (Refused::TooManyCommands, "toomany"),
+    (Refused::UnknownCommand, "nocommand"),
+    (Refused::NotApproved, "unapproved"),
+    (Refused::BusyCommand, "busy"),
+    (Refused::NotYourCommand, "notyours"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +147,8 @@ pub struct News {
     pub workers: Vec<Worker>,
     /// How many of its workers [`close`] would close without being named.
     pub closable: usize,
+    /// Commands it judges that just passed their limit. They go on until stopped.
+    pub overdue: Vec<CommandEntry>,
 }
 
 /// What [`close`] did.
@@ -140,7 +167,7 @@ pub(crate) fn encode_refused(is: &str, done: Result<(), Refused>) -> Value {
     json!({"is": is, "refused": code.map(|r| r.1)})
 }
 
-fn done(answer: &Value) -> Result<(), Error> {
+pub(super) fn done(answer: &Value) -> Result<(), Error> {
     match answer["refused"].as_str() {
         None => Ok(()),
         Some(code) => Err(REFUSALS
@@ -185,8 +212,10 @@ pub(crate) fn encode_news(news: &News) -> Value {
             })
         })
         .collect();
+    let overdue = encode_entries("overdue", &news.overdue, Limit::default());
     json!({
         "is": "news", "reports": reports, "workers": workers, "closable": news.closable,
+        "overdue": overdue["entries"],
     })
 }
 
@@ -347,6 +376,7 @@ pub fn news(env: &Env) -> Result<News, Error> {
         reports,
         workers,
         closable,
+        overdue: decode_entries(&answer["overdue"]),
     })
 }
 
