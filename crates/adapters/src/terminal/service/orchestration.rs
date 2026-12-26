@@ -155,9 +155,14 @@ pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel pl
     parallel waves with pr00fview --agents task add \"<title>\" --batch <wave>. \
     For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \
     with pr00fview --agents spawn <branch> \"<scope, checks and reporting>\" --task <number>. \
-    Each worktree holds one worker's branch; once its work is merged and verified and the \
-    worktree is unused, delete it with pr00fview --agents worktree remove <branch or folder>, \
-    never rm or git worktree remove. Keep a worktree still in use or holding unmerged work. \
+    Parallelize through these workers and never git worktree add, so the user sees them. \
+    Each worktree holds one worker's branch. Before merging one, read its diff and run its \
+    checks. Once it is merged and verified, leave no leftovers: \
+    pr00fview --agents close <branch>, then \
+    pr00fview --agents worktree remove <branch or folder>, never rm or git worktree remove, \
+    then git branch -d <branch>, never -D. Keep a worktree still in use or holding unmerged \
+    work. Before reporting the goal done, check pr00fview --agents worktree list and \
+    git branch --merged, clean what this goal left, and tell the user what you kept and why. \
     Respect approvals and limits. Avoid nested workers. Review reports with pr00fview --agents wait, \
     verify results before pr00fview --agents task done <number> and start newly unblocked work. \
     Keep simple or conflicting work sequential. Wait for a user goal. ";
@@ -245,7 +250,8 @@ impl Service {
             )
         });
         let text = if on { PLAN } else { STOP_PLANNING };
-        // At work it is written later, so it holds from the next prompt on.
+        // At work, or over what the user is writing, it is written later.
+        let busy = busy || !terminal.unwritten(self.quiet);
         let refused = worker
             || (on && !allowed(AiFeature::Spawn))
             || terminal.presence.is_none()
@@ -280,6 +286,7 @@ impl Service {
             let free = self.terminals.get(&name).is_some_and(|t| {
                 t.planning_owed.is_some_and(|owed| owed.1 == text)
                     && !matches!(t.presence.and_then(|p| p.activity), Some(Activity::Working))
+                    && t.unwritten(self.quiet)
             });
             if free
                 && self.leave(&name, text).is_ok()

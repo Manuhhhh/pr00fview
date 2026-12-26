@@ -1725,6 +1725,11 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(draft.contains("pr00fview --agents command run <label>"));
     assert!(draft.contains("pr00fview --agents worktree remove <branch or folder>"));
     assert!(draft.contains("never rm or git worktree remove"));
+    assert!(draft.contains("never git worktree add"));
+    assert!(draft.contains("read its diff"));
+    assert!(draft.contains("pr00fview --agents close <branch>"));
+    assert!(draft.contains("git branch -d <branch>, never -D"));
+    assert!(draft.contains("pr00fview --agents worktree list"));
     assert!(!draft.contains(['\r', '\n']));
     assert!(agents::list_with_planning(&it.boss).unwrap().1);
     assert!(!agents::list_with_planning(&it.worker).unwrap().1);
@@ -1732,6 +1737,22 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     until("off", || it.got().contains("Parallel planning is off"));
     assert!(!agents::list_with_planning(&it.boss).unwrap().1);
     assert!(!it.got().contains(['\r', '\n']));
+}
+
+#[test]
+fn what_is_pasted_waits_while_the_user_is_writing() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("done", Activity::Done);
+    press(&it.host, "a", false);
+    it.host.send(Command::Planning { tab: 1, on: true });
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!it.got().contains("task add"), "{:?}", it.got());
+    // Sent, the prompt is free and the instruction is left in it.
+    press(&it.host, "enter", false);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    until("the plan", || it.got().contains("task add"));
 }
 
 #[test]

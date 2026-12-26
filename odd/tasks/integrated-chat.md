@@ -34,6 +34,9 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - S19: "tengo permissions en allow all y lo mismo. Los tools de mcp no deben chequear los permisos del agente orignal para pedir permiso o no y agrega al accept edits un YOLO mode para aceptar TODO". Replaces the S6 assumption. Assumption: agent questions and plan approval are not permissions and still wait.
 - S20: "Quiero tambien que el chat integrado permita seleccionar texto".
 - S21: "suma que el parallel planning de contexto al agente sobre usar worktrees y eliminar con pr00fview de manera segura los que no se usan".
+- S22: "Parallel planning debe dar las instrucciones para que el agente use la integracion con worktrees de pr00fview para paralelizar e instrucciones para revisar y no llenar de ramas el entorno".
+- S23: "si te envian un reporte y estoy escribiendo aca mismo, el reporte se pega en ell chat a mitad de mi mensaje, no podes dejarlo como en queue al menos en el de terminal y en el integrado que se envie sin pasar por mi texto?"
+- S24: "y si arregla lo que me dijiste ahora": the follow-ups of review review-cd11ca0a31d1d120.
 
 ## Tasks
 
@@ -56,6 +59,9 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [ ] T17 rest of S14-S17: A3 A4 A5 B2 B3 B5(effort/model) B7 B8 C4 C5 D1-D3 E1 F1 F2
 - [x] T18 S20 inline (task 44) commit a65032c
 - [x] T19 S21 inline (task 45) (RED: planning draft lacked the removal command)
+- [ ] T20 S22 inline
+- [ ] T21 S23 inline
+- [ ] T22 S24 inline (task 49)
 
 ## Log
 
@@ -81,3 +87,4 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - 2026-12-26 protocol (Claude Code 2.1.357, control requests probed without a prompt): get_context_usage (totalTokens, maxTokens, isAutoCompactEnabled), get_usage (five_hour and seven_day utilization and resets_at), set_model, apply_flag_settings (effortLevel), set_max_thinking_tokens, background_tasks, stop_task answer success; accepted is not yet shown to take effect. pause is an unsupported subtype (B3). Not probed: /compact, AskUserQuestion answers, subagent events.
 - 2026-12-26 T16, T18, T19 checks: pr00fview 604, verify-core terminal_service 85, pr00fview-core, make lint passed; headless sway screenshots with a fake claude. Selection highlight not seen on screen (no pointer in headless sway; covered by a test with GPUI mouse events). Risk: item 3 (additive wire fields `queued`, `since`, command `unqueue`); no independent verifier or native review run.
 - 2026-12-26 native review review-cd11ca0a31d1d120 (e08f8c0..a65032c and docs; the whole branch exceeds the lens budget): approved, user granted. Follow-ups not fixed: queue drops a 21st prompt silently and loses all on agent failure (R1-001, R4-002, R4-003, R3-001); queued text has no byte bound (R1-002, R4-001, R3-002); editing a queued prompt can send it twice (R1-003, R4-005); the redraw loop can outlive the chat on screen (R4-004, R3-003); selection is not tied to a tab and dragging can stay on (R3-004, R3-005); Escape armed on one turn can cancel the next (R3-006).
+- L14 (2026-12-26): S22 and S23 verbatim, then "y si arregla lo que me dijiste ahora".

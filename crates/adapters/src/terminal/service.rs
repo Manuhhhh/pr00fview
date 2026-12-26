@@ -107,6 +107,8 @@ impl Drop for Client {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Draft {
     Unsent,
+    /// Only what Pr00fview pasted: the user wrote nothing there.
+    Left,
     /// The last thing typed was Enter.
     Submitted,
 }
@@ -194,6 +196,15 @@ impl Terminal {
             }
             None => self.draft.is_none() && !self.answering,
         }
+    }
+
+    /// Whether a paste nobody asked for now would land in a prompt the user is not writing.
+    /// Without this it goes in the middle of their message.
+    fn unwritten(&self, quiet: Duration) -> bool {
+        let agent = self.presence.map(|p| p.agent);
+        (self.draft != Some(Draft::Unsent) && !self.answering)
+            || agent.and_then(|a| self.emulator.input_is_empty(a)) == Some(true)
+                && self.prompt_free(quiet)
     }
 
     /// What runs below its agent. Read when asked, sent to who asked and not kept.
@@ -670,6 +681,13 @@ impl Service {
         if reports || self.spawned_by(&to, from) {
             return self.hold(to, message);
         }
+        if self
+            .terminals
+            .get(&to)
+            .is_some_and(|t| !t.unwritten(self.quiet))
+        {
+            return Err(Refusal::NotReady);
+        }
         self.leave(&to, &message).map(|()| agents::Told::Left)
     }
 
@@ -689,7 +707,11 @@ impl Service {
             .input
             .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
+        let untouched = matches!(terminal.draft, None | Some(Draft::Left));
         terminal.wrote(Draft::Unsent);
+        if untouched && terminal.draft == Some(Draft::Unsent) {
+            terminal.draft = Some(Draft::Left);
+        }
         terminal.typed_text(message);
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
