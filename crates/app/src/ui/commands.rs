@@ -212,6 +212,11 @@ impl Level {
     }
 }
 
+/// Whether the yes to `entry` can be taken back now: the service keeps one that is running.
+fn revocable(entry: &CommandEntry) -> bool {
+    entry.declaration.approved && !entry.run.is_some_and(|run| run.running)
+}
+
 impl ReviewView {
     fn permission_level(&self) -> Level {
         Level::of(super::ai::enabled(AiFeature::Commands), self.terminals.yolo)
@@ -603,6 +608,16 @@ impl ReviewView {
                 panel = panel.child(self.command_row(entry, cx));
             }
         }
+        let approved: Vec<_> = entries
+            .iter()
+            .filter(|e| level == Level::Ask && e.declaration.approved)
+            .collect();
+        if !approved.is_empty() {
+            panel = panel.child(heading(tr("Aprobados", "Approved")));
+            for entry in approved {
+                panel = panel.child(self.approved_row(entry, cx));
+            }
+        }
         // What a button of the bar just started is followed and stopped here.
         let running: Vec<_> = entries.iter().filter(|e| e.run.is_some()).collect();
         if !running.is_empty() {
@@ -664,6 +679,45 @@ impl ReviewView {
                     ),
             )
             .on_click(cx.listener(move |v, _, _, cx| v.choose_level(level, cx)))
+    }
+
+    /// An approved line, with the way to take its yes back.
+    fn approved_row(&self, entry: &CommandEntry, cx: &mut Context<Self>) -> Div {
+        let declared = &entry.declaration;
+        let id = declared.id;
+        let muted = |text: String| {
+            div()
+                .text_size(zpx(11.))
+                .text_color(rgb(ink::muted()))
+                .truncate()
+                .child(text)
+        };
+        let revoke = revocable(entry).then(|| {
+            let name = SharedString::from(format!("revoke-{id}"));
+            small_button(name, tr("Revocar", "Revoke").into(), true).on_click(
+                cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Remove(id), cx)),
+            )
+        });
+        row()
+            .flex_none()
+            .gap(zpx(8.))
+            .px(zpx(14.))
+            .py(zpx(4.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_color(rgb(ink::white()))
+                            .child(declared.label.clone()),
+                    )
+                    .child(muted(declared.command.clone()))
+                    .child(muted(declared.folder.display().to_string())),
+            )
+            .children(revoke)
     }
 
     /// A declaration that waits for a yes.
@@ -731,6 +785,34 @@ mod tests {
         assert_eq!(Level::of(true, false), Level::Ask);
         assert_eq!(Level::of(true, true), Level::AllowAll);
         assert_eq!(Level::of(false, true), Level::Blocked);
+    }
+
+    #[test]
+    fn a_yes_is_revoked_unless_its_command_is_running() {
+        let entry = |approved, running: Option<bool>| CommandEntry {
+            declaration: Declaration {
+                id: 1,
+                folder: "w".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                approved,
+                longest: None,
+                last: None,
+            },
+            run: running.map(|running| Progress {
+                running,
+                elapsed: Duration::ZERO,
+                overdue: false,
+                cpu: None,
+            }),
+            log: None,
+        };
+        assert!(revocable(&entry(true, None)));
+        // A queued run goes with the yes.
+        assert!(revocable(&entry(true, Some(false))));
+        assert!(!revocable(&entry(true, Some(true))));
+        assert!(!revocable(&entry(false, None)));
     }
 
     #[test]
