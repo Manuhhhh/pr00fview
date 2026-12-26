@@ -1,5 +1,7 @@
 //! The changes of the visible terminal's folder, beside it. Read only. The list of files and
 //! the diffs scroll on their own, under totals that stay put.
+mod preload;
+
 use super::navigation::{Panel, git_missing_text};
 use super::*;
 use crate::ui::theme::ink;
@@ -83,6 +85,34 @@ struct Kept {
     missing: bool,
     seen: Option<u64>,
     collapsed: HashSet<String>,
+    /// Order in which Git was last asked: the oldest is asked again first.
+    read: u64,
+}
+
+/// What a read says, for the screen or to keep.
+struct Shown {
+    status: Result<(), String>,
+    files: Vec<FileDiff>,
+    cut: bool,
+    missing: bool,
+}
+
+impl Shown {
+    fn of(read: io::Result<(Vec<FileDiff>, bool)>) -> Self {
+        let missing = read
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
+        let (status, (files, cut)) = match read {
+            Ok(read) => (Ok(()), read),
+            Err(e) => (Err(super::navigation::git_error(&e)), Default::default()),
+        };
+        Self {
+            status,
+            files,
+            cut,
+            missing,
+        }
+    }
 }
 
 pub(super) struct DiffPanel {
@@ -93,8 +123,14 @@ pub(super) struct DiffPanel {
     pub(super) slides: usize,
     /// Folder the content belongs to.
     folder: Option<PathBuf>,
-    /// The other folders already read.
+    /// The other folders already read, or preloaded.
     kept: HashMap<PathBuf, Kept>,
+    /// Counts the reads kept.
+    reads: u64,
+    /// A background read of another folder is running.
+    preloading: bool,
+    /// Moves when the folder or the colors change: a background read begun before is dropped.
+    generation: u64,
     epoch: u64,
     /// A read is running: the periodic one waits for it.
     loading: bool,
@@ -131,6 +167,9 @@ impl Default for DiffPanel {
             slides: 0,
             folder: None,
             kept: HashMap::new(),
+            reads: 0,
+            preloading: false,
+            generation: 0,
             epoch: 0,
             loading: false,
             seen: None,
@@ -352,6 +391,7 @@ impl ReviewView {
                     if v.terminals.shown && !v.terminals.diff.loading {
                         v.read_terminal_diff(true, cx);
                     }
+                    v.preload_diffs(cx);
                     v.poll_git_changes(cx);
                     v.poll_files(cx);
                 });
@@ -365,6 +405,12 @@ impl ReviewView {
 
     pub(super) fn load_terminal_diff(&mut self, cx: &mut Context<Self>) {
         self.read_terminal_diff(false, cx);
+    }
+
+    /// As [`Self::load_terminal_diff`] for another terminal on screen: what is in memory
+    /// stays as it is unless Git answers something else.
+    pub(super) fn follow_terminal_diff(&mut self, cx: &mut Context<Self>) {
+        self.read_terminal_diff(true, cx);
     }
 
     /// With `only_news`, an answer equal to the last one is dropped unprepared.
@@ -387,7 +433,8 @@ impl ReviewView {
         diff.epoch += 1;
         diff.loading = true;
         let epoch = diff.epoch;
-        if diff.folder.as_ref() != Some(&folder) {
+        let turned = diff.folder.as_ref() != Some(&folder);
+        if turned {
             diff.turn_to(folder.clone());
             self.load_notes(&folder, cx);
             self.mark_notes();
@@ -421,6 +468,8 @@ impl ReviewView {
                     }
                     v.follow_notes(&read, cx);
                     cx.notify();
+                } else if turned {
+                    v.follow_notes(&read, cx);
                 }
             })
             .ok();
@@ -1024,6 +1073,7 @@ impl DiffPanel {
     /// Keeps what the last folder showed and brings back what `folder` showed, if it was
     /// read before; Git is asked again either way.
     fn turn_to(&mut self, folder: PathBuf) {
+        self.generation += 1;
         if let (Some(old), Some(status)) = (self.folder.take(), self.status.take()) {
             let kept = Kept {
                 status,
@@ -1032,8 +1082,9 @@ impl DiffPanel {
                 missing: self.missing,
                 seen: self.seen,
                 collapsed: std::mem::take(&mut self.collapsed),
+                read: 0,
             };
-            self.kept.insert(old, kept);
+            self.keep(old, kept);
         }
         let kept = self.kept.remove(&folder);
         self.folder = Some(folder);
@@ -1059,22 +1110,12 @@ impl DiffPanel {
     }
 
     fn show(&mut self, read: io::Result<(Vec<FileDiff>, bool)>) {
-        self.missing = read
-            .as_ref()
-            .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported);
-        let (files, cut) = match read {
-            Ok(read) => {
-                self.status = Some(Ok(()));
-                read
-            }
-            Err(e) => {
-                self.status = Some(Err(super::navigation::git_error(&e)));
-                (Vec::new(), false)
-            }
-        };
         let selected = self.selected_text();
-        self.files = Arc::new(files);
-        self.cut = cut;
+        let shown = Shown::of(read);
+        self.status = Some(shown.status);
+        self.missing = shown.missing;
+        self.files = Arc::new(shown.files);
+        self.cut = shown.cut;
         self.rebuild();
         // A selection outlives a reload only while it still covers the same text.
         if self.selected_text() != selected {

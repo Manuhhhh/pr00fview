@@ -462,7 +462,7 @@ impl ReviewView {
         if matches!(self.terminals.link, Link::Unavailable(_)) {
             self.terminals.command(Command::Connect);
         }
-        self.load_terminal_diff(cx);
+        self.follow_terminal_diff(cx);
         // One made since they were last read, by an agent perhaps, is named too.
         self.load_trees(cx);
         self.sync_terminals();
@@ -906,6 +906,7 @@ impl ReviewView {
         for tab in self.terminals.sessions.remove(id) {
             self.terminals.command(Command::Close { tab });
         }
+        self.drop_closed_diffs();
         if self.terminals.selected == Some(id) {
             self.terminals.selected = successor;
             if self.terminals.shown {
