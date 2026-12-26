@@ -380,14 +380,26 @@ impl Service {
 
     fn set_yolo(&mut self, on: bool) {
         self.commands.queue.set_yolo(on);
+        // Allowing everything covers what the integrated agents already wait for.
+        if on {
+            self.grant_agents();
+        }
         for id in self.windows() {
             self.send(id, &Update::Yolo(on));
         }
         self.announce_commands();
     }
 
+    /// Everything is allowed: the footer's "Allow all".
+    pub(super) fn allows_all(&self) -> bool {
+        self.commands.queue.yolo()
+    }
+
     /// Yolo is on only while there is a window that shows it.
     pub(super) fn end_unseen_yolo(&mut self) {
+        if self.windows().is_empty() {
+            self.end_agent_yolo();
+        }
         if self.commands.queue.yolo() && self.windows().is_empty() {
             self.set_yolo(false);
         }

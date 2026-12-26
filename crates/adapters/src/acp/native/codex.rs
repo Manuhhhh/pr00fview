@@ -92,6 +92,8 @@ impl Protocol for Codex {
                 .map(|a| a.reply(choice == "accept"))
                 .into_iter()
                 .collect()),
+            // No modes here: what is granted is granted by Pr00fview.
+            Input::Mode(_) => Ok(Vec::new()),
             Input::Frame(v) => self.frame(v),
         }
     }

@@ -2,7 +2,7 @@
 //! conversation. Only a user answer may allow an outstanding tool request.
 use super::{Action, Input, Protocol};
 use pr00fview_core::domain::session::{
-    Ask, Choice, Happened, MAX_ASKS, Model, Options, Slash, ToolState, Usage,
+    Ask, Choice, Happened, MAX_ASKS, Model, Options, Slash, ToolState, Usage, YOLO,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -238,6 +238,11 @@ impl Claude {
         match frame["type"].as_str() {
             Some("control_response") => {
                 let response = &frame["response"];
+                // A mode it refuses does not end the conversation.
+                if response["request_id"] == "mode" && response["subtype"] != "success" {
+                    out.push(Action::Tell(Happened::ModeEnded));
+                    return Ok(());
+                }
                 if response["subtype"] != "success" {
                     return Err(response["error"]
                         .as_str()
@@ -353,6 +358,16 @@ impl Protocol for Claude {
                 out.push(control("stop", "interrupt"));
             }
             Input::Cancel => {}
+            Input::Mode(mode) => {
+                // Claude keeps asking in yolo: Pr00fview answers, and its deny rules stand.
+                let mode = if mode == YOLO { "default" } else { &mode };
+                if MODES.contains(&mode) {
+                    out.push(Action::Send(json!({
+                        "type":"control_request", "request_id":"mode",
+                        "request":{"subtype":"set_permission_mode","mode":mode}
+                    })));
+                }
+            }
             Input::Answer(ask, choice) => {
                 if let Some((id, input)) = self.pending.remove(&ask) {
                     out.push(permission(&id, (choice == "allow").then_some(input)));
@@ -541,5 +556,18 @@ mod tests {
         assert_eq!(sent(&actions[1])["request"]["subtype"], "interrupt");
         let late = session.handle(ask()).unwrap();
         assert_eq!(sent(&late[0])["response"]["response"]["behavior"], "deny");
+    }
+
+    #[test]
+    fn the_mode_changes_within_a_turn_and_yolo_is_never_told_to_claude() {
+        let mut session = turn();
+        for (chosen, told) in [("acceptEdits", "acceptEdits"), ("yolo", "default")] {
+            let out = session.handle(Input::Mode(chosen.into())).unwrap();
+            let request = &sent(&out[0])["request"];
+            assert_eq!(request["subtype"], "set_permission_mode");
+            assert_eq!(request["mode"], told);
+        }
+        let skip = Input::Mode("bypassPermissions".into());
+        assert!(session.handle(skip).unwrap().is_empty());
     }
 }

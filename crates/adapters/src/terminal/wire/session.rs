@@ -33,6 +33,9 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
         AgentCommand::Answer { tab, ask, choice } => {
             json!({"do": "agent", "act": "answer", "tab": tab, "ask": ask, "choice": choice})
         }
+        AgentCommand::Mode { tab, mode } => {
+            json!({"do": "agent", "act": "mode", "tab": tab, "mode": mode})
+        }
         AgentCommand::Cancel { tab } => json!({"do": "agent", "act": "cancel", "tab": tab}),
         AgentCommand::Restart {
             tab,
@@ -69,6 +72,10 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
             choice: value["choice"].as_str()?.into(),
         },
         "cancel" => AgentCommand::Cancel { tab },
+        "mode" => AgentCommand::Mode {
+            tab,
+            mode: value["mode"].as_str()?.into(),
+        },
         "restart" => AgentCommand::Restart {
             tab,
             options: read_options(&value["options"]),
@@ -270,6 +277,10 @@ mod tests {
                 choice: "once".into(),
             },
             AgentCommand::Cancel { tab: 1 },
+            AgentCommand::Mode {
+                tab: 1,
+                mode: "yolo".into(),
+            },
             AgentCommand::Restart {
                 tab: 1,
                 options: Options {

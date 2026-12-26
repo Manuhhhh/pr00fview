@@ -56,6 +56,7 @@ enum Order {
     Prompt(String),
     Answer(u64, String),
     Cancel,
+    Mode(String),
 }
 
 pub struct Session {
@@ -124,6 +125,10 @@ impl AgentSession for Session {
 
     fn answer(&self, ask: u64, choice: &str) {
         let _ = self.orders.try_send(Order::Answer(ask, choice.into()));
+    }
+
+    fn mode(&self, mode: &str) {
+        let _ = self.orders.try_send(Order::Mode(mode.into()));
     }
 
     fn cancel(&self) {
@@ -477,6 +482,8 @@ async fn talk(
                             json!({"outcome": "selected", "optionId": choice}),
                         )?;
                     }
+                    // This protocol has no modes: what is granted is granted by Pr00fview.
+                    Order::Mode(_) => {}
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
                         cancel_asks(&waiting)?;

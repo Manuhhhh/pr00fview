@@ -239,6 +239,7 @@ impl Protocol for Pi {
                 ));
             }
             Input::Cancel => {}
+            Input::Mode(_) => {}
             Input::Frame(frame) => self.event(&frame, &mut out)?,
         }
         Ok(out)

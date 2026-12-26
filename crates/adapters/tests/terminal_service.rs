@@ -3503,6 +3503,26 @@ fn an_integrated_agent_takes_a_prompt_asks_the_user_and_outlives_its_window() {
 }
 
 #[test]
+fn allowing_everything_answers_an_integrated_agent_until_it_is_taken_back() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    prompt(&host, "ask");
+    seen.reaches(&host, "the permission", |c| !c.asks.is_empty());
+    // What already waits is allowed too.
+    host.send(Command::Commands(CommandAction::Yolo(true)));
+    seen.reaches(&host, "the allowed turn", |c| {
+        c.phase == Phase::Ready && c.asks.is_empty() && said(c).contains(&"once")
+    });
+    prompt(&host, "ask");
+    seen.reaches(&host, "no question", |c| {
+        c.phase == Phase::Ready && said(c).iter().filter(|t| **t == "once").count() == 2
+    });
+    host.send(Command::Commands(CommandAction::Yolo(false)));
+    prompt(&host, "ask");
+    seen.reaches(&host, "the permission again", |c| !c.asks.is_empty());
+}
+
+#[test]
 fn stopping_a_turn_cancels_it_and_its_question() {
     let sandbox = Sandbox::new().with_fake_acp();
     let (host, mut seen) = started(&sandbox);

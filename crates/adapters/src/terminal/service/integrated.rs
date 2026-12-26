@@ -9,7 +9,7 @@ use crate::{
 use pr00fview_core::{
     domain::{
         agent::{Agent, Presence, chime},
-        session::{Conversation, Happened, Options, Phase},
+        session::{Conversation, Happened, Options, Phase, YOLO},
         terminal::TabState,
     },
     ports::{
@@ -83,6 +83,19 @@ impl Integrated {
         self.live() && self.session.is_some() && self.conversation.phase == Phase::Ready
     }
 
+    /// Answers for the user, in yolo mode or with everything allowed. True when it did.
+    fn grant(&mut self, all: bool) -> bool {
+        let yolo = self.conversation.options.mode.as_deref() == Some(YOLO);
+        let Some(session) = self.session.as_ref().filter(|_| all || yolo) else {
+            return false;
+        };
+        let granted = self.conversation.grant();
+        for (ask, choice) in &granted {
+            session.answer(*ask, choice);
+        }
+        !granted.is_empty()
+    }
+
     pub(super) fn agent(&self) -> Agent {
         self.agent
     }
@@ -141,6 +154,7 @@ impl Service {
                 options,
                 resume,
             } => self.restart_agent(id, (list.into(), tab), options, resume),
+            AgentCommand::Mode { tab, mode } => self.change_mode(&(list.into(), tab), mode),
             AgentCommand::Cancel { tab } => {
                 self.act(&(list.into(), tab), |conversation, session| {
                     if conversation.cancel() {
@@ -148,6 +162,53 @@ impl Service {
                     }
                 });
             }
+        }
+    }
+
+    /// Only Claude Code has modes; the change reaches the turn under way.
+    fn change_mode(&mut self, name: &Name, mode: String) {
+        let all = self.allows_all();
+        let Some(held) = self.agents.get_mut(name) else {
+            return;
+        };
+        let known = mode == YOLO || acp::native::claude::MODES.contains(&mode.as_str());
+        if held.agent != Agent::ClaudeCode || !known {
+            return;
+        }
+        let before = held.presence();
+        if let Some(session) = &held.session {
+            session.mode(&mode);
+        }
+        held.conversation.options.mode = Some(mode);
+        held.grant(all);
+        self.changed(name, before);
+    }
+
+    /// Answers what waits in every agent that may be granted without the user.
+    pub(super) fn grant_agents(&mut self) {
+        let all = self.allows_all();
+        let names: Vec<Name> = self.agents.keys().cloned().collect();
+        for name in names {
+            let Some(held) = self.agents.get_mut(&name) else {
+                continue;
+            };
+            let before = held.presence();
+            if held.grant(all) {
+                self.changed(&name, before);
+            }
+        }
+    }
+
+    /// Yolo ends with the last window, for the conversations too.
+    pub(super) fn end_agent_yolo(&mut self) {
+        let yolo = |held: &Integrated| held.conversation.options.mode.as_deref() == Some(YOLO);
+        let names = self.agents.iter().filter(|(_, held)| yolo(held));
+        let names: Vec<Name> = names.map(|(name, _)| name.clone()).collect();
+        for name in names {
+            if let Some(held) = self.agents.get_mut(&name) {
+                held.conversation.options.mode = None;
+            }
+            self.redraw(&name);
         }
     }
 
@@ -365,11 +426,14 @@ impl Service {
         let Some(name) = self.agent_name(serial) else {
             return;
         };
+        let all = self.allows_all();
         let Some(held) = self.agents.get_mut(&name) else {
             return;
         };
         let before = held.presence();
         held.conversation.apply(happened);
+        // Granted before anyone is told it waits.
+        held.grant(all);
         if held.conversation.phase == Phase::Ready
             && let Some(text) = held.first.take().or_else(|| held.queued.pop_front())
         {

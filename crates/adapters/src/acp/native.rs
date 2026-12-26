@@ -18,6 +18,7 @@ pub(super) enum Input {
     Prompt(String),
     Answer(u64, String),
     Cancel,
+    Mode(String),
     Frame(Value),
 }
 
@@ -77,6 +78,7 @@ pub(super) async fn talk(
                 Ok(Order::Prompt(text)) => Some(Input::Prompt(text)),
                 Ok(Order::Answer(id, choice)) => Some(Input::Answer(id, choice)),
                 Ok(Order::Cancel) => Some(Input::Cancel),
+                Ok(Order::Mode(mode)) => Some(Input::Mode(mode)),
                 Err(_) => None,
             })
         };

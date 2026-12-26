@@ -24,6 +24,15 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 
 - S13: "agrega al chat integrado la posibilidad de adjuntar archivos o pegar imagenes con ctrl+v".
 
+Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent apps." Claude Code first; a missing capability is hidden or disabled with the reason, never faked.
+
+- S14: A1 animated thinking with elapsed time; A2 progressive messages, partial Markdown without flicker; A3 per tool command, state and live time; A4 running subagents; A5 plan usage and reset times.
+- S15: B1 visible, editable, removable message queue; B2 Ctrl+B to background; B3 pause; B4 Esc twice cancels ("press again to cancel"); B5 permission and effort change while running; B6 command permissions from the footer; B7 arrows and Enter; B8 question cards.
+- S16: C1 Shift+Enter new line, Enter sends; C2 box grows then scrolls; C3 Ctrl+Left/Right move a word, never switch file tabs; C4 agent search; C5 effort slider.
+- S17: D1 Markdown and LaTeX; D2 image path hover preview; D3 Ctrl+click opens, Alt+click opens its location; E1 expanding scrolls but keeps the header; F1 outside click and Esc close popups without click-through; F2 context use, "Compacting...", compaction mark, manual and auto compaction, queued meanwhile.
+- S18: "correji visualmente los iconos del chat como el + y la flecha arriba, que cuando esta chico se centren verticalmente y cuando esta grande tenga un margen cosistente del extremo inferior y lateral".
+- S19: "tengo permissions en allow all y lo mismo. Los tools de mcp no deben chequear los permisos del agente orignal para pedir permiso o no y agrega al accept edits un YOLO mode para aceptar TODO". Replaces the S6 assumption. Assumption: agent questions and plan approval are not permissions and still wait.
+
 ## Tasks
 
 - [x] T1 S1 inline (Pr00fview task 28) commit 4f3c6d1
@@ -39,6 +48,10 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 - [x] T11 S11 inline (task 37) commit 2e99f23
 - [x] T12 S12 inline (task 39) commit 1f4e411 and its fix
 - [x] T13 S13 inline (task 40) commit 1f4e411 and its fix
+- [ ] T14 S19, B5 mode, B6 inline
+- [ ] T15 S18 inline
+- [ ] T16 S14-S16 first batch: A2, A1, C1-C3, B1, B4
+- [ ] T17 rest of S14-S17
 
 ## Log
 
@@ -53,3 +66,6 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 - L7 (2026-12-26): "[screenshot] el parallela planning sumalo al integrado cuando esta activo, solo dejalo en tasks cuando no lo esta"
 - L8 (2026-12-26): "Dale la capacidad, tambien agrega al chat integrado la posibilidad de adjuntar archivos o pegar imagenes con ctrl+v"
 - 2026-12-26 verification of 1f4e411: stuck switch, lost prompt, /resume instruction, tell to an integrated agent, text beside an image and Enter before the image was saved: fixed. The shared attachments folder is documented. /resume, Ctrl+V and early Enter have no test of their own. Visual check not done.
+- L9 (2026-12-26): round 2 request with requirements A1-F2 (S14-S17) and S18.
+- L10 (2026-12-26): "puse accept edits y sigue preguntando"
+- L11 (2026-12-26): S19 verbatim. Claude Code 2.1.357 accepts `set_permission_mode` without a restart (probed, no prompt sent).

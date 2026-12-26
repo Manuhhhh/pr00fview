@@ -127,6 +127,11 @@ pub enum AgentCommand {
         resume: Option<String>,
     },
     /// Stop the turn; the session goes on.
+    /// How its permissions are asked from now on, also during a turn.
+    Mode {
+        tab: u64,
+        mode: String,
+    },
     Cancel {
         tab: u64,
     },

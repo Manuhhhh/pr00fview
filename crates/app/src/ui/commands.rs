@@ -197,8 +197,8 @@ impl Level {
                 "Each new or changed command needs a yes",
             ),
             Self::AllowAll => tr(
-                "Todo comando declarado corre sin preguntar",
-                "Every declared command runs without asking",
+                "No se pide permiso: ni para comandos declarados ni al agente integrado",
+                "Nothing asks permission: declared commands and integrated agents",
             ),
         }
     }

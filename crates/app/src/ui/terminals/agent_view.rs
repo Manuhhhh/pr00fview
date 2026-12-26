@@ -11,7 +11,7 @@ use pr00fview_core::domain::markdown::Block;
 use pr00fview_core::{
     domain::{
         agent::Agent,
-        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage},
+        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage, YOLO},
     },
     ports::terminal::AgentCommand,
 };
@@ -76,6 +76,8 @@ enum Act {
     Open(Menu),
     Resume(String),
     Options(Options),
+    /// How permissions are asked from now on.
+    Mode(&'static str),
     /// A command of the agent's own, written in the box to be sent to it.
     Write(String),
 }
@@ -95,7 +97,7 @@ fn choosable(name: impl Into<String>, about: impl Into<String>, act: Act) -> Cho
 }
 
 /// The permission modes offered and what they are called; none skips every permission.
-fn modes() -> [(&'static str, &'static str, &'static str); 3] {
+fn modes() -> [(&'static str, &'static str, &'static str); 4] {
     [
         (
             "default",
@@ -113,6 +115,14 @@ fn modes() -> [(&'static str, &'static str, &'static str); 3] {
             tr(
                 "Planifica sin cambiar nada",
                 "Plans without changing anything",
+            ),
+        ),
+        (
+            YOLO,
+            "YOLO",
+            tr(
+                "Acepta todo sin preguntar, también borrar y ejecutar",
+                "Accepts everything without asking, deleting and running included",
             ),
         ),
     ]
@@ -607,7 +617,7 @@ impl ReviewView {
                 .into_iter()
                 .map(|(id, name, about)| {
                     let on = c.options.mode.as_deref().unwrap_or("default") == id;
-                    let act = options(&|o| o.mode = Some(id.into()));
+                    let act = Act::Mode(id);
                     choosable(marked(on, name), about, act)
                 })
                 .collect(),
@@ -700,6 +710,21 @@ impl ReviewView {
             }
             Act::New => (c.options.clone(), None),
             Act::Resume(id) => (c.options.clone(), Some(id)),
+            // Changed where it runs, so a turn under way goes on.
+            Act::Mode(mode) => {
+                if self.terminals.link == Link::Connected {
+                    let mode = mode.into();
+                    let change = AgentCommand::Mode { tab, mode };
+                    self.terminals.command(Command::Agent(change));
+                    if typed {
+                        input.update(cx, |input, cx| input.reset("", cx));
+                    }
+                    self.terminals.talks.menu = None;
+                    self.terminals.talks.chosen = Default::default();
+                    cx.notify();
+                }
+                return true;
+            }
             // The same conversation goes on with them.
             Act::Options(options) => (options, c.session.clone()),
         };
@@ -1037,13 +1062,15 @@ impl ReviewView {
                 .into_iter()
                 .find(|m| m.0 == mode)
                 .map_or("", |m| m.1);
+            let yolo = c.options.mode.as_deref() == Some(YOLO);
             let model = c.options.model.as_deref().unwrap_or("default");
             let model = c.models.iter().find(|m| m.id == model);
             let model = model.map_or(tr("Modelo", "Model").into(), |m| m.name.clone());
             let effort = c.options.effort.clone();
             let effort = effort.unwrap_or_else(|| "Effort".into());
             [
-                self.chat_chooser("agent-mode", format!("{mode} ▾"), Menu::Mode, cx),
+                self.chat_chooser("agent-mode", format!("{mode} ▾"), Menu::Mode, cx)
+                    .when(yolo, |el| el.text_color(rgb(ink::red()))),
                 self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx),
                 self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx),
             ]

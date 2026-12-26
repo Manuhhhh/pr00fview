@@ -74,12 +74,15 @@ pub enum Phase {
     Over,
 }
 
+/// The mode in which no permission is asked of the user.
+pub const YOLO: &str = "yolo";
+
 /// What the user chose for an agent; what is not chosen is the agent's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// How it asks permissions. None of them may skip them all.
+    /// How it asks permissions; [`YOLO`] grants them all, in Pr00fview and not in the agent.
     pub mode: Option<String>,
 }
 
@@ -225,6 +228,24 @@ impl Conversation {
             .iter()
             .position(|a| a.id == ask && a.choices.iter().any(|c| c.id == choice));
         found.map(|at| self.asks.remove(at)).is_some()
+    }
+
+    /// Takes every permission that may be given without the user, with the choice that
+    /// allows it. A question and the approval of a plan are the user's to decide.
+    pub fn grant(&mut self) -> Vec<(u64, String)> {
+        let mut granted = Vec::new();
+        self.asks.retain(|ask| {
+            let first = ask.title.lines().next();
+            let decides = matches!(first, Some("AskUserQuestion" | "ExitPlanMode"));
+            match ask.choices.iter().find(|c| c.allows).filter(|_| !decides) {
+                Some(choice) => {
+                    granted.push((ask.id, choice.id.clone()));
+                    false
+                }
+                None => true,
+            }
+        });
+        granted
     }
 
     /// The user stops the turn: what it asked is no longer to be answered.
@@ -640,5 +661,24 @@ mod tests {
         let held: usize = conversation.entries.iter().map(Entry::len).sum();
         assert_eq!(conversation.entries.len(), 1);
         assert!(held <= MAX_TEXT);
+    }
+
+    #[test]
+    fn granting_takes_permissions_and_leaves_what_only_the_user_decides() {
+        let mut conversation = Conversation::default();
+        conversation.apply(Happened::Ready);
+        conversation.prompt("go");
+        for (id, title) in [
+            (1, "mcp__docs__read\n{}"),
+            (2, "AskUserQuestion\n{}"),
+            (3, "ExitPlanMode\n{}"),
+        ] {
+            let title = title.into();
+            conversation.apply(Happened::Asked(Ask { id, title, ..ask() }));
+        }
+        let allows = ask().choices.iter().find(|c| c.allows).unwrap().id.clone();
+        assert_eq!(conversation.grant(), [(1, allows)]);
+        let waiting: Vec<_> = conversation.asks.iter().map(|a| a.id).collect();
+        assert_eq!(waiting, [2, 3]);
     }
 }
