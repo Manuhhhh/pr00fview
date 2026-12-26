@@ -40,7 +40,7 @@ Decisions (2026-12-25, user):
 - **S25.** "Esto sigue siendo proofview, el aviso no tiene sentido" (screenshot: "Changes from feat-integrated-agent — the open project is proofview" over the diff of a worktree of the same project).
 - **S26.** "quiero que en el footer abajo a la izquierda figure si corre algun LSP".
 - **S27.** "Si hay mas de un LSP instalado para el archivo, que se pueda seleccionar". Assumption: from the footer entry, choose one server or all (today's behavior, the default); remembered per file suffix.
-- **S28.** "este boton tambien deberia ser sessions, ya que cumple la misma funcion que el otro, de hecho me gustaria que se pueda configurar si existe uno otro o ambos" (screenshot: the footer >_ button), "Y que por defecto venga solo el que hoy es terminal", "Es el de la barra laterlal": the side bar entry and the footer button are both Sessions; a setting shows the side bar one, the footer one or both; only the side bar one by default. Assumption: the footer button opens the same sessions list as the side bar one.
+- **S28.** "este boton tambien deberia ser sessions, ya que cumple la misma funcion que el otro, de hecho me gustaria que se pueda configurar si existe uno otro o ambos" (screenshot: the footer >_ button), "Y que por defecto venga solo el que hoy es terminal", "Es el de la barra laterlal": Then "Me refiero a que el de la barra lateral es lo mismo que el panel de sessions" and "Esos alternar, la terminal del footer no la toques". So: the two alternate, the side bar Terminals panel (renamed Sessions) and the Sessions list; a setting shows one, the other or both; the side bar one by default. They are not merged. The footer >_ terminal button does not change.
 
 ## Tasks
 
@@ -107,3 +107,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the requests quoted in S24, S25 and S26.
 - 2026-12-26 (user, verbatim): the request quoted in S27.
 - 2026-12-26 (user, verbatim): the three messages quoted in S28.
+- 2026-12-26 (user, verbatim): "Me refiero a que el de la barra lateral es lo mismo que el panel de sessions", "Esos alternar, la terminal del footer no la toques".
