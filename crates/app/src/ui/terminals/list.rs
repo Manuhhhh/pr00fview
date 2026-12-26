@@ -668,7 +668,10 @@ impl ReviewView {
 #[cfg(all(test, target_os = "linux"))]
 mod layout_tests {
     use super::*;
-    use crate::ui::{editor_regressions::plain_view, settings::set_zoom};
+    use crate::ui::{
+        editor_regressions::plain_view,
+        settings::{SessionsView, set_sessions_view, set_zoom},
+    };
     use gpui::{AppContext, Render, Window};
     use std::{cell::Cell, path::Path, rc::Rc};
 
@@ -689,6 +692,8 @@ mod layout_tests {
         let kept = height.clone();
         gpui_platform::headless().run(move |cx| {
             set_zoom(zoom);
+            // The block is only there when the list is chosen.
+            set_sessions_view(Some(SessionsView::List.code()));
             let view = cx.new(|cx| plain_view(Path::new("demo"), "x", cx));
             let seen = view.update(cx, |v, _| {
                 v.terminals.height = wanted;

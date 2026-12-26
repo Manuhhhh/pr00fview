@@ -569,9 +569,18 @@ impl ReviewView {
         self.rename_tab(tab, window, cx);
     }
 
+    /// Opens the side bar where the rows of the sessions are: the list goes under any panel,
+    /// and without it only their own panel has them.
+    pub(super) fn show_session_rows(&mut self) {
+        self.nav.ensure_panel();
+        if !super::settings::sessions_view().has_list() {
+            self.nav.show_terminals();
+        }
+    }
+
     /// Edits the name of a terminal in the list, bringing its row into sight.
     pub(super) fn name_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.nav.ensure_panel();
+        self.show_session_rows();
         self.terminals.collapsed = false;
         let query = self.terminals.query(cx);
         if !self.terminals.sessions.matching(query).any(|s| s.id == id) {

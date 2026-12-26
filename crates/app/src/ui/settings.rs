@@ -35,6 +35,8 @@ pub const WRAP: &str = "wrap";
 pub const HIDDEN_FILES: &str = "hidden-files";
 /// What the panel beside the terminal shows: the diff or the tasks.
 pub const BESIDE_VIEW: &str = "beside-view";
+/// Where the side bar shows the sessions.
+pub const SESSIONS_VIEW: &str = "sessions-view";
 /// The native extension that is an interface preference.
 /// What the Git panel of each repository was last left showing.
 pub const HISTORY: &str = "git-history";
@@ -113,7 +115,38 @@ fn remember_git_view(root: &Path, tab: GitTab, filter: PrFilter) -> String {
     })
 }
 
+/// Where the side bar shows the sessions: in their own panel, in the list under the other
+/// panels, or both.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionsView {
+    #[default]
+    Panel,
+    List,
+    Both,
+}
+
+impl SessionsView {
+    pub const ALL: [Self; 3] = [Self::Panel, Self::List, Self::Both];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Panel => "panel",
+            Self::List => "list",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn has_panel(self) -> bool {
+        self != Self::List
+    }
+
+    pub fn has_list(self) -> bool {
+        self != Self::Panel
+    }
+}
+
 thread_local! {
+    static SESSIONS: Cell<SessionsView> = const { Cell::new(SessionsView::Panel) };
     static PERCENT: Cell<u16> = const { Cell::new(DEFAULT_ZOOM) };
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
     static REDUCED: Cell<bool> = const { Cell::new(false) };
@@ -309,6 +342,18 @@ pub fn set_tasks_beside(stored: Option<&str>) {
     TASKS_BESIDE.set(stored.is_some_and(|code| code.trim() == "tasks"));
 }
 
+pub fn sessions_view() -> SessionsView {
+    SESSIONS.get()
+}
+
+/// Anything not stored by us is the panel.
+pub fn set_sessions_view(stored: Option<&str>) {
+    let chosen = SessionsView::ALL
+        .into_iter()
+        .find(|at| stored.is_some_and(|code| code.trim() == at.code()));
+    SESSIONS.set(chosen.unwrap_or_default());
+}
+
 pub fn hidden_files() -> bool {
     HIDDEN.get()
 }
@@ -421,6 +466,11 @@ impl ReviewView {
     pub(super) fn choose_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
         set_wrapped(on);
         self.persist(WRAP, wrap_code(on).into(), cx);
+    }
+
+    pub(super) fn choose_sessions_view(&mut self, at: SessionsView, cx: &mut Context<Self>) {
+        set_sessions_view(Some(at.code()));
+        self.persist(SESSIONS_VIEW, at.code().into(), cx);
     }
 
     pub(super) fn choose_hidden_files(&mut self, on: bool, cx: &mut Context<Self>) {

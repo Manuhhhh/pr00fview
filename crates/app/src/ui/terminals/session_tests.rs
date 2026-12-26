@@ -2306,3 +2306,44 @@ fn the_panel_beside_the_terminal_keeps_the_chosen_view_and_lists_the_tasks() {
         assert!(v.tasks_view());
     });
 }
+
+#[test]
+fn the_sessions_show_in_their_panel_unless_chosen_otherwise() {
+    use crate::ui::preferences_view::{Setting, found_settings};
+    use crate::ui::settings::{self, SessionsView};
+    with_view(|v, cx| {
+        let load = |stored: Option<&'static str>| {
+            crate::ui::load_preferences(move |name| match (name, stored) {
+                (settings::SESSIONS_VIEW, Some(code)) => Ok(code.into()),
+                _ => Err(io::ErrorKind::NotFound.into()),
+            });
+            let chosen = settings::sessions_view();
+            (chosen.has_panel(), chosen.has_list())
+        };
+        assert_eq!(load(None), (true, false));
+        assert_eq!(load(Some("unknown")), (true, false));
+        assert_eq!(load(Some("list")), (false, true));
+        assert_eq!(load(Some("both\n")), (true, true));
+
+        v.choose_sessions_view(SessionsView::List, cx);
+        assert_eq!(settings::sessions_view(), SessionsView::List);
+        let stored = v.unsaved.get(settings::SESSIONS_VIEW);
+        assert_eq!(stored.map(String::as_str), Some("list"));
+        assert!(found_settings("sessions").contains(&Setting::SessionsView));
+    });
+}
+
+#[test]
+fn a_session_is_renamed_where_its_row_is_on_screen() {
+    use crate::ui::settings::{self, SessionsView};
+    with_view(|v, _| {
+        v.nav.show_files();
+        v.show_session_rows();
+        assert!(v.nav.shows(Panel::Terminals));
+
+        settings::set_sessions_view(Some(SessionsView::Both.code()));
+        v.nav.show_files();
+        v.show_session_rows();
+        assert!(v.nav.shows(Panel::Files));
+    });
+}

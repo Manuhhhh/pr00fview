@@ -218,7 +218,9 @@ impl ReviewView {
                 false => el.child(div().flex_1()),
             })
             .child(self.projects_button(cx))
-            .child(self.terminals_button(cx))
+            .when(settings::sessions_view().has_panel(), |el| {
+                el.child(self.terminals_button(cx))
+            })
             .child(self.settings_button(cx))
     }
 
@@ -246,7 +248,7 @@ impl ReviewView {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
-            .tooltip(|_, cx| cx.new(|_| Hint(tr("Terminales", "Terminals"))).into())
+            .tooltip(|_, cx| cx.new(|_| Hint(tr("Sesiones", "Sessions"))).into())
             .when(active, |el| el.bg(rgb(ink::selected())))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_panel(Panel::Terminals, w, cx)))
             .child(icon(Icon::Terminal, ink::text()))
@@ -304,7 +306,7 @@ impl ReviewView {
             Panel::Git => tr("Cambios de Git", "Git changes").into(),
             Panel::Search => tr("Buscar", "Search").into(),
             Panel::Extensions => tr("Extensiones", "Extensions").into(),
-            Panel::Terminals => tr("Terminales", "Terminals").into(),
+            Panel::Terminals => tr("Sesiones", "Sessions").into(),
             Panel::Settings => tr("Configuración", "Settings").into(),
             Panel::Extension(at) => self.surface_title(at),
         };
@@ -436,10 +438,9 @@ impl ReviewView {
                         Panel::Settings => {
                             (Field::Settings, tr("Buscar ajustes", "Search settings"))
                         }
-                        Panel::Terminals => (
-                            Field::Terminals,
-                            tr("Buscar terminales", "Search terminals"),
-                        ),
+                        Panel::Terminals => {
+                            (Field::Terminals, tr("Buscar sesiones", "Search sessions"))
+                        }
                         _ => (Field::Code, tr("Buscar en el proyecto", "Search project")),
                     };
                     el.child(
@@ -474,9 +475,10 @@ impl ReviewView {
                     }),
             )
             // The terminals panel lists them all already.
-            .when(panel != Panel::Terminals, |el| {
-                el.child(self.terminal_block(cx))
-            })
+            .when(
+                panel != Panel::Terminals && settings::sessions_view().has_list(),
+                |el| el.child(self.terminal_block(cx)),
+            )
     }
 
     fn file_tree(&self, cx: &mut Context<Self>) -> Div {
