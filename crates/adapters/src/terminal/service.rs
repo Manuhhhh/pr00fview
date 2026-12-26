@@ -859,10 +859,15 @@ impl Service {
             let text = if press.key == "enter" { "" } else { text };
             if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
                 terminal.typed_text(text);
-                // Ctrl+V attaches what the clipboard holds.
-                let writes = !(press.control || press.alt) && text.chars().count() == 1;
-                terminal.undrawn |=
-                    writes || press.key == "space" || press.control && press.key == "v";
+                // Ctrl+V attaches what the clipboard holds. A blank is nothing to lose, and
+                // what answers a question never reaches the prompt.
+                let writes = !(press.control || press.alt)
+                    && text.chars().count() == 1
+                    && !text.trim().is_empty();
+                let asked =
+                    terminal.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply);
+                let attaches = press.control && press.key == "v";
+                terminal.undrawn |= !asked && press.key != "space" && (writes || attaches);
             }
         }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));

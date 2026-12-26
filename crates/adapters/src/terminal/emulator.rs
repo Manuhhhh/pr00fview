@@ -146,8 +146,9 @@ impl Emulator {
         Some(self.shows_empty_input(glyph, own_cursor))
     }
 
-    /// Whether the input line of `agent` shows something written: a row below a rule, with
-    /// its glyph, the cursor on it, and text that is not a placeholder.
+    /// Whether the input of `agent` shows something written: between the rule above the
+    /// cursor and the one below, anything but its glyph and a placeholder. That takes in a
+    /// draft of several rows, and the other glyph of a shell command.
     pub fn shows_input_text(&self, agent: Agent) -> bool {
         let (glyph, own_cursor) = match agent {
             Agent::ClaudeCode => ('\u{276f}', true),
@@ -155,21 +156,25 @@ impl Emulator {
             _ => return false,
         };
         let grid = self.term.grid();
-        let line = grid.cursor.point.line;
-        if line.0 < 1 || self.term.columns() < 3 {
+        let cursor = grid.cursor.point.line.0;
+        if self.term.columns() < 3 {
             return false;
         }
-        let above = |c| grid[Line(line.0 - 1)][Column(c)].c == '\u{2500}';
-        let cell = |column: usize| &grid[line][Column(column)];
-        above(0)
-            && above(1)
-            && cell(0).c == glyph
-            && (2..self.term.columns()).any(|column| {
-                let cell = cell(column);
-                !matches!(cell.c, ' ' | '\u{a0}')
-                    && !cell.flags.contains(Flags::DIM)
-                    && !(own_cursor && cell.flags.contains(Flags::INVERSE))
+        let rule = |line: &i32| (0..2).all(|c| grid[Line(*line)][Column(c)].c == '\u{2500}');
+        let above = (0..cursor).rev().find(rule);
+        let below = (cursor + 1..self.term.screen_lines() as i32).find(rule);
+        let (Some(above), Some(below)) = (above, below) else {
+            return false;
+        };
+        (above + 1..below).any(|line| {
+            (0..self.term.columns()).any(|column| {
+                let cell = &grid[Line(line)][Column(column)];
+                !(matches!(cell.c, ' ' | '\u{a0}')
+                    || column == 0 && cell.c == glyph
+                    || cell.flags.contains(Flags::DIM)
+                    || own_cursor && cell.flags.contains(Flags::INVERSE))
             })
+        })
     }
 
     /// The one shape that is empty: between two rules, a row with the glyph, a blank, the
