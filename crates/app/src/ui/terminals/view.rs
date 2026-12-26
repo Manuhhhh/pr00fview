@@ -1,7 +1,7 @@
 //! The visible terminal: its header, tabs, state and screen, with the diff beside it.
 use super::Renaming;
 use super::{
-    list::{activity_color, activity_text},
+    list::{Name, activity_color, activity_text},
     *,
 };
 use crate::ui::new_terminal::Plus;
@@ -10,7 +10,7 @@ use crate::ui::windows::{self, WindowRef};
 use gpui::{
     Animation, AnimationExt, PathBuilder, Pixels, Point, canvas, ease_in_out, point, px, relative,
 };
-use pr00fview_core::domain::agent::AiFeature;
+use pr00fview_core::domain::agent::{Agent, AiFeature};
 use pr00fview_core::{
     domain::terminal::Tab,
     ports::terminal::{Fault, Unavailable},
@@ -124,27 +124,57 @@ fn role_badge(role: Role, text: &'static str) -> Div {
         .child(text)
 }
 
-/// The agent of a tab and what it is doing, cut short where they do not fit.
-fn agent_label(agent: Presence) -> Div {
+/// The icon that stands for a tab: whose it is, and in its color what that agent is doing.
+pub(in crate::ui) struct TabMark {
+    pub icon: Icon,
+    pub color: u32,
+    /// The agent and its state in words, for the tooltip.
+    pub hint: String,
+    /// Its agent waits for an answer: working is yellow too, so this one is filled.
+    pub asks: bool,
+}
+
+impl TabMark {
+    /// `agent` is `None` for a plain shell.
+    fn of(agent: Option<Presence>) -> Self {
+        let Some(Presence { agent, activity }) = agent else {
+            return Self {
+                icon: Icon::Terminal,
+                color: ink::muted(),
+                hint: "Terminal".into(),
+                asks: false,
+            };
+        };
+        Self {
+            icon: match agent {
+                Agent::Codex => Icon::AgentCodex,
+                Agent::ClaudeCode => Icon::AgentClaudeCode,
+                Agent::OpenCode => Icon::AgentOpenCode,
+                Agent::Antigravity => Icon::AgentAntigravity,
+                Agent::Pi => Icon::AgentPi,
+            },
+            color: match activity {
+                Some(Activity::Working) => ink::amber(),
+                other => activity_color(other),
+            },
+            hint: format!("{}: {}", agent.name(), activity_text(activity)),
+            asks: activity == Some(Activity::AwaitingReply),
+        }
+    }
+}
+
+fn mark_icon(id: u64, mark: TabMark) -> gpui::Stateful<Div> {
+    let hint = gpui::SharedString::from(mark.hint);
+    let color = if mark.asks { ink::page() } else { mark.color };
     row()
-        .min_w_0()
-        .overflow_hidden()
-        .gap(zpx(4.))
-        .text_size(zpx(11.))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(ink::muted()))
-                .child(agent.agent.name()),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(activity_color(agent.activity)))
-                .child(activity_text(agent.activity)),
-        )
+        .id(("tab-agent", id as usize))
+        .flex_none()
+        .justify_center()
+        .size(zpx(20.))
+        .rounded(zpx(4.))
+        .when(mark.asks, |el| el.bg(rgb(mark.color)))
+        .tooltip(move |_, cx| cx.new(|_| Name(hint.clone())).into())
+        .child(icon(mark.icon, color))
 }
 
 impl ReviewView {
@@ -383,6 +413,21 @@ impl ReviewView {
         )
     }
 
+    pub(in crate::ui) fn tab_mark(&self, tab: u64) -> TabMark {
+        let mut agent = self.terminals.agent(tab);
+        // An integrated agent is OpenCode, also before it says anything.
+        if agent.is_none()
+            && self.terminals.sessions.is_integrated(tab)
+            && crate::ui::ai::enabled(AiFeature::Agents)
+        {
+            agent = Some(Presence {
+                agent: Agent::OpenCode,
+                activity: None,
+            });
+        }
+        TabMark::of(agent)
+    }
+
     /// The tabs of the selected terminal and of its workers, shown over the code and over
     /// the terminal.
     pub(in crate::ui) fn terminal_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -450,6 +495,7 @@ impl ReviewView {
                         v.rename_tab(id, w, cx);
                     }
                 }))
+                .child(mark_icon(id, self.tab_mark(id)))
                 .children(role.map(|role| role_badge(role, role.badge())))
                 .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
                     // A click places the cursor; it must not reach the tab.
@@ -472,7 +518,6 @@ impl ReviewView {
                         .child(self.bar_label(owner, id))
                         .into_any_element()
                 })
-                .children(self.terminals.agent(id).map(agent_label))
                 // Which tab the panel under the code shows. Pressing another puts it there;
                 // pressing that one leaves none chosen, so the panel opens with a new one.
                 .children((!self.terminals.shown).then(|| {
@@ -654,11 +699,17 @@ impl ReviewView {
             .bg(rgb(ink::panel()))
             .h(zpx(28.))
             .child(
+                row()
+                    .flex_none()
+                    .pl(zpx(8.))
+                    .child(mark_icon(tab.id, self.tab_mark(tab.id))),
+            )
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .px(zpx(12.))
+                    .px(zpx(8.))
                     .text_size(zpx(12.))
                     .text_color(rgb(ink::muted()))
                     .child(title),
@@ -849,8 +900,15 @@ mod tests {
                 .w(px(windows::MIN_WINDOW + ROLE_ROOM))
                 .gap(px(8.))
                 .child(div().flex_none().w(px(7.)))
+                .child(mark_icon(1, TabMark::of(Some(agent))))
                 .child(role_badge(role, role.badge()))
-                .child(agent_label(agent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child("feat/a-long-title"),
+                )
                 .child(button())
                 .child(button())
                 .on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds)

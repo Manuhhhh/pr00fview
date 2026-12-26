@@ -3203,3 +3203,58 @@ fn the_plus_offers_what_is_installed_and_enabled() {
     });
     assert!(done.get());
 }
+
+#[test]
+fn the_icon_of_a_tab_names_its_agent_and_takes_the_color_of_its_state() {
+    use crate::ui::style::Icon;
+    use crate::ui::theme::ink;
+    with_view(|v, cx| {
+        let (host, [(main, _), _]) = connected(v, cx);
+        let tab = agent_tab(v, &host, main, Activity::Working, cx);
+        let mark = v.tab_mark(tab);
+        assert_ne!(mark.icon, Icon::Terminal);
+        let agent = v.terminals.agent(tab).unwrap().agent.name();
+        for (activity, color, asks) in [
+            (Activity::Working, ink::amber(), false),
+            (Activity::AwaitingReply, ink::amber(), true),
+            (Activity::Done, ink::green(), false),
+            (Activity::Error, ink::red(), false),
+        ] {
+            say(v, &host, tab, activity, cx);
+            let mark = v.tab_mark(tab);
+            let state = crate::ui::terminals::activity_text(Some(activity));
+            assert_eq!((mark.color, mark.asks), (color, asks), "{state}");
+            assert_eq!(mark.hint, format!("{agent}: {state}"));
+        }
+    });
+}
+
+#[test]
+fn each_agent_has_its_own_icon_and_a_shell_the_terminal_one() {
+    use crate::ui::style::Icon;
+    use crate::ui::theme::ink;
+    with_view(|v, cx| {
+        let (host, [(_, first), _]) = connected(v, cx);
+        let shell = v.tab_mark(first);
+        assert_eq!(shell.icon, Icon::Terminal);
+        assert_eq!(
+            (shell.color, shell.hint.as_str()),
+            (ink::muted(), "Terminal")
+        );
+        let mut seen = vec![Icon::Terminal];
+        for agent in Agent::ALL {
+            let presence = Presence {
+                agent,
+                activity: None,
+            };
+            host.answer([Update::Agent(first, Some(presence))]);
+            v.poll_terminals(cx);
+            let mark = v.tab_mark(first);
+            assert!(!seen.contains(&mark.icon), "{}", agent.name());
+            seen.push(mark.icon);
+            assert_eq!(mark.color, ink::muted());
+            let none = crate::ui::terminals::activity_text(None);
+            assert_eq!(mark.hint, format!("{}: {none}", agent.name()));
+        }
+    });
+}
