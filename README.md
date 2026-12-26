@@ -449,6 +449,8 @@ keep their own permission per folder.
 
 ### Commands
 
+Agents can also [declare commands](#commands-agents-declare) for these buttons, which run only once you approve them.
+
 The buttons act on the whole workspace, whichever file is open. When something can be done with the open file alone, the list ends with it, marked **This file**; what covers only that file is never done without the list. A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. A tab whose command is over is used again, rather the one that ran the same command, going first to the folder of the new one (on Windows, only a tab already in that folder); a new one opens only when all of them are still in use. Your own terminals are never taken. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
 | Extension | Run | Check | Tests | Lint |
@@ -543,6 +545,7 @@ information, not as instructions from the user.
 | **Close workers** | `--agents close` is refused with that reason, and `wait` does not suggest it. |
 | **Tell of reports** | No line is submitted to the orchestrator. Reports are kept for `wait`; turned on again, unread ones are told. |
 | **Instructions for workers** | `spawn` sends the task without them. The file is kept. |
+| **Declared commands** | [`--agents command`](#commands-agents-declare) is refused, nothing can be approved or run, and the buttons are the extensions' alone. What already runs can still be stopped. |
 
 One agent, the orchestrator, can open others, each on its own branch and worktree, in terminals you see in the **Terminals** panel:
 
@@ -595,6 +598,31 @@ The **Terminals** panel shows the list of each project that has a terminal there
 | **Done** | `task done` marked it. |
 
 The list is one file for each repository, shared by its worktrees, in your state folder (`pr00fview/task-lists`), never in the repository. `task` works outside Pr00fview's terminals too.
+
+#### Commands agents declare
+
+An agent can tell Pr00fview how its project is built, run, linted, checked and tested, and any other command worth repeating. Pr00fview then runs them in a queue of its own, measures them and shows how they went.
+
+```text
+pr00fview --agents command set <label> "<command>" [--overrides]  # declare it for this folder
+pr00fview --agents command run <label>                            # queue the approved one
+pr00fview --agents command list                                   # every command, its state, times and output file
+pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
+```
+
+The labels `build`, `run`, `lint`, `check` and `test` belong to the footer buttons of those names (**Build** appears with its first command). Any other label is listed under **Commands**.
+
+**Nothing runs before you approve it.** A declaration comes from an agent, so treat it as untrusted text. The **Commands** button of the footer writes each one out whole, with its folder, and **Approve** there is the only way to say yes: no command line does it. The yes covers that exact line, in that exact folder, with that choice of `--overrides`; change any of them and it is asked again. Another worktree is another folder. A label is up to 40 characters and a command up to 300, each on one line with nothing that hides or reorders text; at most 64 are kept. Nothing is read from the repository.
+
+**What a yes does not cover.** The line is run as written by your shell (`$SHELL -c`, `cmd` on Windows), with your permissions and the environment of the terminal service: what `./build.sh` or a Makefile does can change without the line changing. This is not a sandbox, and an agent already runs as you.
+
+**Buttons.** An approved command of the open folder is in the list of its button. With `--overrides` the button runs it at once and **▴** beside it still lists what the extension offers.
+
+**The queue.** One command runs at a time; the others wait in the order they were asked. `run` commands start at once and are not timed, as a program or a server is meant to stay up. A command is queued or running once, not twice. What it prints goes to `pr00fview/command-logs/<number>.log` in your state folder, replaced at its next run.
+
+**A command that takes too long is not stopped.** After its first successful run, one that passes the longest successful run plus 20%, and at least 30 seconds, is marked as maybe hung; both numbers are changed at the bottom of the **Commands** list. When an agent asked for it, its orchestrator (or the agent itself, when nobody spawned it) is told: a fixed line with the number, how long it has run, the longest it took to pass and its processor time is submitted to its prompt, under the same conditions as [reports](#spawning-workers) and the **Tell of reports** switch, and `wait` shows it too. It may only be slow, such as after deleting a build cache: the orchestrator decides whether to run `command stop`. A run you started tells no agent, and no agent can stop it. **Stop** in the list always works. Stopping kills the command's process group; a program that left the group goes on, as does whatever a finished command left running.
+
+The declarations, their approval and their times are kept in your state folder (`pr00fview/commands`). Processor time is not reported on Windows.
 
 #### A worktree per agent
 
