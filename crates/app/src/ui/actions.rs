@@ -5,6 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::Activity;
+use super::commands::{Mark, mark_view};
 use super::extensions::{FLINT, Programs};
 use super::settings::zpx;
 use super::style::*;
@@ -430,7 +432,20 @@ impl ReviewView {
                 };
                 let caret = || div().text_color(rgb(ink::muted())).child("▴");
                 let split = direct.is_some() && listed;
+                // What this kind of work is doing now, or how it just ended.
+                let busy = match kind {
+                    Kind::Lint => self.lint.report.as_ref().is_some_and(|r| r.running),
+                    Kind::Test => self.activity == Activity::Executing,
+                    _ => false,
+                };
+                let state = busy.then_some(Mark::Running);
+                let state = state.or_else(|| self.footer_mark(kind));
                 let button = footer_button(id, mark, label, color)
+                    .when_some(state, |el, state| {
+                        let turning = SharedString::from(format!("{id}-mark"));
+                        el.border_color(rgb(state.color()))
+                            .child(mark_view(state, turning))
+                    })
                     .when(open && !split, |el| {
                         el.track_scroll(&self.terminals.actions_button)
                     })

@@ -4,6 +4,7 @@ mod preload;
 
 use super::navigation::{Panel, git_missing_text};
 use super::preferences_view::{segment, segments};
+use super::settings::BesideView;
 use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
@@ -515,8 +516,10 @@ impl ReviewView {
             .font_family(self.mono)
             .text_size(zpx(12.))
             .children(self.beside_switch(cx));
-        if self.tasks_view() {
-            return panel.child(self.project_tasks());
+        match self.beside_view() {
+            BesideView::Diff => {}
+            BesideView::Tasks => return panel.child(self.project_tasks(cx)),
+            BesideView::Commands => return panel.child(self.commands_beside(cx)),
         }
         // Above any message: which folder this is matters with no changes too.
         let panel = panel.children(self.diff_folder(width));
@@ -708,23 +711,36 @@ impl ReviewView {
         .detach();
     }
 
-    /// The buttons that choose between the diff and the tasks. None with AI off.
+    /// The buttons that choose what the panel shows. None when the diff is all there is.
     fn beside_switch(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let shown = crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents);
-        let tasks = self.tasks_view();
-        let button = |id, name, to_tasks: bool| {
-            // Half of the panel each, whatever their words measure.
-            segment(id, name, tasks == to_tasks)
+        let tasks = crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents);
+        let chosen = self.beside_view();
+        let button = |id, name, view: BesideView| {
+            // An equal part of the panel each, whatever their words measure.
+            segment(id, name, chosen == view)
                 .flex_1()
                 .flex()
                 .justify_center()
-                .on_click(cx.listener(move |v, _, _, cx| v.choose_beside_view(to_tasks, cx)))
+                .gap(zpx(6.))
+                .on_click(cx.listener(move |v, _, _, cx| v.choose_beside_view(view, cx)))
         };
-        let buttons = vec![
-            button("beside-diff", "Diff", false),
-            button("beside-tasks-switch", tr("Tareas", "Tasks"), true),
-        ];
-        shown.then(|| {
+        let mut buttons = vec![button("beside-diff", "Diff", BesideView::Diff)];
+        if tasks {
+            let name = tr("Tareas", "Tasks");
+            buttons.push(button("beside-tasks-switch", name, BesideView::Tasks));
+        }
+        if self.commands_viewable() {
+            let name = tr("Comandos", "Commands");
+            let mark = self.commands_mark();
+            buttons.push(
+                button("beside-commands-switch", name, BesideView::Commands).children(mark.map(
+                    |mark| {
+                        row().child(crate::ui::commands::mark_view(mark, "beside-commands-mark"))
+                    },
+                )),
+            );
+        }
+        (buttons.len() > 1).then(|| {
             row()
                 .flex_none()
                 .px(zpx(12.))
@@ -900,7 +916,7 @@ impl ReviewView {
 
     /// A file of the Git panel: the diff beside the terminal opens at it.
     pub(super) fn show_change_beside(&mut self, file: usize, cx: &mut Context<Self>) {
-        self.choose_beside_view(false, cx);
+        self.choose_beside_view(BesideView::Diff, cx);
         if !self.terminals.diff.open {
             self.toggle_diff(cx);
         }

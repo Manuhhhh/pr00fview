@@ -118,7 +118,7 @@ thread_local! {
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
     static REDUCED: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
-    static TASKS_BESIDE: Cell<bool> = const { Cell::new(false) };
+    static BESIDE: Cell<BesideView> = const { Cell::new(BesideView::Diff) };
     static ENV_HIDDEN: Cell<bool> = const { Cell::new(true) };
     static UNLISTED_IDS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static COPY_ON_SELECT: Cell<bool> = const { Cell::new(true) };
@@ -300,13 +300,35 @@ pub fn set_env_hidden(on: bool) {
     ENV_HIDDEN.set(on);
 }
 
-/// Whether the panel beside the terminal was left on the tasks.
-pub fn tasks_beside() -> bool {
-    TASKS_BESIDE.get()
+/// What the panel beside the terminal shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BesideView {
+    #[default]
+    Diff,
+    Tasks,
+    Commands,
 }
 
-pub fn set_tasks_beside(stored: Option<&str>) {
-    TASKS_BESIDE.set(stored.is_some_and(|code| code.trim() == "tasks"));
+impl BesideView {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Diff => "diff",
+            Self::Tasks => "tasks",
+            Self::Commands => "commands",
+        }
+    }
+}
+
+/// What the panel beside the terminal was left on.
+pub fn beside_view() -> BesideView {
+    BESIDE.get()
+}
+
+pub fn set_beside_view(stored: Option<&str>) {
+    let found = [BesideView::Tasks, BesideView::Commands]
+        .into_iter()
+        .find(|view| stored.is_some_and(|code| code.trim() == view.code()));
+    BESIDE.set(found.unwrap_or_default());
 }
 
 pub fn hidden_files() -> bool {
@@ -429,15 +451,17 @@ impl ReviewView {
         self.poll_files(cx);
     }
 
-    pub(super) fn choose_beside_view(&mut self, tasks: bool, cx: &mut Context<Self>) {
-        let code = if tasks { "tasks" } else { "diff" };
-        set_tasks_beside(Some(code));
-        self.persist(BESIDE_VIEW, code.into(), cx);
-        if tasks {
+    pub(super) fn choose_beside_view(&mut self, view: BesideView, cx: &mut Context<Self>) {
+        set_beside_view(Some(view.code()));
+        self.persist(BESIDE_VIEW, view.code().into(), cx);
+        if view != BesideView::Diff {
             // A hidden selection must not take Ctrl+C from the program.
             self.terminals.diff.clear_selection();
+        }
+        if view == BesideView::Tasks {
             self.place_terminals(cx);
         }
+        cx.notify();
     }
 
     pub(super) fn choose_git_view(

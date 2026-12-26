@@ -75,6 +75,8 @@ impl ReviewView {
                     self.terminals.agents.clear();
                     self.terminals.free.clear();
                     self.terminals.commands.clear();
+                    self.terminals.ended.clear();
+                    self.terminals.processes.clear();
                 }
                 self.terminals.link = link;
             }
@@ -141,11 +143,8 @@ impl ReviewView {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
-            Update::Commands(entries, limit) => {
-                self.terminals.commands = entries;
-                self.terminals.command_limit = limit;
-            }
-            Update::Processes(_) => {}
+            Update::Commands(entries, limit) => self.hear_commands(entries, limit, cx),
+            Update::Processes(found) => self.terminals.processes = found.into_iter().collect(),
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
     }
