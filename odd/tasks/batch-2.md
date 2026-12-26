@@ -44,15 +44,15 @@ Wave A (independent):
 
 - T10 (S11) pending; with wave B
 - T11 (S10 rail, S12, S14) inline. done, 00c4e90
-- T12 (S15, S16) worker. running on fix/report-delivery
-- T13 (S17) worker. pending; after T12 is integrated
+- T12 (S15, S16) done, in develop (5dd904f); live check after the service restart
+- T13 (S17) worker. running on feat/session-terminals
 - T14 (S18) worker. pending; after T12 is integrated; the integrated choice after T7
-- T15 (S19) worker. pending; after T12 is integrated
+- T15 (S19) worker. running on feat/remove-worktrees
 
 Wave B:
-- T4 (S4) pending
-- T5 (S5) pending
-- T6 (S6, S7, S13) worker. done on feat/command-queue, integrating
+- T4 (S4) done, in develop
+- T5 (S5) done, in develop
+- T6 (S6, S7, S13) done, in develop
 
 Wave C:
 - T7 (S8) pending
