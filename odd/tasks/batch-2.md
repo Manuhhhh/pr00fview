@@ -43,11 +43,11 @@ Wave A (independent):
 - T8 (S9) worker. done, reviewed
 - T9 (S10) worker. done, 23a90ae; rail icon per session moved to T11
 
-- T10 (S11) pending; with wave B
+- T10 (S11) worker. running on fix/advisories
 - T11 (S10 rail, S12, S14) inline. done, 00c4e90
 - T12 (S15, S16) done, in develop (5dd904f); live check after the service restart
 - T13 (S17) worker. done, released in 0.12.0
-- T14 (S18) worker. pending; after T12 is integrated; the integrated choice after T7
+- T14 (S18) worker. running on feat/default-agent; the integrated choice after T7
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
 
@@ -81,3 +81,4 @@ Wave C:
 - 2026-12-25 (user, verbatim, with a screenshot): "elimina esto. Se deben enviar solos".
 - 2026-12-25: T13 and T15 approved in native review; T15 verified, no blockers. Advisories for T10: a running or queued declared command does not keep its worktree from removal; terminals are asked once, before the Git checks; a branch name wins over a folder name; the explorer of another terminal lists its launch folder, not the worktree root; dragging a tab on a family bar has no test; a fixed 200 ms wait in the explorer test.
 - 2026-12-25: T13 and T15 approved in native review; T15 verified, no blockers. Advisories for T10: a running or queued declared command does not keep its worktree from removal; terminals are asked once, before the Git checks; a branch name wins over a folder name; the explorer of another terminal lists its launch folder, not the worktree root; dragging a tab on a family bar has no test; a fixed 200 ms wait in the explorer test.
+- 2026-12-25 (user, verbatim): "continuia". T10 and T14 spawned together; T10 also takes the two advisories of the final T16 review (a timing-dependent test of the quiet time; no captured real screens as fixtures).
