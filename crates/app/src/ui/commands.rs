@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use super::settings::BesideView;
 use super::settings::zpx;
 use super::style::*;
-use super::terminals::footer_button;
+use super::terminals::{footer_button, spinner};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{
@@ -15,6 +16,66 @@ use gpui::{
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
 use pr00fview_core::ports::terminal::{Command, CommandAction, CommandEntry};
+
+/// How long the end of a run stays marked.
+const ENDED: Duration = Duration::from_secs(8);
+
+/// What the buttons and lists show of a command at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    Running,
+    Queued,
+    Passed,
+    Failed,
+    Stopped,
+    Unapproved,
+}
+
+impl Mark {
+    fn of(entry: &CommandEntry) -> Option<Self> {
+        match entry.run {
+            Some(run) if run.running => Some(Self::Running),
+            Some(_) => Some(Self::Queued),
+            None if !entry.declaration.approved => Some(Self::Unapproved),
+            None => entry.declaration.last.map(Self::ended),
+        }
+    }
+
+    fn ended(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Passed(_) => Self::Passed,
+            Outcome::Failed(..) => Self::Failed,
+            Outcome::Stopped(_) => Self::Stopped,
+        }
+    }
+
+    pub(super) fn color(self) -> u32 {
+        match self {
+            Self::Running => ink::blue(),
+            Self::Queued | Self::Stopped => ink::muted(),
+            Self::Passed => ink::green(),
+            Self::Failed => ink::red(),
+            Self::Unapproved => ink::amber(),
+        }
+    }
+}
+
+/// The mark as drawn: a turning one while running, which is all that animates.
+pub(super) fn mark_view(mark: Mark, id: impl Into<gpui::ElementId>) -> Div {
+    let glyph = match mark {
+        Mark::Running => None,
+        Mark::Queued => Some("◌"),
+        Mark::Passed => Some("✓"),
+        Mark::Failed => Some("✕"),
+        Mark::Stopped => Some("■"),
+        Mark::Unapproved => Some("!"),
+    };
+    let room = div().flex_none().text_color(rgb(mark.color()));
+    match glyph {
+        Some(glyph) => room.child(glyph),
+        None => room.child(spinner(id)),
+    }
+}
 
 /// One step of the margin and of the floor.
 const MARGIN_STEP: u32 = 10;
@@ -104,8 +165,164 @@ impl ReviewView {
 
     /// Queues it and shows the list, where it can be followed and stopped.
     pub(super) fn run_declared(&mut self, folder: PathBuf, label: String, cx: &mut Context<Self>) {
-        self.terminals.commands_open = true;
+        // The view beside the terminal already lists it.
+        let listed = self.terminals.shown
+            && self.terminals.diff.open
+            && self.beside_view() == BesideView::Commands;
+        self.terminals.commands_open = !listed;
         self.ask_commands(CommandAction::Run { folder, label }, cx);
+    }
+
+    /// Takes what the service told, noting the runs that just ended.
+    pub(super) fn hear_commands(
+        &mut self,
+        entries: Vec<CommandEntry>,
+        limit: Limit,
+        cx: &mut Context<Self>,
+    ) {
+        for entry in &entries {
+            let id = entry.declaration.id;
+            let before = self
+                .terminals
+                .commands
+                .iter()
+                .find(|e| e.declaration.id == id);
+            let ran = before.is_some_and(|before| {
+                // One removed from the queue never ran: its last outcome is an older one.
+                before.run.is_some_and(|run| {
+                    run.running || before.declaration.last != entry.declaration.last
+                })
+            });
+            if entry.run.is_some() {
+                self.terminals.ended.remove(&id);
+            } else if let Some(outcome) = entry.declaration.last.filter(|_| ran) {
+                self.terminals.ended_count += 1;
+                let serial = self.terminals.ended_count;
+                self.terminals
+                    .ended
+                    .insert(id, (serial, Mark::ended(outcome)));
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(ENDED).await;
+                    this.update(cx, |v, cx| {
+                        v.terminals.ended.retain(|_, (at, _)| *at != serial);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        self.terminals.commands = entries;
+        self.terminals.command_limit = limit;
+    }
+
+    /// Running, else queued, else how the latest run of those `of` picks just ended.
+    fn mark_of(&self, of: impl Fn(&CommandEntry) -> bool) -> Option<Mark> {
+        let picked = || self.terminals.commands.iter().filter(|e| of(e));
+        let now = |mark| picked().any(|e| Mark::of(e) == Some(mark)).then_some(mark);
+        now(Mark::Running)
+            .or_else(|| now(Mark::Queued))
+            .or_else(|| {
+                picked()
+                    .filter_map(|e| self.terminals.ended.get(&e.declaration.id))
+                    .max_by_key(|(serial, _)| *serial)
+                    .map(|&(_, mark)| mark)
+            })
+    }
+
+    /// The mark of the footer button of `kind`: the declared command of the open project.
+    pub(super) fn footer_mark(&self, kind: Kind) -> Option<Mark> {
+        let root = self.root.as_ref()?;
+        self.mark_of(|e| e.declaration.folder == *root && Kind::of(&e.declaration.label) == kind)
+    }
+
+    /// The mark of every declared command together.
+    pub(super) fn commands_mark(&self) -> Option<Mark> {
+        self.mark_of(|_| true)
+    }
+
+    /// With the feature off the list stays only while something runs, to stop it.
+    pub(super) fn commands_viewable(&self) -> bool {
+        super::ai::enabled(AiFeature::Commands)
+            || self.terminals.commands.iter().any(|e| e.run.is_some())
+    }
+
+    /// What the panel beside the terminal is on. What was chosen and cannot be shown now
+    /// leaves it on the diff.
+    pub(super) fn beside_view(&self) -> BesideView {
+        match super::settings::beside_view() {
+            BesideView::Tasks if super::ai::enabled(AiFeature::Agents) => BesideView::Tasks,
+            BesideView::Commands if self.commands_viewable() => BesideView::Commands,
+            _ => BesideView::Diff,
+        }
+    }
+
+    /// The declared commands beside the terminal: what runs and waits first, then what
+    /// needs a yes, then how the others last ended.
+    pub(super) fn commands_beside(&self, cx: &mut Context<Self>) -> Div {
+        let on = super::ai::enabled(AiFeature::Commands);
+        let all = &self.terminals.commands;
+        let section = |e: &CommandEntry| match e.run {
+            Some(run) if run.running => 0,
+            Some(_) => 1,
+            None if on && !e.declaration.approved => 2,
+            None => 3,
+        };
+        let titles = [
+            tr("En ejecución", "Running"),
+            tr("En cola", "Queued"),
+            tr("Por aprobar", "To approve"),
+            tr("Últimas corridas", "Last runs"),
+        ];
+        let mut list = div()
+            .id("beside-commands")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(zpx(4.));
+        for (at, title) in titles.into_iter().enumerate() {
+            let found: Vec<_> = all.iter().filter(|e| section(e) == at).collect();
+            if found.is_empty() {
+                continue;
+            }
+            list = list.child(
+                div()
+                    .flex_none()
+                    .px(zpx(12.))
+                    .pt(zpx(8.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(ink::muted()))
+                    .child(title),
+            );
+            for entry in found {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .mx(zpx(8.))
+                        .mt(zpx(6.))
+                        .rounded(zpx(6.))
+                        .border_1()
+                        .border_color(rgb(ink::line()))
+                        .child(self.command_row(entry, cx)),
+                );
+            }
+        }
+        if all.is_empty() {
+            return div().flex_1().min_h_0().child(
+                div()
+                    .p(zpx(12.))
+                    .text_color(rgb(ink::muted()))
+                    .child(tr("Sin comandos declarados", "No declared commands")),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list.child(self.limit_row(cx)))
     }
 
     /// Shown once something was declared. With the feature off it stays only while something
@@ -129,6 +346,10 @@ impl ReviewView {
             ink::muted(),
         )
         .when(open, |el| el.track_scroll(&self.terminals.commands_button))
+        .when_some(self.commands_mark(), |el, mark| {
+            el.border_color(rgb(mark.color()))
+                .child(mark_view(mark, "footer-commands-mark"))
+        })
         .when(running > 0, |el| {
             let color = if hung { ink::amber() } else { ink::blue() };
             el.child(note(
@@ -261,6 +482,9 @@ impl ReviewView {
             .child(
                 row()
                     .gap(zpx(8.))
+                    .children(Mark::of(entry).map(|mark| {
+                        mark_view(mark, SharedString::from(format!("command-mark-{id}")))
+                    }))
                     .child(
                         div()
                             .text_color(rgb(ink::white()))

@@ -2405,6 +2405,22 @@ fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
     let news = agents::news(&inside(1)).unwrap();
     assert_eq!(news.reports.len(), 1);
     assert!(news.workers[0].since >= Duration::from_secs(5));
+    // A window is told the same of the tabs it asks about; one without a terminal is left out.
+    host.send(Command::Processes(vec![2, 99]));
+    let told = |seen: &Seen| {
+        seen.updates.iter().find_map(|u| match u {
+            Update::Processes(found) => Some(found.clone()),
+            _ => None,
+        })
+    };
+    seen.until(&host, "the processes", |s| told(s).is_some());
+    let found = told(&seen).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, 2);
+    assert!(matches!(
+        &found[0].1,
+        agents::Commands::Running { list, .. } if list.iter().any(|p| p.command == "sleep 43")
+    ));
     for tab in [1, 2] {
         host.send(Command::Close { tab });
     }

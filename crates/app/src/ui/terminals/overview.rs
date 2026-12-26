@@ -2,6 +2,7 @@
 //! main area stays for the terminal itself.
 use super::*;
 use crate::ui::style::sized_icon;
+use gpui::SharedString;
 use list::Name;
 use pr00fview_core::domain::terminal_overview::{
     Place, ProjectGroup, TabFacts, Tree, arrange, finished, group, place,
@@ -11,6 +12,7 @@ use pr00fview_core::domain::{
     terminal_overview::{WorkerState, worker_state},
 };
 use pr00fview_core::ports::git::Entry;
+use pr00fview_core::ports::terminal::{Command, Link, Process, Processes};
 use std::collections::{BTreeMap, HashSet};
 
 /// A line of the task list of a project.
@@ -22,9 +24,26 @@ pub(in crate::ui) enum TaskRow {
         id: u64,
         title: String,
         state: TaskState,
+        /// What runs below the agents on its branch; `None` when that is not known.
+        running: Option<Running>,
     },
     /// A finished batch and how many tasks it had: one line, so old ones take no room.
     Finished(String, usize),
+}
+
+/// The processes below the agents working on a task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) struct Running {
+    pub list: Vec<Process>,
+    /// Left out by the service for being too many.
+    pub more: usize,
+}
+
+impl Running {
+    /// The commands the agents started; what those started in turn is part of them.
+    pub(in crate::ui) fn commands(&self) -> usize {
+        self.list.iter().filter(|p| p.depth == 0).count()
+    }
 }
 
 /// What closes together: a whole project, or one of its working folders.
@@ -42,6 +61,8 @@ pub(in crate::ui) struct Overview {
     unlisted: HashSet<PathBuf>,
     /// By working folder; absent until Git answers, and outside Git.
     changes: HashMap<PathBuf, Changes>,
+    /// The tasks showing what they run, by project and number.
+    expanded: HashSet<(PathBuf, u64)>,
     /// The group whose close was pressed once.
     armed: Option<Group>,
 }
@@ -120,7 +141,7 @@ const TASK_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 fn task_state(state: TaskState) -> (&'static str, u32) {
     match state {
         TaskState::Pending => (tr("Pendiente", "Pending"), ink::muted()),
-        TaskState::InProgress => (tr("En curso", "In progress"), ink::white()),
+        TaskState::InProgress => (tr("En curso", "In progress"), ink::blue()),
         TaskState::NeedsYou => (tr("Te necesita", "Needs you"), ink::amber()),
         TaskState::Reported => (tr("Reportada", "Reported"), ink::white()),
         TaskState::Done => (tr("Hecha", "Done"), ink::green()),
@@ -212,13 +233,15 @@ impl ReviewView {
         }
     }
 
-    /// How the terminals working on `branch` of `project` are: those with an agent or
-    /// spawned by another, with something still running. `None` without any.
-    fn branch_worker(&self, project: &Path, branch: &str) -> Option<WorkerState> {
+    /// The terminals working on `branch` of `project`: those with an agent or spawned by
+    /// another, with something still running.
+    fn branch_sessions<'a>(
+        &'a self,
+        project: &'a Path,
+        branch: &'a str,
+    ) -> impl Iterator<Item = &'a pr00fview_core::domain::terminal::Session> {
         let terminals = &self.terminals;
-        let mut tabs = Vec::new();
-        let mut found = false;
-        for session in terminals.sessions.all() {
+        terminals.sessions.all().iter().filter(move |session| {
             let on_branch = terminals
                 .overview
                 .places
@@ -230,17 +253,65 @@ impl ReviewView {
                 .any(|t| matches!(t.state, TabState::Starting | TabState::Live));
             let worker = terminals.sessions.orchestrator(session.id).is_some()
                 || terminals.session_agent(session).is_some();
-            if on_branch && running && worker {
-                found = true;
-                tabs.extend(
-                    session
-                        .tabs
-                        .iter()
-                        .map(|t| terminals.agent(t.id).and_then(|a| a.activity)),
-                );
+            on_branch && running && worker
+        })
+    }
+
+    /// How those terminals are. `None` without any.
+    fn branch_worker(&self, project: &Path, branch: &str) -> Option<WorkerState> {
+        let mut found = self.branch_sessions(project, branch).peekable();
+        found.peek()?;
+        let tabs = found.flat_map(|session| &session.tabs);
+        let tabs = tabs.map(|t| self.terminals.agent(t.id).and_then(|a| a.activity));
+        Some(worker_state(tabs.collect::<Vec<_>>()))
+    }
+
+    fn branch_running(&self, project: &Path, branch: &str) -> Option<Running> {
+        let mut found = None;
+        for session in self.branch_sessions(project, branch) {
+            for tab in &session.tabs {
+                match self.terminals.processes.get(&tab.id) {
+                    Some(Processes::Running { list, more, .. }) => {
+                        let running: &mut Running = found.get_or_insert_default();
+                        running.list.extend(list.iter().cloned());
+                        running.more += more;
+                    }
+                    Some(Processes::NoAgent) => {
+                        found.get_or_insert_default();
+                    }
+                    Some(Processes::Unavailable) | None => {}
+                }
             }
         }
-        found.then(|| worker_state(tabs))
+        found
+    }
+
+    /// Asks what runs below the agents of the tasks left to do. The service reads it, and a
+    /// window from before it was added is never answered.
+    pub(in crate::ui) fn ask_processes(&mut self) {
+        let mut tabs = Vec::new();
+        for (project, list) in &self.terminals.overview.tasks {
+            let branches = list.tasks.iter().filter(|t| !t.done);
+            for branch in branches.filter_map(|t| t.branch.as_deref()) {
+                let sessions = self.branch_sessions(project, branch);
+                tabs.extend(sessions.flat_map(|s| s.tabs.iter().map(|t| t.id)));
+            }
+        }
+        tabs.sort_unstable();
+        tabs.dedup();
+        if tabs.is_empty() {
+            self.terminals.processes.clear();
+        } else if self.terminals.link == Link::Connected {
+            self.terminals.command(Command::Processes(tabs));
+        }
+    }
+
+    fn toggle_task(&mut self, key: (PathBuf, u64), cx: &mut Context<Self>) {
+        let expanded = &mut self.terminals.overview.expanded;
+        if !expanded.remove(&key) {
+            expanded.insert(key);
+        }
+        cx.notify();
     }
 
     /// The task list of `project` as the panel draws it, the current batch first.
@@ -261,10 +332,13 @@ impl ReviewView {
             for task in batch.tasks {
                 let worker = task.branch.as_deref();
                 let worker = worker.and_then(|branch| self.branch_worker(project, branch));
+                let state = task.state(worker);
+                let branch = task.branch.as_deref().filter(|_| !task.done);
                 rows.push(TaskRow::Task {
                     id: task.id,
                     title: task.title.clone(),
-                    state: task.state(worker),
+                    state,
+                    running: branch.and_then(|branch| self.branch_running(project, branch)),
                 });
             }
         }
@@ -327,6 +401,7 @@ impl ReviewView {
                     v.terminals.overview.tasks = tasks;
                     cx.notify();
                 }
+                v.ask_processes();
             })
             .ok();
         })
@@ -336,8 +411,7 @@ impl ReviewView {
     /// Whether the panel beside the terminal is on the tasks. With AI off there is no task
     /// list, so it stays on the diff.
     pub(in crate::ui) fn tasks_view(&self) -> bool {
-        crate::ui::settings::tasks_beside()
-            && crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents)
+        self.beside_view() == crate::ui::settings::BesideView::Tasks
     }
 
     /// Whether a task list is on screen, in either panel.
@@ -347,7 +421,7 @@ impl ReviewView {
     }
 
     /// The tasks of the project of the terminal on screen, as the Terminals panel lists them.
-    pub(in crate::ui) fn project_tasks(&self) -> Div {
+    pub(in crate::ui) fn project_tasks(&self, cx: &mut Context<Self>) -> Div {
         let selected = self.terminals.selected;
         let session = selected.and_then(|id| self.terminals.sessions.get(id));
         let project = session
@@ -363,7 +437,7 @@ impl ReviewView {
         let rows = match project {
             None => vec![note(tr("Leyendo las tareas…", "Reading the tasks…"))],
             Some(project) => {
-                let mut rows = self.task_list_view(project);
+                let mut rows = self.task_list_view(project, "beside-batch", cx);
                 if rows.is_empty() {
                     rows.push(note(tr("Sin tareas", "No tasks")));
                 }
@@ -411,43 +485,192 @@ impl ReviewView {
         .detach();
     }
 
-    /// The lines of the task list of `project`, under its header.
-    fn task_list_view(&self, project: &Path) -> Vec<gpui::AnyElement> {
-        let line = || row().gap(zpx(6.)).px(zpx(12.)).text_size(zpx(12.));
-        let muted = || line().text_color(rgb(ink::muted()));
-        self.task_rows(project)
-            .into_iter()
-            .map(|found| match found {
-                TaskRow::Batch(name) => muted()
-                    .h(zpx(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(localize!("Tanda {}", "Batch {}", name))
-                    .into_any_element(),
-                TaskRow::Finished(name, count) => muted()
-                    .h(zpx(22.))
-                    .child(localize!(
-                        "Tanda {} · hechas: {}",
-                        "Batch {} · done: {}",
-                        name,
-                        count
-                    ))
-                    .into_any_element(),
-                TaskRow::Task { id, title, state } => {
-                    let (text, color) = task_state(state);
-                    line()
-                        .py(zpx(2.))
+    /// The task list of `project`, under its header: a box for each batch, so where one
+    /// ends and the next begins is plain. `place` keeps apart the ids of the two panels.
+    fn task_list_view(
+        &self,
+        project: &Path,
+        place: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut rows = self.task_rows(project).into_iter().peekable();
+        let mut batches = Vec::new();
+        while let Some(found) = rows.next() {
+            let id = SharedString::from(format!("{place}-{}-{}", project.display(), batches.len()));
+            let card = div()
+                .id(id)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .mx(zpx(8.))
+                .mt(zpx(10.))
+                .rounded(zpx(6.))
+                .border_1()
+                .border_color(rgb(ink::line()))
+                .overflow_hidden()
+                .text_size(zpx(12.));
+            let head = || {
+                row()
+                    .h(zpx(26.))
+                    .px(zpx(8.))
+                    .gap(zpx(6.))
+                    .bg(rgb(ink::hover()))
+            };
+            let card = match found {
+                TaskRow::Batch(name) => {
+                    let mut tasks = Vec::new();
+                    while let Some(task @ TaskRow::Task { .. }) =
+                        rows.next_if(|row| matches!(row, TaskRow::Task { .. }))
+                    {
+                        tasks.push(task);
+                    }
+                    let done = tasks.iter().filter(|task| {
+                        matches!(
+                            task,
+                            TaskRow::Task {
+                                state: TaskState::Done,
+                                ..
+                            }
+                        )
+                    });
+                    let (done, total) = (done.count(), tasks.len());
+                    card.child(
+                        head()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(ink::white()))
+                                    .child(localize!("Tanda {}", "Batch {}", name)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(ink::muted()))
+                                    .child(format!("{done}/{total}")),
+                            ),
+                    )
+                    // How much of the batch is done.
+                    .child(
+                        div().h(zpx(2.)).bg(rgb(ink::line())).child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(done as f32 / total.max(1) as f32))
+                                .bg(rgb(ink::green())),
+                        ),
+                    )
+                    .children(
+                        tasks
+                            .into_iter()
+                            .filter_map(|task| self.task_card(project, task, cx)),
+                    )
+                }
+                TaskRow::Finished(name, count) => card.child(
+                    head()
+                        .text_color(rgb(ink::muted()))
+                        .child(div().text_color(rgb(ink::green())).child("✓"))
+                        .child(localize!(
+                            "Tanda {} · hechas: {}",
+                            "Batch {} · done: {}",
+                            name,
+                            count
+                        )),
+                ),
+                // Every task comes after the header of its batch.
+                TaskRow::Task { .. } => continue,
+            };
+            batches.push(card.into_any_element());
+        }
+        batches
+    }
+
+    /// One task: its state at a glance, and pressed, what it runs.
+    fn task_card(
+        &self,
+        project: &Path,
+        task: TaskRow,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let TaskRow::Task {
+            id,
+            title,
+            state,
+            running,
+        } = task
+        else {
+            return None;
+        };
+        let (said, color) = task_state(state);
+        let key = (project.to_path_buf(), id);
+        let open = self.terminals.overview.expanded.contains(&key);
+        let element = |what: &str| SharedString::from(format!("task-{what}-{id}"));
+        let mark = match state {
+            TaskState::InProgress => list::spinner(element("turning")),
+            TaskState::Pending => div().child("○").into_any_element(),
+            TaskState::NeedsYou => div().child("!").into_any_element(),
+            TaskState::Reported => div().child("◆").into_any_element(),
+            TaskState::Done => div().child("✓").into_any_element(),
+        };
+        let count = running.as_ref().map_or(0, Running::commands);
+        let count = (count > 0).then(|| {
+            div()
+                .px(zpx(6.))
+                .rounded(zpx(8.))
+                .bg(rgb(ink::selected()))
+                .text_color(rgb(ink::blue()))
+                .child(localize!("Comandos: {count}", "Commands: {count}"))
+        });
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .when(!open, |el| el.truncate())
+            .child(title);
+        Some(
+            div()
+                .id(element("row"))
+                .flex()
+                .flex_col()
+                .px(zpx(8.))
+                .py(zpx(5.))
+                .gap(zpx(2.))
+                .border_l_2()
+                .border_color(rgb(color))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::hover_soft())))
+                .on_click(cx.listener(move |v, _, _, cx| v.toggle_task(key.clone(), cx)))
+                .child(
+                    row()
+                        .gap(zpx(6.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(zpx(12.))
+                                .text_color(rgb(color))
+                                .child(mark),
+                        )
+                        .child(title)
                         .child(
                             div()
                                 .flex_none()
                                 .text_color(rgb(ink::muted()))
-                                .child(id.to_string()),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(title))
-                        .child(div().flex_none().text_color(rgb(color)).child(text))
-                        .into_any_element()
-                }
-            })
-            .collect()
+                                .child(format!("#{id}")),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(zpx(6.))
+                        .pl(zpx(18.))
+                        .text_size(zpx(11.))
+                        .child(div().text_color(rgb(color)).child(said))
+                        .children(count)
+                        .child(div().flex_1())
+                        .child(div().text_color(rgb(ink::muted())).child(if open {
+                            "▾"
+                        } else {
+                            "▸"
+                        })),
+                )
+                .when(open, |el| el.child(processes(state, running))),
+        )
     }
 
     /// Those a bulk close may end: nothing pinned and no agent in progress.
@@ -602,7 +825,7 @@ impl ReviewView {
             .map(|at| at.project.clone())
             .filter(|project| searched && groups.iter().all(|g| g.folder != *project));
         if let Some(project) = open {
-            let tasks = self.task_list_view(&project);
+            let tasks = self.task_list_view(&project, "side-batch", cx);
             if !tasks.is_empty() {
                 rows.push(
                     row()
@@ -649,7 +872,7 @@ impl ReviewView {
                     .children(self.group_close(element, key, ids, cx))
                     .into_any_element(),
             );
-            rows.extend(self.task_list_view(&project.folder));
+            rows.extend(self.task_list_view(&project.folder, "side-batch", cx));
             // A worker goes under its orchestrator, whatever folder it works in.
             let sessions = &self.terminals.sessions;
             let arranged = arrange(&project, |id| sessions.orchestrator(id));
@@ -757,6 +980,54 @@ impl ReviewView {
                 )
             })
     }
+}
+
+/// What an open task runs, or why nothing is listed.
+fn processes(state: TaskState, running: Option<Running>) -> Div {
+    let list = div()
+        .flex()
+        .flex_col()
+        .pl(zpx(18.))
+        .gap(zpx(2.))
+        .text_size(zpx(11.))
+        .text_color(rgb(ink::muted()));
+    let Some(running) = running else {
+        return list.child(match state {
+            TaskState::Done => tr("Terminada.", "Finished."),
+            _ => tr(
+                "No se sabe qué comandos corre.",
+                "Its commands are not known.",
+            ),
+        });
+    };
+    if running.list.is_empty() && running.more == 0 {
+        return list.child(tr("Ningún comando en ejecución.", "No command is running."));
+    }
+    let more = running.more;
+    list.children(running.list.into_iter().map(|process| {
+        let elapsed = process.elapsed.as_secs();
+        let elapsed = match elapsed / 60 {
+            0 => format!("{elapsed} s"),
+            minutes => format!("{minutes} min"),
+        };
+        row()
+            .gap(zpx(6.))
+            .pl(zpx(10. * process.depth as f32))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(rgb(ink::text()))
+                    .child(process.command),
+            )
+            .child(div().flex_none().child(elapsed))
+    }))
+    .when(more > 0, |el| {
+        el.child(localize!(
+            "Y {more} procesos más",
+            "And {more} more processes"
+        ))
+    })
 }
 
 /// The hover group of a header, unique for each one.

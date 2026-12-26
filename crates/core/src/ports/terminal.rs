@@ -130,6 +130,9 @@ pub enum Command {
     },
     Copy,
     Commands(CommandAction),
+    /// What runs below the agents in these tabs. Answered with [`Update::Processes`], but by a
+    /// service from before it was added, which says nothing. Only a window is answered.
+    Processes(Vec<u64>),
     /// Leave the user's notes in the prompt of the agent in `tab`, on screen or not. Answered
     /// with the same `id`, but by a service from before it was added, which says nothing.
     Notes {
@@ -219,9 +222,40 @@ pub enum Update {
     /// Every declared command, sent when something changes. A service from before it was
     /// added never says.
     Commands(Vec<CommandEntry>, Limit),
+    /// What runs below the agent of each tab asked about that still has a terminal.
+    Processes(Vec<(u64, Processes)>),
     /// What became of the notes sent with this `id`.
     Notes(u64, Result<(), Undelivered>),
     Failed(Fault),
+}
+
+/// A process below the agent of a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    /// How many listed processes are above it.
+    pub depth: usize,
+    /// Its command line, shortened.
+    pub command: String,
+    pub elapsed: Duration,
+    /// Processor time of it and of what it started.
+    pub cpu: Duration,
+}
+
+/// What runs below the agent of a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Processes {
+    /// This system does not let the service read them.
+    Unavailable,
+    /// No agent is in front of the terminal.
+    NoAgent,
+    Running {
+        /// Each one followed by what it started.
+        list: Vec<Process>,
+        /// Left out as started together with the agent, such as MCP servers.
+        helpers: usize,
+        /// Left out past the most that are told.
+        more: usize,
+    },
 }
 
 pub trait TerminalHost {

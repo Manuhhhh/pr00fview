@@ -1,7 +1,7 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
 use crate::ui::{navigation::Panel, windows::WindowRef};
-use pr00fview_core::domain::commands::{Declaration, Kind, Limit};
+use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
@@ -9,7 +9,8 @@ use pr00fview_core::{
         terminal::{CloseAnswer, Sessions, TabState},
     },
     ports::terminal::{
-        Command, CommandAction, CommandEntry, Link, SavedList, TerminalHost, Update,
+        Command, CommandAction, CommandEntry, Link, Process, Processes, Progress, SavedList,
+        TerminalHost, Update,
     },
 };
 use std::sync::Mutex;
@@ -1736,6 +1737,7 @@ fn a_task_shows_how_the_worker_on_its_branch_is() {
             id,
             title: title.into(),
             state,
+            running: None,
         };
         assert_eq!(
             v.task_rows(&project),
@@ -2292,12 +2294,16 @@ fn the_panel_beside_the_terminal_keeps_the_chosen_view_and_lists_the_tasks() {
         v.show_terminal(first, cx);
         assert!(!v.tasks_view());
 
-        v.choose_beside_view(true, cx);
+        v.choose_beside_view(settings::BesideView::Tasks, cx);
         v.show_terminal(second, cx);
         assert!(v.tasks_view());
 
         v.show_change_beside(0, cx);
-        assert!(!v.tasks_view() && !settings::tasks_beside());
+        assert_eq!(settings::beside_view(), settings::BesideView::Diff);
+        assert!(!v.tasks_view());
+
+        v.choose_beside_view(settings::BesideView::Commands, cx);
+        assert_eq!(v.beside_view(), settings::BesideView::Commands);
 
         crate::ui::load_preferences(|name| match name {
             settings::BESIDE_VIEW => Ok("tasks".into()),
@@ -2345,5 +2351,90 @@ fn a_session_is_renamed_where_its_row_is_on_screen() {
         v.nav.show_files();
         v.show_session_rows();
         assert!(v.nav.shows(Panel::Files));
+    });
+}
+
+#[test]
+fn a_task_lists_the_commands_below_the_agents_on_its_branch() {
+    use crate::ui::terminals::TaskRow;
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let (host, ids) = connected(v, cx);
+        let tab = agent_tab(v, &host, ids[1].0, Activity::Working, cx);
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("builds", Some("1"), Some("feat/x"));
+        v.assume_tasks(&[at("/w/api", "/w/web", "feat/x")], &project, list);
+        let running = |v: &ReviewView| match &v.task_rows(&project)[1] {
+            TaskRow::Task { running, .. } => running.clone(),
+            row => panic!("{row:?}"),
+        };
+        assert_eq!(running(v), None);
+
+        host.asked();
+        v.ask_processes();
+        assert_eq!(host.asked(), [Command::Processes(vec![ids[1].1, tab])]);
+        let process = |depth, command: &str| Process {
+            depth,
+            command: command.into(),
+            elapsed: Default::default(),
+            cpu: Default::default(),
+        };
+        let found = Processes::Running {
+            list: vec![process(0, "make test"), process(1, "flint test")],
+            helpers: 2,
+            more: 0,
+        };
+        host.answer([Update::Processes(vec![
+            (ids[1].1, Processes::NoAgent),
+            (tab, found),
+        ])]);
+        v.poll_terminals(cx);
+        let found = running(v).unwrap();
+        assert_eq!((found.commands(), found.list.len()), (1, 2));
+    });
+}
+
+#[test]
+fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
+    use crate::ui::{commands::Mark, settings::BesideView};
+    with_view(|v, cx| {
+        let (host, ids) = connected(v, cx);
+        let mut entry = CommandEntry {
+            declaration: Declaration {
+                id: 1,
+                folder: "terminals".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                approved: true,
+                longest: None,
+                last: None,
+            },
+            run: Some(Progress {
+                running: true,
+                elapsed: Default::default(),
+                overdue: false,
+                cpu: None,
+            }),
+            log: None,
+        };
+        let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
+            host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
+            v.poll_terminals(cx);
+        };
+        told(v, &entry, cx);
+        assert_eq!(v.footer_mark(Kind::Test), Some(Mark::Running));
+        assert_eq!(v.footer_mark(Kind::Build), None);
+        entry.run = None;
+        entry.declaration.last = Some(Outcome::Failed(Some(2), Default::default()));
+        told(v, &entry, cx);
+        assert_eq!(v.footer_mark(Kind::Test), Some(Mark::Failed));
+
+        v.show_terminal(ids[0].0, cx);
+        v.terminals.diff.open = true;
+        v.choose_beside_view(BesideView::Commands, cx);
+        v.run_declared("terminals".into(), "test".into(), cx);
+        assert!(!v.terminals.commands_open);
     });
 }

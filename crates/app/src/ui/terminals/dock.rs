@@ -327,13 +327,15 @@ impl ReviewView {
                 } else {
                     tr("Verificar", "Verify")
                 };
-                button("footer-verify", Icon::Theorem, label, ink::blue()).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        // It acts on the review, so the code comes back on screen.
-                        v.leave_terminal(cx);
-                        v.start_verify(cx);
-                    },
-                ))
+                let turning = verifying.then(|| super::spinner("footer-verify-mark"));
+                let button = button("footer-verify", Icon::Theorem, label, ink::blue())
+                    .when(verifying, |el| el.border_color(rgb(ink::blue())))
+                    .children(turning);
+                button.on_click(cx.listener(|v, _, _, cx| {
+                    // It acts on the review, so the code comes back on screen.
+                    v.leave_terminal(cx);
+                    v.start_verify(cx);
+                }))
             }))
             .children(self.env_button(cx))
             .children(self.markdown_button(cx))

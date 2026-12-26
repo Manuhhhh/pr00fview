@@ -8,6 +8,7 @@ mod host;
 mod links;
 mod list;
 mod overview;
+pub(in crate::ui) use list::spinner;
 pub(in crate::ui) use list::{ABOVE_WORKSPACES, activity_text};
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::ui) use overview::TaskRow;
@@ -183,6 +184,11 @@ pub(super) struct Terminals {
     /// The list of declared commands is open above its button.
     pub(super) commands_open: bool,
     pub(super) commands_button: ScrollHandle,
+    /// Commands whose run ended a moment ago, by number: in which order, and how.
+    pub(super) ended: HashMap<u64, (u64, crate::ui::commands::Mark)>,
+    pub(super) ended_count: u64,
+    /// What runs below the agent of each tab asked about, as the service last told it.
+    pub(super) processes: HashMap<u64, pr00fview_core::ports::terminal::Processes>,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
@@ -249,6 +255,9 @@ impl Terminals {
             command_limit: Default::default(),
             commands_open: false,
             commands_button: ScrollHandle::new(),
+            ended: HashMap::new(),
+            ended_count: 0,
+            processes: HashMap::new(),
             collapsed: false,
             scroll: ScrollHandle::new(),
             height: zf(220.),
