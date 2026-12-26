@@ -439,7 +439,9 @@ icon: press it to show that terminal in the panel; it is lit on the chosen one, 
 it again leaves none chosen and closes the panel. With none chosen, the panel opens with a new
 terminal. Pressing the tab itself opens it over the whole window. The panel has a button to fill
 the window and one to close it. The footer also offers **Verify** where the Aeneas + Lean extension can
-check the project, **Run**, **Check**, **Tests** and **Lint** where an extension that is on [offers them](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters), and, as a square in the corner, the terminal panel.
+check the project and, as a square in the corner, the terminal panel.
+
+**Run**, **Check**, **Tests**, **Lint** and **Build** are square icons at the right end of the bar of open files, with the name on hover. Each shows where an extension that is on [offers it](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters) or a [declared command](#commands-agents-declare) has its label. They stay there with no file open, and in a narrow window they go under the files.
 
 ### Terminal sounds with the window closed
 
@@ -457,7 +459,7 @@ keep their own permission per folder.
 
 Agents can also [declare commands](#commands-agents-declare) for these buttons, which run only once you approve them.
 
-The buttons act on the whole workspace, whichever file is open. When something can be done with the open file alone, the list ends with it, marked **This file**; what covers only that file is never done without the list. A button with one way to do something does it at once; with several, marked **▴**, it lists them with the line each one types into a terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. A tab whose command is over is used again, rather the one that ran the same command, going first to the folder of the new one (on Windows, only a tab already in that folder); a new one opens only when all of them are still in use. Your own terminals are never taken. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
+The buttons act on the whole workspace, whichever file is open. When something can be done with the open file alone, the list ends with it, marked **This file**; what covers only that file is never done without the list. A button with one way to do something does it at once; with several, it lists them with the line each one types into a terminal. Those terminals are tabs, named after their command, of one workspace per project, `<project> · run`. A tab whose command is over is used again, rather the one that ran the same command, going first to the folder of the new one (on Windows, only a tab already in that folder); a new one opens only when all of them are still in use. Your own terminals are never taken. **All tests** and **This file**, under **Tests**, run in the panel instead and mark each test as passed or failed; **All tests** runs the listed files one after another, and opening another file cancels what is left. The other test commands, such as watching, only show their output in the terminal. With no test listed, the plain test command is offered instead. Built in:
 
 | Extension | Run | Check | Tests | Lint |
 | --- | --- | --- | --- | --- |
@@ -645,13 +647,13 @@ pr00fview --agents command list                                   # every comman
 pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
 ```
 
-The labels `build`, `run`, `lint`, `check` and `test` belong to the footer buttons of those names (**Build** appears with its first command). Any other label is listed under **Commands**.
+The labels `build`, `run`, `lint`, `check` and `test` belong to the buttons of those names at the right of the bar of open files (**Build** appears with its first command). Any other label is listed under **Commands** in the footer.
 
 **Nothing runs before you approve it.** A declaration comes from an agent, so treat it as untrusted text. The **Commands** button of the footer writes each one out whole, with its folder, and you say yes with **Approve** there: no `--agents` command does it. This is not a sandbox: the service believes any client that says it is a window, so a program running as you can approve over its socket. The yes covers that exact line, in that exact folder, with that choice of `--overrides`; change any of them and it is asked again. Another worktree is another folder. A folder is kept as resolved, without links. A label is up to 40 characters and a command up to 300, each on one line with nothing that hides or reorders text: no control, format or default-ignorable character, so an emoji written with a variation selector is refused too. At most 64 are kept; a stored line that fails these checks, or repeats the number or label of another, is not loaded. Nothing is read from the repository.
 
 **What a yes does not cover.** The line is run as written by your shell (`$SHELL -c`, `cmd` on Windows), with your permissions and the environment of the terminal service: what `./build.sh` or a Makefile does can change without the line changing. This is not a sandbox, and an agent already runs as you.
 
-**Buttons.** An approved command of the open folder is in the list of its button. With `--overrides` the button runs it at once and **▴** beside it still lists what the extension offers.
+**Buttons.** An approved command of the open folder is in the list of its button. With `--overrides` the button runs it at once and **▾** beside it still lists what the extension offers.
 
 A button turns while its command of the open folder runs, shows **◌** while it is queued, and for 8 seconds after it ends shows **✓**, **✕** or **■** (stopped), in that color. The **Commands** button and the **Commands** view do the same for every declared command. **Lint** and **Test** also turn while the linters or the tests run by Pr00fview are working, and **Verify** while it verifies. A command typed into a terminal is not followed. With reduced motion nothing turns.
 

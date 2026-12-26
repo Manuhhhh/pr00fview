@@ -2653,3 +2653,36 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
         .detach();
     });
 }
+
+#[test]
+fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        assert!(v.file_bar(None, cx).is_none());
+        let entry = |label: &str, id| CommandEntry {
+            declaration: Declaration {
+                id,
+                folder: "terminals".into(),
+                label: label.into(),
+                command: format!("make {label}"),
+                overrides: false,
+                approved: true,
+                longest: None,
+                last: None,
+            },
+            run: None,
+            log: None,
+        };
+        // A custom command stays in the footer's list.
+        host.answer([Update::Commands(vec![entry("deploy", 1)], Limit::default())]);
+        v.poll_terminals(cx);
+        assert_eq!(v.action_buttons(cx).len(), 0);
+        assert!(v.file_bar(None, cx).is_none());
+
+        let both = vec![entry("deploy", 1), entry("test", 2)];
+        host.answer([Update::Commands(both, Limit::default())]);
+        v.poll_terminals(cx);
+        assert_eq!(v.action_buttons(cx).len(), 1);
+        assert!(v.file_bar(None, cx).is_some());
+    });
+}
