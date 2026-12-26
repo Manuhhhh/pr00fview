@@ -161,6 +161,33 @@ border marks a working agent.
 The **Workspaces** block under a panel of the side bar is resized by dragging its border. It gives way
 when the window is short or the zoom high, so the panel above keeps room for its sections.
 
+### Opening files with Pr00fview
+
+`pr00fview <file>...` opens those files. When a window is already running they go to it and the
+command exits: to the window whose project holds the file, otherwise to the one focused last. The
+file gets a window of its own in the files bar and the project stays as it is; a file outside it
+is read and saved in its own folder, without language servers. With no window running, a new one
+opens the most recent project that holds the first file, otherwise the last one, and then the files.
+
+The windows are reached through sockets in `$XDG_RUNTIME_DIR/pr00fview` (or
+`/tmp/pr00fview-<user id>`), a folder only your user can enter. A message is the path of an
+existing file, and nothing else can be asked through it.
+
+Pr00fview never makes itself the default program. On Linux, to offer it for code and text files,
+install [`ci/pr00fview.desktop`](ci/pr00fview.desktop) from a checkout:
+
+    install -Dm644 ci/pr00fview.desktop ~/.local/share/applications/pr00fview.desktop
+    install -Dm644 assets/pr00fview.svg ~/.local/share/icons/hicolor/scalable/apps/pr00fview.svg
+
+`Exec` expects `pr00fview` on your `PATH`; with the AppImage, write its full path there instead.
+Then choose it in your file manager, or set it yourself for the types you want:
+
+    xdg-mime default pr00fview.desktop text/plain text/rust text/markdown
+
+Windows has no channel to the running window yet: each launch opens a new one. It would need a
+named pipe limited to your user, and registry entries in the installer to offer Pr00fview for file
+types. macOS passes opened files as system events, not arguments, which is not handled.
+
 ### Projects and worktrees
 
 The **Projects** panel of the side bar (the layers icon, above the settings button) lists up to 10 recently opened projects, with name and path. The name is the `[package]` name in its `Cargo.toml`, otherwise the `name` in its `package.json`, otherwise the folder name; reading it runs nothing from the project. A new one goes first, and dragging an entry onto another moves it there for good. The current one is highlighted, and **Open folder…** is always in view under the list. The **×** of an entry takes it off the list; the folder itself is not touched. On the open one it asks first, then also closes it: unsaved changes are lost, and its terminals stay open. Switching asks before dropping unsaved changes.

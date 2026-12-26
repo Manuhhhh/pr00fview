@@ -51,17 +51,7 @@ CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/target PATH=/usr/local/cargo/bin:$
     cargo build --locked --release -p pr00fview
 
 cd /work
-cat >pr00fview.desktop <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=Pr00fview
-Comment=Review code written by agents
-Exec=pr00fview
-Icon=pr00fview
-Terminal=false
-Categories=Development;
-StartupWMClass=pr00fview
-DESKTOP
+cp src/ci/pr00fview.desktop .
 # libxkbcommon stays on the host: an older copy cannot read newer Compose files (dead keys).
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION="$VERSION" "$tool" \
     --appdir AppDir --executable target/release/pr00fview --desktop-file pr00fview.desktop \
