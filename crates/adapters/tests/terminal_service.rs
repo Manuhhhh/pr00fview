@@ -1125,6 +1125,48 @@ fn notes_without_a_service_are_not_left_and_none_is_started_for_them() {
 }
 
 /// Stands for an agent that keeps the prompt it was started with in `<folder>/got`.
+#[test]
+fn a_held_message_is_not_given_to_the_next_agent_of_the_same_kind() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    let path = work.join("opencode");
+    // Working, it stays until told to leave; done, it takes what is typed.
+    fs::write(
+        &path,
+        "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\n\
+         printf '\\033]7501;state=%s\\033\\\\' \"$1\"\n\
+         [ \"$1\" = done ] && cat >got\n\
+         while [ ! -e quit ]; do sleep 0.02; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(
+        &host,
+        "printf %s \"$PR00FVIEW_TERMINAL\" > me; echo said-$((1+1))",
+    );
+    seen.shows(&host, "said-2");
+    let mut env = sandbox.env.clone();
+    let me = fs::read_to_string(work.join("me")).unwrap();
+    env.insert(TERMINAL_VARIABLE.into(), me.into());
+    open(&host, &mut seen, 2, &work);
+    run(&host, "./opencode working; ./opencode done");
+    seen.says(&host, 2, Agent::OpenCode, Some(Activity::Working));
+
+    let told = agents::tell(&env, 2, "for the first one").unwrap();
+    assert_eq!(told, agents::Told::Held);
+    fs::write(work.join("quit"), "").unwrap();
+    seen.says(&host, 2, Agent::OpenCode, Some(Activity::Done));
+    // Longer than a prompt has to be quiet before anything is submitted to it.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(fs::read_to_string(work.join("got")).unwrap(), "");
+    for tab in 1..=2 {
+        host.send(Command::Close { tab });
+    }
+}
+
 fn prompted_agent(folder: &Path, name: &str) {
     let path = folder.join(name);
     fs::write(&path, "#!/bin/sh\nprintf %s \"$1\" >got\nsleep 30\n").unwrap();

@@ -443,7 +443,7 @@ impl Service {
                  it is hung.",
                 span(run.elapsed)
             );
-            if self.submit(&to, &line) {
+            if self.submit(&to, &line, None) {
                 self.commands.warnings[index].typed = true;
             }
         }

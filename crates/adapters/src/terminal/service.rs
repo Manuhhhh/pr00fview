@@ -122,6 +122,8 @@ struct Terminal {
     input: SyncSender<Vec<u8>>,
     /// Who was in front when the records were reported.
     reporter: Option<pty::Front>,
+    /// The process of the agent `presence` speaks of.
+    instance: Option<pty::Front>,
     records: Records,
     /// What the windows were last told.
     presence: Option<Presence>,
@@ -213,8 +215,10 @@ impl Terminal {
             self.reporter = front;
             self.records.clear();
         }
+        let found = front.and_then(|front| pty::agent(&self.master, &self.leader, front));
+        self.instance = found.map(|(process, _)| process);
         Some(Presence {
-            agent: pty::agent(&self.master, &self.leader, front?)?,
+            agent: found?.1,
             activity: self.records.activity(),
         })
     }
@@ -695,6 +699,7 @@ impl Service {
             master,
             input,
             reporter: None,
+            instance: None,
             records: Records::default(),
             presence: None,
             free: None,

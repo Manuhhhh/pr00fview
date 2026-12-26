@@ -358,9 +358,9 @@ pub fn front(master: &Master, leader: &Leader) -> Option<Front> {
     agent
 }
 
-/// The agent running in front.
-pub fn agent(master: &Master, _: &Leader, front: Front) -> Option<Agent> {
-    agent_of(front, &cwd(master)?)
+/// The agent running in front, and its process: here the front is the agent itself.
+pub fn agent(master: &Master, _: &Leader, front: Front) -> Option<(Front, Agent)> {
+    Some((front, agent_of(front, &cwd(master)?)?))
 }
 
 /// The shells to try, in order: the current PowerShell, the one Windows brings and `cmd`.
