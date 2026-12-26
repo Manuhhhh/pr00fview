@@ -345,29 +345,22 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Build, Run, Check, Tests and Lint, as far as each can be done: the square buttons of
+    /// Lint, Check, Tests, Build and Run, as far as each can be done: the square buttons of
     /// the bar of open files.
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
         let lintable = self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
         let tested = self.file_tests().is_some();
         let listed = !self.runnable_tests().is_empty();
+        // Left to right, so the most used ends at the right edge.
         let kinds = [
             (
-                Kind::Build,
-                None,
-                "footer-build",
-                Icon::Extensions,
-                tr("Compilar", "Build"),
+                Kind::Lint,
+                Some(ActionKind::Lint),
+                "footer-lint",
+                Icon::Check,
+                "Lint",
                 ink::amber(),
-            ),
-            (
-                Kind::Run,
-                Some(ActionKind::Run),
-                "footer-run",
-                Icon::Play,
-                tr("Ejecutar", "Run"),
-                ink::green(),
             ),
             (
                 Kind::Check,
@@ -386,12 +379,20 @@ impl ReviewView {
                 ink::blue(),
             ),
             (
-                Kind::Lint,
-                Some(ActionKind::Lint),
-                "footer-lint",
-                Icon::Check,
-                "Lint",
+                Kind::Build,
+                None,
+                "footer-build",
+                Icon::Extensions,
+                tr("Compilar", "Build"),
                 ink::amber(),
+            ),
+            (
+                Kind::Run,
+                Some(ActionKind::Run),
+                "footer-run",
+                Icon::Play,
+                tr("Ejecutar", "Run"),
+                ink::green(),
             ),
         ];
         kinds
