@@ -1,6 +1,7 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
 mod agent_view;
+mod chat_select;
 mod dock;
 pub(in crate::ui) use dock::{Typed, footer_button, quoted, tool_button};
 #[cfg(all(test, target_os = "linux"))]
@@ -1123,6 +1124,10 @@ impl ReviewView {
         let target = self.terminals.target(window, cx);
         let plain = !key.modifiers.modified() && !key.modifiers.shift;
         if plain && self.prompting(window, cx) && self.menu_key(&key.key, cx) {
+            return Some(true);
+        }
+        let copies = keys::pressed(Keys::Copy, key) || keys::pressed(Keys::TerminalCopy, key);
+        if copies && self.prompting(window, cx) && self.chat_copy(cx) {
             return Some(true);
         }
         if keys::pressed(Keys::Paste, key) && self.prompting(window, cx) && self.chat_paste(cx) {

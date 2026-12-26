@@ -3795,3 +3795,104 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
         .detach();
     });
 }
+
+#[test]
+fn dragging_over_a_message_selects_it_and_it_can_be_copied() {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    let host = FakeHost::default();
+    let answers = host.clone();
+    let conversation = Arc::new(Conversation {
+        entries: vec![Entry::Prompt("alpha ".repeat(200))],
+        phase: Phase::Ready,
+        ..Conversation::default()
+    });
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::OpenCode)), w, cx);
+                    v.terminals.current_tab().unwrap().id
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+            ]);
+            let draw = |cx: &mut gpui::AsyncApp| {
+                window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+                gpui::AnyWindowHandle::from(window)
+                    .update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+            };
+            draw(cx);
+            answers.answer([Update::Conversation(tab, conversation)]);
+            draw(cx);
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            draw(cx);
+            let bounds = window
+                .update(cx, |v, _, _| v.terminals.talks.scroll.bounds_for_item(0))
+                .unwrap()
+                .expect("the prompt was painted");
+            // In the middle of a text that fills its bubble.
+            let from = bounds.center();
+            let to = gpui::point(from.x + gpui::px(120.), from.y);
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    let button = MouseButton::Left;
+                    w.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button,
+                            position: from,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    w.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: to,
+                            pressed_button: Some(button),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    w.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button,
+                            position: to,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            window
+                .update(cx, |v, _, cx| {
+                    assert!(v.chat_copy(cx));
+                    let selected = v.terminals.talks.marked.text();
+                    assert!(selected.is_some_and(|text| text.contains("alpha")));
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}

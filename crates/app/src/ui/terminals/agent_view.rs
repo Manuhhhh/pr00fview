@@ -55,6 +55,8 @@ pub(in crate::ui) struct Talks {
     /// The conversations that can be continued, as last read.
     past: Vec<Past>,
     menu_scroll: ScrollHandle,
+    /// What is selected in the conversation.
+    pub(in crate::ui) marked: super::chat_select::Marked,
     /// The tab whose turn Escape was pressed once on, and when.
     armed: Option<(u64, Instant)>,
     /// The view is redrawn for the time a turn has been under way.
@@ -706,7 +708,7 @@ impl ReviewView {
     }
 
     /// The conversation of the tab on screen and the box of its next prompt.
-    fn chat_talk(&self) -> Option<(u64, Arc<Conversation>, Entity<Editor>)> {
+    pub(super) fn chat_talk(&self) -> Option<(u64, Arc<Conversation>, Entity<Editor>)> {
         let tab = self.integrated_tab()?;
         let talks = &self.terminals.talks;
         let (shown, conversation) = talks.shown.as_ref()?;
@@ -1083,7 +1085,13 @@ impl ReviewView {
                         .py(zpx(8.))
                         .rounded(zpx(12.))
                         .bg(rgb(ink::selected()))
-                        .child(text.clone()),
+                        .child(self.selectable(
+                            &cx.entity(),
+                            (place, 0),
+                            text.clone().into(),
+                            Vec::new(),
+                            |text| text.into_any_element(),
+                        )),
                 )
                 .into_any_element(),
             Entry::Message { text, .. } => div()
@@ -1094,7 +1102,7 @@ impl ReviewView {
                         // While it grows, what was read of its start stands.
                         text.starts_with(&read.0)
                     }) {
-                        Some((_, blocks)) => markdown::message(self, at, blocks),
+                        Some((_, blocks)) => markdown::message(self, at, blocks, (cx.entity(), place)),
                         None => div().child(text.clone()),
                     },
                 )
@@ -1408,6 +1416,7 @@ impl ReviewView {
             cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
         }
         let entries = conversation.map_or(&[][..], |c| &c.entries);
+        talks.marked.repaint();
         let empty = entries.is_empty();
         let mut place = 0;
         let said: Vec<Div> = groups(entries)

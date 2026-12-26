@@ -5,6 +5,7 @@ use super::style::*;
 use super::terminals::footer_button;
 use super::theme::{self, Face, ink};
 use super::{Context, ReviewView, View, backdrop, localize, scrollbar, tr};
+use gpui::Entity;
 use gpui::{
     AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, ListAlignment,
     ListOffset, ListState, ObjectFit, Pixels, RenderImage, SharedString, Stateful,
@@ -297,6 +298,8 @@ impl ReviewView {
             images: &page.images,
             at,
             texts: Cell::new(0),
+            select: None,
+            selectable: Cell::new(0),
             follow: Arc::new(move |link, _, cx| {
                 view.update(cx, |v, cx| v.follow_markdown(link, cx)).ok();
             }),
@@ -348,7 +351,12 @@ type Follow = Arc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// The blocks of a text that is not a file, such as what an agent said. Its web links open;
 /// nothing else of it is followed or loaded.
-pub(super) fn message(view: &ReviewView, at: usize, blocks: &[Block]) -> Div {
+pub(super) fn message(
+    view: &ReviewView,
+    at: usize,
+    blocks: &[Block],
+    select: (Entity<ReviewView>, usize),
+) -> Div {
     let (colors, images) = (HashMap::new(), HashMap::new());
     let painter = Painter {
         view,
@@ -356,6 +364,8 @@ pub(super) fn message(view: &ReviewView, at: usize, blocks: &[Block]) -> Div {
         images: &images,
         at,
         texts: Cell::new(0),
+        select: Some(select),
+        selectable: Cell::new(0),
         follow: Arc::new(|link, _, cx| {
             if let Some(Destination::Web(address)) = destination(link, Path::new("")) {
                 cx.open_url(&address);
@@ -374,6 +384,9 @@ struct Painter<'a> {
     /// Texts drawn so far: each needs an identity of its own.
     texts: Cell<usize>,
     follow: Follow,
+    /// The view and the entry, when the texts can be selected, and how many were.
+    select: Option<(Entity<ReviewView>, usize)>,
+    selectable: Cell<usize>,
 }
 
 impl Painter<'_> {
@@ -421,7 +434,22 @@ impl Painter<'_> {
                     .font_family(theme::family(Face::Text, self.view.mono))
                     .text_size(zpx(size))
                     .line_height(zpx(size * 1.55))
-                    .child(self.view.colored(text.clone().into(), colors))
+                    .child(match &self.select {
+                        Some((view, place)) => self
+                            .view
+                            .selectable(
+                                view,
+                                self.key(*place),
+                                text.clone().into(),
+                                Vec::new(),
+                                |text| text.into_any_element(),
+                            )
+                            .into_any_element(),
+                        None => self
+                            .view
+                            .colored(text.clone().into(), colors)
+                            .into_any_element(),
+                    })
                     .into_any_element()
             }
             Block::Quote(blocks) => div()
@@ -518,6 +546,13 @@ impl Painter<'_> {
         }
     }
 
+    /// The place of the next text that can be selected.
+    fn key(&self, place: usize) -> (usize, usize) {
+        let nth = self.selectable.get();
+        self.selectable.set(nth + 1);
+        (place, nth)
+    }
+
     fn prose(&self, prose: &Prose) -> AnyElement {
         let styles = prose.runs.iter().map(|run| {
             let e = run.emphasis;
@@ -538,31 +573,46 @@ impl Painter<'_> {
             };
             (run.range.clone(), style)
         });
+        let styles: Vec<_> = styles.collect();
         let mono = theme::family(Face::Text, self.view.mono);
-        let code = prose.runs.iter().filter(|run| run.emphasis.code);
-        let text = StyledText::new(SharedString::from(prose.text.clone()))
-            .with_highlights(styles)
-            .with_font_family_overrides(code.map(|run| (run.range.clone(), mono.clone())));
+        let fonts: Vec<_> = prose
+            .runs
+            .iter()
+            .filter(|run| run.emphasis.code)
+            .map(|run| (run.range.clone(), mono.clone()))
+            .collect();
         let (ranges, links): (Vec<_>, Vec<_>) = prose
             .runs
             .iter()
             .filter_map(|run| Some((run.range.clone(), prose.links.get(run.link?)?.clone())))
             .unzip();
-        if links.is_empty() {
-            return div().w_full().min_w_0().child(text).into_any_element();
-        }
         let id = self.texts.get();
-        self.texts.set(id + 1);
+        if !links.is_empty() {
+            self.texts.set(id + 1);
+        }
         let follow = self.follow.clone();
         let name = SharedString::from(format!("markdown-{}-{id}", self.at));
-        div()
-            .w_full()
-            .min_w_0()
-            .child(
-                InteractiveText::new(name, text)
-                    .on_click(ranges, move |at, window, cx| follow(&links[at], window, cx)),
-            )
-            .into_any_element()
+        let linked = move |text: StyledText| {
+            let text = text.with_font_family_overrides(fonts);
+            if links.is_empty() {
+                return text.into_any_element();
+            }
+            InteractiveText::new(name, text)
+                .on_click(ranges, move |at, window, cx| follow(&links[at], window, cx))
+                .into_any_element()
+        };
+        let content = SharedString::from(prose.text.clone());
+        let drawn = match &self.select {
+            Some((view, place)) => {
+                self.view
+                    .selectable(view, self.key(*place), content, styles, linked)
+            }
+            None => div()
+                .w_full()
+                .min_w_0()
+                .child(linked(StyledText::new(content).with_highlights(styles))),
+        };
+        drawn.into_any_element()
     }
 }
 
