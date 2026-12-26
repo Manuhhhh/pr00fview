@@ -34,6 +34,7 @@ Decisions (2026-12-25, user):
 - Delivery: push `develop` and reinstall pr00fview at the end of each wave.
 - Older unstarted plans stay out of this batch.
 - **S21.** "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo": the diffs of the worktrees of a session's other terminals are kept preloaded in memory, so switching shows them without computing again. Assumption: what is shown from memory is refreshed in the background when the worktree changes, and memory is bounded. Amended: "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo": a diff kept from before is shown at once while the new one is computed; the view is never left empty or loading.
+- **S22.** "me figuraba esto en el chat" (screenshot: an orchestrator message left unsent in a worker's prompt), then "Si" to: messages from an orchestrator to its own workers are submitted by themselves, under the same rule as reports (turn over, empty prompt, quiet time); between other agents `send` stays as it is.
 
 ## Tasks
 
@@ -52,6 +53,7 @@ Wave A (independent):
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
 - T17 (S21) done, in develop
+- T18 (S22) worker. running on feat/send-to-workers
 
 Wave B:
 - T4 (S4) done, in develop
@@ -86,3 +88,4 @@ Wave C:
 - 2026-12-25 (user, verbatim): "continuia". T10 and T14 spawned together; T10 also takes the two advisories of the final T16 review (a timing-dependent test of the quiet time; no captured real screens as fixtures).
 - 2026-12-25 (user, verbatim): "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo".
 - 2026-12-25 (user, verbatim): "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo".
+- 2026-12-26 (user, verbatim, with a screenshot): "me figuraba esto en el chat", then "Si" to submitting orchestrator messages to its own workers.
