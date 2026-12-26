@@ -49,20 +49,29 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(in crate::ui) fn poll_terminals(&mut self, cx: &mut Context<Self>) {
+    /// Whether the window was told to redraw.
+    pub(in crate::ui) fn poll_terminals(&mut self, cx: &mut Context<Self>) -> bool {
         let updates = self
             .terminals
             .host
             .as_ref()
             .map_or_else(Vec::new, |h| h.poll());
-        if updates.is_empty() {
-            return;
-        }
+        let mut changed = false;
         for update in updates {
-            self.apply_terminal_update(update, cx);
+            changed |= match update {
+                // Asked every few seconds, mostly to hear what is already on screen.
+                Update::Processes(found) => self.hear_processes(found),
+                update => {
+                    self.apply_terminal_update(update, cx);
+                    true
+                }
+            };
         }
-        self.sync_terminals();
-        cx.notify();
+        if changed {
+            self.sync_terminals();
+            cx.notify();
+        }
+        changed
     }
 
     fn apply_terminal_update(&mut self, update: Update, cx: &mut Context<Self>) {
@@ -75,6 +84,7 @@ impl ReviewView {
                     self.terminals.agents.clear();
                     self.terminals.free.clear();
                     self.terminals.commands.clear();
+                    self.terminals.commands_heard = false;
                     self.terminals.ended.clear();
                     self.terminals.processes.clear();
                 }
@@ -144,7 +154,9 @@ impl ReviewView {
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, limit) => self.hear_commands(entries, limit, cx),
-            Update::Processes(found) => self.terminals.processes = found.into_iter().collect(),
+            Update::Processes(found) => {
+                self.hear_processes(found);
+            }
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
     }

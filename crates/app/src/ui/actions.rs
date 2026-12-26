@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::Activity;
 use super::commands::{Mark, mark_view};
 use super::extensions::{FLINT, Programs};
 use super::settings::zpx;
@@ -435,7 +434,7 @@ impl ReviewView {
                 // What this kind of work is doing now, or how it just ended.
                 let busy = match kind {
                     Kind::Lint => self.lint.report.as_ref().is_some_and(|r| r.running),
-                    Kind::Test => self.activity == Activity::Executing,
+                    Kind::Test => self.tests_running(),
                     _ => false,
                 };
                 let state = busy.then_some(Mark::Running);
