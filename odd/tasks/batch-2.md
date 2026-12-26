@@ -60,6 +60,7 @@ Decisions (2026-12-25, user):
 - **S45.** "Quier que al hacer click en el + de abrir una terminal se desplieguen las opciones con los habilitados en configuracion pueden ser todos los programas de claude codex opencode, etc.. o las integraciones. Estos igual deben habilitarse en la configuracion y tambien en el lets personalize your experience".
 - **S46.** "y que el IDE recuerde cuantas terminales hay abiertas y cuantas con trabajo activo cada que lanza una tarea o recibe un reporte". Assumption: "recuerde" means remind the orchestrator, in the spawn output and the report notice.
 - **S47.** "tambien quiero que en estas ventanas se reduzca la cantidad de informaicon para que se pueda leer el titulo. Quiero un icono de un le agente que se usa a a la izq y terminal para las terminales, (icono de opencode, claude codex, antigravity, pi). el estado debe reflejarse en el color del icono, working = amarillo, done = verde. y listo, el resto del espacio debe ser para el titulo de la ventana, el pin y la cruz para cerrar".
+- **S48.** "me gusta mucho, pero quiero que esten agrupados arriba los oscuroos y abajo los claros y mostra 5 y 5 de cada. sumado a eso. Antes de siquiera arrancar, que salga una pantalla negra, un welcome animado con degradados o algo asi y un texto de lets personalize your experience, despues se achica y se mueve arriba y aparece la ui de la personalizacion". Assumption: two rows, five dark on top (Pr00fview, Ocean, Blood, Ember, Moss) and five light below, adding three light themes; the other dark themes stay in Settings.
 
 ## Tasks
 
@@ -97,6 +98,7 @@ Wave A (independent):
 - T37 (S44) and T39 (S46) worker. waits for T27, which changes the same messages
 - T38 (S45) worker. running on feat/new-terminal-menu
 - T40 (S47) worker. waits for feat/top-bars, which edits the same headers
+- T41 (S48) worker. running on feat/welcome-intro
 
 Wave B:
 - T4 (S4) done, in develop
@@ -156,3 +158,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S42.
 - 2026-12-26 (user, verbatim): the requests quoted in S43 to S46.
 - 2026-12-26 (user, verbatim): the request quoted in S47.
+- 2026-12-26 (user, verbatim): the request quoted in S48.
