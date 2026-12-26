@@ -167,3 +167,17 @@ fn the_limit_is_stored_as_written_and_nonsense_keeps_the_default() {
     let huge = Limit::from_stored("margin=999999\nfloor=999999");
     assert_eq!((huge.margin, huge.floor), (1000, secs(3600)));
 }
+
+#[test]
+fn a_run_of_the_old_text_measures_nothing_for_the_new_one_even_once_approved() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let id = approved(&mut queue, "test", "make test");
+    queue.request(w, "test", None).unwrap();
+    queue.start();
+    queue.declare(w, "test", "make all", false).unwrap();
+    assert!(queue.approve(w, "test", "make all", false));
+    queue.finish(id, Outcome::Passed(secs(100)));
+    let now = queue.declaration(id).unwrap();
+    assert_eq!((now.longest, now.last), (None, None));
+}

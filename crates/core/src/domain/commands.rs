@@ -100,6 +100,8 @@ pub struct Run {
     pub running: bool,
     /// It passed its limit, and whoever judges it was told.
     pub overdue: bool,
+    /// The declaration changed while it ran: what it measures is not of what is declared.
+    pub stale: bool,
 }
 
 /// Why it was not done.
@@ -229,6 +231,9 @@ impl Queue {
                 declared.longest = None;
                 declared.last = None;
                 self.runs.retain(|r| r.id != id || r.running);
+                for run in self.runs.iter_mut().filter(|r| r.id == id) {
+                    run.stale = true;
+                }
             }
             return Ok(id);
         }
@@ -283,6 +288,7 @@ impl Queue {
             by,
             running: false,
             overdue: false,
+            stale: false,
         });
         Ok(id)
     }
@@ -316,12 +322,13 @@ impl Queue {
 
     /// The end of a run. Its times stay only if the command did not change meanwhile.
     pub fn finish(&mut self, id: u64, outcome: Outcome) {
+        let stale = self.run(id).is_some_and(|r| r.stale);
         self.runs.retain(|r| r.id != id);
         let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) else {
             return;
         };
         // A change took the approval: what just ended is not what is declared now.
-        if !declared.approved {
+        if !declared.approved || stale {
             return;
         }
         declared.last = Some(outcome);

@@ -394,6 +394,10 @@ impl Service {
                 continue;
             }
             let (id, to) = (warning.id, warning.to.clone());
+            // Asked first: what it used is read from the system only once it can be typed.
+            if !self.idle(&to) {
+                continue;
+            }
             let Some(run) = self.commands.entry(id).and_then(|e| e.run) else {
                 continue;
             };

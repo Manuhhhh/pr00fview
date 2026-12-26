@@ -362,7 +362,7 @@ impl Service {
     }
 
     /// Whether a line can be submitted to the agent of a terminal.
-    fn idle(&self, name: &Name) -> bool {
+    pub(super) fn idle(&self, name: &Name) -> bool {
         self.terminals.get(name).is_some_and(|t| {
             t.state == TabState::Live
                 && t.presence.and_then(|p| p.activity) == Some(Activity::Done)
