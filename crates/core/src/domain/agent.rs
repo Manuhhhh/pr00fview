@@ -88,6 +88,48 @@ impl Agent {
     }
 }
 
+/// The longest first prompt: it travels as one argument of the agent.
+pub const MAX_PROMPT: usize = 32 * 1024;
+
+/// What is given to an agent as its first prompt for what the user wrote, or `None` when there
+/// is nothing to send or it is too long. A leading space keeps a single word from being read as
+/// a subcommand, and a leading `-` or `@` as an option or a file.
+pub fn first_prompt(written: &str) -> Option<String> {
+    let text = written.replace('\0', "");
+    let text = text.trim();
+    if text.is_empty() || text.len() > MAX_PROMPT {
+        return None;
+    }
+    let guarded = text.starts_with(['-', '@']) || !text.contains(char::is_whitespace);
+    let space = if guarded { " " } else { "" };
+    Some(format!("{space}{text}"))
+}
+
+/// The line that starts `agent` on the prompt kept in `file`, typed in a shell. What the user
+/// wrote is never in the line: the shell reads it from the file, and what it reads is not
+/// evaluated again. The shells of Windows cannot pass a text whole, so there the agent is told
+/// to read the file. `None` for an agent that takes no first prompt this way, or a path that
+/// could be read as something else.
+pub fn first_prompt_line(agent: Agent, file: &str, windows: bool) -> Option<String> {
+    let option = match agent {
+        Agent::OpenCode => " --prompt",
+        Agent::Codex | Agent::ClaudeCode | Agent::Pi => "",
+        Agent::Antigravity => return None,
+    };
+    let unsafe_in = if windows { "\"$`%!^'" } else { "'\\" };
+    if file
+        .chars()
+        .any(|c| c.is_control() || unsafe_in.contains(c))
+    {
+        return None;
+    }
+    let prompt = match windows {
+        true => format!("\"Read {file} and do the task it describes.\""),
+        false => format!("\"$(cat '{file}')\""),
+    };
+    Some(format!("{}{option} {prompt}", agent.command()))
+}
+
 /// What the system says about a process of a terminal's foreground group. It is
 /// looked at and dropped: nothing of it is kept.
 #[derive(Clone, Debug, Default)]
@@ -679,5 +721,46 @@ pub fn chime(before: Option<Presence>, after: Option<Presence>) -> Option<Chime>
         // Some agents go back to rest without saying they are done.
         None if was == Some(Activity::Working) => Some(Chime::Finished),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod first_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn what_was_written_is_the_prompt_and_nothing_empty_is_sent() {
+        assert_eq!(first_prompt("  \n "), None);
+        assert_eq!(
+            first_prompt("fix the tests\n").as_deref(),
+            Some("fix the tests")
+        );
+        assert_eq!(first_prompt(&"a ".repeat(MAX_PROMPT)), None);
+        // Neither a subcommand, an option nor a file of the agent.
+        for text in ["update", "--yolo now", "@secret read"] {
+            assert_eq!(first_prompt(text), Some(format!(" {text}")));
+        }
+    }
+
+    #[test]
+    fn the_line_reads_the_prompt_from_its_file_and_never_holds_it() {
+        let line = |agent| first_prompt_line(agent, "/s/a b/1.md", false);
+        assert_eq!(
+            line(Agent::ClaudeCode).as_deref(),
+            Some("claude \"$(cat '/s/a b/1.md')\"")
+        );
+        assert_eq!(
+            line(Agent::OpenCode).as_deref(),
+            Some("opencode --prompt \"$(cat '/s/a b/1.md')\"")
+        );
+        assert_eq!(line(Agent::Antigravity), None);
+        for file in ["/s/it's", "/s/a\\b", "/s/a\nb"] {
+            assert_eq!(first_prompt_line(Agent::Codex, file, false), None, "{file}");
+        }
+        assert_eq!(
+            first_prompt_line(Agent::Codex, "C:\\s\\1.md", true).as_deref(),
+            Some("codex \"Read C:\\s\\1.md and do the task it describes.\"")
+        );
+        assert_eq!(first_prompt_line(Agent::Pi, "C:\\%x%", true), None);
     }
 }

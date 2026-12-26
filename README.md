@@ -717,9 +717,19 @@ Each choice applies and is saved as you press it. **Next** and **Back** (or **En
 | --- | --- |
 | **Code + AI** (recommended) | *You write. Agents write too. Checks decide.* Every AI feature on. |
 | **No AI** | Every AI feature off: every `pr00fview --agents` command is refused, agent states, agent sounds and the task list are not shown, and no worker is opened, closed or told anything. A program you run in a terminal yourself still runs. |
-| **Only AI** | *If you don't believe in yourself, just tell it: 'Claude, make it better. No mistakes.'* Every AI feature on, and the window opens on the terminals, with the code one click away. You start the agent; no level approves commands by itself. |
+| **Only AI** | *If you don't believe in yourself, just tell it: 'Claude, make it better. No mistakes.'* Every AI feature on, and the window becomes [its own interface](#the-only-ai-interface) of sessions and terminals. No level approves commands by itself. |
 
 Choosing a level sets every switch under **Settings → AI**; with **No AI** only the level is listed there. A window that was already open when another one switched AI off keeps showing agent states until it opens **Settings → AI**.
+
+### The Only AI interface
+
+A side bar has **New task**, the projects (the open one and recent ones, with **+** to open a folder), a search and the list of sessions; declared **Commands** to approve, updates and **Settings** are at its foot. There is no explorer, editor, menu bar or footer, and their shortcuts do nothing.
+
+With no session chosen, the main area greets and offers a box to describe a task, with the project and the agent (Claude Code, Codex, OpenCode or Pi; the default agent when it is one of them). **Enter** or **Send** opens a session in that folder and starts the agent on your text; **Shift+Enter** adds a line. Antigravity is not offered here: start it from a session's terminal. A chosen session fills the main area, with the [Diff and Tasks panel](#terminals) beside it.
+
+Your text is never part of the line typed in the shell: it is kept in a private file under `$XDG_STATE_HOME/pr00fview/tasks`, and the line reads it with `"$(cat '…')"`, which needs a POSIX shell or fish 3.4 or later. On Windows the agent is asked to read that file instead.
+
+**Ctrl+click** on a path an agent wrote opens the file to be read, at its line, over the session; **Escape**, **Ctrl+W** or its × returns.
 
 ## Panes and scrollbars
 

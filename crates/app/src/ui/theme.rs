@@ -1297,7 +1297,7 @@ mod tests {
 
     #[test]
     fn every_built_in_theme_names_its_colors_and_keeps_text_readable() {
-        let (themes, problems) = verify_core::palettes::all(None);
+        let (themes, problems) = crate::built_in_palettes();
         assert!(problems.is_empty(), "{problems:?}");
         assert!(themes.len() >= 9, "{}", themes.len());
         // What the interface derives from these is not named by a theme.

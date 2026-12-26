@@ -326,6 +326,7 @@ fn main() {
         save_language: verify_core::preferences::save_language,
         save_preference: verify_core::preferences::save_preference,
         worker_instructions: verify_core::terminal::agents::worker_instructions,
+        save_prompt: verify_core::terminal::agents::save_task,
         tasks: verify_core::task_list::load,
         ai_choices: verify_core::preferences::ai_choices,
         pictures: Arc::new(verify_core::picture::LocalPictures),
@@ -873,6 +874,12 @@ fn install_extension(folder: &std::path::Path) -> i32 {
             1
         }
     }
+}
+
+/// The built-in themes, for the interface tests: only this module reaches the adapters.
+#[cfg(test)]
+pub(crate) fn built_in_palettes() -> (Vec<pr00fview_core::domain::palette::Palette>, Vec<String>) {
+    verify_core::palettes::all(None)
 }
 
 #[cfg(test)]

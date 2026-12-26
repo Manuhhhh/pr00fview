@@ -116,6 +116,7 @@ pub(super) fn test_view(
         editing: Default::default(),
         execution: Default::default(),
         nav: Navigator::new(cx),
+        chat: super::chat::Chat::new(cx),
         terminals: terminals::Terminals::new(cx),
         notes: notes::Notes::new(cx),
         worktrees: Default::default(),
@@ -503,6 +504,7 @@ pub(super) fn services_with(
         save_language: |_| Ok(()),
         save_preference: |_, _| Ok(()),
         worker_instructions: || Ok(None),
+        save_prompt: |_| Err(io::ErrorKind::Unsupported.into()),
         tasks: |_| Ok(Default::default()),
         ai_choices: |_| Ok(String::new()),
         pictures: Arc::new(NoPictures),
@@ -784,6 +786,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             save_language: |_| Ok(()),
             save_preference: |_, _| Ok(()),
             worker_instructions: || Ok(None),
+            save_prompt: |_| Err(io::ErrorKind::Unsupported.into()),
             tasks: |_| Ok(Default::default()),
             ai_choices: |_| Ok(String::new()),
             pictures: Arc::new(NoPictures),
@@ -837,6 +840,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             });
             evidence.invalidate_after_save();
             ReviewView {
+                chat: super::chat::Chat::new(cx),
                 update: Default::default(),
                 panel: Default::default(),
                 gathered: Default::default(),

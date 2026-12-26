@@ -2,7 +2,7 @@
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
 mod agent_view;
 mod dock;
-pub(in crate::ui) use dock::{footer_button, quoted};
+pub(in crate::ui) use dock::{Typed, footer_button, quoted};
 mod energy;
 mod grid;
 mod host;
@@ -409,7 +409,7 @@ impl Terminals {
 
 impl ReviewView {
     /// A new session starts in the open project, or in the home folder without one.
-    fn new_session_folder(&self) -> PathBuf {
+    pub(in crate::ui) fn new_session_folder(&self) -> PathBuf {
         self.root
             .clone()
             .or_else(home)
@@ -521,6 +521,7 @@ impl ReviewView {
         if self.terminals.sessions.get(id).is_none() {
             return;
         }
+        self.chat_leave_file();
         self.terminals.selected = Some(id);
         self.terminals.shown = true;
         self.terminals.restore = None;

@@ -293,7 +293,7 @@ impl ReviewView {
     ) {
         self.remember_arrangement(chosen, cx);
         // The first-run screen puts the window as chosen when it closes.
-        if !self.nav.welcome {
+        if !self.nav.welcome && !self.only_ai() {
             let panel = (chosen != Arrangement::Neovim).then_some(Panel::Files);
             // Settings stays open: the panel is what will be there when it closes.
             match self.nav.shows(Panel::Settings) {
@@ -320,6 +320,13 @@ impl ReviewView {
     /// in front, their terminals over it. `opening`: a window starting on its own, which
     /// opens no shell for a panel.
     pub(super) fn arrange(&mut self, opening: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A window of its own: nothing of the layout applies, and no session is made.
+        if self.only_ai() {
+            if !self.terminals.shown {
+                self.chat_home(window, cx);
+            }
+            return;
+        }
         if let Some(chosen) = ARRANGEMENT.get() {
             self.nav.panel = (chosen != Arrangement::Neovim).then_some(Panel::Files);
             if chosen != Arrangement::VsCode {
@@ -331,20 +338,6 @@ impl ReviewView {
                 self.terminals.dock_tab = Some(tab);
                 self.open_dock(window, cx);
                 window.focus(&self.focus, cx);
-            }
-        }
-        if experience() == Experience::OnlyAi {
-            let all = self.terminals.sessions.all();
-            // The orchestrator's, not one of its workers'.
-            let own = |id| {
-                let session = self.terminals.sessions.get(id)?;
-                let worker = self.terminals.sessions.is_worker(session.active_tab().id);
-                (!worker).then_some(id)
-            };
-            let chosen = self.terminals.selected.and_then(own);
-            match chosen.or_else(|| all.iter().find_map(|s| own(s.id))) {
-                Some(id) => self.open_terminal(id, window, cx),
-                None => self.new_terminal(window, cx),
             }
         }
         cx.notify();
@@ -1372,11 +1365,12 @@ mod tests {
                         assert!(!v.nav.welcome && v.welcome_view(window, cx).is_none());
                         assert!(v.nav.shows(Panel::Files) && !v.terminals.shown);
 
+                        // Only AI greets: no layout applies and no session is made.
                         set_stored(Some("neovim"), Some("agents"));
                         v.arrange(true, window, cx);
-                        assert!(v.nav.open_panel().is_none());
-                        assert!(v.terminals.shown && !v.terminals.docked);
-                        assert_eq!(v.terminals.sessions.all().len(), 1);
+                        assert!(!v.terminals.shown && !v.terminals.docked);
+                        assert!(v.terminals.sessions.all().is_empty());
+                        v.new_terminal(window, cx);
                         v.back_to_code(window, cx);
                         assert!(!v.terminals.shown);
 

@@ -501,6 +501,7 @@ impl ReviewView {
             // F10 opens the bar, unless a program or something over the window has the keys.
             let free = !(self.terminals.visible() && self.terminals.focus.is_focused(window))
                 && self.terminals.closing.is_none()
+                && !self.only_ai()
                 && !self.nav.captures_overlay();
             if opens && free {
                 self.open_menu(Menu::File, window, cx);
