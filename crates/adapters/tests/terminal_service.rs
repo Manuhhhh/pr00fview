@@ -1671,6 +1671,21 @@ fn an_enter_pressed_during_a_turn_is_released_when_that_turn_ends() {
 }
 
 #[test]
+fn an_enter_that_may_have_answered_a_question_is_not_released() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    press(&it.host, "x", false);
+    // The question was already on screen, with the agent yet to say so.
+    press(&it.host, "enter", false);
+    it.says("blocked", Activity::AwaitingReply);
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "done").unwrap();
+    it.says("done", Activity::Done);
+    it.holds("x\r");
+}
+
+#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);

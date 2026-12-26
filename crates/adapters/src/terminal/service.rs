@@ -661,6 +661,14 @@ impl Service {
             if moved && (began || ended) && terminal.draft == Some(Draft::Submitted) {
                 terminal.draft = None;
             }
+            // A question that comes up during a turn may be what took its Enter, pressed
+            // before the agent said it was asking: the draft may still be in the prompt.
+            if activity == Some(Activity::AwaitingReply)
+                && before == Some(Activity::Working)
+                && terminal.draft == Some(Draft::Submitted)
+            {
+                terminal.draft = Some(Draft::Unsent);
+            }
             if moved || presence.map(|p| p.agent) != terminal.presence.map(|p| p.agent) {
                 terminal.since = Instant::now();
             }
