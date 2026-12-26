@@ -175,6 +175,9 @@ fn formulas_read_as_unicode_and_prices_stay_as_written() {
         "Run $HOME/$USER now",
         "Set $PATH:$HOME first",
         "Use $FOO-$BAR",
+        "Name $PREFIX_$NAME",
+        "Name $prefix_$name",
+        "Join $MY_DIR$OTHER",
     ] {
         assert_eq!(text(shell), shell);
     }

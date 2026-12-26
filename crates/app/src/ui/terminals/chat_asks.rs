@@ -165,7 +165,8 @@ impl ReviewView {
     pub(super) fn ask_card(&self, tab: u64, ask: &Ask, first: bool, cx: &mut Context<Self>) -> Div {
         let id = ask.id;
         let asking = &self.terminals.talks.asking;
-        let held = first && asking.ask == Some((tab, id));
+        // Any card pressed holds its own answers, the oldest one or not.
+        let held = asking.ask == Some((tab, id));
         let (at, on) = if held { (asking.at, asking.on) } else { (0, 0) };
         // A permission shows no choice until an arrow makes one.
         let chosen = !ask.questions.is_empty() || (held && asking.moved);

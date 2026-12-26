@@ -120,7 +120,11 @@ const DEEPEST: u8 = 16;
 /// Whether what lies between two `$` is a formula, and not two variables of a shell such as
 /// `$HOME/$USER`.
 pub(super) fn is_formula(tex: &str) -> bool {
-    !tex.ends_with(['/', ':', '-', '.', '=', ',', '(', '{'])
+    // Names of variables, which hold runs of capitals that no formula without commands does.
+    let named = !tex.contains('\\')
+        && (tex.as_bytes().windows(2)).any(|two| two.iter().all(u8::is_ascii_uppercase));
+    !named
+        && !tex.ends_with(['/', ':', '-', '.', '=', ',', '(', '{', '_', '^'])
         && (tex.chars().count() <= 2 || tex.contains(['\\', '^', '_', '=', '<', '>', '+', '(']))
 }
 
