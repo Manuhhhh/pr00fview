@@ -112,12 +112,12 @@ fn level_line(level: Experience) -> &'static str {
             "You write. Agents write too. Checks decide.",
         ),
         Experience::NoAi => tr(
-            "Apaga de verdad todas las funciones de IA.",
-            "Every AI feature is really off.",
+            "Si ABORRECES la IA, podes apagarla.",
+            "If you DO NOT like AI, you can turn it off.",
         ),
         Experience::OnlyAi => tr(
-            "Si no creés en vos, decile nomás: 'Claude, make it better. No mistakes.'",
-            "If you don't believe in yourself, just tell it: 'Claude, make it better. No mistakes.'",
+            "Supongo que podés decirle: 'Make it better. No mistakes.'",
+            "I guess you can just tell it: 'Make it better. No mistakes.'",
         ),
     }
 }
