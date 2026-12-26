@@ -55,6 +55,10 @@ Decisions (2026-12-25, user):
 - **S40.** "El objetivo es paralelizar, que el ide le deje claro al agente que mientras se revisa un report se puedan crear nuevos worktrees con implementaciones en progreso". So: what Pr00fview tells an orchestrator (the report notice, spawn and wait output, agent instructions) says to keep spawning pending work while a report is reviewed.
 - **S41.** "que en sessions de la barra lateral no se vean las tareas."
 - **S42.** "tambien quiero que figuren arriba del todo las sesiones del proyecto seleccionado actualmente". So: in the side Sessions panel the group of the open project is first.
+- **S43.** "quuiero poder hacer click en una tarea en progreso y que se me muestre la terminal del worker que trabaja en esa tarea".
+- **S44.** "Tenes manera de ver que batches existen para elegir en donde colocar una tarea sin contexto de antes?" So: `--agents task list` with batches, tasks and states; agents are told to read it before adding; `spawn` can name the task so it is linked without a manual `--branch`.
+- **S45.** "Quier que al hacer click en el + de abrir una terminal se desplieguen las opciones con los habilitados en configuracion pueden ser todos los programas de claude codex opencode, etc.. o las integraciones. Estos igual deben habilitarse en la configuracion y tambien en el lets personalize your experience".
+- **S46.** "y que el IDE recuerde cuantas terminales hay abiertas y cuantas con trabajo activo cada que lanza una tarea o recibe un reporte". Assumption: "recuerde" means remind the orchestrator, in the spawn output and the report notice.
 
 ## Tasks
 
@@ -84,11 +88,13 @@ Wave A (independent):
 - T26 (S30) worker. running on feat/only-ai-interface
 - T27 (S32, S36, S40) worker. running on feat/agents-use-commands
 - T28 (S35) and T32 (S39) worker. running on feat/top-bars
-- T29 (S37) worker. running on feat/welcome-steps
-- T30 (S29, S33) worker. running on feat/lighter-task-polling: cost and marks found by the verification of T25
-- T31 (S38) worker. waits for T30, which changes the same polling
+- T29 (S37) done, in develop
+- T30 (S29, S33) done, in develop
 - T33 (user, directly to a worker: every agent message is submitted by itself) on feat/auto-send: to review
 - T35 (S41, S42) inline. done, in develop
+- T36 (S43) and T31 (S38) worker. running on feat/task-click-and-dots
+- T37 (S44) and T39 (S46) worker. waits for T27, which changes the same messages
+- T38 (S45) worker. running on feat/new-terminal-menu
 
 Wave B:
 - T4 (S4) done, in develop
@@ -146,3 +152,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S40.
 - 2026-12-26 (user, verbatim): the request quoted in S41.
 - 2026-12-26 (user, verbatim): the request quoted in S42.
+- 2026-12-26 (user, verbatim): the requests quoted in S43 to S46.
