@@ -41,6 +41,7 @@ Decisions (2026-12-25, user):
 - **S26.** "quiero que en el footer abajo a la izquierda figure si corre algun LSP".
 - **S27.** "Si hay mas de un LSP instalado para el archivo, que se pueda seleccionar". Assumption: from the footer entry, choose one server or all (today's behavior, the default); remembered per file suffix.
 - **S28.** "este boton tambien deberia ser sessions, ya que cumple la misma funcion que el otro, de hecho me gustaria que se pueda configurar si existe uno otro o ambos" (screenshot: the footer >_ button), "Y que por defecto venga solo el que hoy es terminal", "Es el de la barra laterlal": Then "Me refiero a que el de la barra lateral es lo mismo que el panel de sessions" and "Esos alternar, la terminal del footer no la toques". So: the two alternate, the side bar Terminals panel (renamed Sessions) and the Sessions list; a setting shows one, the other or both; the side bar one by default. They are not merged. The footer >_ terminal button does not change.
+- **S29.** "Quiero que esto sea mas detallado, tenga una rueda animada, sea mucho mas estetico, use colores y muestre la cantidad de comandos que estan ejecutan en lo posible, que se pueda extender y ver los comandos especificamente." (screenshot: the task list of the Tasks view). Assumption: the commands of a task are the processes below the agents working on its branch, as `--agents status` lists them.
 
 ## Tasks
 
@@ -66,6 +67,7 @@ Wave A (independent):
 - T22 (S26) inline. done, in develop
 - T23 (S27) worker. running on feat/choose-lsp
 - T24 (S28) worker. running on feat/sessions-buttons
+- T25 (S29) worker. waiting for a free worker
 
 Wave B:
 - T4 (S4) done, in develop
@@ -108,3 +110,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S27.
 - 2026-12-26 (user, verbatim): the three messages quoted in S28.
 - 2026-12-26 (user, verbatim): "Me refiero a que el de la barra lateral es lo mismo que el panel de sessions", "Esos alternar, la terminal del footer no la toques".
+- 2026-12-26 (user, verbatim): the request quoted in S29.
