@@ -52,9 +52,9 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [x] T13 S13 inline (task 40) commit 1f4e411 and its fix
 - [x] T14 S19, B5 mode only, B6 inline (task 41) commit 0771967
 - [x] T15 S18 inline (task 42) commit 5a272bb; also C1 in tabs (Shift+Enter did nothing)
-- [ ] T16 S14-S16 first batch: A2, A1, C1-C3, B1, B4
-- [ ] T17 rest of S14-S17
-- [ ] T18 S20 inline (task 44)
+- [x] T16 S14-S16 first batch inline (task 43): A2 d75418f, C3 0e51bd9, A1/C2/B1/B4 a7fcb9c (C1 earlier in 5a272bb)
+- [ ] T17 rest of S14-S17: A3 A4 A5 B2 B3 B5(effort/model) B7 B8 C4 C5 D1-D3 E1 F1 F2
+- [x] T18 S20 inline (task 44) commit a65032c
 - [x] T19 S21 inline (task 45) (RED: planning draft lacked the removal command)
 
 ## Log
@@ -77,3 +77,6 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - L12 (2026-12-26): "Quiero tambien que el chat integrado permita seleccionar texto"
 - L13 (2026-12-26): "suma que el parallel planning de contexto al agente sobre usar worktrees y eliminar con pr00fview de manera segura los que no se usan"
 - 2026-12-26: an uncommitted fix of the previous session (Allow all never picks a lasting choice) verified and committed as fa2481d.
+- 2026-12-26 A2 root cause: the CLI streams a text delta about every 20 ms and the service publishes every 16 ms; the window consumed its follow-the-end scroll before the Markdown read in the background made the message taller. Long silences are thinking, sent with empty text.
+- 2026-12-26 protocol (Claude Code 2.1.357, control requests probed without a prompt): get_context_usage (totalTokens, maxTokens, isAutoCompactEnabled), get_usage (five_hour and seven_day utilization and resets_at), set_model, apply_flag_settings (effortLevel), set_max_thinking_tokens, background_tasks, stop_task answer success; accepted is not yet shown to take effect. pause is an unsupported subtype (B3). Not probed: /compact, AskUserQuestion answers, subagent events.
+- 2026-12-26 T16, T18, T19 checks: pr00fview 604, verify-core terminal_service 85, pr00fview-core, make lint passed; headless sway screenshots with a fake claude. Selection highlight not seen on screen (no pointer in headless sway; covered by a test with GPUI mouse events). Risk: item 3 (additive wire fields `queued`, `since`, command `unqueue`); no independent verifier or native review run.
