@@ -564,7 +564,7 @@ pub fn marker(state: FunctionState) -> Div {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Settings,
     Logo,
@@ -605,6 +605,11 @@ pub enum Icon {
     Edit,
     Trash,
     Power,
+    AgentCodex,
+    AgentClaudeCode,
+    AgentOpenCode,
+    AgentAntigravity,
+    AgentPi,
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
@@ -829,6 +834,39 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
                 (13, 5),
                 (11, 3),
             ],
+        ],
+        // The agents' marks are Pr00fview's own drawings, not the vendors' logos.
+        Icon::AgentCodex => &[
+            &[(8, 1), (14, 5), (14, 11), (8, 15), (2, 11), (2, 5), (8, 1)],
+            &[(5, 8), (11, 8)],
+        ],
+        Icon::AgentClaudeCode => &[
+            &[
+                (13, 4),
+                (10, 2),
+                (6, 2),
+                (3, 5),
+                (3, 11),
+                (6, 14),
+                (10, 14),
+                (13, 12),
+            ],
+            &[(8, 7), (10, 7), (10, 9), (8, 9), (8, 7)],
+        ],
+        Icon::AgentOpenCode => &[
+            &[(5, 4), (1, 8), (5, 12)],
+            &[(11, 4), (15, 8), (11, 12)],
+            &[(9, 3), (7, 13)],
+        ],
+        Icon::AgentAntigravity => &[
+            &[(8, 11), (8, 2)],
+            &[(4, 6), (8, 2), (12, 6)],
+            &[(3, 14), (13, 14)],
+        ],
+        Icon::AgentPi => &[
+            &[(2, 4), (14, 4)],
+            &[(6, 4), (5, 13)],
+            &[(10, 4), (10, 11), (12, 13), (13, 12)],
         ],
         Icon::Terminal => &[
             &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
