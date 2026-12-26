@@ -923,7 +923,14 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
         let first_root = root.clone();
         cx.observe(&view, move |entity, cx| {
             let v = entity.read(cx);
-            if v.current.is_none() || v.activity != Activity::Idle {
+            if v.activity != Activity::Idle || v.open_pending() {
+                return;
+            }
+            // A project opens no file by itself.
+            if v.current.is_none() {
+                if !v.targets.is_empty() {
+                    entity.update(cx, |v, cx| v.open_target(0, cx));
+                }
                 return;
             }
             let step = observed.borrow().len();
@@ -4068,6 +4075,31 @@ mod workspace_selector {
                 v.open_workspace("/chosen".into(), cx);
             },
             |v, _| assert!(v.nav.files.contains(&PathBuf::from("src/ignored.rs"))),
+        );
+    }
+
+    #[test]
+    fn opening_a_project_opens_no_file_and_keeps_the_folders_folded() {
+        run(
+            None,
+            |v, cx| {
+                Arc::get_mut(&mut v.services).unwrap().discover = Arc::new(|root| {
+                    Ok(vec![Target {
+                        rust: root.join("benches/speed.rs"),
+                        lean: vec![],
+                        module: "speed".into(),
+                    }])
+                });
+                v.open_workspace("/chosen".into(), cx);
+            },
+            |v, _| {
+                assert_eq!(v.root, Some(PathBuf::from("/chosen")));
+                assert_eq!(v.current, None);
+                assert!(v.editor.is_none());
+                assert!(v.nav.files.contains(&PathBuf::from("benches/speed.rs")));
+                assert!(!v.nav.folder_open(Path::new("benches")));
+                assert!(!v.open_pending());
+            },
         );
     }
 
