@@ -1,6 +1,6 @@
 //! Native CLIs exchange newline-delimited JSON. Only this layer owns the pipes.
 //! Each protocol translates frames and user orders into writes and conversation events.
-mod claude;
+pub(crate) mod claude;
 mod codex;
 mod pi;
 

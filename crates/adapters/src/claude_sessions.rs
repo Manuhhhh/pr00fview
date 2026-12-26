@@ -1,0 +1,208 @@
+//! The conversations Claude Code saved for a folder, to list them and show one again when it is
+//! continued. They are only read.
+use pr00fview_core::domain::session::{Happened, Past, ToolState};
+use serde_json::Value;
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+/// Conversations listed, newest first.
+const LISTED: usize = 30;
+/// Read at each end of a file to name its conversation.
+const PEEK: u64 = 64 * 1024;
+/// Read of the end of a conversation to show it again.
+const HISTORY: u64 = 4 * 1024 * 1024;
+
+/// Where Claude Code keeps what it says in `folder`, under its configuration folder `config`.
+fn place(config: &Path, folder: &Path) -> PathBuf {
+    let name: String = folder
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    config.join("projects").join(name)
+}
+
+/// The configuration folder of Claude Code in the environment `var` reads.
+pub fn config_folder(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| {
+        let home = var("HOME").or_else(|| var("USERPROFILE"))?;
+        Some(PathBuf::from(home).join(".claude"))
+    })
+}
+
+/// The whole lines in the `length` bytes from `start`.
+fn lines(file: &mut File, start: u64, length: u64) -> Vec<Value> {
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(length).read_to_end(&mut bytes).is_err()
+    {
+        return Vec::new();
+    }
+    // A line cut at either end does not read as JSON and is left out.
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect()
+}
+
+/// What the user typed, when this line holds that and not what the program added.
+fn prompt(line: &Value) -> Option<String> {
+    if line["type"] != "user" || line["isMeta"] == true || line["isSidechain"] == true {
+        return None;
+    }
+    let content = &line["message"]["content"];
+    let text = match content.as_str() {
+        Some(text) => text.to_owned(),
+        None => content
+            .as_array()?
+            .iter()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    // Commands and notices are written as tags.
+    let typed = !text.trim().is_empty() && !text.trim_start().starts_with('<');
+    typed.then_some(text)
+}
+
+fn title(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let end = lines(&mut file, size.saturating_sub(PEEK), PEEK);
+    let named = end.iter().rev().find_map(|line| line["aiTitle"].as_str());
+    let first = || lines(&mut file, 0, PEEK).iter().find_map(prompt);
+    named.map(String::from).or_else(first).map(|title| {
+        let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.chars().take(120).collect()
+    })
+}
+
+/// The conversations of `folder`, the last one used first. One where nothing was typed is
+/// not listed.
+pub fn list(config: &Path, folder: &Path) -> Vec<Past> {
+    let Ok(files) = fs::read_dir(place(config, folder)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = files
+        .filter_map(Result::ok)
+        .map(|file| file.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|path| Some((fs::metadata(&path).ok()?.modified().ok()?, path)))
+        .collect();
+    found.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
+    found
+        .into_iter()
+        .filter_map(|(_, path)| {
+            Some(Past {
+                id: path.file_stem()?.to_str()?.to_owned(),
+                title: title(&path)?,
+            })
+        })
+        .take(LISTED)
+        .collect()
+}
+
+/// The conversations of `folder` for this user.
+pub fn for_user(folder: &Path) -> Vec<Past> {
+    let config = config_folder(|key| std::env::var_os(key));
+    config.map_or_else(Vec::new, |config| list(&config, folder))
+}
+
+/// What was said in the conversation `id` of `folder`, as its agent would report it.
+pub fn history(config: &Path, folder: &Path, id: &str) -> Vec<Happened> {
+    // The id names a file of the folder and nothing else.
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Vec::new();
+    }
+    let path = place(config, folder).join(format!("{id}.jsonl"));
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let size = file.metadata().map_or(0, |m| m.len());
+    let mut told = Vec::new();
+    for line in lines(&mut file, size.saturating_sub(HISTORY), HISTORY) {
+        if line["isSidechain"] == true {
+            continue;
+        }
+        if let Some(text) = prompt(&line) {
+            told.push(Happened::Recalled(text));
+            continue;
+        }
+        let message = &line["message"];
+        for block in message["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("text") if line["type"] == "assistant" => told.push(Happened::Said {
+                    message: message["id"].as_str().unwrap_or_default().into(),
+                    text: block["text"].as_str().unwrap_or_default().into(),
+                }),
+                Some("tool_use") => told.extend(block["id"].as_str().map(|id| Happened::Tool {
+                    id: id.into(),
+                    title: block["name"].as_str().map(String::from),
+                    // Until its result is read it did not end.
+                    state: Some(ToolState::Failed),
+                })),
+                Some("tool_result") => {
+                    told.extend(block["tool_use_id"].as_str().map(|id| Happened::Tool {
+                        id: id.into(),
+                        title: None,
+                        state: Some(match block["is_error"] == true {
+                            true => ToolState::Failed,
+                            false => ToolState::Done,
+                        }),
+                    }))
+                }
+                _ => {}
+            }
+        }
+    }
+    told
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_conversation_is_listed_by_its_title_and_told_again() {
+        let config = std::env::temp_dir().join(format!("pr00fview-past-{}", std::process::id()));
+        let folder = Path::new("/w/my.app");
+        let kept = place(&config, folder);
+        assert!(kept.ends_with("projects/-w-my-app"));
+        fs::create_dir_all(&kept).unwrap();
+        let said = [
+            r#"{"type":"user","isMeta":true,"message":{"content":"hidden"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>x</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"Fix  the\nbug"}}"#,
+            r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"On it"},{"type":"tool_use","id":"t","name":"Bash"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#,
+        ]
+        .join("\n");
+        fs::write(kept.join("one.jsonl"), &said).unwrap();
+        fs::write(kept.join("empty.jsonl"), "{}").unwrap();
+        let listed = list(&config, folder);
+        let told = history(&config, folder, "one");
+        let outside = history(&config, folder, "../one");
+        fs::remove_dir_all(&config).unwrap();
+        assert_eq!(
+            listed,
+            [Past {
+                id: "one".into(),
+                title: "Fix the bug".into()
+            }]
+        );
+        assert_eq!(told[0], Happened::Recalled("Fix  the\nbug".into()));
+        assert!(matches!(&told[1], Happened::Said { text, .. } if text == "On it"));
+        assert!(matches!(
+            told.last(),
+            Some(Happened::Tool {
+                state: Some(ToolState::Done),
+                ..
+            })
+        ));
+        assert!(outside.is_empty());
+    }
+}

@@ -1,7 +1,9 @@
 //! Claude Code's bidirectional stream-json protocol. A single CLI process owns the
 //! conversation. Only a user answer may allow an outstanding tool request.
 use super::{Action, Input, Protocol};
-use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, ToolState};
+use pr00fview_core::domain::session::{
+    Ask, Choice, Happened, MAX_ASKS, Model, Options, Slash, ToolState, Usage,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -19,6 +21,26 @@ pub(super) const ARGS: &[&str] = &[
     "stdio",
 ];
 
+/// The permission modes a window may ask for. None of them skips every permission.
+pub const MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+
+/// What the user chose, as arguments that go after [`ARGS`] and win over it. A value that
+/// could read as another argument, or a mode not offered, is dropped.
+pub(crate) fn chosen(options: &Options, resume: Option<&str>) -> Vec<String> {
+    let plain = |value: &str| !value.is_empty() && !value.starts_with('-');
+    let mode = options.mode.as_deref().filter(|m| MODES.contains(m));
+    [
+        ("--model", options.model.as_deref()),
+        ("--effort", options.effort.as_deref()),
+        ("--permission-mode", mode),
+        ("--resume", resume),
+    ]
+    .into_iter()
+    .filter_map(|(flag, value)| Some((flag, value.filter(|v| plain(v))?)))
+    .flat_map(|(flag, value)| [flag.to_owned(), value.to_owned()])
+    .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Claude {
     active: bool,
@@ -28,6 +50,37 @@ pub(super) struct Claude {
     said: bool,
     next: u64,
     pending: HashMap<u64, (String, Value)>,
+    usage: Usage,
+}
+
+/// The commands and models the initialization answers.
+fn catalog(answer: &Value) -> Happened {
+    let all = |key: &str| answer[key].as_array().cloned().unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    Happened::Catalog {
+        commands: all("commands")
+            .iter()
+            .map(|command| Slash {
+                name: text(&command["name"]),
+                about: text(&command["description"]),
+            })
+            .filter(|command| !command.name.is_empty())
+            .collect(),
+        models: all("models")
+            .iter()
+            .map(|model| Model {
+                id: text(&model["value"]),
+                name: text(&model["displayName"]),
+                efforts: model["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(text)
+                    .collect(),
+            })
+            .filter(|model| !model.id.is_empty())
+            .collect(),
+    }
 }
 
 fn control(id: &str, subtype: &str) -> Action {
@@ -116,6 +169,23 @@ impl Claude {
 
     fn message(&mut self, frame: &Value, out: &mut Vec<Action>) {
         let message = &frame["message"];
+        // What a subagent used is not in this conversation's context.
+        if frame["type"] == "assistant" && frame["parent_tool_use_id"].is_null() {
+            let used = &message["usage"];
+            let context = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            ]
+            .iter()
+            .filter_map(|key| used[key].as_u64())
+            .sum();
+            if context > 0 {
+                self.usage.context = context;
+                out.push(Action::Tell(Happened::Usage(self.usage)));
+            }
+        }
         for block in message["content"].as_array().into_iter().flatten() {
             let (id, title, state) = match block["type"].as_str() {
                 Some("text") if frame["type"] == "assistant" => {
@@ -170,10 +240,31 @@ impl Claude {
                         .into());
                 }
                 if response["request_id"] == "init" && !self.active {
+                    let answer = &response["response"];
+                    if answer["commands"].is_array() || answer["models"].is_array() {
+                        out.push(Action::Tell(catalog(answer)));
+                    }
                     out.push(Action::Tell(Happened::Ready));
                 }
             }
             Some("control_request") => out.push(self.request(&frame)?),
+            Some("rate_limit_event") => {
+                let info = &frame["rate_limit_info"];
+                // Without a figure nothing is shown: it is never estimated.
+                if let Some(used) = info["utilization"].as_f64() {
+                    let used = Some((used * 100.).round().clamp(0., 100.) as u8);
+                    match info["rateLimitType"].as_str() {
+                        Some("five_hour") => self.usage.five_hour = used,
+                        Some("seven_day") => self.usage.weekly = used,
+                        _ => return Ok(()),
+                    }
+                    out.push(Action::Tell(Happened::Usage(self.usage)));
+                }
+            }
+            Some("system") if frame["subtype"] == "init" => {
+                let id = frame["session_id"].as_str();
+                out.extend(id.map(|id| Action::Tell(Happened::Session(id.into()))));
+            }
             Some("control_cancel_request") => {
                 let withdrawn = self
                     .pending
@@ -213,6 +304,17 @@ impl Claude {
                 };
                 self.active = false;
                 self.pending.clear();
+                let windows = frame["modelUsage"].as_object().into_iter().flatten();
+                let window = windows
+                    .filter_map(|(_, model)| model["contextWindow"].as_u64())
+                    .max();
+                let cost = frame["total_cost_usd"].as_f64();
+                if window.is_some() || cost.is_some() {
+                    self.usage.window = window.unwrap_or(self.usage.window);
+                    let cost = cost.map(|dollars| (dollars * 1e6) as u64);
+                    self.usage.cost = cost.unwrap_or(self.usage.cost);
+                    out.push(Action::Tell(Happened::Usage(self.usage)));
+                }
                 out.push(Action::Tell(Happened::Stopped { why }));
             }
             None => return Err("Invalid Claude stream-json message".into()),
@@ -284,6 +386,49 @@ mod tests {
     fn ask() -> Input {
         Input::Frame(json!({"type":"control_request","request_id":"r",
             "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"pwd"}}}))
+    }
+
+    #[test]
+    fn the_catalog_the_session_and_the_use_are_reported_as_said() {
+        let mut session = Claude::default();
+        session.handle(Input::Start("/tmp".into())).unwrap();
+        let mut told = |frame| {
+            let out = session.handle(Input::Frame(frame)).unwrap();
+            out.into_iter()
+                .filter_map(|action| match action {
+                    Action::Tell(happened) => Some(happened),
+                    Action::Send(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let ready = told(json!({"type":"control_response","response":{
+        "subtype":"success","request_id":"init","response":{
+            "commands":[{"name":"review","description":"Reviews"}],
+            "models":[{"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["low"]}]
+        }}}));
+        assert!(matches!(&ready[0], Happened::Catalog { commands, models }
+            if commands[0].name == "review" && models[0].efforts == ["low"]));
+        let id = told(json!({"type":"system","subtype":"init","session_id":"one"}));
+        assert_eq!(id, [Happened::Session("one".into())]);
+        let limit = told(json!({"type":"rate_limit_event",
+            "rate_limit_info":{"rateLimitType":"five_hour","utilization":0.42}}));
+        assert!(matches!(&limit[..], [Happened::Usage(u)] if u.five_hour == Some(42)));
+        let unknown = told(json!({"type":"rate_limit_event",
+            "rate_limit_info":{"rateLimitType":"five_hour"}}));
+        assert_eq!(unknown, []);
+    }
+
+    #[test]
+    fn what_was_chosen_cannot_become_another_argument_or_skip_permissions() {
+        let options = Options {
+            model: Some("sonnet".into()),
+            effort: Some("--dangerously-skip-permissions".into()),
+            mode: Some("bypassPermissions".into()),
+        };
+        assert_eq!(
+            chosen(&options, Some("abc")),
+            ["--model", "sonnet", "--resume", "abc"]
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Process supervision for integrated agents. ACP uses the official client with no file
 //! or terminal capabilities. Native providers share the same session and process lifetime.
-mod native;
+pub(crate) mod native;
 
 use pr00fview_core::domain::agent::Agent;
 
@@ -144,6 +144,7 @@ pub fn start(
 /// Start an installed agent using its own protocol and fixed arguments.
 pub(crate) fn start_agent(
     agent: Agent,
+    chosen: &[String],
     program: OsString,
     env: HashMap<OsString, OsString>,
     cwd: &Path,
@@ -151,11 +152,13 @@ pub(crate) fn start_agent(
     ended: impl FnOnce(Option<i32>) + Send + 'static,
 ) -> io::Result<Session> {
     let (arguments, provider) = native::provider(agent);
+    let chosen = chosen.iter().map(String::as_str);
+    let arguments: Vec<&str> = arguments.iter().copied().chain(chosen).collect();
     launch(
         provider,
         Start {
             program,
-            arguments,
+            arguments: &arguments,
             env,
             cwd,
         },

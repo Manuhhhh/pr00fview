@@ -346,6 +346,7 @@ fn main() {
         functions: verify_core::rust::parse_functions,
         explain: |text| verify_core::reading::parse_reading(text).map(reading::describe),
         markdown: verify_core::markdown::parse,
+        past_sessions: verify_core::claude_sessions::for_user,
         discover: Arc::new(|root| match discover(&FsFiles, root) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.is_dir() => Ok(Vec::new()),
             result => result,

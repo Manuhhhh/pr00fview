@@ -15,6 +15,10 @@ pub const MAX_ASKS: usize = 16;
 const MAX_CHOICES: usize = 8;
 /// Text kept in one id, title or option name.
 const MAX_LABEL: usize = 200;
+/// Commands of the agent kept, and the text of what each is about: they travel with every
+/// picture of the conversation.
+const MAX_COMMANDS: usize = 200;
+const MAX_ABOUT: usize = 80;
 /// Text kept of what a permission asks to do, which is read whole before it is allowed.
 const MAX_ASK: usize = 32 * 1024;
 const CUT: &str = "\n[cut: too long to be shown whole, so it cannot be allowed]";
@@ -70,6 +74,51 @@ pub enum Phase {
     Over,
 }
 
+/// What the user chose for an agent; what is not chosen is the agent's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// How it asks permissions. None of them may skip them all.
+    pub mode: Option<String>,
+}
+
+/// A model the agent offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    /// The efforts it takes; empty when it takes none.
+    pub efforts: Vec<String>,
+}
+
+/// A command of the agent's own, written after `/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slash {
+    pub name: String,
+    pub about: String,
+}
+
+/// What the agent says the conversation has used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Tokens the last turn had in its context, and how many fit; 0 when not said.
+    pub context: u64,
+    pub window: u64,
+    /// Of the session so far, in millionths of a dollar.
+    pub cost: u64,
+    /// Percent used of the account's five hour and weekly limits, when the agent says.
+    pub five_hour: Option<u8>,
+    pub weekly: Option<u8>,
+}
+
+/// A conversation that ended or was left, which can be continued.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Past {
+    pub id: String,
+    pub title: String,
+}
+
 /// What the agent's side reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Happened {
@@ -84,6 +133,16 @@ pub enum Happened {
         state: Option<ToolState>,
     },
     Asked(Ask),
+    /// What it can be asked to do and to run as.
+    Catalog {
+        commands: Vec<Slash>,
+        models: Vec<Model>,
+    },
+    /// What the user had sent, in a conversation that is continued.
+    Recalled(String),
+    /// The id it keeps the conversation under, to continue it later.
+    Session(String),
+    Usage(Usage),
     /// The agent no longer waits for this permission.
     Withdrawn(u64),
     /// The turn is over; `why` when it did not end normally.
@@ -103,6 +162,11 @@ pub struct Conversation {
     /// A turn has ended.
     pub ran: bool,
     pub failed: bool,
+    pub session: Option<String>,
+    pub commands: Vec<Slash>,
+    pub models: Vec<Model>,
+    pub usage: Option<Usage>,
+    pub options: Options,
 }
 
 /// At most `limit` bytes, cut between characters.
@@ -175,6 +239,30 @@ impl Conversation {
             return;
         }
         match happened {
+            Happened::Catalog {
+                mut commands,
+                mut models,
+            } => {
+                commands.truncate(MAX_COMMANDS);
+                for command in &mut commands {
+                    command.name = label(&command.name);
+                    command.about = label(&command.about);
+                    cut(&mut command.about, MAX_ABOUT);
+                }
+                models.truncate(MAX_CHOICES * 2);
+                for model in &mut models {
+                    model.name = label(&model.name);
+                    model.efforts.truncate(MAX_CHOICES);
+                }
+                // An id is sent back as it came.
+                models.retain(|m| m.id.len() <= MAX_LABEL);
+                self.commands = commands;
+                self.models = models;
+            }
+            Happened::Session(id) if id.len() <= MAX_LABEL => self.session = Some(id),
+            Happened::Session(_) => {}
+            Happened::Recalled(text) => self.push(Entry::Prompt(clean(&text))),
+            Happened::Usage(usage) => self.usage = Some(usage),
             Happened::Asked(_) if self.asks.len() >= MAX_ASKS => {}
             Happened::Withdrawn(id) => self.asks.retain(|ask| ask.id != id),
             Happened::Ready => self.phase = Phase::Ready,
@@ -293,6 +381,34 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_agent_offers_is_kept_short_and_the_newest_wins() {
+        let mut conversation = ready();
+        conversation.apply(Happened::Catalog {
+            commands: vec![Slash {
+                name: "review".into(),
+                about: "a".repeat(500),
+            }],
+            models: vec![Model {
+                id: "sonnet".into(),
+                name: "Sonnet".into(),
+                efforts: vec!["low".into()],
+            }],
+        });
+        conversation.apply(Happened::Session("one".into()));
+        conversation.apply(Happened::Session("x".repeat(500)));
+        conversation.apply(Happened::Usage(Usage {
+            context: 10,
+            window: 20,
+            cost: 30,
+            ..Usage::default()
+        }));
+        assert_eq!(conversation.commands[0].about.len(), MAX_ABOUT);
+        assert_eq!(conversation.models[0].id, "sonnet");
+        assert_eq!(conversation.session.as_deref(), Some("one"));
+        assert_eq!(conversation.usage.map(|u| u.window), Some(20));
+    }
 
     fn ready() -> Conversation {
         let mut conversation = Conversation::default();

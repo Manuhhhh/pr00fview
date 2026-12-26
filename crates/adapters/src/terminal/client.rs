@@ -54,6 +54,7 @@ pub(super) struct Client {
     acp: bool,
     acp_profiles: bool,
     native_agents: Vec<Agent>,
+    agent_restart: bool,
 }
 
 /// Starts the service apart, so closing the window or its terminal spares it.
@@ -115,6 +116,7 @@ impl Client {
             acp: false,
             acp_profiles: false,
             native_agents: Vec::new(),
+            agent_restart: false,
         }
     }
 
@@ -208,6 +210,7 @@ impl Client {
             other => return Err(Unavailable::Incompatible(other.unwrap_or_default())),
         }
         self.acp = welcome["acp"] == true;
+        self.agent_restart = welcome["agent_restart"] == true;
         self.acp_profiles = welcome["acp_profiles"] == true;
         self.native_agents = welcome["native_agents"]
             .as_array()
@@ -317,6 +320,14 @@ impl Client {
                 } else {
                     self.push(Update::State(tab, TabState::Interrupted));
                 }
+            }
+            // A service from before would not know what is asked.
+            Command::Agent(AgentCommand::Restart { .. }) if !self.agent_restart => {
+                self.push(Update::Failed(Fault::Service(
+                    "The terminal service is older than this window; restart it to use this."
+                        .into(),
+                )));
+                return;
             }
             Command::Notes { id, .. } if !matches!(self.connection, Connection::Up { .. }) => {
                 self.push(Update::Notes(*id, Err(Undelivered::Disconnected)));

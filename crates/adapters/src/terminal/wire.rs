@@ -63,7 +63,8 @@ pub(super) const NATIVE: &[Agent] = &[Agent::Codex, Agent::ClaudeCode, Agent::Pi
 pub fn welcome() -> Value {
     // Added later: a window asks a service from before for no integrated agent.
     let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
-    json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native})
+    json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
+           "agent_restart": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {

@@ -2790,6 +2790,102 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
 }
 
 #[test]
+fn the_commands_of_claude_start_over_continue_and_change_the_model() {
+    use pr00fview_core::domain::session::{Model, Options, Slash};
+    let host = FakeHost::default();
+    let asked = host.clone();
+    let restarts = move || {
+        let found = asked.asked().into_iter().filter_map(|c| match c {
+            Command::Agent(AgentCommand::Restart {
+                options, resume, ..
+            }) => Some((options, resume)),
+            Command::Agent(AgentCommand::Prompt { text, .. }) => {
+                Some((Options::default(), Some(format!("sent {text}"))))
+            }
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let conversation = Arc::new(Conversation {
+        phase: Phase::Ready,
+        session: Some("now".into()),
+        commands: vec![Slash {
+            name: "review".into(),
+            about: "Reviews".into(),
+        }],
+        models: vec![Model {
+            id: "sonnet".into(),
+            name: "Sonnet".into(),
+            efforts: vec!["low".into()],
+        }],
+        ..Conversation::default()
+    });
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::ClaudeCode)), w, cx);
+                    let tab = v.terminals.current_tab().unwrap().id;
+                    answers.answer([
+                        Update::Link(Link::Connected),
+                        Update::State(tab, TabState::Live),
+                        Update::Conversation(tab, conversation),
+                    ]);
+                    v.poll_terminals(cx);
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    let write = |text: &str, cx: &mut Context<ReviewView>| {
+                        input.update(cx, |input, cx| {
+                            input.reset("", cx);
+                            input.type_text(text, cx);
+                        });
+                    };
+                    write("/new", cx);
+                    v.send_prompt(cx);
+                    assert_eq!(input.read(cx).text(), "");
+                    // The model is chosen from its list, on the same conversation.
+                    write("/model", cx);
+                    v.send_prompt(cx);
+                    assert!(v.menu_key("enter", cx));
+                    // The agent's own command is written first, then sent as it is.
+                    write("/rev", cx);
+                    assert!(v.menu_key("tab", cx));
+                    assert_eq!(input.read(cx).text(), "/review ");
+                    v.send_prompt(cx);
+                })
+                .unwrap();
+            let sonnet = Options {
+                model: Some("sonnet".into()),
+                ..Options::default()
+            };
+            assert_eq!(
+                restarts(),
+                [
+                    (Options::default(), None),
+                    (sonnet, Some("now".into())),
+                    (Options::default(), Some("sent /review".into())),
+                ]
+            );
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
 fn the_sessions_of_the_open_project_are_listed_first() {
     use pr00fview_core::domain::task_list::TaskList;
     with_view(|v, cx| {

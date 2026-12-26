@@ -1,14 +1,17 @@
 //! The integrated agent of a tab: its conversation, the permissions it asks and the box for
 //! the next prompt. What it says is shown, never taken as evidence.
 use super::*;
-use crate::ui::theme::ink;
 use crate::ui::markdown;
+use crate::ui::theme::ink;
 use gpui::{AnyElement, Div, Focusable, MouseButton, Stateful};
+use pr00fview_core::domain::markdown::Block;
 use pr00fview_core::{
-    domain::session::{Ask, Conversation, Entry, Phase, ToolState},
+    domain::{
+        agent::Agent,
+        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage},
+    },
     ports::terminal::AgentCommand,
 };
-use pr00fview_core::domain::markdown::Block;
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 /// Closer to the end than this, new text keeps the end in sight.
@@ -28,6 +31,155 @@ pub(in crate::ui) struct Talks {
     /// The groups of tools shown whole, by the id of their first one.
     open: HashSet<String>,
     scroll: ScrollHandle,
+    /// The list open over the box, and the row the keys are on.
+    pub(in crate::ui) menu: Option<Menu>,
+    pub(in crate::ui) chosen: usize,
+    /// The text whose commands the user closed with Escape.
+    hidden: Option<String>,
+    /// The conversations that can be continued, as last read.
+    past: Vec<Past>,
+    menu_scroll: ScrollHandle,
+}
+
+/// A list opened over the box. The commands of what is typed need none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Menu {
+    Resume,
+    Model,
+    Effort,
+    Mode,
+}
+
+/// What a row of a list does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Act {
+    New,
+    Open(Menu),
+    Resume(String),
+    Options(Options),
+    /// A command of the agent's own, written in the box to be sent to it.
+    Write(String),
+}
+
+struct Choosable {
+    name: String,
+    about: String,
+    act: Act,
+}
+
+fn choosable(name: impl Into<String>, about: impl Into<String>, act: Act) -> Choosable {
+    Choosable {
+        name: name.into(),
+        about: about.into(),
+        act,
+    }
+}
+
+/// The permission modes offered and what they are called; none skips every permission.
+fn modes() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        (
+            "default",
+            tr("Preguntar", "Ask"),
+            tr("Pide permiso antes de actuar", "Asks before it acts"),
+        ),
+        (
+            "acceptEdits",
+            tr("Aceptar ediciones", "Accept edits"),
+            tr("Edita archivos sin preguntar", "Edits files without asking"),
+        ),
+        (
+            "plan",
+            tr("Plan", "Plan"),
+            tr(
+                "Planifica sin cambiar nada",
+                "Plans without changing anything",
+            ),
+        ),
+    ]
+}
+
+/// The commands Pr00fview answers itself, and then the agent's own, that hold `typed`.
+fn commands(c: &Conversation, typed: &str) -> Vec<Choosable> {
+    let own = [
+        (
+            "new",
+            tr(
+                "Empieza una conversación nueva",
+                "Starts a new conversation",
+            ),
+            Act::New,
+        ),
+        ("clear", tr("Igual que /new", "Same as /new"), Act::New),
+        (
+            "resume",
+            tr(
+                "Continúa una conversación anterior",
+                "Continues a past conversation",
+            ),
+            Act::Open(Menu::Resume),
+        ),
+        (
+            "model",
+            tr("Elige el modelo", "Chooses the model"),
+            Act::Open(Menu::Model),
+        ),
+        (
+            "effort",
+            tr("Elige cuánto razona", "Chooses the effort"),
+            Act::Open(Menu::Effort),
+        ),
+        (
+            "permissions",
+            tr("Elige cómo pide permiso", "Chooses how it asks permission"),
+            Act::Open(Menu::Mode),
+        ),
+    ];
+    let theirs = c
+        .commands
+        .iter()
+        .filter(|command| !own.iter().any(|(name, ..)| *name == command.name))
+        .map(|command| {
+            let act = Act::Write(command.name.clone());
+            choosable(format!("/{}", command.name), command.about.clone(), act)
+        });
+    let typed = typed.to_lowercase();
+    let holds = |row: &Choosable| row.name[1..].to_lowercase().contains(&typed);
+    let mut rows: Vec<_> = own
+        .iter()
+        .map(|(name, about, act)| choosable(format!("/{name}"), *about, act.clone()))
+        .chain(theirs)
+        .filter(holds)
+        .collect();
+    // Those that start with what was typed go first.
+    rows.sort_by_key(|row| !row.name[1..].to_lowercase().starts_with(&typed));
+    rows
+}
+
+/// What is shown of the use so far; nothing that the agent did not say.
+fn used(usage: Usage) -> String {
+    let mut said = Vec::new();
+    if usage.context > 0 {
+        said.push(match usage.context * 100 / usage.window.max(1) {
+            percent if usage.window > 0 => {
+                localize!("Contexto {percent}%", "Context {percent}%")
+            }
+            _ => {
+                let thousands = usage.context / 1000;
+                format!("{thousands}k tokens")
+            }
+        });
+    }
+    if usage.cost > 0 {
+        said.push(format!("${:.2}", usage.cost as f64 / 1e6));
+    }
+    if let Some(percent) = usage.five_hour {
+        said.push(localize!("5 h {percent}%", "5h {percent}%"));
+    }
+    if let Some(percent) = usage.weekly {
+        said.push(localize!("Semana {percent}%", "Week {percent}%"));
+    }
+    said.join(" · ")
 }
 
 /// Entries shown together: a run of tools takes one line.
@@ -178,6 +330,9 @@ impl ReviewView {
             return;
         };
         let text = input.read(cx).text().trim().to_owned();
+        if text.starts_with('/') && self.chat_choose(None, cx) {
+            return;
+        }
         if !ready || text.is_empty() || self.terminals.link != Link::Connected {
             return;
         }
@@ -186,6 +341,280 @@ impl ReviewView {
         input.update(cx, |input, cx| input.reset("", cx));
         self.terminals.talks.scroll.scroll_to_bottom();
         cx.notify();
+    }
+
+    /// The conversation of the tab on screen and the box of its next prompt.
+    fn chat_talk(&self) -> Option<(u64, Arc<Conversation>, Entity<Editor>)> {
+        let tab = self.integrated_tab()?;
+        let talks = &self.terminals.talks;
+        let (shown, conversation) = talks.shown.as_ref()?;
+        let input = talks.prompts.get(&tab)?;
+        (*shown == tab).then(|| (tab, conversation.clone(), input.clone()))
+    }
+
+    /// The rows of the list to show: the one that was opened, else the commands for what is
+    /// being typed. Only Claude Code has them.
+    fn chat_rows(&self, cx: &App) -> Vec<Choosable> {
+        let Some((tab, c, input)) = self.chat_talk() else {
+            return Vec::new();
+        };
+        if self.terminals.sessions.integrated_agent(tab) != Some(Agent::ClaudeCode) {
+            return Vec::new();
+        }
+        let talks = &self.terminals.talks;
+        let options = |change: &dyn Fn(&mut Options)| {
+            let mut options = c.options.clone();
+            change(&mut options);
+            Act::Options(options)
+        };
+        let marked = |on: bool, name: &str| match on {
+            true => format!("✓ {name}"),
+            false => name.to_owned(),
+        };
+        match talks.menu {
+            Some(Menu::Resume) => talks
+                .past
+                .iter()
+                .map(|past| choosable(past.title.clone(), "", Act::Resume(past.id.clone())))
+                .collect(),
+            Some(Menu::Model) => c
+                .models
+                .iter()
+                .map(|model| {
+                    let on = c.options.model.as_ref() == Some(&model.id);
+                    let act = options(&|o| o.model = Some(model.id.clone()));
+                    choosable(marked(on, &model.name), "", act)
+                })
+                .collect(),
+            Some(Menu::Effort) => {
+                let model = c.options.model.as_deref().unwrap_or("default");
+                let model = c.models.iter().find(|m| m.id == model);
+                let efforts = model.or(c.models.first()).map_or(&[][..], |m| &m.efforts);
+                efforts
+                    .iter()
+                    .map(|effort| {
+                        let on = c.options.effort.as_ref() == Some(effort);
+                        let act = options(&|o| o.effort = Some(effort.clone()));
+                        choosable(marked(on, effort), "", act)
+                    })
+                    .collect()
+            }
+            Some(Menu::Mode) => modes()
+                .into_iter()
+                .map(|(id, name, about)| {
+                    let on = c.options.mode.as_deref().unwrap_or("default") == id;
+                    let act = options(&|o| o.mode = Some(id.into()));
+                    choosable(marked(on, name), about, act)
+                })
+                .collect(),
+            None => {
+                let text = input.read(cx).text();
+                let typed = text
+                    .strip_prefix('/')
+                    .filter(|t| !t.contains(char::is_whitespace));
+                match typed {
+                    Some(typed) if talks.hidden.as_deref() != Some(text) => commands(&c, typed),
+                    _ => Vec::new(),
+                }
+            }
+        }
+    }
+
+    pub(in crate::ui) fn chat_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        let talks = &mut self.terminals.talks;
+        talks.menu = (talks.menu != Some(menu)).then_some(menu);
+        talks.chosen = 0;
+        cx.notify();
+        let folder = self.terminals.current_tab().and_then(|tab| {
+            let mut all = self.terminals.sessions.all().iter();
+            let session = all.find(|s| s.tabs.iter().any(|t| t.id == tab.id))?;
+            Some(session.cwd.clone())
+        });
+        let (Some(folder), Some(Menu::Resume)) = (folder, self.terminals.talks.menu) else {
+            return;
+        };
+        self.terminals.talks.past.clear();
+        let past = self.services.past_sessions;
+        let read = cx.background_executor().spawn(async move { past(&folder) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |v, cx| {
+                v.terminals.talks.past = read;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Does what the row at `at`, or the one the keys are on, says. False when no list is
+    /// shown, so what was typed is sent as written.
+    pub(in crate::ui) fn chat_choose(&mut self, at: Option<usize>, cx: &mut Context<Self>) -> bool {
+        let mut rows = self.chat_rows(cx);
+        let Some((tab, c, input)) = self.chat_talk() else {
+            return false;
+        };
+        if rows.is_empty() {
+            return false;
+        }
+        let at = at
+            .unwrap_or(self.terminals.talks.chosen)
+            .min(rows.len() - 1);
+        let act = rows.swap_remove(at).act;
+        let typed = input.read(cx).text().starts_with('/');
+        let restart = match act {
+            Act::Write(name) => {
+                input.update(cx, |input, cx| {
+                    input.reset("", cx);
+                    input.type_text(&format!("/{name} "), cx);
+                });
+                return true;
+            }
+            Act::Open(menu) => {
+                input.update(cx, |input, cx| input.reset("", cx));
+                self.chat_menu(menu, cx);
+                return true;
+            }
+            Act::New => (c.options.clone(), None),
+            Act::Resume(id) => (c.options.clone(), Some(id)),
+            // The same conversation goes on with them.
+            Act::Options(options) => (options, c.session.clone()),
+        };
+        if c.phase == Phase::Working || self.terminals.link != Link::Connected {
+            self.notice = Some(
+                tr(
+                    "Esperá a que termine el agente",
+                    "Wait until the agent is done",
+                )
+                .into(),
+            );
+            cx.notify();
+            return true;
+        }
+        let (options, resume) = restart;
+        self.terminals
+            .command(Command::Agent(AgentCommand::Restart {
+                tab,
+                options,
+                resume,
+            }));
+        if typed {
+            input.update(cx, |input, cx| input.reset("", cx));
+        }
+        self.terminals.talks.menu = None;
+        self.terminals.talks.chosen = 0;
+        self.terminals.talks.scroll.scroll_to_bottom();
+        cx.notify();
+        true
+    }
+
+    /// The keys a shown list takes before the box does.
+    pub(in crate::ui) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let rows = self.chat_rows(cx).len();
+        let talks = &mut self.terminals.talks;
+        if rows == 0 && talks.menu.is_none() {
+            return false;
+        }
+        match key {
+            "up" if rows > 0 => talks.chosen = (talks.chosen.min(rows - 1) + rows - 1) % rows,
+            "down" if rows > 0 => talks.chosen = (talks.chosen + 1) % rows,
+            "enter" | "tab" if rows > 0 => return self.chat_choose(None, cx),
+            "escape" => {
+                if talks.menu.take().is_none() {
+                    let input = self.chat_talk().map(|(.., input)| input);
+                    let text = input.map(|i| i.read(cx).text().to_owned());
+                    self.terminals.talks.hidden = text;
+                }
+                self.terminals.talks.chosen = 0;
+            }
+            _ => return false,
+        }
+        let talks = &self.terminals.talks;
+        talks.menu_scroll.scroll_to_item(talks.chosen);
+        cx.notify();
+        true
+    }
+
+    /// The list over the box.
+    fn chat_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let rows = self.chat_rows(cx);
+        let talks = &self.terminals.talks;
+        if rows.is_empty() && talks.menu.is_none() {
+            return None;
+        }
+        let chosen = talks.chosen.min(rows.len().saturating_sub(1));
+        let none = rows.is_empty().then(|| {
+            div().px(zpx(10.)).py(zpx(6.)).child(note(
+                tr("No hay nada para elegir", "Nothing to choose"),
+                ink::muted(),
+            ))
+        });
+        let rows = rows.into_iter().enumerate().map(|(at, choice)| {
+            row()
+                .id(("agent-choice-row", at))
+                .flex_none()
+                .gap(zpx(10.))
+                .px(zpx(10.))
+                .py(zpx(4.))
+                .rounded(zpx(6.))
+                .cursor_pointer()
+                .when(at == chosen, |el| el.bg(rgb(ink::selected())))
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(zpx(420.))
+                        .truncate()
+                        .child(choice.name),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(ink::muted()))
+                        .child(choice.about),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.chat_choose(Some(at), cx);
+                }))
+        });
+        Some(
+            div()
+                .id("agent-menu")
+                .flex()
+                .flex_col()
+                .max_h(zpx(240.))
+                .overflow_y_scroll()
+                .track_scroll(&talks.menu_scroll)
+                .p(zpx(4.))
+                .border_1()
+                .border_color(rgb(ink::border()))
+                .rounded(zpx(10.))
+                .bg(rgb(ink::panel()))
+                .children(none)
+                .children(rows),
+        )
+    }
+
+    /// The buttons under the box that open what can be chosen.
+    fn chat_chooser(
+        &self,
+        id: &'static str,
+        label: String,
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_none()
+            .px(zpx(6.))
+            .rounded(zpx(4.))
+            .text_size(zpx(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(ink::selected())))
+            .child(label)
+            .on_click(cx.listener(move |v, _, _, cx| v.chat_menu(menu, cx)))
     }
 
     fn permission(&self, tab: u64, ask: &Ask, cx: &mut Context<Self>) -> Div {
@@ -323,14 +752,12 @@ impl ReviewView {
                 .child(icon(mark, color))
         };
         let button = match phase {
-            Some(Phase::Working) => Some(
-                round("agent-stop", Icon::Close, ink::amber()).on_click(cx.listener(
-                    move |v, _, _, _| {
-                        v.terminals
-                            .command(Command::Agent(AgentCommand::Cancel { tab }));
-                    },
-                )),
-            ),
+            Some(Phase::Working) => Some(round("agent-stop", Icon::Close, ink::amber()).on_click(
+                cx.listener(move |v, _, _, _| {
+                    v.terminals
+                        .command(Command::Agent(AgentCommand::Cancel { tab }));
+                }),
+            )),
             Some(Phase::Ready) => {
                 let color = if text.trim().is_empty() {
                     ink::disabled()
@@ -358,10 +785,31 @@ impl ReviewView {
             .find(|s| s.tabs.iter().any(|t| t.id == tab))
             .and_then(|s| s.cwd.file_name())
             .map(|name| name.to_string_lossy().into_owned());
+        let conversation = self.chat_talk().map(|talk| talk.1);
+        let claude = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
+        let usage = conversation.as_ref().and_then(|c| c.usage).map(used);
+        let buttons = conversation.filter(|_| claude).map(|c| {
+            let mode = c.options.mode.as_deref().unwrap_or("default");
+            let mode = modes()
+                .into_iter()
+                .find(|m| m.0 == mode)
+                .map_or("", |m| m.1);
+            let model = c.options.model.as_deref().unwrap_or("default");
+            let model = c.models.iter().find(|m| m.id == model);
+            let model = model.map_or(tr("Modelo", "Model").into(), |m| m.name.clone());
+            let effort = c.options.effort.clone();
+            let effort = effort.unwrap_or_else(|| "Effort".into());
+            [
+                self.chat_chooser("agent-mode", format!("{mode} ▾"), Menu::Mode, cx),
+                self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx),
+                self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx),
+            ]
+        });
         div()
             .flex()
             .flex_col()
             .gap(zpx(6.))
+            .children(self.chat_list(cx))
             .child(
                 div()
                     .id("agent-prompt")
@@ -404,10 +852,13 @@ impl ReviewView {
             .child(
                 row()
                     .gap(zpx(10.))
+                    .flex_wrap()
                     .px(zpx(4.))
                     .children(folder.map(|f| note(f, ink::muted())))
                     .children(status.map(|s| note(s, ink::amber())))
+                    .children(usage.map(|u| note(u, ink::muted())))
                     .child(div().flex_1())
+                    .children(buttons.into_iter().flatten())
                     .children(
                         self.terminals
                             .sessions

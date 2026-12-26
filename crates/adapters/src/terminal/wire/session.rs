@@ -2,7 +2,9 @@
 
 use pr00fview_core::{
     domain::agent::Agent,
-    domain::session::{Ask, Choice, Conversation, Entry, Phase, ToolState},
+    domain::session::{
+        Ask, Choice, Conversation, Entry, Model, Options, Phase, Slash, ToolState, Usage,
+    },
     ports::terminal::AgentCommand,
 };
 use serde_json::{Value, json};
@@ -32,6 +34,12 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
             json!({"do": "agent", "act": "answer", "tab": tab, "ask": ask, "choice": choice})
         }
         AgentCommand::Cancel { tab } => json!({"do": "agent", "act": "cancel", "tab": tab}),
+        AgentCommand::Restart {
+            tab,
+            options,
+            resume,
+        } => json!({"do":"agent", "act":"restart", "tab":tab, "resume":resume,
+                    "options":encode_options(options)}),
     })
 }
 
@@ -61,8 +69,26 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
             choice: value["choice"].as_str()?.into(),
         },
         "cancel" => AgentCommand::Cancel { tab },
+        "restart" => AgentCommand::Restart {
+            tab,
+            options: read_options(&value["options"]),
+            resume: value["resume"].as_str().map(String::from),
+        },
         _ => return None,
     })
+}
+
+fn encode_options(options: &Options) -> Value {
+    json!({"model": options.model, "effort": options.effort, "mode": options.mode})
+}
+
+fn read_options(value: &Value) -> Options {
+    let text = |key: &str| value[key].as_str().map(String::from);
+    Options {
+        model: text("model"),
+        effort: text("effort"),
+        mode: text("mode"),
+    }
 }
 
 const PHASES: [(Phase, &str); 4] = [
@@ -137,6 +163,11 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "ran": conversation.ran, "failed": conversation.failed,
         "entries": conversation.entries.iter().map(entry).collect::<Vec<_>>(),
         "asks": asks,
+        "session": conversation.session,
+        "commands": conversation.commands.iter().map(|c| json!([c.name, c.about])).collect::<Vec<_>>(),
+        "models": conversation.models.iter().map(|m| json!([m.id, m.name, m.efforts])).collect::<Vec<_>>(),
+        "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly])),
+        "options": encode_options(&conversation.options),
     })
 }
 
@@ -158,6 +189,12 @@ fn read_ask(value: &Value) -> Option<Ask> {
     })
 }
 
+/// What a service from before does not send is left empty.
+fn read_list<T>(value: &Value, read: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+    let all = value.as_array().into_iter().flatten();
+    all.filter_map(read).collect()
+}
+
 pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
     Some(Conversation {
         phase: read_code(&PHASES, &value["phase"])?,
@@ -173,6 +210,30 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
             .iter()
             .map(read_ask)
             .collect::<Option<_>>()?,
+        session: value["session"].as_str().map(String::from),
+        commands: read_list(&value["commands"], |c| {
+            Some(Slash {
+                name: c[0].as_str()?.into(),
+                about: c[1].as_str()?.into(),
+            })
+        }),
+        models: read_list(&value["models"], |m| {
+            Some(Model {
+                id: m[0].as_str()?.into(),
+                name: m[1].as_str()?.into(),
+                efforts: read_list(&m[2], |e| e.as_str().map(String::from)),
+            })
+        }),
+        usage: value["usage"].as_array().and_then(|u| {
+            Some(Usage {
+                context: u.first()?.as_u64()?,
+                window: u.get(1)?.as_u64()?,
+                cost: u.get(2)?.as_u64()?,
+                five_hour: u.get(3).and_then(Value::as_u64).map(|p| p.min(100) as u8),
+                weekly: u.get(4).and_then(Value::as_u64).map(|p| p.min(100) as u8),
+            })
+        }),
+        options: read_options(&value["options"]),
     })
 }
 
@@ -209,11 +270,41 @@ mod tests {
                 choice: "once".into(),
             },
             AgentCommand::Cancel { tab: 1 },
+            AgentCommand::Restart {
+                tab: 1,
+                options: Options {
+                    model: Some("sonnet".into()),
+                    effort: None,
+                    mode: Some("plan".into()),
+                },
+                resume: Some("one".into()),
+            },
         ] {
             let sent = encode_action(&action).unwrap();
             assert_eq!(decode_action(&sent), Some(action));
         }
         let conversation = Conversation {
+            session: Some("one".into()),
+            commands: vec![Slash {
+                name: "review".into(),
+                about: "r".into(),
+            }],
+            models: vec![Model {
+                id: "sonnet".into(),
+                name: "Sonnet".into(),
+                efforts: vec!["low".into()],
+            }],
+            usage: Some(Usage {
+                context: 1,
+                window: 2,
+                cost: 3,
+                five_hour: Some(4),
+                weekly: None,
+            }),
+            options: Options {
+                effort: Some("low".into()),
+                ..Options::default()
+            },
             phase: Phase::Working,
             ran: true,
             failed: false,

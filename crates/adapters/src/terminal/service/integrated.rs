@@ -3,13 +3,13 @@
 
 use super::{Client, Name, Service, Work, ring};
 use crate::{
-    acp, platform,
+    acp, claude_sessions, platform,
     terminal::{agents::TERMINAL_VARIABLE, endpoint, wire},
 };
 use pr00fview_core::{
     domain::{
         agent::{Agent, Presence, chime},
-        session::{Conversation, Happened, Phase},
+        session::{Conversation, Happened, Options, Phase},
         terminal::TabState,
     },
     ports::{
@@ -74,14 +74,14 @@ impl Service {
     pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
         match action {
             AgentCommand::Start { tab, cwd } => {
-                self.start_agent(id, (list.into(), tab), &cwd, Agent::OpenCode, None)
+                self.start_agent(id, (list.into(), tab), &cwd, Agent::OpenCode, None, &[])
             }
             AgentCommand::StartProfile {
                 tab,
                 cwd,
                 agent,
                 first,
-            } => self.start_agent(id, (list.into(), tab), &cwd, agent, first),
+            } => self.start_agent(id, (list.into(), tab), &cwd, agent, first, &[]),
             AgentCommand::Prompt { tab, text } => {
                 self.act(&(list.into(), tab), |conversation, session| {
                     if conversation.prompt(&text) {
@@ -96,6 +96,11 @@ impl Service {
                     }
                 });
             }
+            AgentCommand::Restart {
+                tab,
+                options,
+                resume,
+            } => self.restart_agent(id, (list.into(), tab), options, resume),
             AgentCommand::Cancel { tab } => {
                 self.act(&(list.into(), tab), |conversation, session| {
                     if conversation.cancel() {
@@ -106,6 +111,49 @@ impl Service {
         }
     }
 
+    /// Another agent for an idle tab: the same program in the same folder. Its conversation
+    /// stays when it is the one continued.
+    fn restart_agent(&mut self, id: u64, name: Name, options: Options, resume: Option<String>) {
+        let Some(held) = self.agents.get(&name) else {
+            return;
+        };
+        // A turn is never cut by this.
+        if held.conversation.phase == Phase::Working {
+            return;
+        }
+        let (agent, cwd) = (held.agent, held.cwd.clone());
+        let claude = agent == Agent::ClaudeCode;
+        // Only Claude Code takes these; others just begin again.
+        let resume = resume.filter(|_| claude);
+        let chosen = match claude {
+            true => acp::native::claude::chosen(&options, resume.as_deref()),
+            false => Vec::new(),
+        };
+        let mut conversation = Conversation::default();
+        if let Some(resume) = &resume {
+            if held.conversation.session.as_ref() == Some(resume) {
+                conversation.entries = held.conversation.entries.clone();
+                conversation.usage = held.conversation.usage;
+            } else {
+                let env = &self.env;
+                let var = |key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
+                if let Some(config) = claude_sessions::config_folder(var) {
+                    for happened in claude_sessions::history(&config, &cwd, resume) {
+                        conversation.apply(happened);
+                    }
+                }
+            }
+        }
+        conversation.session = resume;
+        conversation.options = options;
+        self.close_agent(&name);
+        self.start_agent(id, name.clone(), &cwd, agent, None, &chosen);
+        if let Some(held) = self.agents.get_mut(&name) {
+            held.conversation = conversation;
+            self.changed(&name, None);
+        }
+    }
+
     fn start_agent(
         &mut self,
         id: u64,
@@ -113,6 +161,7 @@ impl Service {
         cwd: &Path,
         agent: Agent,
         first: Option<String>,
+        chosen: &[String],
     ) {
         // A tab holds one process.
         if let Some(held) = self.agents.get(&name)
@@ -138,6 +187,7 @@ impl Service {
         let started = executable(&env, program).and_then(|path| {
             acp::start_agent(
                 agent,
+                chosen,
                 path.into(),
                 env,
                 cwd,

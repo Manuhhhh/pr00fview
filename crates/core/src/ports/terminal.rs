@@ -119,6 +119,13 @@ pub enum AgentCommand {
         ask: u64,
         choice: String,
     },
+    /// Replace the agent of an idle tab, keeping its program and folder: with other options,
+    /// on a new conversation or continuing the one `resume` names. A user action only.
+    Restart {
+        tab: u64,
+        options: crate::domain::session::Options,
+        resume: Option<String>,
+    },
     /// Stop the turn; the session goes on.
     Cancel {
         tab: u64,

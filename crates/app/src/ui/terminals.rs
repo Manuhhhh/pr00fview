@@ -1118,6 +1118,10 @@ impl ReviewView {
             None => {}
         }
         let target = self.terminals.target(window, cx);
+        let plain = !key.modifiers.modified() && !key.modifiers.shift;
+        if plain && self.prompting(window, cx) && self.menu_key(&key.key, cx) {
+            return Some(true);
+        }
         let target = match target {
             KeyTarget::Elsewhere if self.prompting(window, cx) => KeyTarget::Prompt,
             target => target,

@@ -133,8 +133,11 @@ pub struct Services {
     pub functions: fn(&str) -> Vec<pr00fview_core::domain::symbols::RustFn>,
     pub declarations: fn(&str) -> Vec<pr00fview_core::domain::symbols::Theorem>,
     pub explain: fn(&str) -> Option<Summary>,
-    /// Parses Markdown. Never called on the GPUI thread.
+    /// Parses Markdown. A file is never parsed on the GPUI thread; the message of a
+    /// conversation that changed is, as it arrives.
     pub markdown: fn(&str) -> Vec<pr00fview_core::domain::markdown::Block>,
+    /// The saved conversations of Claude Code in a folder, the last one used first.
+    pub past_sessions: fn(&Path) -> Vec<pr00fview_core::domain::session::Past>,
     pub save_language: fn(&str) -> io::Result<()>,
     /// Stores one interface preference by name. Blocking.
     pub save_preference: fn(&str, &str) -> io::Result<()>,
