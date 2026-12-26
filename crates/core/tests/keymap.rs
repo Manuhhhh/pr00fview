@@ -165,3 +165,11 @@ fn choices_are_stored_and_what_cannot_be_used_is_left_out() {
     let broken = "save=s\nfind=ctrl-\nnope=ctrl-q\nmenu\nredo=ctrl-t\n";
     assert_eq!(Keymap::from_stored(broken), Keymap::default());
 }
+
+#[test]
+fn shift_held_from_typing_still_erases() {
+    let map = Keymap::default();
+    for keys in ["backspace", "shift-backspace"] {
+        assert!(map.runs(Command::Backspace, &chord(keys)), "{keys}");
+    }
+}

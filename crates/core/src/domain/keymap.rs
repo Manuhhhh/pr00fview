@@ -225,7 +225,7 @@ commands! {
     SelectWordRight, "select-word-right", Editor, ["ctrl-shift-right"];
     SelectHome, "select-home", Editor, ["shift-home"];
     SelectEnd, "select-end", Editor, ["shift-end"];
-    Backspace, "backspace", Editor, ["backspace"];
+    Backspace, "backspace", Editor, ["backspace", "shift-backspace"];
     Delete, "delete", Editor, ["delete"];
     DeleteWordBackward, "delete-word-backward", Editor, ["ctrl-backspace"];
     DeleteWordForward, "delete-word-forward", Editor, ["ctrl-delete"];
