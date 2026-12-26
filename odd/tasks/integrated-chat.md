@@ -18,18 +18,21 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 
 - S10: "UNa terminal puede cambiar de rama y eso reflejarse arriba?" / "solo cuando la creas, cuando switcheas en medio no se actualiza".
 
+- S11: "quiero que si se coloca en progreso una tarea de unn batch posterior a uno que no esta 100% marcado como doone, que pr00fview le de un recordatorio al agente".
+
 ## Tasks
 
 - [x] T1 S1 inline (Pr00fview task 28) commit 4f3c6d1
 - [x] T2 S2 inline (task 29) commit 4f3c6d1
 - [x] T3 S3 inline (task 30) commit 4f3c6d1
-- [ ] T4 S4 inline (task 31)
-- [ ] T5 S5 inline (task 32)
-- [ ] T6 S6 inline (task 33)
-- [ ] T7 S7 inline (task 34)
-- [ ] T8 S8 inline (task 35)
-- [ ] T9 S9 inline (task 36)
+- [x] T4 S4 inline (task 31) commit 751f779
+- [x] T5 S5 inline (task 32) commit 751f779
+- [x] T6 S6 inline (task 33) commit 751f779
+- [x] T7 S7 inline (task 34) commit ec1fa1d
+- [x] T8 S8 inline (task 35) commit 9ada601
+- [x] T9 S9 inline (task 36) commit 751f779
 - [x] T10 S10 inline, commit 30e4d01 (RED: test did not compile without poll_outside)
+- [x] T11 S11 inline (task 37) commit 2e99f23
 
 ## Log
 
@@ -39,3 +42,4 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 - L3 (2026-12-26): "[screenshot: Parallel planning switch] que esto se pueda activar a mitad del trabajo y se aplique para futuros prompts"
 - L4 (2026-12-26): "Por cierto, quiero que cuando esta integrado, se pueda ver el usage dentro del chat y haya un boton para elegir el modelo"
 - L5 (2026-12-26): "UNa terminal puede cambiar de rama y eso reflejarse arriba?" "pero creo que solo cuando la creas, cuando switcheas en medio no se actualiza"
+- L6 (2026-12-26): "quiero que si se coloca en progreso una tarea de unn batch posterior a uno que no esta 100% marcado como doone, que pr00fview le de un recordatorio al agente"; "reinstala cuando termines"
