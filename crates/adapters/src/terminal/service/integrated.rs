@@ -164,7 +164,11 @@ impl Service {
                     }
                 });
             }
-            AgentCommand::Tune { tab, model, effort } => {
+            // The others take a model or an effort only when they start.
+            AgentCommand::Tune { tab, model, effort }
+                if (self.agents.get(&(list.into(), tab)))
+                    .is_some_and(|held| held.agent == Agent::ClaudeCode) =>
+            {
                 self.act(&(list.into(), tab), |conversation, session| {
                     session.tune(model.as_deref(), effort.as_deref());
                     // Kept for when it is started again.
@@ -173,6 +177,7 @@ impl Service {
                     options.effort = effort.or(options.effort.take());
                 });
             }
+            AgentCommand::Tune { .. } => {}
             AgentCommand::Background { tab } => {
                 self.act(&(list.into(), tab), |_, session| session.background());
             }

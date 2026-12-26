@@ -1029,27 +1029,31 @@ impl ReviewView {
                 }
                 return true;
             }
-            // Changed where it runs, like the mode.
-            Act::Options(options) => {
-                if self.terminals.link == Link::Connected {
-                    let changed = |new: Option<String>, old: &Option<String>| {
-                        new.filter(|new| Some(new) != old.as_ref())
-                    };
-                    let tune = AgentCommand::Tune {
-                        tab,
-                        model: changed(options.model, &c.options.model),
-                        effort: changed(options.effort, &c.options.effort),
-                    };
-                    self.terminals.command(Command::Agent(tune));
-                    if typed {
-                        input.update(cx, |input, cx| input.reset("", cx));
-                    }
-                    self.terminals.talks.menu = None;
-                    self.terminals.talks.chosen = Default::default();
-                    cx.notify();
+            // Claude Code changes where it runs, like the mode. Others, and one that is
+            // over, start again with it.
+            Act::Options(options)
+                if self.terminals.link == Link::Connected
+                    && c.phase != Phase::Over
+                    && self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode) =>
+            {
+                let changed = |new: Option<String>, old: &Option<String>| {
+                    new.filter(|new| Some(new) != old.as_ref())
+                };
+                let tune = AgentCommand::Tune {
+                    tab,
+                    model: changed(options.model, &c.options.model),
+                    effort: changed(options.effort, &c.options.effort),
+                };
+                self.terminals.command(Command::Agent(tune));
+                if typed {
+                    input.update(cx, |input, cx| input.reset("", cx));
                 }
+                self.terminals.talks.menu = None;
+                self.terminals.talks.chosen = Default::default();
+                cx.notify();
                 return true;
             }
+            Act::Options(options) => (options, c.session.clone()),
         };
         if c.phase == Phase::Working || self.terminals.link != Link::Connected {
             self.notice = Some(

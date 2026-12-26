@@ -209,6 +209,12 @@ pub enum Happened {
     },
     /// The session cannot go on.
     Failed(String),
+    /// A change the agent did not take. What it says it did not take is no longer chosen.
+    Refused {
+        model: bool,
+        effort: bool,
+        why: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -429,6 +435,15 @@ impl Conversation {
                 });
             }
             Happened::ModeEnded => self.options.mode = None,
+            Happened::Refused { model, effort, why } => {
+                if model {
+                    self.options.model = None;
+                }
+                if effort {
+                    self.options.effort = None;
+                }
+                self.push(Entry::Notice(why));
+            }
             Happened::Asked(_) if self.asks.len() >= MAX_ASKS => {}
             Happened::Withdrawn(id) => self.asks.retain(|ask| ask.id != id),
             Happened::Ready => self.phase = Phase::Ready,
@@ -681,6 +696,14 @@ mod tests {
         assert_eq!((usage.context, usage.window, usage.cost), (11, 20, 30));
         conversation.options.mode = Some("plan".into());
         conversation.apply(Happened::ModeEnded);
+        conversation.options.model = Some("opus".into());
+        conversation.apply(Happened::Refused {
+            model: true,
+            effort: false,
+            why: "no".into(),
+        });
+        assert_eq!(conversation.options.model, None);
+        assert!(matches!(conversation.entries.last(), Some(Entry::Notice(n)) if n == "no"));
         assert_eq!(conversation.options.mode, None);
     }
 

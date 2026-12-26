@@ -29,6 +29,17 @@ impl Asking {
         }
     }
 
+    /// Forgets what is no longer asked: a restarted agent numbers its requests again, and
+    /// the arrow pressed for an earlier one must not allow it.
+    pub(super) fn heard(&mut self, tab: u64, asks: &[Ask]) {
+        if self
+            .ask
+            .is_some_and(|(of, id)| of == tab && !asks.iter().any(|a| a.id == id))
+        {
+            *self = Self::default();
+        }
+    }
+
     /// Answers the question on screen with what is marked or `picked`, and `written`.
     /// Returns every answer once the last one is given.
     fn give(
@@ -123,12 +134,29 @@ impl ReviewView {
         true
     }
 
+    /// An option of a question was pressed: it answers its own card, never with the draft.
+    fn press_option(&mut self, tab: u64, ask: &Ask, place: usize, cx: &mut Context<Self>) {
+        let asking = &mut self.terminals.talks.asking;
+        asking.about(tab, ask.id);
+        asking.on = place;
+        if ask.questions.get(asking.at).is_some_and(|q| q.many) {
+            if !asking.marked.remove(&place) {
+                asking.marked.insert(place);
+            }
+        } else if let Some(answers) = asking.give(&ask.questions, Some(place), "") {
+            self.reply(tab, ask.id, answers);
+        }
+        cx.notify();
+    }
+
     fn answer(&mut self, tab: u64, ask: u64, choice: String) {
+        self.terminals.talks.asking = Asking::default();
         let answer = AgentCommand::Answer { tab, ask, choice };
         self.terminals.command(Command::Agent(answer));
     }
 
     fn reply(&mut self, tab: u64, ask: u64, answers: Vec<String>) {
+        self.terminals.talks.asking = Asking::default();
         let reply = AgentCommand::Reply { tab, ask, answers };
         self.terminals.command(Command::Agent(reply));
     }
@@ -207,13 +235,9 @@ impl ReviewView {
                     true => "☐ ",
                     false => "",
                 };
+                let pressed = ask.clone();
                 let choose = button(place, format!("{mark}{name}"), ink::amber()).on_click(
-                    cx.listener(move |v, _, _, cx| {
-                        let talks = &mut v.terminals.talks;
-                        talks.asking.about(tab, id);
-                        talks.asking.on = place;
-                        v.ask_key(if many { "space" } else { "enter" }, cx);
-                    }),
+                    cx.listener(move |v, _, _, cx| v.press_option(tab, &pressed, place, cx)),
                 );
                 row().gap(zpx(8.)).child(choose).child(
                     div()
@@ -266,6 +290,13 @@ mod tests {
             asking.give(&asked, Some(0), "other"),
             Some(vec!["b".into(), "a, b, other".into()])
         );
+        asking.about(1, 3);
+        // A request that is gone takes its arrow with it, so its number can come again.
+        asking.moved = true;
+        asking.heard(2, &[]);
+        assert!(asking.moved);
+        asking.heard(1, &[]);
+        assert!(!asking.moved && asking.ask.is_none());
         asking.about(1, 3);
         assert_eq!(
             asking.give(&asked[..1], None, "own"),

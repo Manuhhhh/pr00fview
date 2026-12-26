@@ -371,6 +371,18 @@ impl Claude {
                 if response["subtype"] != "success"
                     && aside.iter().any(|id| response["request_id"] == *id)
                 {
+                    let id = response["request_id"].as_str().unwrap_or_default();
+                    let error = response["error"].as_str().unwrap_or("no reason given");
+                    let why = match id {
+                        "background" => "leave the command in the background",
+                        "model" => "change the model",
+                        _ => "change the effort",
+                    };
+                    out.push(Action::Tell(Happened::Refused {
+                        model: id == "model",
+                        effort: id == "effort",
+                        why: format!("Claude Code did not {why}: {error}"),
+                    }));
                     return Ok(());
                 }
                 if response["subtype"] != "success" {
@@ -859,6 +871,20 @@ mod tests {
                 before: 17000,
                 after: 3000
             })]
+        ));
+    }
+
+    #[test]
+    fn a_change_that_is_refused_is_said_and_no_longer_chosen() {
+        let mut session = turn();
+        let told = session
+            .handle(Input::Frame(json!({"type":"control_response","response":{
+                "request_id":"model","subtype":"error","error":"not on this plan"}})))
+            .unwrap();
+        assert!(matches!(
+            told.as_slice(),
+            [Action::Tell(Happened::Refused { model: true, effort: false, why })]
+                if why.ends_with("not on this plan")
         ));
     }
 }

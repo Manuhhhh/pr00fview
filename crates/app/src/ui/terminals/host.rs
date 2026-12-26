@@ -151,6 +151,7 @@ impl ReviewView {
                 }
             }
             Update::Conversation(tab, conversation) => {
+                self.terminals.talks.asking.heard(tab, &conversation.asks);
                 self.take_conversation(tab, conversation, cx);
             }
             Update::Copied(text) => {
