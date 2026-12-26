@@ -10,7 +10,10 @@ use crate::domain::{
 const MAX_ENTRIES: usize = 300;
 /// Text kept in all entries together, so one conversation always fits in one message.
 const MAX_TEXT: usize = 1024 * 1024;
-/// Text kept in one title or option name.
+/// Permissions that wait at once, and choices kept in each.
+pub const MAX_ASKS: usize = 16;
+const MAX_CHOICES: usize = 8;
+/// Text kept in one id, title or option name.
 const MAX_LABEL: usize = 200;
 /// Text kept of what a permission asks to do, which is read whole before it is allowed.
 const MAX_ASK: usize = 32 * 1024;
@@ -168,18 +171,27 @@ impl Conversation {
             return;
         }
         match happened {
+            Happened::Asked(_) if self.asks.len() >= MAX_ASKS => {}
             Happened::Ready => self.phase = Phase::Ready,
-            Happened::Said { message, text } => match self.entries.last_mut() {
-                Some(Entry::Message { id, text: said }) if *id == message => {
-                    said.push_str(&clean(&text));
-                    self.trim();
+            Happened::Said { mut message, text } => {
+                cut(&mut message, MAX_LABEL);
+                match self.entries.last_mut() {
+                    Some(Entry::Message { id, text: said }) if *id == message => {
+                        said.push_str(&clean(&text));
+                        self.trim();
+                    }
+                    _ => self.push(Entry::Message {
+                        id: message,
+                        text: clean(&text),
+                    }),
                 }
-                _ => self.push(Entry::Message {
-                    id: message,
-                    text: clean(&text),
-                }),
-            },
-            Happened::Tool { id, title, state } => {
+            }
+            Happened::Tool {
+                mut id,
+                title,
+                state,
+            } => {
+                cut(&mut id, MAX_LABEL);
                 let known = self.entries.iter_mut().rev().find_map(|entry| match entry {
                     Entry::Tool {
                         id: own,
@@ -211,6 +223,9 @@ impl Conversation {
                     ask.title.push_str(CUT);
                     ask.choices.retain(|choice| !choice.allows);
                 }
+                // An id is sent back as it came, so one too long to keep cannot be chosen.
+                ask.choices.retain(|choice| choice.id.len() <= MAX_LABEL);
+                ask.choices.truncate(MAX_CHOICES);
                 for choice in &mut ask.choices {
                     choice.name = label(&choice.name);
                 }
@@ -389,6 +404,51 @@ mod tests {
             .map(|c| c.allows)
             .collect();
         assert_eq!(allows, [false]);
+    }
+
+    #[test]
+    fn nothing_the_agent_names_makes_the_conversation_too_big() {
+        let huge = "x".repeat(17 * MAX_TEXT);
+        let mut conversation = ready();
+        conversation.apply(said(&huge, "a"));
+        conversation.apply(said(&huge, "b"));
+        for state in [None, Some(ToolState::Done)] {
+            conversation.apply(Happened::Tool {
+                id: huge.clone(),
+                title: None,
+                state,
+            });
+        }
+        // Chunks and updates still find what they belong to.
+        assert_eq!(conversation.entries.len(), 2);
+        for entry in &conversation.entries {
+            match entry {
+                Entry::Message { id, text } => assert!(id.len() <= MAX_LABEL && text == "ab"),
+                Entry::Tool { id, title, .. } => {
+                    assert!(id.len() <= MAX_LABEL && title.len() <= MAX_LABEL);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for _ in 0..MAX_ASKS + 5 {
+            let mut asked = ask();
+            // An id that cannot be sent back whole is no choice.
+            asked.choices[0].id = huge.clone();
+            asked.choices.extend((0..99).map(|n| Choice {
+                id: n.to_string(),
+                name: huge[..1000].into(),
+                allows: false,
+            }));
+            conversation.apply(Happened::Asked(asked));
+        }
+        assert_eq!(conversation.asks.len(), MAX_ASKS);
+        let choices = &conversation.asks[0].choices;
+        assert_eq!(choices.len(), MAX_CHOICES);
+        assert!(
+            choices
+                .iter()
+                .all(|c| c.id.len() <= MAX_LABEL && c.name.len() <= MAX_LABEL)
+        );
     }
 
     #[test]

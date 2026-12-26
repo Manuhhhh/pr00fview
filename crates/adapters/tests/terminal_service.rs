@@ -2879,6 +2879,19 @@ while True:
             note({"child": child.pid})
             if task == "orphan":
                 sys.exit(1)
+        if task == "mute":
+            os.close(1)
+            time.sleep(60)
+        if task == "flood":
+            for _ in range(40):
+                sys.stdout.write("y" * (1 << 20))
+            sys.stdout.flush()
+            time.sleep(60)
+        if task == "huge":
+            update({"sessionUpdate": "tool_call", "toolCallId": "x" * (17 << 20), "title": "w"})
+            for number in range(40):
+                send({"id": 2000 + number, "method": "session/request_permission", "params": {
+                    "sessionId": "s1", "toolCall": {"toolCallId": "a"}, "options": []}})
         reason = "end_turn"
         update({"sessionUpdate": "tool_call", "toolCallId": "t" + str(turn), "title": "write",
                 "status": "pending"})
@@ -3114,6 +3127,67 @@ fn what_an_agent_started_ends_with_it_or_with_its_tab() {
         drop(host);
         until("the service to leave", || sandbox.services().is_empty());
     }
+}
+
+#[test]
+fn an_agent_that_floods_or_goes_silent_is_failed_and_ended() {
+    for (task, why) in [("flood", "line over"), ("mute", "closed its output")] {
+        let sandbox = Sandbox::new().with_fake_acp();
+        let (host, mut seen) = started(&sandbox);
+        prompt(&host, task);
+        seen.reaches(&host, "the failure", |c| c.phase == Phase::Over);
+        let last = seen.conversation(1).unwrap().entries.last();
+        assert!(
+            matches!(last, Some(Entry::Notice(n)) if n.contains(why)),
+            "{last:?}"
+        );
+        let pid = i32::try_from(sandbox.acp_log()[0]["pid"].as_i64().unwrap()).unwrap();
+        until("the agent to end", || !alive(pid));
+    }
+}
+
+#[test]
+fn an_agent_naming_too_much_leaves_the_window_connected() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    prompt(&host, "huge");
+    seen.reaches(&host, "the end of the turn", |c| c.ran);
+    assert_eq!(seen.conversation(1).unwrap().asks.len(), 0);
+    assert!(
+        !seen
+            .updates
+            .iter()
+            .any(|u| matches!(u, Update::Link(Link::Reconnecting)))
+    );
+    // The permissions beyond those shown were refused, so the agent is not left waiting.
+    until("the refusals", || {
+        let refused = sandbox.acp_log();
+        let refused = refused
+            .iter()
+            .filter(|m| m["result"]["outcome"]["outcome"] == "cancelled");
+        refused.count() >= 24
+    });
+}
+
+#[test]
+fn an_agent_that_is_not_installed_is_reported_for_its_tab() {
+    let mut sandbox = Sandbox::new();
+    // No real `opencode` is reachable.
+    sandbox.env.insert("PATH".into(), sandbox.work().into());
+    let (_, host) = sandbox.window("c");
+    agent(
+        &host,
+        AgentCommand::Start {
+            tab: 1,
+            cwd: sandbox.work(),
+        },
+    );
+    let mut seen = Seen::default();
+    seen.until(&host, "the reason", |s| {
+        s.updates.iter().any(|u| {
+            matches!(u, Update::Failed(Fault::AgentNotStarted { tab: 1, why }) if why.contains("opencode"))
+        })
+    });
 }
 
 #[test]

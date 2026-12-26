@@ -54,7 +54,7 @@ fn fault(why: &Fault) -> String {
             "The running terminal service is older than integrated agents. Close every window and terminal, then open Pr00fview again.",
         )
         .into(),
-        Fault::Service(why) => why.clone(),
+        Fault::AgentNotStarted { why, .. } | Fault::Service(why) => why.clone(),
     }
 }
 

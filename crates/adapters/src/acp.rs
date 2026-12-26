@@ -11,7 +11,7 @@ use agent_client_protocol::{
     },
 };
 use pr00fview_core::{
-    domain::session::{Ask, Choice, Happened, ToolState},
+    domain::session::{Ask, Choice, Happened, MAX_ASKS, ToolState},
     ports::session::AgentSession,
 };
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ const HANG_UP: Duration = Duration::from_secs(2);
 const CONNECTION_CLOSED: &str = "incoming_transport_closed";
 /// Kept of what the agent writes to its error stream, to say why it ended.
 const ERRORS: usize = 2000;
+/// The longest line read from an agent: the protocol keeps one whole before reading it.
+const MAX_LINE: usize = 32 * 1024 * 1024;
 
 /// How an agent is started.
 pub struct Start<'a> {
@@ -168,6 +170,12 @@ pub fn start(
     let (orders, received) = smol::channel::unbounded();
     let cwd: PathBuf = start.cwd.into();
     let tell: Tell = Arc::new(tell);
+    let (broken, broke) = smol::channel::bounded(1);
+    let output = Output {
+        from: output,
+        line: 0,
+        broken,
+    };
     thread::spawn(move || {
         smol::block_on(async {
             let transport = ByteStreams::new(smol::Unblock::new(input), smol::Unblock::new(output));
@@ -178,7 +186,18 @@ pub fn start(
                 smol::Timer::after(Duration::from_millis(200)).await;
                 Ok::<Option<i32>, Option<String>>(code)
             };
-            let (why, code) = match smol::future::or(talking, exiting).await {
+            let breaking = async {
+                let Ok((why, closed)) = broke.recv().await else {
+                    return smol::future::pending().await;
+                };
+                // A process that exits closes its output first, and its code says more.
+                if closed {
+                    smol::Timer::after(Duration::from_secs(1)).await;
+                }
+                Err(Some(String::from(why)))
+            };
+            let ended_how = smol::future::or(breaking, smol::future::or(talking, exiting));
+            let (why, code) = match ended_how.await {
                 // The owner dropped the session; nobody is left to tell.
                 Err(None) => return,
                 Err(Some(why)) => (why, None),
@@ -207,6 +226,35 @@ pub fn start(
 }
 
 type Tell = Arc<dyn Fn(Happened) + Send + Sync>;
+
+/// The output of the agent, watched for what ends the session: its end, or a line too long.
+struct Output<R> {
+    from: R,
+    line: usize,
+    /// Why, and whether the output only closed.
+    broken: smol::channel::Sender<(&'static str, bool)>,
+}
+
+impl<R: Read> Read for Output<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(buffer)?;
+        if read == 0 && !buffer.is_empty() {
+            let _ = self.broken.try_send(("The agent closed its output", true));
+        }
+        for (place, part) in buffer[..read].split(|byte| *byte == b'\n').enumerate() {
+            if place > 0 {
+                self.line = 0;
+            }
+            self.line += part.len();
+            if self.line > MAX_LINE {
+                let why = "The agent sent a line over 32 MiB";
+                let _ = self.broken.try_send((why, false));
+                return Err(io::Error::other(why));
+            }
+        }
+        Ok(read)
+    }
+}
 
 #[cfg(unix)]
 fn reap(mut child: Child, process: Arc<Process>, exit: smol::channel::Sender<Option<i32>>) {
@@ -308,9 +356,13 @@ async fn talk(
             async move |request: RequestPermissionRequest, responder, _cx| {
                 let id = asked.fetch_add(1, Ordering::SeqCst) + 1;
                 let value = serde_json::to_value(&request).unwrap_or_default();
-                held.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(id, responder);
+                let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                if held.len() >= MAX_ASKS {
+                    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+                    return responder.respond(serde_json::from_value(cancelled)?);
+                }
+                held.insert(id, responder);
+                drop(held);
                 permissions(Happened::Asked(read_ask(id, &value)));
                 Ok(())
             },
@@ -329,6 +381,8 @@ async fn talk(
             while let Ok(order) = orders.recv().await {
                 match order {
                     Order::Prompt(text) => {
+                        // What an earlier turn asked and nobody answered is over.
+                        cancel_asks(&waiting)?;
                         let told = tell.clone();
                         cx.send_request(PromptRequest::new(
                             session.clone(),
@@ -359,15 +413,7 @@ async fn talk(
                     }
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
-                        let asked: Vec<u64> = waiting
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .keys()
-                            .copied()
-                            .collect();
-                        for ask in asked {
-                            answer(&waiting, ask, json!({"outcome": "cancelled"}))?;
-                        }
+                        cancel_asks(&waiting)?;
                     }
                 }
             }
@@ -375,6 +421,19 @@ async fn talk(
         })
         .await;
     connected.err().map(|error| error.to_string())
+}
+
+fn cancel_asks(waiting: &Waiting) -> Result<(), agent_client_protocol::Error> {
+    let asked: Vec<u64> = waiting
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .copied()
+        .collect();
+    for ask in asked {
+        answer(waiting, ask, json!({"outcome": "cancelled"}))?;
+    }
+    Ok(())
 }
 
 fn answer(waiting: &Waiting, ask: u64, outcome: Value) -> Result<(), agent_client_protocol::Error> {

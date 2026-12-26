@@ -10,7 +10,8 @@ use pr00fview_core::{
         terminal::{CloseAnswer, Sessions, TabState},
     },
     ports::terminal::{
-        AgentCommand, Command, CommandAction, CommandEntry, Link, SavedList, TerminalHost, Update,
+        AgentCommand, Command, CommandAction, CommandEntry, Fault, Link, SavedList, TerminalHost,
+        Update,
     },
 };
 use std::sync::Mutex;
@@ -2316,6 +2317,74 @@ fn an_integrated_default_opens_no_shell_and_takes_no_keys() {
             host.asked().as_slice(),
             [Command::Agent(AgentCommand::Start { .. })]
         ));
+    });
+}
+
+#[test]
+fn an_integrated_tab_falls_back_to_a_shell_when_it_cannot_or_may_not_have_its_agent() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        let load = |ai: &'static str| {
+            crate::ui::load_preferences(move |name| match name {
+                "default-agent" => Ok("opencode-acp".into()),
+                "ai" => Ok(ai.into()),
+                _ => Err(io::ErrorKind::NotFound.into()),
+            });
+        };
+        let launched = |tab| {
+            let asked = host.asked();
+            let shell = |c: &Command| matches!(c, Command::Launch { tab: t, .. } if *t == tab);
+            assert!(asked.iter().any(shell), "{asked:?}");
+            assert!(
+                !asked.iter().any(|c| matches!(c, Command::Agent(_))),
+                "{asked:?}"
+            );
+        };
+        load("");
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.asked();
+        let why = "opencode could not start";
+        host.answer([Update::Failed(Fault::AgentNotStarted {
+            tab,
+            why: why.into(),
+        })]);
+        v.poll_terminals(cx);
+        launched(tab);
+        assert!(!v.terminals.saved.sessions.is_integrated(tab));
+        assert!(matches!(&v.terminals.problem, Some(Fault::Service(shown)) if shown == why));
+
+        // A stored agent's tab, started again with AI agents off.
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.asked();
+        load("agents=off");
+        v.launch(id, tab);
+        launched(tab);
+    });
+}
+
+#[test]
+fn notes_are_not_offered_to_an_integrated_agent() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        crate::ui::load_preferences(|name| match name {
+            "default-agent" => Ok("opencode-acp".into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.answer([Update::Agent(
+            tab,
+            Some(Presence {
+                agent: Agent::OpenCode,
+                activity: None,
+            }),
+        )]);
+        v.poll_terminals(cx);
+        assert!(v.note_agents(Path::new("/w")).is_empty());
     });
 }
 

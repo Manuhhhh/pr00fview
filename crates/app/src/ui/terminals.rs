@@ -204,7 +204,7 @@ pub(super) struct Terminals {
     host: Option<Box<dyn TerminalHost>>,
     pub(super) link: Link,
     /// The last thing the service refused.
-    problem: Option<pr00fview_core::ports::terminal::Fault>,
+    pub(super) problem: Option<pr00fview_core::ports::terminal::Fault>,
     /// The screen of the visible tab.
     screen: Option<(u64, Arc<Screen>)>,
     /// The agent in each tab's foreground. Never stored: only the service knows it.
@@ -414,6 +414,10 @@ impl ReviewView {
 
     fn launch_in(&mut self, tab: u64, cwd: PathBuf) {
         self.terminals.problem = None;
+        // With AI agents off, no agent is started: the tab gets a shell.
+        if !super::ai::enabled(AiFeature::Agents) {
+            self.terminals.sessions.set_shell(tab);
+        }
         self.terminals.sessions.set_state(tab, TabState::Starting);
         self.terminals
             .command(match self.terminals.sessions.is_integrated(tab) {

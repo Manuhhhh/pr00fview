@@ -511,6 +511,8 @@ A session tab can hold OpenCode as data instead of a terminal, over the [Agent C
 - What it says, "tests passed" included, is not proof evidence. Git is still the source of the changes you review.
 - The terminal service owns the process, so the session goes on with the window closed. Closing its tab ends it. A conversation is kept in memory only: it is lost when the session or the service ends, and only the latest messages of a long one are kept.
 - An agent tab has no shell, so it cannot report to an orchestrator, receive messages from other agents or take notes. History, diffs, cost and other agents are not built yet.
+- **If OpenCode cannot be run**, for example because it is not installed, the tab gets a shell and the reason is shown. So does a stored agent tab started again with AI agents off.
+- An agent that closes its output or sends a line over 32 MiB is ended, and the conversation says why. Long names it sends are cut, and permissions beyond 16 waiting at once are refused.
 - A terminal service started by an earlier version has no integrated agents; close every window and terminal, then open Pr00fview again.
 
 ### Coding agents

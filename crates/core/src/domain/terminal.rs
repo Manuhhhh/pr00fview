@@ -231,6 +231,11 @@ impl Sessions {
         }
     }
 
+    /// The tab holds a shell from now on.
+    pub fn set_shell(&mut self, tab: u64) {
+        self.integrated.remove(&tab);
+    }
+
     pub fn tab(&self, tab: u64) -> Option<Tab> {
         self.list
             .iter()

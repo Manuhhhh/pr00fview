@@ -137,8 +137,8 @@ impl Service {
             }
             Err(error) => {
                 let why = format!("{} could not start: {error}", AGENT.command());
-                self.send(id, &Update::Failed(Fault::Service(why)));
-                self.send(id, &Update::State(name.1, TabState::Interrupted));
+                let tab = name.1;
+                self.send(id, &Update::Failed(Fault::AgentNotStarted { tab, why }));
             }
         }
     }

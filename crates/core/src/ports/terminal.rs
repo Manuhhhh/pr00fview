@@ -217,6 +217,11 @@ pub enum Fault {
     PasteTooLarge,
     /// The running service is from before integrated agents.
     NoIntegratedAgents,
+    /// The integrated agent of `tab` could not be run at all.
+    AgentNotStarted {
+        tab: u64,
+        why: String,
+    },
     /// What the service or the filesystem answered.
     Service(String),
 }

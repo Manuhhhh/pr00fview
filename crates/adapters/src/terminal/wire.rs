@@ -366,6 +366,9 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         }
         Update::Failed(Fault::PasteTooLarge) => json!({"is": "failed", "paste": true}),
         Update::Failed(Fault::NoIntegratedAgents) => return None,
+        Update::Failed(Fault::AgentNotStarted { tab, why }) => {
+            json!({"is": "failed", "agent": tab, "why": why})
+        }
         Update::Failed(Fault::Service(why)) => json!({"is": "failed", "why": why}),
     })
 }
@@ -432,6 +435,11 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             Fault::MissingFolder(folder.into())
         } else if value["paste"] == true {
             Fault::PasteTooLarge
+        } else if let Some(tab) = number(&value["agent"]) {
+            Fault::AgentNotStarted {
+                tab,
+                why: value["why"].as_str()?.into(),
+            }
         } else {
             Fault::Service(value["why"].as_str()?.into())
         }),
