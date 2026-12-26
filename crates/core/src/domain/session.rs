@@ -52,6 +52,8 @@ pub struct Choice {
     pub name: String,
     /// It lets the agent do what it asked, as the agent declared it.
     pub allows: bool,
+    /// What it allows outlives the request, as "always allow" does.
+    pub lasting: bool,
 }
 
 /// A permission the agent waits for. Only the user answers it.
@@ -237,7 +239,8 @@ impl Conversation {
         self.asks.retain(|ask| {
             let first = ask.title.lines().next();
             let decides = matches!(first, Some("AskUserQuestion" | "ExitPlanMode"));
-            match ask.choices.iter().find(|c| c.allows).filter(|_| !decides) {
+            let once = ask.choices.iter().find(|c| c.allows && !c.lasting);
+            match once.filter(|_| !decides) {
                 Some(choice) => {
                     granted.push((ask.id, choice.id.clone()));
                     false
@@ -475,6 +478,7 @@ mod tests {
                 id: "once".into(),
                 name: "Allow once".into(),
                 allows: true,
+                lasting: false,
             }],
         }
     }
@@ -581,6 +585,7 @@ mod tests {
                 id: "no".into(),
                 name: "Reject".into(),
                 allows: false,
+                lasting: false,
             });
             conversation.apply(Happened::Asked(asked));
         }
@@ -626,6 +631,7 @@ mod tests {
                 id: n.to_string(),
                 name: huge[..1000].into(),
                 allows: false,
+                lasting: false,
             }));
             conversation.apply(Happened::Asked(asked));
         }
@@ -680,5 +686,30 @@ mod tests {
         assert_eq!(conversation.grant(), [(1, allows)]);
         let waiting: Vec<_> = conversation.asks.iter().map(|a| a.id).collect();
         assert_eq!(waiting, [2, 3]);
+    }
+
+    #[test]
+    fn granting_never_leaves_a_standing_permission() {
+        let allow = |id: &str, lasting| Choice {
+            id: id.into(),
+            name: id.into(),
+            allows: true,
+            lasting,
+        };
+        let mut conversation = Conversation::default();
+        conversation.apply(Happened::Ready);
+        conversation.prompt("go");
+        for (id, choices) in [
+            (1, vec![allow("always", true), allow("once", false)]),
+            (2, vec![allow("always", true)]),
+        ] {
+            conversation.apply(Happened::Asked(Ask {
+                id,
+                choices,
+                ..ask()
+            }));
+        }
+        assert_eq!(conversation.grant(), [(1, "once".to_owned())]);
+        assert_eq!(conversation.asks[0].id, 2);
     }
 }

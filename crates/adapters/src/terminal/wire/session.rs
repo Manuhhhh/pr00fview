@@ -159,7 +159,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
             let choices: Vec<Value> = ask
                 .choices
                 .iter()
-                .map(|c| json!([c.id, c.name, c.allows]))
+                .map(|c| json!([c.id, c.name, c.allows, c.lasting]))
                 .collect();
             json!({"id": ask.id, "title": ask.title, "choices": choices})
         })
@@ -190,6 +190,7 @@ fn read_ask(value: &Value) -> Option<Ask> {
                     id: c[0].as_str()?.into(),
                     name: c[1].as_str()?.into(),
                     allows: c[2].as_bool()?,
+                    lasting: c[3].as_bool().unwrap_or(false),
                 })
             })
             .collect::<Option<_>>()?,
@@ -339,6 +340,7 @@ mod tests {
                     id: "no".into(),
                     name: "Reject".into(),
                     allows: false,
+                    lasting: false,
                 }],
             }],
         };

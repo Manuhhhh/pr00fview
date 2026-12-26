@@ -612,10 +612,13 @@ fn read_ask(id: u64, request: &Value) -> Ask {
         .into_iter()
         .flatten()
         .filter_map(|option| {
+            let kind = option["kind"].as_str()?;
             Some(Choice {
                 id: text(&option["optionId"])?,
                 name: text(&option["name"])?,
-                allows: option["kind"].as_str()?.starts_with("allow"),
+                allows: kind.starts_with("allow"),
+                // Only what says it is for once is taken to be.
+                lasting: kind.starts_with("allow") && kind != "allow_once",
             })
         })
         .filter(|choice| whole || !choice.allows)

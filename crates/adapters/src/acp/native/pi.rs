@@ -108,11 +108,13 @@ impl Pi {
                     id: "deny".into(),
                     name: "No".into(),
                     allows: false,
+                    lasting: false,
                 },
                 Choice {
                     id: "allow".into(),
                     name: "Yes".into(),
                     allows: true,
+                    lasting: false,
                 },
             ],
         })));

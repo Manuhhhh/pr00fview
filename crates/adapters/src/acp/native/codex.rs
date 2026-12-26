@@ -274,11 +274,13 @@ impl Turn {
                     id: "decline".into(),
                     name: "Decline".into(),
                     allows: false,
+                    lasting: false,
                 },
                 Choice {
                     id: "accept".into(),
                     name: name.into(),
                     allows: true,
+                    lasting: false,
                 },
             ],
         }))

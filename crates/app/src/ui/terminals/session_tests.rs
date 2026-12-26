@@ -2720,6 +2720,7 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
             id: "once".into(),
             name: "Allow once".into(),
             allows: true,
+            lasting: false,
         }],
     };
     let answers = host.clone();

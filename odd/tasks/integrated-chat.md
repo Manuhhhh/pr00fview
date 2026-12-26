@@ -32,6 +32,7 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - S17: D1 Markdown and LaTeX; D2 image path hover preview; D3 Ctrl+click opens, Alt+click opens its location; E1 expanding scrolls but keeps the header; F1 outside click and Esc close popups without click-through; F2 context use, "Compacting...", compaction mark, manual and auto compaction, queued meanwhile.
 - S18: "correji visualmente los iconos del chat como el + y la flecha arriba, que cuando esta chico se centren verticalmente y cuando esta grande tenga un margen cosistente del extremo inferior y lateral".
 - S19: "tengo permissions en allow all y lo mismo. Los tools de mcp no deben chequear los permisos del agente orignal para pedir permiso o no y agrega al accept edits un YOLO mode para aceptar TODO". Replaces the S6 assumption. Assumption: agent questions and plan approval are not permissions and still wait.
+- S20: "Quiero tambien que el chat integrado permita seleccionar texto".
 
 ## Tasks
 
@@ -52,6 +53,7 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [x] T15 S18 inline (task 42) commit 5a272bb; also C1 in tabs (Shift+Enter did nothing)
 - [ ] T16 S14-S16 first batch: A2, A1, C1-C3, B1, B4
 - [ ] T17 rest of S14-S17
+- [ ] T18 S20 inline (task 44)
 
 ## Log
 
@@ -70,3 +72,4 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - L10 (2026-12-26): "puse accept edits y sigue preguntando"
 - L11 (2026-12-26): S19 verbatim. Claude Code 2.1.357 accepts `set_permission_mode` without a restart (probed, no prompt sent).
 - 2026-12-26: T14 and T15: verify-core terminal_service 85 passed, pr00fview 598 passed, lint clean, screenshots in headless sway (one line, four lines, YOLO). Risk: item 2 (permissions); no independent verifier or review run: pending. Reinstalled.
+- L12 (2026-12-26): "Quiero tambien que el chat integrado permita seleccionar texto"

@@ -136,11 +136,13 @@ impl Claude {
                     id: "allow".into(),
                     name: "Allow once".into(),
                     allows: true,
+                    lasting: false,
                 },
                 Choice {
                     id: "deny".into(),
                     name: "Deny".into(),
                     allows: false,
+                    lasting: false,
                 },
             ],
         })))
