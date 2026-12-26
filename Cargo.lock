@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "pr00fview"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -4292,7 +4292,7 @@ dependencies = [
 
 [[package]]
 name = "pr00fview-core"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "presser"
@@ -6108,7 +6108,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "verify-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "agent-client-protocol",
  "alacritty_terminal",

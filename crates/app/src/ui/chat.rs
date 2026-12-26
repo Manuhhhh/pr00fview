@@ -238,7 +238,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn chat_reading(&self) -> Option<&std::path::Path> {
         self.chat.reading.as_ref().map(|r| r.path.as_path())
     }
