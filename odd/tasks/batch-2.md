@@ -43,6 +43,10 @@ Decisions (2026-12-25, user):
 - **S28.** "este boton tambien deberia ser sessions, ya que cumple la misma funcion que el otro, de hecho me gustaria que se pueda configurar si existe uno otro o ambos" (screenshot: the footer >_ button), "Y que por defecto venga solo el que hoy es terminal", "Es el de la barra laterlal": Then "Me refiero a que el de la barra lateral es lo mismo que el panel de sessions" and "Esos alternar, la terminal del footer no la toques". So: the two alternate, the side bar Terminals panel (renamed Sessions) and the Sessions list; a setting shows one, the other or both; the side bar one by default. They are not merged. The footer >_ terminal button does not change.
 - **S29.** "Quiero que esto sea mas detallado, tenga una rueda animada, sea mucho mas estetico, use colores y muestre la cantidad de comandos que estan ejecutan en lo posible, que se pueda extender y ver los comandos especificamente." (screenshot: the task list of the Tasks view). Assumption: the commands of a task are the processes below the agents working on its branch, as `--agents status` lists them.
 - **S30.** "Quiero que solo IA pase a ser solo sessions y terminales. Fuera editor", after "yo pensaba en convertir el IDE en un claude o chatgpt, dejar solo la funcion de sessions y terminales. y sacar el resto, solo abrir archivos que te cite o ponga rutas el agente". So: the Only AI level shows only sessions and terminals (with the Diff/Tasks panel); the editor, file tree and the rest are hidden, not deleted, and the other levels do not change. Assumption: a path the agent writes still opens with Ctrl+click, to read it, and closing it returns to the terminals.
+- **S31.** "Tmb que sea clara visualmente la separacion de batches".
+- **S32.** "Hace que los workers tengan que usar los proofview run para las tareas que existan, como run check test, build. Si esta definido, deben usarlo. Solo si no es util para el caso y se va a reutilizar en el futuro, crear un nuevo run. y usar pr00fivew. Y si es una excepcion y csao unico, ejecutarlo fuera del run". Open: an approval covers one folder today, so every new worktree would ask again.
+- **S33.** "Y que haya feedback visual de cuando se hace el build, run, check, test, etc..."
+- **S34.** "agrega un panel mas de procesos o comandos o como lo quieras llamar" (screenshot: the Diff and Tasks buttons). So: a third view in that switch.
 
 ## Tasks
 
@@ -68,8 +72,9 @@ Wave A (independent):
 - T22 (S26) inline. done, in develop
 - T23 (S27) done, in develop
 - T24 (S28) worker. running on feat/sessions-buttons
-- T25 (S29) worker. waiting for a free worker
+- T25 (S29, S31, S33, S34) worker. running on feat/tasks-and-commands
 - T26 (S30) worker. waiting for a free worker
+- T27 (S32) pending: waits for the approval decision
 
 Wave B:
 - T4 (S4) done, in develop
@@ -114,3 +119,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): "Me refiero a que el de la barra lateral es lo mismo que el panel de sessions", "Esos alternar, la terminal del footer no la toques".
 - 2026-12-26 (user, verbatim): the request quoted in S29.
 - 2026-12-26 (user, verbatim): the two messages quoted in S30.
+- 2026-12-26 (user, verbatim): the requests quoted in S31 to S34.
