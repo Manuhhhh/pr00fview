@@ -220,9 +220,11 @@ pub fn report(text: &str) -> i32 {
 /// A folder outside Git is a project of its own.
 fn here() -> io::Result<Place> {
     let folder = std::env::current_dir()?;
-    let listed = verify_core::navigation::Project
-        .list(&folder)
-        .unwrap_or_default();
+    let listed = match verify_core::navigation::Project.list(&folder) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Vec::new(),
+        // Its tasks must not be filed under a folder that only looks outside Git.
+        listed => listed?,
+    };
     let trees: Vec<Tree> = listed
         .into_iter()
         .map(|t| Tree {

@@ -350,3 +350,33 @@ fn nothing_is_removed_without_knowing_the_terminals_or_with_closing_switched_off
     // Listing changes nothing, so it stays.
     succeeded(&sandbox.run(&main, &["worktree", "list"]));
 }
+
+#[test]
+fn a_report_marks_the_task_of_its_branch() {
+    let mut sandbox = Sandbox::new("report");
+    let main = sandbox.main();
+    sandbox.inside();
+    let added = ["task", "add", "Fix it", "--branch", "feat"];
+    succeeded(&sandbox.run(&main, &added));
+    // The terminal of the orchestrator stays listed: the worker's opens in the new worktree.
+    succeeded(&sandbox.run(&main, &["spawn", "feat", "do it"]));
+    let lists = sandbox.root.join("h/pr00fview/task-lists");
+    let reported = || {
+        let files = fs::read_dir(&lists).unwrap().flatten().map(|e| e.path());
+        files
+            .filter(|f| f.extension().is_some_and(|kind| kind == "json"))
+            .any(|f| fs::read_to_string(f).unwrap().contains("\"reported\":true"))
+    };
+    assert!(!reported());
+
+    let folder = sandbox.root.join("w/repo-worktrees/feat");
+    let worker = sandbox.terminal(&folder);
+    let orchestrator = sandbox.env[std::ffi::OsStr::new("PR00FVIEW_TERMINAL")].clone();
+    let (_, list) = orchestrator.to_str().unwrap().split_once(':').unwrap();
+    let inside = format!("{worker}:{list}");
+    sandbox
+        .env
+        .insert("PR00FVIEW_TERMINAL".into(), inside.into());
+    succeeded(&sandbox.run(&folder, &["report", "done"]));
+    assert!(reported());
+}

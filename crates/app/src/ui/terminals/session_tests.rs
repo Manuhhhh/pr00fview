@@ -1357,16 +1357,25 @@ fn the_extensions_and_the_commands_stay_the_projects_beside_a_terminal_of_anothe
             while !view.update(cx, |v, _| v.active("bun")) {
                 wait().await;
             }
+            // A gather of the test's own, so that none still running replaces what is set
+            // once it is over. It always finds where Flint runs.
             view.update(cx, |v, cx| {
+                v.ext.detections.clear();
+                v.load_panel(cx);
+            });
+            while view.update(cx, |v, _| v.ext.detections.is_empty()) {
+                wait().await;
+            }
+            view.update(cx, |v, cx| {
+                // What a gather finds in the project, set before the switch it checks.
+                for id in ["bun", "rust-tests"] {
+                    v.ext.folders.insert(id.into(), vec![PathBuf::new()]);
+                }
                 v.show_terminal(ids[1].0, cx);
             });
             // Gives a wrong reload time to happen: a slow machine cannot fail here.
             wait().await;
             view.update(cx, |v, cx| {
-                // What a gather finds, set here so that none still running replaces it.
-                for id in ["bun", "rust-tests"] {
-                    v.ext.folders.insert(id.into(), vec![PathBuf::new()]);
-                }
                 assert!(v.active("bun") && !v.active("rust-tests"));
                 assert_eq!(list_of(v, "bun"), Scope::Project);
                 assert_eq!(list_of(v, "rust-tests"), Scope::Off);
@@ -1701,6 +1710,173 @@ fn a_task_shows_how_the_worker_on_its_branch_is() {
         );
         assert_eq!(v.task_rows(Path::new("/w/web")), []);
     });
+}
+
+fn one_task(_: &Path) -> io::Result<pr00fview_core::domain::task_list::TaskList> {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // Readable once, then never.
+    if READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+        let mut list = pr00fview_core::domain::task_list::TaskList::default();
+        list.add("kept", Some("1"), None);
+        return Ok(list);
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+#[test]
+fn an_unreadable_task_list_keeps_what_was_read_and_says_so_once() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.tasks = one_task;
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        let project = PathBuf::from("/w/api");
+        view.update(cx, |v, cx| {
+            let places = [at("/w/api", "/w/api", "main")];
+            v.assume_tasks(&places, &project, Default::default());
+            v.load_tasks(cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async || executor.timer(std::time::Duration::from_millis(20)).await;
+            let rows = |v: &ReviewView| v.task_rows(Path::new("/w/api")).len();
+            while view.update(cx, |v, _| rows(v)) == 0 {
+                wait().await;
+            }
+            view.update(cx, |v, cx| v.load_tasks(cx));
+            while view.update(cx, |v, _| v.notice.is_none()) {
+                wait().await;
+            }
+            view.update(cx, |v, cx| {
+                assert_eq!(rows(v), 2);
+                v.notice = None;
+                v.load_tasks(cx);
+            });
+            // Gives the next read time to happen: a slow machine cannot fail here.
+            executor.timer(std::time::Duration::from_millis(200)).await;
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.notice, None);
+                assert_eq!(rows(v), 2);
+            });
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        stop_after(cx, 30_000, |_| {});
+    });
+    assert!(done.get(), "the script did not finish");
+}
+
+/// A repository whose worktrees cannot be listed while `.0` is set.
+#[derive(Default)]
+struct Failing(std::sync::atomic::AtomicBool);
+
+mod failing_worktrees {
+    use super::{Failing, Path, PathBuf, io};
+    use pr00fview_core::ports::worktree::*;
+
+    impl Worktrees for Failing {
+        fn list(&self, _: &Path) -> io::Result<Vec<Worktree>> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(io::Error::other("bad config"));
+            }
+            Ok(vec![Worktree {
+                folder: "/w/api".into(),
+                branch: Some("refs/heads/main".into()),
+                main: true,
+                ..Default::default()
+            }])
+        }
+        fn starts(&self, _: &Path) -> io::Result<Vec<String>> {
+            unimplemented!()
+        }
+        fn plan(&self, _: &Path, _: &str, _: Option<&str>) -> Result<Plan, CreateError> {
+            unimplemented!()
+        }
+        fn create(&self, _: &Path, _: &Plan, _: bool) -> Result<Option<String>, CreateError> {
+            unimplemented!()
+        }
+        fn undo(&self, _: &Path, _: &Left) -> Result<(), RemoveError> {
+            unimplemented!()
+        }
+        fn loss(&self, _: &Path, _: &Path) -> Result<Loss, RemoveError> {
+            unimplemented!()
+        }
+        fn remove(&self, _: &Path, _: &Path, _: &Loss) -> Result<(), RemoveError> {
+            unimplemented!()
+        }
+        fn merged(&self, _: &Path, _: &str) -> io::Result<bool> {
+            unimplemented!()
+        }
+        fn unwatched(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            unimplemented!()
+        }
+        fn private_files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            unimplemented!()
+        }
+        fn copy(&self, _: &Path, _: &Path, _: &Path) -> io::Result<()> {
+            unimplemented!()
+        }
+    }
+}
+
+#[test]
+fn a_failed_worktree_listing_keeps_the_places_and_is_said_once() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let repository = Arc::new(Failing::default());
+        services.worktrees = repository.clone();
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+            v.terminals.sessions.create(Path::new("/w/api"));
+            v.place_terminals(cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async || executor.timer(std::time::Duration::from_millis(20)).await;
+            let api = Path::new("/w/api");
+            while view.update(cx, |v, _| v.place_of(api).is_none()) {
+                wait().await;
+            }
+            let read = view.update(cx, |v, cx| {
+                repository
+                    .0
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                v.place_terminals(cx);
+                v.place_of(api).cloned()
+            });
+            while view.update(cx, |v, _| v.notice.is_none()) {
+                wait().await;
+            }
+            view.update(cx, |v, cx| {
+                assert_eq!(v.place_of(api).cloned(), read);
+                v.notice = None;
+                v.place_terminals(cx);
+            });
+            // Gives the next read time to happen: a slow machine cannot fail here.
+            executor.timer(std::time::Duration::from_millis(200)).await;
+            view.read_with(cx, |v, _| assert_eq!(v.notice, None));
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        stop_after(cx, 30_000, |_| {});
+    });
+    assert!(done.get(), "the script did not finish");
 }
 
 #[test]
