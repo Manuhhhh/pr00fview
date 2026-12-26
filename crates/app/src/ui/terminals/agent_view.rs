@@ -1183,7 +1183,7 @@ impl ReviewView {
                 .child(
                     div()
                         .flex_none()
-                        .max_w(zpx(420.))
+                        .max_w(zpx(240.))
                         .truncate()
                         .child(choice.name),
                 )
@@ -1205,6 +1205,8 @@ impl ReviewView {
                 .id("agent-menu")
                 .flex()
                 .flex_col()
+                .min_w(zpx(220.))
+                .max_w(zpx(440.))
                 .max_h(zpx(240.))
                 .overflow_y_scroll()
                 .track_scroll(&talks.menu_scroll)
@@ -1281,6 +1283,7 @@ impl ReviewView {
             .on_mouse_down_out(cx.listener(|v, _, window, cx| v.dismiss_chat_list(window, cx)))
             .id("agent-menu")
             .flex()
+            .w(zpx(300.))
             .p(zpx(8.))
             .border_1()
             .border_color(rgb(ink::border()))
@@ -1578,7 +1581,22 @@ impl ReviewView {
             .flex()
             .flex_col()
             .gap(zpx(6.))
-            .children(self.chat_list(cx))
+            .relative()
+            // The lists float over the conversation, so opening one moves nothing.
+            .children(self.chat_list(cx).map(|list| {
+                // Over its button on the right; the commands of what is typed, on the left.
+                let chosen = self.chat_talk().is_some_and(|(tab, _, input)| {
+                    self.chat_opened(tab, input.read(cx).text()).is_some()
+                });
+                row()
+                    .absolute()
+                    .bottom(gpui::relative(1.))
+                    .left_0()
+                    .right_0()
+                    .pb(zpx(6.))
+                    .when(chosen, |el| el.justify_end())
+                    .child(gpui::deferred(list.occlude()))
+            }))
             .children(self.queue(tab, cx))
             .children(self.attached(tab, cx))
             .child(
