@@ -3364,6 +3364,37 @@ fn one_approval_covers_every_worktree_until_the_line_changes_or_it_is_removed() 
 }
 
 #[test]
+fn removing_takes_the_approval_back_when_a_covered_worktree_is_gone() {
+    // The entry removed is the one of the deleted worktree, then the one that stayed.
+    for remove_gone in [true, false] {
+        let mut sandbox = Sandbox::new();
+        let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+        let me = inside(1);
+        let (work, other) = two_worktrees(&sandbox);
+        let id = agents::declare(&me, &work, "test", "touch ran", false).unwrap();
+        seen.until(&host, "the declaration", |s| commands(s).len() == 1);
+        approve(&host, &commands(&seen)[0]);
+        seen.until(&host, "the approval", |s| {
+            commands(s)[0].declaration.approved
+        });
+        let there = agents::run_command(&me, &other, "test").unwrap();
+        until("it to end", || {
+            agents::listed(&me).unwrap().iter().all(|e| e.run.is_none())
+        });
+
+        fs::remove_dir_all(&other).unwrap();
+        let removed = if remove_gone { there } else { id };
+        host.send(Command::Commands(CommandAction::Remove(removed)));
+        seen.until(&host, "the removal", |s| commands(s).len() == 1);
+        fs::create_dir_all(&other).unwrap();
+        refused(
+            agents::run_command(&me, if remove_gone { &work } else { &other }, "test"),
+            agents::Refused::NotApproved,
+        );
+    }
+}
+
+#[test]
 fn yolo_is_turned_on_by_a_window_alone_and_ends_with_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");

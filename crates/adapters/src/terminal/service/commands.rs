@@ -355,21 +355,27 @@ impl Service {
         if !queue.remove(id) {
             return;
         }
-        let (label, command) = (&gone.label, &gone.command);
-        match repository_place::place(&gone.folder) {
-            _ if !gone.approved => {}
-            Some(place) => {
-                queue.revoke(&place, label, command, gone.overrides);
-                for (other, folder) in folders(queue) {
-                    let same = queue.declaration(other).is_some_and(|d| {
-                        d.label == *label && d.command == *command && d.overrides == gone.overrides
-                    });
-                    if same && repository_place::place(&folder).as_ref() == Some(&place) {
-                        queue.unapprove(other);
-                    }
+        if gone.approved {
+            let (label, command) = (&gone.label, &gone.command);
+            let place = repository_place::place(&gone.folder);
+            match &place {
+                Some(place) => queue.revoke(place, label, command, gone.overrides),
+                None => queue.revoke_everywhere(label, command, gone.overrides),
+            }
+            for (other, folder) in folders(queue) {
+                let same = queue.declaration(other).is_some_and(|d| {
+                    d.label == *label && d.command == *command && d.overrides == gone.overrides
+                });
+                // A folder that is gone cannot tell its repository, and may be made again.
+                // Without the place of the removed one, any repository may be the one.
+                let covered = repository_place::place(&folder).map_or_else(
+                    || !folder.exists(),
+                    |at| place.as_ref().is_none_or(|place| *place == at),
+                );
+                if same && covered {
+                    queue.unapprove(other);
                 }
             }
-            None => queue.revoke_everywhere(label, command, gone.overrides),
         }
         self.save_commands();
     }
