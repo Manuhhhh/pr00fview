@@ -29,6 +29,8 @@ pub(super) struct Spawned {
     left: bool,
     /// It reported at least once in its shell.
     delivered: bool,
+    /// It was already said that it ended without reporting.
+    noticed: bool,
     /// Its shell could not start: the window keeps a row the service holds nothing for.
     failed: bool,
     /// Its end was already listed; it is kept only to be closed.
@@ -90,9 +92,26 @@ pub(super) struct Report {
     list: String,
     to: u64,
     folder: PathBuf,
-    text: String,
+    /// What it reported; `None` when it ended without reporting.
+    text: Option<String>,
     /// Its arrival was already typed to whoever it waits for.
     told: bool,
+}
+
+impl Report {
+    /// What is typed to tell of it. Nothing a worker wrote is in it.
+    fn line(&self) -> String {
+        let folder = self.folder.display().to_string();
+        let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
+        let (what, to) = match self.text {
+            Some(_) => ("reported", "read"),
+            None => ("finished without a report", "check"),
+        };
+        format!(
+            "[Pr00fview] The worker in {folder} {what}. \
+             Run pr00fview --agents wait to {to} it."
+        )
+    }
 }
 
 /// The command that starts `agent` on the task of `file`, or `None` when the path could be read
@@ -158,6 +177,7 @@ impl Service {
             unheard: false,
             left: false,
             delivered: false,
+            noticed: false,
             failed: false,
             ended: false,
         });
@@ -206,6 +226,7 @@ impl Service {
         for spawned in &mut self.spawned {
             if spawned.list == name.0 && spawned.tab == Some(name.1) {
                 spawned.delivered = false;
+                spawned.noticed = false;
                 spawned.failed = false;
             }
         }
@@ -256,6 +277,7 @@ impl Service {
         if before.is_some() && after.is_none() {
             worker.unheard = true;
             worker.reported = false;
+            self.note_silent(name);
             return;
         }
         let activity = after.and_then(|p| p.activity);
@@ -278,6 +300,29 @@ impl Service {
             // Saying nothing does not take back what was not heard.
             None => {}
         }
+        if matches!(activity, Some(Activity::Done | Activity::Error)) {
+            self.note_silent(name);
+        }
+    }
+
+    /// Queues for its orchestrator, once, that the worker of `name` ended without having
+    /// reported. It says nothing of how it went.
+    pub(super) fn note_silent(&mut self, name: &Name) {
+        let worker = self
+            .spawned
+            .iter_mut()
+            .find(|s| s.list == name.0 && s.tab == Some(name.1));
+        let Some(worker) = worker.filter(|w| !w.delivered && !w.noticed) else {
+            return;
+        };
+        worker.noticed = true;
+        self.reports.push(Report {
+            list: worker.list.clone(),
+            to: worker.spawner,
+            folder: worker.folder.clone(),
+            text: None,
+            told: false,
+        });
     }
 
     pub(super) fn report(
@@ -296,11 +341,16 @@ impl Service {
             .ok_or(agents::Refused::NotSpawned)?;
         spawned.reported = true;
         spawned.delivered = true;
+        let folder = spawned.folder.clone();
+        let to = spawned.spawner;
+        // It did report after all.
+        self.reports
+            .retain(|r| r.text.is_some() || r.list != list || r.folder != folder);
         self.reports.push(Report {
             list: list.to_owned(),
-            to: spawned.spawner,
-            folder: spawned.folder.clone(),
-            text: clean(text),
+            to,
+            folder,
+            text: Some(clean(text)),
             told: false,
         });
         Ok(())
@@ -323,15 +373,100 @@ impl Service {
             if !allowed(AiFeature::Notify) {
                 return;
             }
-            let folder = self.reports[index].folder.display().to_string();
-            let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
-            let line = format!(
-                "[Pr00fview] The worker in {folder} reported. \
-                 Run pr00fview --agents wait to read it."
-            );
+            let line = self.reports[index].line();
             if self.submit(&name, &line) {
                 self.reports[index].told = true;
             }
+        }
+    }
+
+    /// How many reports wait, untold, for each terminal.
+    fn held(&self) -> HashMap<Name, usize> {
+        let mut held = HashMap::new();
+        for report in self.reports.iter().filter(|r| !r.told) {
+            *held.entry((report.list.clone(), report.to)).or_default() += 1;
+        }
+        held
+    }
+
+    /// Tells the windows when what waits for a terminal changes.
+    pub(super) fn tell_held(&mut self) {
+        let held = self.held();
+        if held == self.held {
+            return;
+        }
+        let before = std::mem::replace(&mut self.held, held);
+        let mut changed: Vec<(Name, usize)> = before
+            .keys()
+            .filter(|name| !self.held.contains_key(name))
+            .map(|name| (name.clone(), 0))
+            .collect();
+        let new = self.held.iter();
+        changed.extend(
+            new.filter(|(name, count)| before.get(name) != Some(count))
+                .map(|(name, count)| (name.clone(), *count)),
+        );
+        for (name, count) in changed {
+            self.announce(&name.0, &Update::Held(name.1, count));
+        }
+    }
+
+    /// What waits, for a window that just connected.
+    pub(super) fn send_held(&mut self, id: u64, list: &str) {
+        let held: Vec<(u64, usize)> = self
+            .held
+            .iter()
+            .filter(|(name, _)| name.0 == list)
+            .map(|(name, count)| (name.1, *count))
+            .collect();
+        for (tab, count) in held {
+            self.send(id, &Update::Held(tab, count));
+        }
+    }
+
+    /// The user's click on what is held for `name`. It is submitted where nothing may be in
+    /// the prompt; otherwise left there unsent, for the user to see it and send it. At a
+    /// question nothing is typed.
+    pub(super) fn deliver_held(&mut self, name: &Name) {
+        // What the last look saw may be over.
+        self.probe(name);
+        let waits = |r: &Report| !r.told && r.list == name.0 && r.to == name.1;
+        let lines: Vec<String> = self
+            .reports
+            .iter()
+            .filter(|r| waits(r))
+            .map(Report::line)
+            .collect();
+        let Some(terminal) = self.terminals.get_mut(name) else {
+            return;
+        };
+        let activity = terminal.presence.and_then(|p| p.activity);
+        if lines.is_empty()
+            || terminal.state != TabState::Live
+            || terminal.presence.is_none()
+            || activity == Some(Activity::AwaitingReply)
+            || !terminal.emulator.bracketed_paste()
+        {
+            return;
+        }
+        // One that reports nothing may be at a question nobody was told of.
+        let submit = activity.is_some() && terminal.draft.is_none() && !terminal.answering;
+        let mut bytes = encode_paste(&lines.join("\n"), true);
+        if submit {
+            bytes.push(b'\r');
+        }
+        if terminal.input.try_send(bytes).is_err() {
+            return;
+        }
+        terminal.draft = Some(match submit {
+            true => Draft::Submitted,
+            false => Draft::Unsent,
+        });
+        if terminal.emulator.follow_input() {
+            self.redraw(name);
+        }
+        for report in &mut self.reports {
+            report.told |= waits(report);
         }
     }
 
@@ -407,9 +542,18 @@ impl Service {
             !gone || spawned.listed(terminals)
         });
         let overdue = self.overdue_news(list, from);
+        let mut reports = Vec::new();
+        let mut silent = Vec::new();
+        for report in mine {
+            match report.text {
+                Some(text) => reports.push((report.folder, text)),
+                None => silent.push(report.folder),
+            }
+        }
         agents::News {
             overdue,
-            reports: mine.into_iter().map(|r| (r.folder, r.text)).collect(),
+            reports,
+            silent,
             workers,
             // Nothing is offered that would be refused.
             closable: if allowed(AiFeature::Close) {
@@ -523,11 +667,10 @@ impl Service {
             self.dismissed.push((list.to_owned(), tab));
             self.announce(list, &Update::Dismiss(tab));
         }
-        let unread = self
-            .reports
-            .iter()
-            .filter(|r| r.list == list && r.to == from && closing.contains(&r.folder))
-            .count();
+        let closed = |r: &Report| r.list == list && r.to == from && closing.contains(&r.folder);
+        // That one it closed ended without a report is nothing left to tell.
+        self.reports.retain(|r| r.text.is_some() || !closed(r));
+        let unread = self.reports.iter().filter(|r| closed(r)).count();
         Ok(agents::Closed {
             folders: closing,
             unread,
@@ -563,6 +706,7 @@ mod tests {
             unheard: false,
             left: false,
             delivered: false,
+            noticed: false,
             failed: false,
             ended: false,
         };

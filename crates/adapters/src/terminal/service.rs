@@ -215,6 +215,8 @@ struct Service {
     probed: Instant,
     spawned: Vec<orchestration::Spawned>,
     reports: Vec<orchestration::Report>,
+    /// How many reports the windows were last told wait for each terminal.
+    held: HashMap<Name, usize>,
     /// Workers that were closed. A window that was not there to hear of it is told when it
     /// connects, or it would keep their rows.
     dismissed: Vec<Name>,
@@ -373,6 +375,9 @@ impl Service {
             // Only a window approves, and no program but a window says it is one.
             Command::Commands(action) if window => self.command_action(action),
             Command::Commands(_) => {}
+            // The user's click: no program may stand in for it.
+            Command::Deliver { tab } if window => self.deliver_held(&(list, tab)),
+            Command::Deliver { .. } => {}
             Command::Connect => {
                 client.window = true;
                 let records = self
@@ -392,6 +397,7 @@ impl Service {
                     self.send(id, &Update::Dismiss(tab));
                 }
                 self.send_commands(id);
+                self.send_held(id, &list);
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -648,14 +654,11 @@ impl Service {
             // starts by itself over an unsent draft, leaves the prompt as it was.
             // The end of a turn releases an Enter pressed during it: the agent may take what
             // it queued without starting another one.
-            let began = activity == Some(Activity::Working)
-                && before != Some(Activity::AwaitingReply);
+            let began =
+                activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
             let ended = matches!(activity, Some(Activity::Done | Activity::Error))
                 && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
-            if moved
-                && (began || ended)
-                && terminal.draft == Some(Draft::Submitted)
-            {
+            if moved && (began || ended) && terminal.draft == Some(Draft::Submitted) {
                 terminal.draft = None;
             }
             if moved || presence.map(|p| p.agent) != terminal.presence.map(|p| p.agent) {
@@ -737,6 +740,9 @@ impl Service {
         let Some(terminal) = self.terminals.remove(name) else {
             return;
         };
+        if terminal.presence.is_some() {
+            self.note_silent(name);
+        }
         if let Some((leader, deadline)) = self.processes.get_mut(&terminal.serial) {
             pty::hang_up(leader);
             *deadline = Some(Instant::now() + HANG_UP);
@@ -937,6 +943,7 @@ impl Service {
             }
         }
         self.tell_reports();
+        self.tell_held();
         self.watch_commands();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
@@ -1035,6 +1042,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
         spawned: Vec::new(),
         reports: Vec::new(),
+        held: HashMap::new(),
         dismissed: Vec::new(),
         commands: commands::Commands::load(),
     };

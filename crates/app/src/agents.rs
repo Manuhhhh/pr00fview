@@ -82,7 +82,8 @@ fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
         "# Task on branch {branch}\n\n{task}\n\n## How to work\n\n\
          - You are in a worktree of your own on that branch. Commit your work there.\n\
          - Do not merge, push or touch other worktrees.\n\
-         - When you are done, or if you cannot go on, run:\n  \
+         - Always finish by reporting, also when you failed or could not go on. Before you end \
+         your last turn, run:\n  \
          `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n"
     );
     if let Some(instructions) = instructions {
@@ -486,6 +487,7 @@ pub fn wait() -> i32 {
             Err(e) => return fail(&e),
         };
         let fresh = !news.reports.is_empty()
+            || !news.silent.is_empty()
             || !news.overdue.is_empty()
             || news.workers.iter().any(|w| w.fresh);
         if fresh || news.workers.is_empty() || Instant::now() >= until {
@@ -501,6 +503,12 @@ fn tidings(news: &News) -> String {
     for (folder, text) in &news.reports {
         out.push_str(&format!(
             "Report of the worker in {} (its claim, not proof: check it):\n{text}\n\n",
+            folder.display()
+        ));
+    }
+    for folder in &news.silent {
+        out.push_str(&format!(
+            "The worker in {} finished without a report: nothing says how it went.\n\n",
             folder.display()
         ));
     }
@@ -873,6 +881,29 @@ mod orchestration_tests {
     }
 
     #[test]
+    fn a_worker_is_told_to_report_however_it_ends() {
+        let told = brief("Do it.", "feat/x", None);
+        assert!(told.contains("Always finish by reporting, also when you failed"));
+        assert!(told.contains("pr00fview --agents report"));
+    }
+
+    #[test]
+    fn what_wait_says_of_a_worker_without_a_report_claims_nothing() {
+        let told = tidings(&News {
+            reports: vec![],
+            silent: vec!["/w/a".into()],
+            workers: vec![],
+            closable: 0,
+            overdue: vec![],
+        });
+        assert_eq!(
+            told,
+            "The worker in /w/a finished without a report: nothing says how it went.\n\n\
+             No worker is open.\n"
+        );
+    }
+
+    #[test]
     fn what_wait_prints_marks_a_report_as_a_claim_and_names_each_state() {
         let worker = |folder: &str, state| Worker {
             folder: folder.into(),
@@ -883,6 +914,7 @@ mod orchestration_tests {
         };
         let told = tidings(&News {
             reports: vec![("/w/a".into(), "done".into())],
+            silent: vec![],
             workers: vec![
                 worker("/w/a", WorkerState::Running(Some(Activity::AwaitingReply))),
                 worker("/w/b", WorkerState::Gone),

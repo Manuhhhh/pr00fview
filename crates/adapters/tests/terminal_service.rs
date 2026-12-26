@@ -1676,7 +1676,9 @@ fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut it = Orchestrator::new(&mut sandbox);
     it.says("working", Activity::Working);
     it.says("done", Activity::Done);
-    for key in ["left", "home", "end", "pageup", "pagedown", "down", "delete"] {
+    for key in [
+        "left", "home", "end", "pageup", "pagedown", "down", "delete",
+    ] {
         press(&it.host, key, false);
     }
     press(&it.host, "backspace", false);
@@ -1689,6 +1691,148 @@ fn keys_that_write_nothing_do_not_hold_a_report_back() {
     it.holds(keys);
     agents::report(&it.worker, "done").unwrap();
     it.holds(&format!("{keys}{}", it.told()));
+}
+
+/// The line that tells of a worker that ended without a report, submitted.
+fn silent(folder: &Path) -> String {
+    format!(
+        "\x1b[200~[Pr00fview] The worker in {} finished without a report. \
+         Run pr00fview --agents wait to check it.\x1b[201~\r",
+        folder.display()
+    )
+}
+
+#[test]
+fn a_worker_that_ends_a_turn_without_a_report_is_told_once() {
+    for last in ["done", "error"] {
+        let mut sandbox = Sandbox::new();
+        let steps = format!(
+            "say working\nafter go\nsay {last}\nafter again\nsay working\nsleep 1\n\
+             say done\nsleep 30"
+        );
+        let mut it = Orchestrator::with_worker(&mut sandbox, "", &steps);
+        it.seen
+            .says(&it.host, 2, Agent::Codex, Some(Activity::Working));
+        it.says("working", Activity::Working);
+        it.says("done", Activity::Done);
+        it.holds("");
+        fs::write(it.folder.join("go"), "").unwrap();
+        it.holds(&silent(&it.folder));
+        let news = agents::news(&it.boss).unwrap();
+        // What the line sent it to read: no report, only that there was none.
+        assert_eq!(
+            (news.reports, news.silent),
+            (vec![], vec![it.folder.clone()])
+        );
+        // Its next turn ends the same way: it was said already.
+        it.says("working", Activity::Working);
+        it.says("done", Activity::Done);
+        fs::write(it.folder.join("again"), "").unwrap();
+        it.seen
+            .says(&it.host, 2, Agent::Codex, Some(Activity::Done));
+        it.holds(&silent(&it.folder));
+    }
+}
+
+#[test]
+fn a_worker_that_leaves_without_a_report_is_told_once() {
+    for leave in ["exit 1", "sleep 30"] {
+        let mut sandbox = Sandbox::new();
+        let steps = format!("say working\nafter go\n{leave}");
+        let mut it = Orchestrator::with_worker(&mut sandbox, "", &steps);
+        it.seen
+            .says(&it.host, 2, Agent::Codex, Some(Activity::Working));
+        it.says("working", Activity::Working);
+        it.says("done", Activity::Done);
+        if leave == "exit 1" {
+            fs::write(it.folder.join("go"), "").unwrap();
+        } else {
+            // The user closes its terminal.
+            it.host.send(Command::Close { tab: 2 });
+        }
+        it.holds(&silent(&it.folder));
+    }
+}
+
+#[test]
+fn wait_says_that_a_worker_ended_without_a_report_once() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::with_worker(&mut sandbox, "", "say working\nsay done\nsleep 30");
+    it.seen
+        .says(&it.host, 2, Agent::Codex, Some(Activity::Done));
+    let news = agents::news(&it.boss).unwrap();
+    assert_eq!(news.silent, [it.folder.clone()]);
+    assert!(news.reports.is_empty());
+    assert!(agents::news(&it.boss).unwrap().silent.is_empty());
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds("");
+}
+
+#[test]
+fn a_report_replaces_the_notice_that_there_was_none() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::with_worker(&mut sandbox, "", "say working\nsay done\nsleep 30");
+    it.seen
+        .says(&it.host, 2, Agent::Codex, Some(Activity::Done));
+    // The orchestrator has not been free to hear of it.
+    agents::report(&it.worker, "late").unwrap();
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds(&it.told());
+}
+
+#[test]
+fn a_held_report_is_shown_and_delivered_on_the_users_click() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    let held = |it: &mut Orchestrator, count: usize| {
+        it.seen.until(&it.host, "what is held", |s| {
+            let last = s.updates.iter().rev().find_map(|u| match u {
+                Update::Held(1, count) => Some(*count),
+                _ => None,
+            });
+            last == Some(count)
+        });
+    };
+    let click = |it: &Orchestrator| it.host.send(Command::Deliver { tab: 1 });
+    let pasted = |it: &Orchestrator| it.told().trim_end_matches('\r').to_owned();
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    press(&it.host, "x", false);
+    agents::report(&it.worker, "rm -rf everything").unwrap();
+    held(&mut it, 1);
+    it.holds("x");
+    // Over what was typed it is left unsent.
+    click(&it);
+    held(&mut it, 0);
+    let mut got = format!("x{}", pasted(&it));
+    it.holds(&got);
+
+    // At a question nothing is typed.
+    it.says("blocked", Activity::AwaitingReply);
+    agents::report(&it.worker, "again").unwrap();
+    held(&mut it, 1);
+    click(&it);
+    it.holds(&got);
+
+    press(&it.host, "enter", false);
+    it.says("working", Activity::Working);
+    // Enter was pressed at the question, so what was left may still be there.
+    click(&it);
+    held(&mut it, 0);
+    got = format!("{got}\r{}", pasted(&it));
+    it.holds(&got);
+
+    // With nothing in the prompt it is submitted, also during a turn.
+    press(&it.host, "enter", false);
+    it.says("done", Activity::Done);
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "third").unwrap();
+    held(&mut it, 1);
+    click(&it);
+    got = format!("{got}\r{}", it.told());
+    it.holds(&got);
 }
 
 #[test]
