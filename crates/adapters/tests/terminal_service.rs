@@ -1732,6 +1732,19 @@ fn an_enter_after_editing_what_was_typed_is_not_released() {
 }
 
 #[test]
+fn an_edited_prompt_without_a_backslash_is_released_when_the_turn_ends() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    for key in ["x", "y", "backspace", "left", "end", "enter"] {
+        press(&it.host, key, false);
+    }
+    agents::report(&it.worker, "done").unwrap();
+    it.says("done", Activity::Done);
+    it.holds(&format!("xy\x7f\x1b[D\x1b[F\r{}", it.told()));
+}
+
+#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);

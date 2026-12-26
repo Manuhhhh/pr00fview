@@ -134,8 +134,11 @@ struct Terminal {
     answering: bool,
     /// What was last typed ends in `\`, so an Enter only breaks the line.
     escaped: bool,
-    /// An `@` was typed, so an Enter may only have picked a completion.
-    mention: bool,
+    /// A `\` was typed, which moving or erasing may leave right before the cursor.
+    backslash: bool,
+    /// An Enter may have sent nothing, so only a new turn takes it: an `@` may have opened
+    /// a completion, or an edit may have left the cursor after a `\`.
+    doubtful: bool,
 }
 
 impl Terminal {
@@ -153,7 +156,8 @@ impl Terminal {
     /// Notes what was typed, for what a later Enter may do with it.
     fn typed_text(&mut self, text: &str) {
         self.escaped = text.ends_with('\\');
-        self.mention |= text.contains('@');
+        self.backslash |= text.contains('\\');
+        self.doubtful |= text.contains('@');
     }
 
     /// Where the shell waits for a command, once what was typed had time to start.
@@ -648,7 +652,8 @@ impl Service {
             printed: Instant::now(),
             answering: false,
             escaped: false,
-            mention: false,
+            backslash: false,
+            doubtful: false,
         })
     }
 
@@ -672,11 +677,12 @@ impl Service {
             let ended = matches!(activity, Some(Activity::Done | Activity::Error))
                 && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
             if moved
-                && (began || ended && !terminal.mention)
+                && (began || ended && !terminal.doubtful)
                 && terminal.draft == Some(Draft::Submitted)
             {
                 terminal.draft = None;
-                terminal.mention = false;
+                terminal.backslash = false;
+                terminal.doubtful = false;
             }
             // A question may be what took that Enter, pressed before the agent said it was
             // asking: the draft may still be in the prompt, so no end of turn releases it.
@@ -827,11 +833,11 @@ impl Service {
             "tab" if press.shift => None,
             _ => Some(Draft::Unsent),
         };
-        // Moving or erasing may leave the cursor after a `\`, which nothing here can see.
+        // What moving or erasing leaves before the cursor cannot be seen from here.
         if draft.is_none()
             && let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n))
         {
-            terminal.escaped |= terminal.draft.is_some();
+            terminal.doubtful |= terminal.backslash;
         }
         if let Some(draft) = draft {
             self.wrote(name.as_ref(), draft);
