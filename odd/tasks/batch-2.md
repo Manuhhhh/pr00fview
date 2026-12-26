@@ -59,6 +59,7 @@ Decisions (2026-12-25, user):
 - **S44.** "Tenes manera de ver que batches existen para elegir en donde colocar una tarea sin contexto de antes?" So: `--agents task list` with batches, tasks and states; agents are told to read it before adding; `spawn` can name the task so it is linked without a manual `--branch`.
 - **S45.** "Quier que al hacer click en el + de abrir una terminal se desplieguen las opciones con los habilitados en configuracion pueden ser todos los programas de claude codex opencode, etc.. o las integraciones. Estos igual deben habilitarse en la configuracion y tambien en el lets personalize your experience".
 - **S46.** "y que el IDE recuerde cuantas terminales hay abiertas y cuantas con trabajo activo cada que lanza una tarea o recibe un reporte". Assumption: "recuerde" means remind the orchestrator, in the spawn output and the report notice.
+- **S47.** "tambien quiero que en estas ventanas se reduzca la cantidad de informaicon para que se pueda leer el titulo. Quiero un icono de un le agente que se usa a a la izq y terminal para las terminales, (icono de opencode, claude codex, antigravity, pi). el estado debe reflejarse en el color del icono, working = amarillo, done = verde. y listo, el resto del espacio debe ser para el titulo de la ventana, el pin y la cruz para cerrar".
 
 ## Tasks
 
@@ -95,6 +96,7 @@ Wave A (independent):
 - T36 (S43) and T31 (S38) worker. running on feat/task-click-and-dots
 - T37 (S44) and T39 (S46) worker. waits for T27, which changes the same messages
 - T38 (S45) worker. running on feat/new-terminal-menu
+- T40 (S47) worker. waits for feat/top-bars, which edits the same headers
 
 Wave B:
 - T4 (S4) done, in develop
@@ -153,3 +155,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S41.
 - 2026-12-26 (user, verbatim): the request quoted in S42.
 - 2026-12-26 (user, verbatim): the requests quoted in S43 to S46.
+- 2026-12-26 (user, verbatim): the request quoted in S47.
