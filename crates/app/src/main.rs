@@ -143,6 +143,21 @@ fn main() {
     if let cli::Mode::Install(folder) = &mode {
         process::exit(install_extension(folder));
     }
+    let asks_agents = matches!(
+        mode,
+        cli::Mode::Agents
+            | cli::Mode::Tell(..)
+            | cli::Mode::Spawn(..)
+            | cli::Mode::Report(_)
+            | cli::Mode::Wait
+            | cli::Mode::Status(_)
+            | cli::Mode::Close(_)
+            | cli::Mode::TaskAdd { .. }
+            | cli::Mode::TaskDone(_)
+    );
+    if asks_agents && let Some(code) = agents::refused_without_ai() {
+        process::exit(code);
+    }
     match &mode {
         cli::Mode::Agents => process::exit(agents::list()),
         cli::Mode::Tell(to, text) => process::exit(agents::tell(*to, text)),

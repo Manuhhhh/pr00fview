@@ -205,7 +205,10 @@ impl ReviewView {
 
     /// The task list of `project` as the panel draws it, the current batch first.
     pub(in crate::ui) fn task_rows(&self, project: &Path) -> Vec<TaskRow> {
-        let Some(list) = self.terminals.overview.tasks.get(project) else {
+        // The task list is the agents': with AI off it is not shown.
+        let shown = crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents);
+        let list = self.terminals.overview.tasks.get(project);
+        let Some(list) = list.filter(|_| shown) else {
             return Vec::new();
         };
         let mut rows = Vec::new();

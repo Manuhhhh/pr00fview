@@ -21,6 +21,7 @@ use super::windows::WindowRef;
 use super::*;
 use gpui::ScrollHandle;
 use pr00fview_core::domain::actions::ActionKind;
+use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::keymap::Command as Keys;
 use pr00fview_core::{
     domain::{
@@ -349,7 +350,9 @@ impl Terminals {
 
     /// The agent in the foreground of `tab`.
     pub(in crate::ui) fn agent(&self, tab: u64) -> Option<Presence> {
-        self.agents.get(&tab).copied()
+        // With AI off no agent is pointed out, though its program runs on.
+        let shown = super::ai::enabled(AiFeature::Agents);
+        self.agents.get(&tab).copied().filter(|_| shown)
     }
 
     pub(in crate::ui) fn command(&self, command: Command) {

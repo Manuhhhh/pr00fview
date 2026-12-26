@@ -1,5 +1,6 @@
 //! What passes between the list on screen and the terminal service.
 use super::*;
+use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::agent::{Role, chime};
 use pr00fview_core::ports::terminal::Update;
 use std::path::Path;
@@ -110,7 +111,8 @@ impl ReviewView {
                     Some(presence) => self.terminals.agents.insert(tab, presence),
                     None => self.terminals.agents.remove(&tab),
                 };
-                if let Some(chime) = chime(before, presence) {
+                let heard = crate::ui::ai::enabled(AiFeature::Agents);
+                if let Some(chime) = chime(before, presence).filter(|_| heard) {
                     let role = match self.terminals.sessions.is_worker(tab) {
                         true => Role::Subagent,
                         false => Role::Orchestrator,

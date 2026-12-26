@@ -7,7 +7,7 @@ use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{Div, Entity, Focusable, div, prelude::*, rgb};
 pub(super) use pr00fview_core::domain::agent::{AI_PREFERENCE, INSTRUCTIONS_FILE};
-use pr00fview_core::domain::agent::{AiFeature, MAX_INSTRUCTIONS};
+use pr00fview_core::domain::agent::{AiFeature, Experience, MAX_INSTRUCTIONS};
 use std::cell::RefCell;
 
 thread_local! {
@@ -19,7 +19,12 @@ pub(super) fn set_stored(stored: &str) {
     STORED.set(stored.into());
 }
 
-fn enabled(feature: AiFeature) -> bool {
+/// The level of AI the stored choices amount to.
+pub(super) fn level(agents_in_front: bool) -> Experience {
+    STORED.with_borrow(|stored| Experience::of(stored, agents_in_front))
+}
+
+pub(super) fn enabled(feature: AiFeature) -> bool {
     STORED.with_borrow(|stored| feature.enabled(stored))
 }
 
@@ -36,6 +41,7 @@ pub(super) struct Instructions {
 impl ReviewView {
     pub(super) fn feature_switch(&self, feature: AiFeature, cx: &mut Context<Self>) -> Div {
         let id = match feature {
+            AiFeature::Agents => "ai-agents",
             AiFeature::Spawn => "ai-spawn",
             AiFeature::Close => "ai-close",
             AiFeature::Notify => "ai-notify",

@@ -7,7 +7,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 use crate::platform::{self, Folder};
-use pr00fview_core::domain::agent::{AI_PREFERENCE, AiFeature};
+use pr00fview_core::domain::agent::{AI_PREFERENCE, AiFeature, WELCOME_PREFERENCE};
 
 /// The absolute per-user configuration directory (`$XDG_CONFIG_HOME`, or
 /// `~/.config`, `%APPDATA%` on Windows).
@@ -26,6 +26,30 @@ pub fn language() -> io::Result<String> {
 
 pub fn save_language(code: &str) -> io::Result<()> {
     save(&path()?, code)
+}
+
+/// Whether to ask this user how they want Pr00fview: nothing of theirs is stored yet, or
+/// they were asked and have not answered. Call it before anything is written.
+pub fn first_run() -> bool {
+    match (config_dir(), platform::folder(Folder::State)) {
+        (Ok(config), Some(state)) => first_run_in(&config, &state),
+        // What cannot be looked at is taken as someone's.
+        _ => false,
+    }
+}
+
+fn first_run_in(config: &Path, state: &Path) -> bool {
+    match read_in(config, WELCOME_PREFERENCE) {
+        Ok(stored) => return stored == "pending",
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return false,
+        Err(_) => {}
+    }
+    // Extensions can be installed from the command line before the window is ever opened.
+    let empty = |folder: PathBuf| match fs::read_dir(folder) {
+        Ok(mut entries) => entries.all(|e| e.is_ok_and(|e| e.file_name() == "extensions")),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    };
+    empty(config.join("pr00fview")) && empty(state.join("pr00fview"))
 }
 
 /// A stored preference, as written by [`save_preference`].
@@ -51,7 +75,7 @@ fn ai_choices_in(config: &Path, change: Option<(AiFeature, bool)>) -> io::Result
     let Some((feature, on)) = change else {
         return Ok(stored);
     };
-    let changed = AiFeature::stored(|f| if f == feature { on } else { f.enabled(&stored) });
+    let changed = AiFeature::stored(|f| if f == feature { on } else { f.chosen(&stored) });
     save_in(config, AI_PREFERENCE, &changed)?;
     Ok(changed)
 }
@@ -121,6 +145,31 @@ mod tests {
         let change = Some((AiFeature::Spawn, true));
         assert_eq!(ai_choices_in(config, change).unwrap(), "notify=off");
         assert_eq!(read_in(config, AI_PREFERENCE).unwrap(), "notify=off");
+    }
+
+    #[test]
+    fn only_a_user_with_nothing_stored_is_asked_until_they_answer() {
+        let (config, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, state) = (config.path(), state.path());
+        assert!(first_run_in(config, state));
+        fs::create_dir_all(config.join("pr00fview/extensions")).unwrap();
+        assert!(first_run_in(config, state));
+        // Asked, then closed without answering: asked again, whatever was stored meanwhile.
+        save_in(config, WELCOME_PREFERENCE, "pending").unwrap();
+        save_in(config, "zoom", "120").unwrap();
+        assert!(first_run_in(config, state));
+        save_in(config, WELCOME_PREFERENCE, "done").unwrap();
+        assert!(!first_run_in(config, state));
+    }
+
+    #[test]
+    fn someone_with_settings_or_state_is_never_asked() {
+        let (config, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir_all(state.path().join("pr00fview/drafts")).unwrap();
+        assert!(!first_run_in(config.path(), state.path()));
+        let empty = tempfile::tempdir().unwrap();
+        save_in(config.path(), "palette", "Nord").unwrap();
+        assert!(!first_run_in(config.path(), empty.path()));
     }
 
     #[test]

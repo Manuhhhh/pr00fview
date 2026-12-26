@@ -312,7 +312,7 @@ impl ReviewView {
                         .child(name.unwrap_or_else(|| "Terminal".into()))
                         .into_any_element()
                 })
-                .children(self.terminals.agents.get(&id).map(|a| agent_label(*a)))
+                .children(self.terminals.agent(id).map(agent_label))
                 // Which tab the panel under the code shows. Pressing another puts it there;
                 // pressing that one leaves none chosen, so the panel opens with a new one.
                 .children((!self.terminals.shown).then(|| {

@@ -502,6 +502,8 @@ impl Chime {
 /// The names, in the user's configuration folder, of the choices and of what the user
 /// writes for every worker.
 pub const AI_PREFERENCE: &str = "ai";
+/// Under which the first-run screen keeps whether it was answered.
+pub const WELCOME_PREFERENCE: &str = "welcome";
 pub const INSTRUCTIONS_FILE: &str = "worker-instructions.md";
 /// Longest instructions for workers: they are read whole by every one of them.
 pub const MAX_INSTRUCTIONS: usize = 16 * 1024;
@@ -522,6 +524,8 @@ impl Role {
 /// What agents may do through Pr00fview. Everything is on until the user turns it off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiFeature {
+    /// Agents at all: off, none of the rest is on, whatever was chosen for it.
+    Agents,
     /// Opening workers.
     Spawn,
     /// Closing the workers it opened.
@@ -533,10 +537,17 @@ pub enum AiFeature {
 }
 
 impl AiFeature {
-    pub const ALL: [Self; 4] = [Self::Spawn, Self::Close, Self::Notify, Self::Instructions];
+    pub const ALL: [Self; 5] = [
+        Self::Agents,
+        Self::Spawn,
+        Self::Close,
+        Self::Notify,
+        Self::Instructions,
+    ];
 
     fn name(self) -> &'static str {
         match self {
+            Self::Agents => "agents",
             Self::Spawn => "spawn",
             Self::Close => "close",
             Self::Notify => "notify",
@@ -544,8 +555,13 @@ impl AiFeature {
         }
     }
 
-    /// Whether `stored`, one `name=off` per line, leaves it on.
+    /// Whether it is on in `stored`, one `name=off` per line.
     pub fn enabled(self, stored: &str) -> bool {
+        Self::Agents.chosen(stored) && self.chosen(stored)
+    }
+
+    /// Its own choice in `stored`, which counts while agents are on.
+    pub fn chosen(self, stored: &str) -> bool {
         !stored
             .lines()
             .any(|line| line.trim().split_once('=') == Some((self.name(), "off")))
@@ -557,6 +573,38 @@ impl AiFeature {
         off.map(|f| format!("{}=off", f.name()))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+}
+
+/// How much AI the user wants around the code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Experience {
+    #[default]
+    CodeAndAi,
+    NoAi,
+    OnlyAi,
+}
+
+impl Experience {
+    pub const ALL: [Self; 3] = [Self::CodeAndAi, Self::NoAi, Self::OnlyAi];
+
+    /// Whether its AI features are on.
+    pub fn ai(self) -> bool {
+        self != Self::NoAi
+    }
+
+    /// Whether the window opens on the terminals of the agents, the code one click away.
+    pub fn agents_in_front(self) -> bool {
+        self == Self::OnlyAi
+    }
+
+    /// The one that the stored AI choices and the front of the window amount to.
+    pub fn of(stored: &str, agents_in_front: bool) -> Self {
+        match (AiFeature::Agents.enabled(stored), agents_in_front) {
+            (false, _) => Self::NoAi,
+            (true, true) => Self::OnlyAi,
+            (true, false) => Self::CodeAndAi,
+        }
     }
 }
 
