@@ -636,13 +636,14 @@ impl ReviewView {
     }
 
     /// Whether the keys are going into some text, where arrows belong to the cursor.
-    fn writing(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(in crate::ui) fn writing(&self, window: &Window, cx: &gpui::App) -> bool {
         self.editor.as_ref().is_some_and(|d| {
             gpui::Focusable::focus_handle(d.editor.read(cx), cx).contains_focused(window, cx)
         }) || self.nav.captures(window, cx)
             || self.surface_captures(window, cx)
             || self.find.captures(window, cx)
             || self.terminals.typing(window, cx)
+            || self.prompting(window, cx)
             || self
                 .nav
                 .focused(window, cx)

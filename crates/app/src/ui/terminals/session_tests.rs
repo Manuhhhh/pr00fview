@@ -2764,6 +2764,8 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
             window
                 .update(cx, |v, w, cx| {
                     assert!(v.prompting(w, cx));
+                    // Ctrl+Left and Right move by words there, not between files.
+                    assert!(v.writing(w, cx));
                     let input = v.terminals.talks.prompts[&tab].clone();
                     input.update(cx, |input, cx| input.type_text("next", cx));
                     v.send_prompt(cx);
