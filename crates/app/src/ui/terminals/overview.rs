@@ -333,13 +333,73 @@ impl ReviewView {
         .detach();
     }
 
-    /// Notices what agents write to the task lists while the panel is open.
+    /// Whether the panel beside the terminal is on the tasks. With AI off there is no task
+    /// list, so it stays on the diff.
+    pub(in crate::ui) fn tasks_view(&self) -> bool {
+        crate::ui::settings::tasks_beside()
+            && crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents)
+    }
+
+    /// Whether a task list is on screen, in either panel.
+    pub(in crate::ui) fn tasks_listed(&self) -> bool {
+        let beside = self.terminals.shown && self.terminals.diff.open && self.tasks_view();
+        beside || self.nav.shows(Panel::Terminals)
+    }
+
+    /// The tasks of the project of the terminal on screen, as the Terminals panel lists them.
+    pub(in crate::ui) fn project_tasks(&self) -> Div {
+        let selected = self.terminals.selected;
+        let session = selected.and_then(|id| self.terminals.sessions.get(id));
+        let project = session
+            .and_then(|s| self.terminals.overview.places.get(&s.cwd))
+            .map(|at| &at.project);
+        let note = |text: &'static str| {
+            div()
+                .p(zpx(12.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+                .into_any_element()
+        };
+        let rows = match project {
+            None => vec![note(tr("Leyendo las tareas…", "Reading the tasks…"))],
+            Some(project) => {
+                let mut rows = self.task_list_view(project);
+                if rows.is_empty() {
+                    rows.push(note(tr("Sin tareas", "No tasks")));
+                }
+                rows
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(project.map(|project| {
+                div()
+                    .flex_none()
+                    .px(zpx(12.))
+                    .py(zpx(6.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(folder_name(project))
+            }))
+            .child(
+                div()
+                    .id("beside-tasks")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+    }
+
+    /// Notices what agents write to the task lists while one is on screen.
     pub(in crate::ui) fn watch_tasks(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TASK_POLL).await;
                 let looked = this.update(cx, |v, cx| {
-                    if v.nav.shows(Panel::Terminals) {
+                    if v.tasks_listed() {
                         v.load_tasks(cx);
                     }
                 });

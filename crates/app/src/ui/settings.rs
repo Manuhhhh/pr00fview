@@ -33,6 +33,8 @@ pub const DEFAULT_ZOOM: u16 = 100;
 pub const ZOOM: &str = "zoom";
 pub const WRAP: &str = "wrap";
 pub const HIDDEN_FILES: &str = "hidden-files";
+/// What the panel beside the terminal shows: the diff or the tasks.
+pub const BESIDE_VIEW: &str = "beside-view";
 /// The native extension that is an interface preference.
 /// What the Git panel of each repository was last left showing.
 pub const HISTORY: &str = "git-history";
@@ -116,6 +118,7 @@ thread_local! {
     static WRAPPED: Cell<bool> = const { Cell::new(false) };
     static REDUCED: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    static TASKS_BESIDE: Cell<bool> = const { Cell::new(false) };
     static ENV_HIDDEN: Cell<bool> = const { Cell::new(true) };
     static UNLISTED_IDS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static COPY_ON_SELECT: Cell<bool> = const { Cell::new(true) };
@@ -297,6 +300,15 @@ pub fn set_env_hidden(on: bool) {
     ENV_HIDDEN.set(on);
 }
 
+/// Whether the panel beside the terminal was left on the tasks.
+pub fn tasks_beside() -> bool {
+    TASKS_BESIDE.get()
+}
+
+pub fn set_tasks_beside(stored: Option<&str>) {
+    TASKS_BESIDE.set(stored.is_some_and(|code| code.trim() == "tasks"));
+}
+
 pub fn hidden_files() -> bool {
     HIDDEN.get()
 }
@@ -415,6 +427,17 @@ impl ReviewView {
         set_hidden_files(on);
         self.persist(HIDDEN_FILES, wrap_code(on).into(), cx);
         self.poll_files(cx);
+    }
+
+    pub(super) fn choose_beside_view(&mut self, tasks: bool, cx: &mut Context<Self>) {
+        let code = if tasks { "tasks" } else { "diff" };
+        set_tasks_beside(Some(code));
+        self.persist(BESIDE_VIEW, code.into(), cx);
+        if tasks {
+            // A hidden selection must not take Ctrl+C from the program.
+            self.terminals.diff.clear_selection();
+            self.place_terminals(cx);
+        }
     }
 
     pub(super) fn choose_git_view(
