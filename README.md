@@ -759,17 +759,13 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 
 ## First run
 
-A user with nothing stored yet sees **Let's personalize your experience** before anything else, on a dark screen. It opens with a short welcome: the title over moving gradients on black, which then shrinks into the top-left corner as the screen appears. **Skip**, any key or a click ends it at once, and with reduced motion there is none. The screen asks one thing at a time: theme, a preset, the background, the IDE you come from and how much AI. Each option is a small drawing of the window as it would look with it, and a larger one above shows what you have chosen so far. The themes are five dark ones (Pr00fview, Ocean, Blood, Ember, Moss) above five light ones (Linen, Paper, Dawn, Sky, Sage), plus the current one if it is another; **Settings** offers them all. The last step shows the space you built, with each choice leading back to its step.
+A user with nothing stored yet sees **Let's personalize your experience** before anything else, on a dark screen. It opens with a short welcome: the title over moving gradients on black, which then shrinks into the top-left corner as the screen appears. **Skip**, any key or a click ends it at once, and with reduced motion there is none. The screen asks one thing at a time: theme, a preset, the background and how much AI. Each option is a small drawing of the window as it would look with it, and a larger one above shows what you have chosen so far. The themes are five dark ones (Pr00fview, Ocean, Blood, Ember, Moss) above five light ones (Linen, Paper, Dawn, Sky, Sage), plus the current one if it is another; **Settings** offers them all. The last step shows the space you built, with each choice leading back to its step.
 
-Each choice applies and is saved as you press it. **Next** and **Back** (or **Enter** and **Backspace**) move between steps, the arrow keys choose, and **Start**, **Skip** or **Escape** closes the screen; closing the window without any of them brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **Layout** under **General** and **AI level** under **AI**. With **Reduce motion** on, steps change without transitions.
+Each choice applies and is saved as you press it. **Next** and **Back** (or **Enter** and **Backspace**) move between steps, the arrow keys choose, and **Start**, **Skip** or **Escape** closes the screen; closing the window without any of them brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **AI level** under **AI**. With **Reduce motion** on, steps change without transitions.
 
-`pr00fview --welcome [<workspace>]` opens it again whenever you want. A layout chosen in **Settings** applies at once.
+`pr00fview --welcome [<workspace>]` opens it again whenever you want.
 
-| Layout | When Pr00fview opens |
-| --- | --- |
-| **VS Code** | Explorer open; the terminal panel under the code, if a terminal is already listed. |
-| **JetBrains** | Explorer open; no terminal panel until you ask. |
-| **Neovim** | No side bar panel and no terminal panel. |
+A window opens with the explorer at the side and no terminal panel until you ask for one.
 
 | AI level | What it does |
 | --- | --- |

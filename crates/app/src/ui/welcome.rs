@@ -2,7 +2,6 @@
 //! with Settings. Each one applies and is stored as it is pressed, so what is never pressed
 //! is never written over.
 use super::backdrop::render_image;
-use super::navigation::Panel;
 use super::settings::{reduced_motion, zf, zpx};
 use super::style::row;
 use super::theme::{self, Face, Swatch, ink};
@@ -20,7 +19,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Names under which the choices are stored.
-pub(super) const LAYOUT: &str = "layout";
 pub(super) const FRONT: &str = "front";
 const FRONT_AGENTS: &str = "agents";
 const FRONT_CODE: &str = "code";
@@ -62,17 +60,15 @@ enum Step {
     /// Before the background, so picking a preset does not undo a picked image.
     Preset,
     Background,
-    Layout,
     Ai,
     Ready,
 }
 
 impl Step {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::Theme,
         Self::Preset,
         Self::Background,
-        Self::Layout,
         Self::Ai,
         Self::Ready,
     ];
@@ -82,10 +78,6 @@ impl Step {
             Self::Theme => tr("Elegí tu luz", "Choose your light"),
             Self::Preset => tr("Dale un carácter", "Give it a character"),
             Self::Background => tr("Colgá algo en la pared", "Hang something on the wall"),
-            Self::Layout => tr(
-                "Acomodalo a tus manos",
-                "Arrange it the way your hands know",
-            ),
             Self::Ai => tr("¿Quién trabaja con vos?", "Who works here with you?"),
             Self::Ready => tr("Este espacio es tuyo", "This space is yours"),
         }
@@ -105,7 +97,6 @@ impl Step {
                 "Una imagen detrás del código y la terminal, o nada.",
                 "An image behind your code and terminal, or none.",
             ),
-            Self::Layout => tr("¿De qué IDE venís?", "Which IDE do you come from?"),
             Self::Ai => tr("¿Cuánta IA querés?", "How much AI do you want?"),
             Self::Ready => tr(
                 "Hecho a tu medida. Todo se puede cambiar después en Ajustes.",
@@ -120,7 +111,6 @@ impl Step {
             Self::Theme => tr("Tema", "Theme"),
             Self::Preset => tr("Preajuste", "Preset"),
             Self::Background => tr("Fondo", "Background"),
-            Self::Layout => tr("Distribución", "Layout"),
             Self::Ai => tr("IA", "AI"),
             Self::Ready => "",
         }
@@ -141,60 +131,11 @@ struct Scene {
     colors: Swatch,
     text_image: Option<Arc<RenderImage>>,
     terminal_image: Option<Arc<RenderImage>>,
-    side: bool,
-    dock: bool,
     agents: Agents,
-}
-
-/// Where things are, after the editor someone comes from. Only what the window can already
-/// do: the side bar open or closed, and the terminal under the code or not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Arrangement {
-    VsCode,
-    JetBrains,
-    Neovim,
-}
-
-impl Arrangement {
-    const ALL: [Self; 3] = [Self::VsCode, Self::JetBrains, Self::Neovim];
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::VsCode => "vscode",
-            Self::JetBrains => "jetbrains",
-            Self::Neovim => "neovim",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::VsCode => "VS Code",
-            Self::JetBrains => "JetBrains",
-            Self::Neovim => "Neovim",
-        }
-    }
-
-    fn about(self) -> &'static str {
-        match self {
-            Self::VsCode => tr(
-                "Explorador al costado y terminal debajo del código.",
-                "Explorer at the side and a terminal under the code.",
-            ),
-            Self::JetBrains => tr(
-                "Explorador al costado; la terminal se abre cuando la pedís.",
-                "Explorer at the side; the terminal opens when you ask.",
-            ),
-            Self::Neovim => tr(
-                "Solo el código: sin barra lateral ni paneles.",
-                "Just the code: no side bar, no panels.",
-            ),
-        }
-    }
 }
 
 thread_local! {
     /// Read and written on the GPUI thread only, like the other preferences.
-    static ARRANGEMENT: Cell<Option<Arrangement>> = const { Cell::new(None) };
     static AGENTS_FRONT: Cell<bool> = const { Cell::new(false) };
     static ASK: Cell<bool> = const { Cell::new(false) };
     /// The place in `Step::ALL` of the first-run screen.
@@ -207,13 +148,7 @@ thread_local! {
 }
 
 /// Takes the stored choices; what was never chosen stays as the window is designed.
-pub(super) fn set_stored(layout: Option<&str>, front: Option<&str>) {
-    let layout = layout.map(str::trim);
-    ARRANGEMENT.set(
-        Arrangement::ALL
-            .into_iter()
-            .find(|a| Some(a.code()) == layout),
-    );
+pub(super) fn set_stored(front: Option<&str>) {
     AGENTS_FRONT.set(front.map(str::trim) == Some(FRONT_AGENTS));
 }
 
@@ -335,70 +270,13 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(super) fn choose_arrangement(
-        &mut self,
-        chosen: Arrangement,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.remember_arrangement(chosen, cx);
-        // The first-run screen puts the window as chosen when it closes.
-        if !self.nav.welcome && !self.only_ai() {
-            let panel = (chosen != Arrangement::Neovim).then_some(Panel::Files);
-            // Settings stays open: the panel is what will be there when it closes.
-            match self.nav.shows(Panel::Settings) {
-                true => self.nav.before_settings = panel,
-                false => self.nav.panel = panel,
-            }
-            match chosen {
-                Arrangement::VsCode => {
-                    self.open_dock(window, cx);
-                    window.focus(&self.focus, cx);
-                }
-                _ => self.terminals.docked = false,
-            }
+    /// With agents in front their terminals cover the window; otherwise it stays as
+    /// designed: the explorer open and no terminal panel until it is asked for.
+    pub(super) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.only_ai() && !self.terminals.shown {
+            self.chat_home(window, cx);
         }
         cx.notify();
-    }
-
-    fn remember_arrangement(&mut self, chosen: Arrangement, cx: &mut Context<Self>) {
-        ARRANGEMENT.set(Some(chosen));
-        self.persist(LAYOUT, chosen.code().into(), cx);
-    }
-
-    /// Puts the window as chosen: the side bar, the terminal under the code and, with agents
-    /// in front, their terminals over it. `opening`: a window starting on its own, which
-    /// opens no shell for a panel.
-    pub(super) fn arrange(&mut self, opening: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A window of its own: nothing of the layout applies, and no session is made.
-        if self.only_ai() {
-            if !self.terminals.shown {
-                self.chat_home(window, cx);
-            }
-            return;
-        }
-        if let Some(chosen) = ARRANGEMENT.get() {
-            self.nav.panel = (chosen != Arrangement::Neovim).then_some(Panel::Files);
-            if chosen != Arrangement::VsCode {
-                self.terminals.docked = false;
-            } else if !opening {
-                self.open_dock(window, cx);
-                window.focus(&self.focus, cx);
-            } else if let Some(tab) = self.shell_to_show() {
-                self.terminals.dock_tab = Some(tab);
-                self.open_dock(window, cx);
-                window.focus(&self.focus, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// The tab of the chosen terminal, or of the first one, when there is any.
-    fn shell_to_show(&self) -> Option<u64> {
-        let sessions = &self.terminals.sessions;
-        let chosen = self.terminals.selected.and_then(|id| sessions.get(id));
-        let session = chosen.or_else(|| sessions.all().first())?;
-        Some(session.active_tab().id)
     }
 
     /// Closes the first-run screen for good, keeping what was chosen on it.
@@ -407,7 +285,7 @@ impl ReviewView {
         INTRO.set(Intro::Due);
         self.persist(WELCOME_PREFERENCE, DONE.into(), cx);
         window.focus(&self.focus, cx);
-        self.arrange(false, window, cx);
+        self.arrange(window, cx);
         STEP.set(0);
         for (_, image) in PICTURES.take() {
             if let Some(image) = image {
@@ -442,7 +320,7 @@ impl ReviewView {
                     Some(at) if matches!(key, "left" | "up") => at.saturating_sub(1),
                     Some(at) => (at + 1).min(count - 1),
                 };
-                self.welcome_choose(step(), next, window, cx);
+                self.welcome_choose(step(), next, cx);
             }
             _ => {}
         }
@@ -485,9 +363,6 @@ impl ReviewView {
                 )
                 .map(|name| (name, ""))
                 .collect(),
-            Step::Layout => Arrangement::ALL
-                .map(|at| (at.name().into(), at.about()))
-                .into(),
             Step::Ai => Experience::ALL
                 .map(|level| {
                     let mut name = level_name(level).to_string();
@@ -520,22 +395,12 @@ impl ReviewView {
             Step::Preset if theme::high_contrast() => Some(2),
             Step::Preset => scenery.filter(|at| *at < 2),
             Step::Background => scenery,
-            Step::Layout => {
-                let chosen = ARRANGEMENT.get()?;
-                Arrangement::ALL.iter().position(|at| *at == chosen)
-            }
             Step::Ai => Experience::ALL.iter().position(|l| *l == experience()),
             Step::Ready => None,
         }
     }
 
-    fn welcome_choose(
-        &mut self,
-        step: Step,
-        at: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn welcome_choose(&mut self, step: Step, at: usize, cx: &mut Context<Self>) {
         match step {
             Step::Theme => self.choose_palette(palette_at(at), cx),
             Step::Preset => {
@@ -543,7 +408,6 @@ impl ReviewView {
                 self.apply_preset(preset, cx);
             }
             Step::Background => self.choose_scenery(at.checked_sub(1), cx),
-            Step::Layout => self.choose_arrangement(Arrangement::ALL[at], window, cx),
             Step::Ai => self.choose_experience(Experience::ALL[at], cx),
             Step::Ready => {}
         }
@@ -579,15 +443,6 @@ impl ReviewView {
             }
             option(id, name, level_line(level), level == chosen)
                 .on_click(cx.listener(move |v, _, _, cx| v.choose_experience(level, cx)))
-        });
-        div().flex().flex_col().gap(zpx(6.)).children(cards)
-    }
-
-    pub(super) fn arrangement_choice(&self, cx: &mut Context<Self>) -> Div {
-        let chosen = ARRANGEMENT.get();
-        let cards = Arrangement::ALL.map(|at| {
-            option(at.code(), at.name().into(), at.about(), chosen == Some(at))
-                .on_click(cx.listener(move |v, _, window, cx| v.choose_arrangement(at, window, cx)))
         });
         div().flex().flex_col().gap(zpx(6.)).children(cards)
     }
@@ -634,13 +489,10 @@ impl ReviewView {
             let loaded = || self.nav.look.backdrops[face as usize].image.clone();
             read_picture(path).or_else(loaded)
         };
-        let arrangement = ARRANGEMENT.get();
         Scene {
             colors: Swatch::current(),
             text_image: image(Face::Text),
             terminal_image: image(Face::Terminal),
-            side: arrangement != Some(Arrangement::Neovim),
-            dock: arrangement == Some(Arrangement::VsCode),
             agents: match experience() {
                 Experience::CodeAndAi => Agents::Beside,
                 Experience::NoAi => Agents::Away,
@@ -670,10 +522,6 @@ impl ReviewView {
                 scenery((at == 1).then_some(0), &mut scene);
             }
             Step::Background => scenery(at.checked_sub(1), &mut scene),
-            Step::Layout => {
-                scene.side = Arrangement::ALL[at] != Arrangement::Neovim;
-                scene.dock = Arrangement::ALL[at] == Arrangement::VsCode;
-            }
             Step::Ai => {
                 scene.agents = match Experience::ALL[at] {
                     Experience::CodeAndAi => Agents::Beside,
@@ -755,9 +603,7 @@ impl ReviewView {
                                 .child(about),
                         )
                     })
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        v.welcome_choose(at_step, at, window, cx)
-                    }))
+                    .on_click(cx.listener(move |v, _, _, cx| v.welcome_choose(at_step, at, cx)))
             })
             .collect();
         let line = || row().flex_wrap().items_stretch().justify_center().w_full();
@@ -783,13 +629,7 @@ impl ReviewView {
             let name = self
                 .welcome_chosen(step)
                 .and_then(|chosen| self.welcome_options(step).into_iter().nth(chosen))
-                .map_or_else(
-                    || match step {
-                        Step::Layout => tr("Como viene", "As it comes").into(),
-                        _ => tr("Tu imagen", "Your own").into(),
-                    },
-                    |option| option.0,
-                );
+                .map_or_else(|| tr("Tu imagen", "Your own").into(), |option| option.0);
             Some(
                 div()
                     .id(("welcome-summary", at))
@@ -1309,18 +1149,7 @@ fn drawing(scene: &Scene, height: f32, unit: f32) -> Div {
     let main = div().flex_1().min_w_0().flex().flex_col();
     let main = match scene.agents {
         Agents::InFront => main.child(terminal(scene, unit, true)),
-        _ => main.child(code).when(scene.dock, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .h(relative(0.34))
-                    .flex()
-                    .flex_col()
-                    .border_t_1()
-                    .border_color(rgb(colors.line))
-                    .child(terminal(scene, unit, false)),
-            )
-        }),
+        _ => main.child(code),
     };
     div()
         .flex_none()
@@ -1339,7 +1168,7 @@ fn drawing(scene: &Scene, height: f32, unit: f32) -> Div {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .when(scene.side, |el| el.child(side))
+                .child(side)
                 .child(main)
                 .when(scene.agents == Agents::Beside, |el| {
                     el.child(
@@ -1383,6 +1212,7 @@ fn option(id: &'static str, name: String, about: &'static str, selected: bool) -
 mod tests {
     use super::super::editor_regressions::plain_view;
     use super::*;
+    use crate::ui::navigation::Panel;
     use crate::ui::worktrees_view::offered_agents;
     use pr00fview_core::domain::agent::{Activity, Agent, Presence};
     use std::path::Path;
@@ -1416,7 +1246,7 @@ mod tests {
             });
             view.update(cx, |v, cx| {
                 // Nothing was chosen: the recommended level, and no layout of its own.
-                set_stored(None, None);
+                set_stored(None);
                 assert_eq!(experience(), Experience::CodeAndAi);
                 assert!(!v.nav.welcome);
                 v.choose_experience(Experience::CodeAndAi, cx);
@@ -1460,8 +1290,6 @@ mod tests {
                 assert_eq!(experience(), Experience::OnlyAi);
                 assert_eq!(*CHOICES.lock().unwrap(), "");
                 assert!(v.terminals.agent(1).is_some());
-
-                v.remember_arrangement(Arrangement::Neovim, cx);
             });
             let timer = cx.background_executor().timer(Duration::from_millis(400));
             cx.spawn(async move |cx| {
@@ -1481,14 +1309,7 @@ mod tests {
             found.map(|(_, value)| value.as_str())
         };
         assert_eq!(last(FRONT), Some("agents"));
-        assert_eq!(last(LAYOUT), Some("neovim"));
-        assert_eq!(
-            stored
-                .iter()
-                .filter(|(n, _)| n != FRONT && n != LAYOUT)
-                .count(),
-            0
-        );
+        assert_eq!(stored.iter().filter(|(n, _)| n != FRONT).count(), 0);
     }
 
     #[test]
@@ -1503,7 +1324,7 @@ mod tests {
                 let window = open.await.expect("window");
                 window
                     .update(cx, |v, window, cx| {
-                        set_stored(None, None);
+                        set_stored(None);
                         v.nav.welcome = true;
                         v.end_intro(cx);
                         assert_eq!(step(), Step::Theme);
@@ -1522,25 +1343,12 @@ mod tests {
                         v.welcome_key("left", window, cx);
                         assert_eq!(v.welcome_chosen(Step::Preset), Some(0));
                         assert!(!theme::high_contrast());
-                        for expected in [Step::Background, Step::Layout] {
+                        for expected in [Step::Background, Step::Ai] {
                             v.welcome_key("enter", window, cx);
                             assert_eq!(step(), expected);
                         }
-                        // Nothing is chosen until an arrow or a press chooses it.
-                        assert_eq!(v.welcome_chosen(Step::Layout), None);
-                        v.welcome_key("right", window, cx);
-                        assert_eq!(ARRANGEMENT.get(), Some(Arrangement::VsCode));
-                        v.welcome_key("down", window, cx);
-                        v.welcome_key("right", window, cx);
-                        v.welcome_key("right", window, cx);
-                        assert_eq!(ARRANGEMENT.get(), Some(Arrangement::Neovim));
-                        v.welcome_key("left", window, cx);
-                        assert_eq!(ARRANGEMENT.get(), Some(Arrangement::JetBrains));
-                        // The window itself is arranged when the screen closes.
-                        assert!(!v.terminals.docked);
                         v.welcome_key("backspace", window, cx);
                         assert_eq!(step(), Step::Background);
-                        v.welcome_key("enter", window, cx);
                         v.welcome_key("enter", window, cx);
                         assert_eq!(step(), Step::Ai);
                         assert!(v.welcome_view(window, cx).is_some());
@@ -1589,32 +1397,14 @@ mod tests {
                         assert!(!v.nav.welcome && v.welcome_view(window, cx).is_none());
                         assert!(v.nav.shows(Panel::Files) && !v.terminals.shown);
 
-                        // Only AI greets: no layout applies and no session is made.
-                        set_stored(Some("neovim"), Some("agents"));
-                        v.arrange(true, window, cx);
+                        // Only AI greets: no session is made.
+                        set_stored(Some("agents"));
+                        v.arrange(window, cx);
                         assert!(!v.terminals.shown && !v.terminals.docked);
                         assert!(v.terminals.sessions.all().is_empty());
                         v.new_terminal(window, cx);
                         v.back_to_code(window, cx);
                         assert!(!v.terminals.shown);
-
-                        // A window opening with the panel chosen opens no shell of its own.
-                        set_stored(Some("vscode"), Some("code"));
-                        v.arrange(true, window, cx);
-                        assert!(v.terminals.docked);
-                        assert_eq!(v.terminals.sessions.all().len(), 1);
-
-                        // A choice made later shows at once, and Settings stays open.
-                        v.choose_arrangement(Arrangement::Neovim, window, cx);
-                        assert!(v.nav.open_panel().is_none() && !v.terminals.docked);
-                        v.choose_arrangement(Arrangement::VsCode, window, cx);
-                        assert!(v.nav.shows(Panel::Files) && v.terminals.docked);
-                        v.show_settings(cx);
-                        v.choose_arrangement(Arrangement::Neovim, window, cx);
-                        assert!(v.nav.shows(Panel::Settings) && !v.terminals.docked);
-                        assert!(v.nav.before_settings.is_none());
-                        v.choose_arrangement(Arrangement::JetBrains, window, cx);
-                        assert!(v.nav.before_settings == Some(Panel::Files));
 
                         // Opening the project rebuilds the navigation: what is still to be
                         // shown or arranged at start-up stays.
@@ -1622,7 +1412,7 @@ mod tests {
                         v.nav.arranging = true;
                         v.setup_navigation(cx);
                         assert!(v.nav.welcome, "the first-run screen was dropped");
-                        assert!(v.nav.arranging, "the layout was not applied");
+                        assert!(v.nav.arranging, "the window was not arranged");
                         ran.set(true);
                     })
                     .unwrap();
@@ -1645,7 +1435,7 @@ mod tests {
                 let window = open.await.expect("window");
                 window
                     .update(cx, |v, window, cx| {
-                        set_stored(None, None);
+                        set_stored(None);
                         v.nav.welcome = true;
                         assert!(v.welcome_view(window, cx).is_some());
                         assert!(intro_showing());

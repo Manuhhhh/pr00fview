@@ -65,7 +65,6 @@ impl Category {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
     Language,
-    Layout,
     SessionsView,
     HiddenFiles,
     CopyOnSelect,
@@ -90,9 +89,8 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 22] = [
         Self::Language,
-        Self::Layout,
         Self::SessionsView,
         Self::HiddenFiles,
         Self::CopyOnSelect,
@@ -118,11 +116,9 @@ impl Setting {
 
     fn category(self) -> Category {
         match self {
-            Self::Language
-            | Self::Layout
-            | Self::SessionsView
-            | Self::HiddenFiles
-            | Self::CopyOnSelect => Category::General,
+            Self::Language | Self::SessionsView | Self::HiddenFiles | Self::CopyOnSelect => {
+                Category::General
+            }
             Self::Fonts | Self::Palette | Self::Background => Category::Appearance,
             Self::LongLines => Category::Editor,
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
@@ -143,7 +139,6 @@ impl Setting {
     fn title(self) -> &'static str {
         match self {
             Self::Language => tr("Idioma", "Language"),
-            Self::Layout => tr("Distribución", "Layout"),
             Self::SessionsView => tr("Sesiones en la barra lateral", "Sessions in the side bar"),
             Self::Experience => tr("Nivel de IA", "AI level"),
             Self::CopyOnSelect => tr("Copiar al seleccionar", "Copy on select"),
@@ -173,10 +168,6 @@ impl Setting {
             Self::Language => tr(
                 "El idioma de los menús y mensajes.",
                 "The language of menus and messages.",
-            ),
-            Self::Layout => tr(
-                "Como el IDE del que venís. Se aplica al instante.",
-                "Like the IDE you come from. Applies at once.",
             ),
             Self::SessionsView => tr(
                 "En su panel, en la lista debajo de los otros paneles, o en ambos.",
@@ -269,7 +260,6 @@ impl Setting {
     fn keywords(self) -> &'static str {
         match self {
             Self::Language => "idioma language español english",
-            Self::Layout => "layout distribucion distribución ide vscode jetbrains neovim vim",
             Self::SessionsView => {
                 "sesiones sessions terminal terminales panel lista list barra side bar"
             }
@@ -622,7 +612,6 @@ impl ReviewView {
         match setting {
             Setting::Fonts => card.child(self.font_settings(cx)),
             Setting::DefaultAgent => card.child(self.default_agent_choice(cx)),
-            Setting::Layout => card.child(self.arrangement_choice(cx)),
             Setting::Experience => card.child(self.experience_choice(cx)),
             Setting::AiCommands => card.child(self.level_choice(cx)),
             Setting::Palette => card.child(self.palette_settings(cx)),

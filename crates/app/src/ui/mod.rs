@@ -2970,7 +2970,7 @@ impl Render for ReviewView {
         scrollbar::nothing_over();
         // Once the folder is open: a shell opened before would start elsewhere.
         if self.root.is_some() && std::mem::take(&mut self.nav.arranging) {
-            self.arrange(true, window, cx);
+            self.arrange(window, cx);
         }
         let title = self.window_title();
         if title != self.window_titled {
@@ -3181,10 +3181,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         ai::set_stored(&chosen);
     }
     ai::set_default_agent(&stored(ai::DEFAULT_AGENT).unwrap_or_default());
-    welcome::set_stored(
-        stored(welcome::LAYOUT).ok().as_deref(),
-        stored(welcome::FRONT).ok().as_deref(),
-    );
+    welcome::set_stored(stored(welcome::FRONT).ok().as_deref());
     if let Ok(chosen) = stored(sounds::SOUNDS) {
         sounds::set_stored(&chosen);
     }

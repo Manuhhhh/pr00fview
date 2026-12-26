@@ -3051,10 +3051,10 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
             let written = "fix it; $(rm -rf ~) 'now'";
             window
                 .update(cx, |v, window, cx| {
-                    crate::ui::welcome::set_stored(None, Some("agents"));
+                    crate::ui::welcome::set_stored(Some("agents"));
                     assert!(v.only_ai());
                     v.connect_terminals(SavedList::default(), Box::new(host.clone()), cx);
-                    v.arrange(true, window, cx);
+                    v.arrange(window, cx);
                     assert!(!v.terminals.shown && v.terminals.sessions.all().is_empty());
                     host.asked();
 
@@ -3149,7 +3149,7 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
                     v.poll_terminals(cx);
                     assert!(v.chat.composer.read(cx).text().is_empty());
                     crate::ui::ai::set_default_agent("");
-                    crate::ui::welcome::set_stored(None, None);
+                    crate::ui::welcome::set_stored(None);
                 })
                 .unwrap();
             ran.set(true);
