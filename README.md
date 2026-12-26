@@ -536,6 +536,8 @@ Every integrated chat takes files with its next prompt: **+** picks them, and **
 
 Integrated agents can coordinate [workers](#agents-that-coordinate) and run declared commands as terminal agents do, asking the permissions their CLI asks. **Parallel planning** is a switch under their box; its instruction goes with your next prompt, out of sight, and a worker's report is sent to them as a prompt once they are idle.
 
+The chat remembers what you chose, across new chats and restarts: **Ask** or **Accept edits**, **Parallel planning**, and Claude Code's model and effort. A resumed conversation keeps its own model and effort. **Allow all** is never remembered: it ends with the last window.
+
 Choosing any of them restarts the CLI, continuing the same conversation except after `/new`, and only while the agent is not working. At the bottom right under the box are the cost of the session, a bar for the context used and, when Claude Code reports them, one for each of the account's limits.
 
 | Agent | Command launched | Setup |

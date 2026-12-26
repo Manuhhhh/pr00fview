@@ -7,6 +7,7 @@ use super::{
     },
     Name, Service,
     orchestration::allowed,
+    remembered,
 };
 use crate::{
     command_store, platform, repository_place,
@@ -386,6 +387,18 @@ impl Service {
 
     /// Whether integrated agents edit files without asking; yolo covers it while on.
     pub(super) fn choose_edits(&mut self, on: bool) {
+        remembered::choose_edits(on);
+        self.set_edits(on);
+    }
+
+    /// Accepting edits comes back with a window, unless declared commands are off.
+    pub(super) fn restore_edits(&mut self) {
+        if remembered::edits() && allowed(AiFeature::Commands) {
+            self.set_edits(true);
+        }
+    }
+
+    fn set_edits(&mut self, on: bool) {
         if self.accept_edits == on {
             return;
         }
@@ -423,7 +436,7 @@ impl Service {
         if self.commands.queue.yolo() {
             self.set_yolo(false);
         }
-        self.choose_edits(false);
+        self.set_edits(false);
     }
 
     fn enqueue(&mut self, folder: &Path, label: &str, by: Option<Asker>) -> Result<u64, Rejected> {

@@ -230,6 +230,7 @@ impl Service {
                 return;
             }
             held.planning = on;
+            remembered::choose_planning(on);
             // Turned back before it was told, there is nothing to say.
             held.owed = match held.owed.take() {
                 Some(_) => None,

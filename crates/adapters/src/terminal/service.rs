@@ -259,6 +259,7 @@ fn ring(chime: Chime, role: Role) {
 mod commands;
 mod integrated;
 mod orchestration;
+mod remembered;
 
 struct Service {
     env: Env,
@@ -486,6 +487,7 @@ impl Service {
                 for tab in gone {
                     self.send(id, &Update::Dismiss(tab));
                 }
+                self.restore_edits();
                 self.send_commands(id);
                 self.send_agents(id, &list);
                 // Nothing was looked at while no window was there.

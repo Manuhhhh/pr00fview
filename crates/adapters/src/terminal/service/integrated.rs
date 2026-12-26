@@ -1,14 +1,14 @@
 //! Integrated agents: the service owns their processes and keeps their conversations, so
 //! they outlive the window as a terminal does. A permission is answered only by a window.
 
-use super::{Client, Name, Service, Work, ring};
+use super::{Client, Name, Service, Work, orchestration::allowed, remembered, ring};
 use crate::{
     acp, attachments, claude_sessions, platform,
     terminal::{agents, agents::TERMINAL_VARIABLE, endpoint, wire},
 };
 use pr00fview_core::{
     domain::{
-        agent::{Agent, Presence, chime},
+        agent::{Agent, AiFeature, Presence, chime},
         session::{Conversation, Happened, Options, Phase, YOLO},
         terminal::TabState,
     },
@@ -158,14 +158,14 @@ impl Service {
     pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
         match action {
             AgentCommand::Start { tab, cwd } => {
-                self.start_agent(id, (list.into(), tab), &cwd, Agent::OpenCode, None, &[])
+                self.new_chat(id, (list.into(), tab), &cwd, Agent::OpenCode, None)
             }
             AgentCommand::StartProfile {
                 tab,
                 cwd,
                 agent,
                 first,
-            } => self.start_agent(id, (list.into(), tab), &cwd, agent, first, &[]),
+            } => self.new_chat(id, (list.into(), tab), &cwd, agent, first),
             AgentCommand::Prompt { tab, text } => {
                 self.say_or_keep(&(list.into(), tab), &text);
             }
@@ -190,6 +190,7 @@ impl Service {
             {
                 self.act(&(list.into(), tab), |conversation, session| {
                     session.tune(model.as_deref(), effort.as_deref());
+                    remembered::choose_tuning(Agent::ClaudeCode, &model, &effort);
                     // Kept for when it is started again.
                     let options = &mut conversation.options;
                     options.model = model.or(options.model.take());
@@ -343,6 +344,22 @@ impl Service {
         let claude = agent == Agent::ClaudeCode;
         // Only Claude Code takes these; others just begin again.
         let resume = resume.filter(|_| claude);
+        let mut options = options;
+        if claude {
+            let before = &held.conversation.options;
+            let changed = |new: &Option<String>, old| new.clone().filter(|_| new != old);
+            remembered::choose_tuning(
+                agent,
+                &changed(&options.model, &before.model),
+                &changed(&options.effort, &before.effort),
+            );
+            // A new conversation takes what was chosen last; a resumed one keeps its own.
+            if resume.is_none() {
+                let (model, effort) = remembered::tuning(agent);
+                options.model = options.model.or(model);
+                options.effort = options.effort.or(effort);
+            }
+        }
         let chosen = match claude {
             true => acp::native::claude::chosen(&options, resume.as_deref()),
             false => Vec::new(),
@@ -381,6 +398,36 @@ impl Service {
             self.changed(&name, None);
             self.announce(&name.0, &self.planning_tabs(&name.0));
         }
+    }
+
+    /// A chat the user opens, with what they chose in earlier ones.
+    fn new_chat(&mut self, id: u64, name: Name, cwd: &Path, agent: Agent, first: Option<String>) {
+        // A tab whose agent still runs keeps what it has.
+        if self.agents.get(&name).is_some_and(Integrated::live) {
+            self.start_agent(id, name, cwd, agent, first, &[]);
+            return;
+        }
+        // Only Claude Code takes a model and an effort.
+        let (model, effort) = match agent {
+            Agent::ClaudeCode => remembered::tuning(agent),
+            _ => (None, None),
+        };
+        let options = Options {
+            model,
+            effort,
+            mode: None,
+        };
+        let chosen = acp::native::claude::chosen(&options, None);
+        self.start_agent(id, name.clone(), cwd, agent, first, &chosen);
+        let planning = remembered::planning() && allowed(AiFeature::Spawn);
+        let Some(held) = self.agents.get_mut(&name) else {
+            return;
+        };
+        held.conversation.options.model = options.model;
+        held.conversation.options.effort = options.effort;
+        (held.planning, held.owed) = (planning, planning.then_some(super::orchestration::PLAN));
+        self.redraw(&name);
+        self.announce(&name.0, &self.planning_tabs(&name.0));
     }
 
     fn start_agent(
@@ -535,6 +582,10 @@ impl Service {
             return;
         };
         let before = held.presence();
+        // What the agent refused is not asked of the next one.
+        if let Happened::Refused { model, effort, .. } = &happened {
+            remembered::forget_tuning(held.agent, *model, *effort);
+        }
         // A tool that starts is sure to answer, and the agent reads with the answer
         // what was written to it meanwhile.
         let runs = matches!(&happened, Happened::Tool { title: Some(_), .. });
