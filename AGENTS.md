@@ -41,15 +41,7 @@ To create or change an extension, follow [`skills/pr00fview-extension/SKILL.md`]
 
 1. Read the affected public API and tests. Reproduce behavior changes with a focused failing test; use preservation checks for refactors.
 2. Test incrementally: run only the tests the change affects, e.g. `./flint test --locked -p pr00fview-core` or `./flint test --locked -p verify-core <filter>`, and do not repeat a passing run whose inputs have not changed. Test domain rules with fakes and adapter behavior through public entry points.
-3. Publishing a change into `develop` runs every test only when its risk is **high**: `make ci` (calls `bash ci/quality.sh`) from the workspace root. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
-
-   | Risk | What changes | Before publishing |
-   | --- | --- | --- |
-   | Passive | Documentation or images; no behavior. | Read it back. |
-   | Medium | Behavior covered by tests, outside the list below. | The affected tests. |
-   | High | Data or effects that cannot be undone; security (permissions, credentials, running programs); contracts others use (CLI, config formats, public API); concurrency; delivery or environment (install, CI, dependencies); anything no test would catch. | `make ci`. |
-
-   When a change could be two levels, take the higher one.
+3. `make ci` (calls `bash ci/quality.sh`) from the workspace root is required to **publish a release**, not to push into `develop`, where the affected tests are enough whatever the risk. Do not silence a lint, remove an assertion or weaken an architecture rule to make the check pass.
 4. For performance claims, run `./flint bench --locked -p verify-core --bench contracts` before and after on the same machine and with the same compiler. Record the toolchain, workload and results; do not compare a debug run with a release run.
 
 The normal suite skips the real Lean fixture. Only run the [opt-in integration check](README.md#contract-verification-verify) with a trusted, explicitly authorized checkout. Report skipped checks and their reasons separately from passing tests.
