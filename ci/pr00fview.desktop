@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pr00fview
+Comment=Review code written by agents
+Exec=pr00fview %F
+Icon=pr00fview
+Terminal=false
+Categories=Development;
+MimeType=text/plain;text/markdown;text/x-log;text/rust;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-csharp;text/x-go;text/x-java;text/x-kotlin;text/x-python;text/x-python3;application/x-ruby;application/x-php;text/x-lua;text/x-haskell;text/x-ocaml;text/x-makefile;text/x-cmake;text/x-shellscript;text/javascript;application/typescript;text/vnd.trolltech.linguist;text/html;text/css;text/x-scss;application/json;application/toml;application/yaml;application/xml;application/sql;
+StartupWMClass=pr00fview

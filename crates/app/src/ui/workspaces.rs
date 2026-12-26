@@ -65,9 +65,14 @@ impl ReviewView {
     pub(super) fn open_last_workspace(&mut self, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         let recent = self.services.recent.clone();
+        // With a file to open, a project that holds it comes first.
+        let wanted = self.windows.waiting.first().cloned();
         let task = cx.background_executor().spawn(async move {
-            let first = || recent.list(None).into_iter().next().map(|r| r.root);
-            recent.last().or_else(first)
+            let listed = || recent.list(None).into_iter().map(|r| r.root);
+            let holds = |root: &PathBuf| wanted.as_ref().is_some_and(|w| w.starts_with(root));
+            let last = recent.last();
+            let holder = last.clone().filter(holds).or_else(|| listed().find(holds));
+            holder.or(last).or_else(|| listed().next())
         });
         cx.spawn(async move |this, cx| {
             let last = task.await;
@@ -77,8 +82,9 @@ impl ReviewView {
                     return;
                 }
                 // Without one the window says how to open a folder: nothing is asked unprompted.
-                if let Some(last) = last {
-                    this.open_workspace(last, cx);
+                match last {
+                    Some(last) => this.open_workspace(last, cx),
+                    None => this.open_waiting(cx),
                 }
             })
             .ok();

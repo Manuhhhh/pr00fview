@@ -21,6 +21,7 @@ pub mod git;
 pub mod github;
 pub mod highlight;
 pub mod icons;
+pub mod instance;
 pub mod lean;
 pub mod link;
 mod lsp;

@@ -32,6 +32,8 @@ pub(super) struct Windows {
     pub(super) parked: Vec<Draft>,
     /// The draft being left was discarded on purpose: it does not wait in its window.
     pub(super) replacing: bool,
+    /// Files opened at start, waiting for their project.
+    pub(super) waiting: Vec<PathBuf>,
     /// The last input asked for a window of its own: Shift was held.
     pub(super) beside: bool,
     /// The window last on screen: the next one opened takes its place.
@@ -212,6 +214,7 @@ impl Windows {
     pub(super) fn leave_project(&mut self) {
         let pinned = std::mem::take(&mut self.pinned);
         *self = Self {
+            waiting: std::mem::take(&mut self.waiting),
             pinned: pinned
                 .into_iter()
                 .filter(|w| matches!(w, WindowRef::Tab(_)))
@@ -441,7 +444,7 @@ impl ReviewView {
         }
     }
 
-    fn show_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn show_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         // A Rust target keeps its place in the review; any other file opens as a text.
         if let Some(index) = self.targets.iter().position(|t| t.rust == path) {
             self.drop_git_view(cx);
