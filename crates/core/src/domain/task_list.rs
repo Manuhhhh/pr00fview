@@ -104,6 +104,21 @@ impl TaskList {
             .is_some()
     }
 
+    /// The oldest batch made before the one of task `id` that still has something left, and
+    /// the numbers of those tasks: work on `id` started before them.
+    pub fn left_before(&self, id: u64) -> Option<(&str, Vec<u64>)> {
+        let later = &self.tasks.iter().find(|t| t.id == id)?.batch;
+        // Batches are as old as their first task.
+        let earlier = self.tasks.iter().take_while(|t| &t.batch != later);
+        let batch = &earlier.into_iter().find(|t| {
+            let same = self.tasks.iter().filter(|other| other.batch == t.batch);
+            same.into_iter().any(|other| !other.done)
+        })?;
+        let name = batch.batch.as_str();
+        let left = self.tasks.iter().filter(|t| t.batch == name && !t.done);
+        Some((name, left.map(|t| t.id).collect()))
+    }
+
     /// The worker of `branch` reported. True when a task changed.
     pub fn report(&mut self, branch: &str) -> bool {
         let mut changed = false;
@@ -233,6 +248,20 @@ mod tests {
         let reported: Vec<bool> = list.tasks.iter().map(|t| t.reported).collect();
         assert_eq!(reported, [true, false, false]);
         assert!(!list.report("z"));
+    }
+
+    #[test]
+    fn work_on_a_later_batch_names_what_an_earlier_one_left() {
+        let mut list = list(&[("a", "one"), ("b", "one"), ("c", "two"), ("d", "three")]);
+        assert_eq!(list.left_before(1), None);
+        assert_eq!(list.left_before(3), Some(("one", vec![1, 2])));
+        list.finish(1);
+        assert_eq!(list.left_before(4), Some(("one", vec![2])));
+        list.finish(2);
+        assert_eq!(list.left_before(4), Some(("two", vec![3])));
+        list.finish(3);
+        assert_eq!(list.left_before(4), None);
+        assert_eq!(list.left_before(9), None);
     }
 
     #[test]

@@ -183,11 +183,31 @@ fn open_task(id: u64) -> Result<PathBuf, i32> {
 
 /// The worker is open already: a list that cannot be written only warns.
 fn link_task(project: &Path, id: u64, branch: &str) {
-    match task_list::change(project, |list| list.link(id, branch)) {
+    let linked = task_list::change(project, |list| {
+        let linked = list.link(id, branch);
+        let early = list.left_before(id).filter(|_| linked);
+        (linked, early.map(|(batch, left)| early_reminder(id, batch, &left)))
+    });
+    match linked.map(|(linked, reminder)| {
+        if let Some(reminder) = reminder {
+            println!("{reminder}");
+        }
+        linked
+    }) {
         Ok(true) => println!("Task {id} is linked to branch {branch}."),
         Ok(false) => eprintln!("pr00fview: task {id} is gone or done; it was not linked"),
         Err(e) => eprintln!("pr00fview: the task list was not updated: {e}"),
     }
+}
+
+/// What the agent is told when task `id` starts while an earlier batch has tasks left.
+fn early_reminder(id: u64, batch: &str, left: &[u64]) -> String {
+    let left: Vec<String> = left.iter().map(u64::to_string).collect();
+    let left = left.join(", ");
+    format!(
+        "Reminder: task {id} is in a later batch, and batch {batch} is not done yet (tasks \
+         {left}). Finish and verify those first, or mark them done if they are."
+    )
 }
 
 /// Creates the worktree of `branch` and opens a worker in it on the task of `saved`. Gives
