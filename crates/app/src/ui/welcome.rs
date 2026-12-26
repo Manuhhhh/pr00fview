@@ -161,10 +161,35 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(super) fn choose_arrangement(&mut self, chosen: Arrangement, cx: &mut Context<Self>) {
+    pub(super) fn choose_arrangement(
+        &mut self,
+        chosen: Arrangement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember_arrangement(chosen, cx);
+        // The first-run screen puts the window as chosen when it closes.
+        if !self.nav.welcome {
+            let panel = (chosen != Arrangement::Neovim).then_some(Panel::Files);
+            // Settings stays open: the panel is what will be there when it closes.
+            match self.nav.shows(Panel::Settings) {
+                true => self.nav.before_settings = panel,
+                false => self.nav.panel = panel,
+            }
+            match chosen {
+                Arrangement::VsCode => {
+                    self.open_dock(window, cx);
+                    window.focus(&self.focus, cx);
+                }
+                _ => self.terminals.docked = false,
+            }
+        }
+        cx.notify();
+    }
+
+    fn remember_arrangement(&mut self, chosen: Arrangement, cx: &mut Context<Self>) {
         ARRANGEMENT.set(Some(chosen));
         self.persist(LAYOUT, chosen.code().into(), cx);
-        cx.notify();
     }
 
     /// Puts the window as chosen: the side bar, the terminal under the code and, with agents
@@ -257,7 +282,7 @@ impl ReviewView {
         let chosen = ARRANGEMENT.get();
         let cards = Arrangement::ALL.map(|at| {
             option(at.code(), at.name().into(), at.about(), chosen == Some(at))
-                .on_click(cx.listener(move |v, _, _, cx| v.choose_arrangement(at, cx)))
+                .on_click(cx.listener(move |v, _, window, cx| v.choose_arrangement(at, window, cx)))
         });
         div().flex().flex_col().gap(zpx(6.)).children(cards)
     }
@@ -525,7 +550,7 @@ mod tests {
                 assert_eq!(*CHOICES.lock().unwrap(), "");
                 assert!(v.terminals.agent(1).is_some());
 
-                v.choose_arrangement(Arrangement::Neovim, cx);
+                v.remember_arrangement(Arrangement::Neovim, cx);
             });
             let timer = cx.background_executor().timer(Duration::from_millis(400));
             cx.spawn(async move |cx| {
@@ -587,6 +612,26 @@ mod tests {
                         v.arrange(true, window, cx);
                         assert!(v.terminals.docked);
                         assert_eq!(v.terminals.sessions.all().len(), 1);
+
+                        // A choice made later shows at once, and Settings stays open.
+                        v.choose_arrangement(Arrangement::Neovim, window, cx);
+                        assert!(v.nav.open_panel().is_none() && !v.terminals.docked);
+                        v.choose_arrangement(Arrangement::VsCode, window, cx);
+                        assert!(v.nav.shows(Panel::Files) && v.terminals.docked);
+                        v.show_settings(cx);
+                        v.choose_arrangement(Arrangement::Neovim, window, cx);
+                        assert!(v.nav.shows(Panel::Settings) && !v.terminals.docked);
+                        assert!(v.nav.before_settings.is_none());
+                        v.choose_arrangement(Arrangement::JetBrains, window, cx);
+                        assert!(v.nav.before_settings == Some(Panel::Files));
+
+                        // Opening the project rebuilds the navigation: what is still to be
+                        // shown or arranged at start-up stays.
+                        v.nav.welcome = true;
+                        v.nav.arranging = true;
+                        v.setup_navigation(cx);
+                        assert!(v.nav.welcome, "the first-run screen was dropped");
+                        assert!(v.nav.arranging, "the layout was not applied");
                         ran.set(true);
                     })
                     .unwrap();

@@ -170,8 +170,8 @@ impl Setting {
                 "The language of menus and messages.",
             ),
             Self::Layout => tr(
-                "Como el IDE del que venís. Se aplica la próxima vez que abras Pr00fview.",
-                "Like the IDE you come from. Applies the next time Pr00fview opens.",
+                "Como el IDE del que venís. Se aplica al instante.",
+                "Like the IDE you come from. Applies at once.",
             ),
             Self::Experience => tr(
                 "Cuánta IA querés alrededor del código. Ningún nivel aprueba comandos solo.",

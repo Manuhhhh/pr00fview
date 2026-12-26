@@ -681,7 +681,7 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 
 A user with nothing stored yet sees **Let's personalize your experience** before anything else: theme (palette), background, a preset made of those, the IDE you come from and how much AI. Each choice applies and is saved as you press it; **Start** or **Escape** closes the screen, and closing the window without either brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **Layout** under **General** and **AI level** under **AI**.
 
-`pr00fview --welcome [<workspace>]` opens it again whenever you want.
+`pr00fview --welcome [<workspace>]` opens it again whenever you want. A layout chosen in **Settings** applies at once.
 
 | Layout | When Pr00fview opens |
 | --- | --- |
