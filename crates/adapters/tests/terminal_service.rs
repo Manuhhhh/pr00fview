@@ -1797,6 +1797,43 @@ fn a_typed_key_the_agent_never_drew_is_not_submitted_over() {
 }
 
 #[test]
+fn keys_that_leave_no_text_in_the_prompt_do_not_hold_a_report() {
+    // An answer to a question, and a space.
+    for (asked, key, sent) in [(true, "1", "1"), (false, "space", " ")] {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
+        it.done_showing(&empty(Agent::ClaudeCode));
+        if asked {
+            it.says("blocked", Activity::AwaitingReply);
+        }
+        press(&it.host, key, false);
+        it.holds(sent);
+        it.says("done", Activity::Done);
+        agents::report(&it.worker, "done").unwrap();
+        it.holds(&format!("{sent}{}", it.told()));
+    }
+}
+
+#[test]
+fn a_draft_of_several_lines_or_of_another_mode_is_seen_and_later_let_go() {
+    let rule = "\u{2500}".repeat(20);
+    // Two lines with the cursor on the second, and a shell command, which has its own glyph.
+    for (rows, row) in [("\u{276f}\u{a0}x\r\n  y", 3), ("!\u{a0}y", 2)] {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
+        it.done_showing(&empty(Agent::ClaudeCode));
+        press(&it.host, "y", false);
+        it.holds("y");
+        it.writes(&format!(
+            "\x1b[H\x1b[2J{rule}\r\n{rows}\r\n{rule}\x1b[{row};4H\x1b[?25l"
+        ));
+        agents::report(&it.worker, "done").unwrap();
+        it.writes(&empty(Agent::ClaudeCode));
+        it.holds(&format!("y{}", it.told()));
+    }
+}
+
+#[test]
 fn a_report_is_submitted_after_a_turn_that_ends_in_error() {
     let mut sandbox = Sandbox::new();
     let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
