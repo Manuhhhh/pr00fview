@@ -211,9 +211,11 @@ impl Service {
                 command,
                 overrides,
             } => {
-                if !folder.is_dir() {
+                // One way to write each folder: an approval is of that folder, not of a
+                // link that may point elsewhere later.
+                let Some(folder) = platform::real_path(&folder).ok().filter(|f| f.is_dir()) else {
                     return done(Err(Refused::InvalidCommand));
-                }
+                };
                 let declared = self
                     .commands
                     .queue
@@ -228,6 +230,7 @@ impl Service {
                     list: list.to_owned(),
                     tab: from,
                 };
+                let folder = platform::known_path(&folder);
                 done(self.enqueue(&folder, &label, Some(by)).map_err(refused))
             }
             Ask::Stop(id) => {
@@ -356,6 +359,10 @@ impl Service {
 
     /// Ends what finished, and warns about what takes too long.
     pub(super) fn watch_commands(&mut self) {
+        for &id in self.commands.processes.keys() {
+            // One that cannot be looked at now is looked at again.
+            let _ = command_store::log_file(id).and_then(|log| command_store::trim_log(&log));
+        }
         let mut ended = Vec::new();
         let mut late = Vec::new();
         let commands = &mut self.commands;

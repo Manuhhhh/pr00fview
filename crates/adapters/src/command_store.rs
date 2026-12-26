@@ -10,12 +10,16 @@ use pr00fview_core::domain::commands::{Declaration, Limit};
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 /// The preference holding the [`Limit`].
 const LIMIT: &str = "command-limit";
+
+/// The most a log holds before it is emptied: a command that prints without end must not
+/// fill the disk.
+const MAX_LOG: u64 = 16 << 20;
 
 /// One list for the user: each declaration names its folder.
 fn store() -> (PerFolder, &'static Path) {
@@ -69,4 +73,21 @@ pub(crate) fn log_file(id: u64) -> io::Result<PathBuf> {
 pub(crate) fn new_log(path: &Path) -> io::Result<File> {
     preferences::write_private(path, b"")?;
     File::options().append(true).open(path)
+}
+
+/// Empties a log that grew past [`MAX_LOG`], saying so in it. What writes to it appends, so
+/// it goes on after that line.
+pub(crate) fn trim_log(path: &Path) -> io::Result<()> {
+    if std::fs::metadata(path)?.len() <= MAX_LOG {
+        return Ok(());
+    }
+    File::options().write(true).open(path)?.set_len(0)?;
+    let note = format!(
+        "pr00fview: the log passed {} MiB and was emptied\n",
+        MAX_LOG >> 20
+    );
+    File::options()
+        .append(true)
+        .open(path)?
+        .write_all(note.as_bytes())
 }

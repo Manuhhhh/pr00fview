@@ -2491,6 +2491,34 @@ fn refused<T: std::fmt::Debug>(done: Result<T, agents::Error>, why: agents::Refu
 }
 
 #[test]
+fn a_declared_folder_is_resolved_and_a_log_that_grows_without_end_is_emptied() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    let link = work.join("link");
+    std::os::unix::fs::symlink(".", &link).unwrap();
+    let line = "head -c 40000000 /dev/zero; touch printed; sleep 30";
+
+    let id = agents::declare(&me, &link.join("."), "test", line, false).unwrap();
+    seen.until(&host, "the declaration", |s| commands(s).len() == 1);
+    assert_eq!(commands(&seen)[0].declaration.folder, work);
+
+    approve(&host, &commands(&seen)[0]);
+    seen.until(&host, "the approval", |s| {
+        commands(s)[0].declaration.approved
+    });
+    assert_eq!(agents::run_command(&me, &link, "test").unwrap(), id);
+    until("the output", || work.join("printed").exists());
+    let log = agents::listed(&me).unwrap()[0].log.clone().unwrap();
+    until("the log to be emptied", || {
+        let text = fs::read(&log).unwrap();
+        text.len() <= 16 << 20 && text.windows(11).any(|w| w == b"was emptied")
+    });
+    agents::stop_command(&me, id).unwrap();
+}
+
+#[test]
 fn a_declared_command_runs_only_as_the_user_approved_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
