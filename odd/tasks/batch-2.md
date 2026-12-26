@@ -40,6 +40,7 @@ Decisions (2026-12-25, user):
 - **S25.** "Esto sigue siendo proofview, el aviso no tiene sentido" (screenshot: "Changes from feat-integrated-agent — the open project is proofview" over the diff of a worktree of the same project).
 - **S26.** "quiero que en el footer abajo a la izquierda figure si corre algun LSP".
 - **S27.** "Si hay mas de un LSP instalado para el archivo, que se pueda seleccionar". Assumption: from the footer entry, choose one server or all (today's behavior, the default); remembered per file suffix.
+- **S28.** "este boton tambien deberia ser sessions, ya que cumple la misma funcion que el otro, de hecho me gustaria que se pueda configurar si existe uno otro o ambos" (screenshot: the footer >_ button), "Y que por defecto venga solo el que hoy es terminal", "Es el de la barra laterlal": the side bar entry and the footer button are both Sessions; a setting shows the side bar one, the footer one or both; only the side bar one by default. Assumption: the footer button opens the same sessions list as the side bar one.
 
 ## Tasks
 
@@ -64,6 +65,7 @@ Wave A (independent):
 - T21 (S25) inline. done, in develop
 - T22 (S26) inline. done, in develop
 - T23 (S27) worker. running on feat/choose-lsp
+- T24 (S28) worker. running on feat/sessions-buttons
 
 Wave B:
 - T4 (S4) done, in develop
@@ -104,3 +106,4 @@ Wave C:
 - 2026-12-26 (user, verbatim, with a screenshot of the diff panel): the request quoted in S23.
 - 2026-12-26 (user, verbatim): the requests quoted in S24, S25 and S26.
 - 2026-12-26 (user, verbatim): the request quoted in S27.
+- 2026-12-26 (user, verbatim): the three messages quoted in S28.
