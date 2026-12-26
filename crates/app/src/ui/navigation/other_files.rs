@@ -49,10 +49,10 @@ impl Navigator {
 impl ReviewView {
     /// Reads the files of the other worktree while the explorer shows them.
     pub(in crate::ui) fn load_other_files(&mut self, cx: &mut Context<Self>) {
-        if !self.nav.shows(Panel::Files) || self.other_tree().is_none() {
+        if !self.nav.shows(Panel::Files) {
             return;
         }
-        let Some(folder) = self.terminal_folder().map(Path::to_owned) else {
+        let Some(folder) = self.other_folder().map(Path::to_owned) else {
             return;
         };
         if self.nav.other.reading.as_ref() == Some(&folder) {
@@ -97,7 +97,7 @@ impl ReviewView {
     pub(super) fn other_files(&self, at: usize, cx: &mut Context<Self>) -> Div {
         let other = &self.nav.other;
         // What was read of another folder is never listed under this name.
-        let read = other.folder.as_deref() == self.terminal_folder();
+        let read = other.folder.as_deref() == self.other_folder();
         let message = match &other.files {
             Some(Err(e)) if read => Some(localize!(
                 "No se pudieron leer los archivos: {e}",

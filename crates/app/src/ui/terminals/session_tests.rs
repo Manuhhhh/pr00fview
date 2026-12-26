@@ -2037,6 +2037,26 @@ fn closing_a_workers_terminal_from_the_bar_asks_as_its_row_does() {
     });
 }
 
+#[test]
+fn dragging_a_tab_on_a_bar_with_workers_reorders_it_within_its_own_session() {
+    with_view(|v, cx| {
+        let (_, [(main, first), (worker, second)]) = with_one_worker(v, cx);
+        let third = v.terminals.sessions.open_tab(worker).unwrap();
+        v.show_terminal(main, cx);
+
+        // The worker's tabs are on the bar while the orchestrator is shown.
+        v.drop_tab_window(third, second, cx);
+        assert_eq!(tabs_of(v, worker), [third, second]);
+
+        // None moves into another session.
+        v.drop_tab_window(second, first, cx);
+        v.drop_tab_window(first, third, cx);
+        assert_eq!(tabs_of(v, main), [first]);
+        assert_eq!(tabs_of(v, worker), [third, second]);
+        assert_eq!(v.terminals.selected, Some(main));
+    });
+}
+
 /// A repository whose every folder lists one file.
 struct Listed;
 
@@ -2077,8 +2097,7 @@ fn the_explorer_lists_the_files_of_a_workers_worktree() {
         services.navigation = Arc::new(Listed);
         let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
         view.update(cx, |v, cx| {
-            let (_, [(main, first), (worker, second)]) = connected(v, cx);
-            v.terminals.sessions.set_spawner(worker, first);
+            let (_, [(main, first), _]) = connected(v, cx);
             let tree = |folder: &str| pr00fview_core::ports::worktree::Worktree {
                 folder: folder.into(),
                 ..Default::default()
@@ -2089,11 +2108,17 @@ fn the_explorer_lists_the_files_of_a_workers_worktree() {
             v.nav.panel = Some(Panel::Files);
             v.show_terminal(main, cx);
             assert_eq!(v.nav.other_listing(), None);
-            v.select_tab_of(second, cx);
+            // The worker's terminal was opened in a folder of its worktree.
+            let below = v.terminals.sessions.create(Path::new("/w/web/crates/app"));
+            v.terminals.sessions.set_spawner(below, first);
+            let tab = v.terminals.sessions.get(below).unwrap().tabs[0].id;
+            v.select_tab_of(tab, cx);
         });
         cx.spawn(async move |cx| {
             let executor = cx.background_executor().clone();
-            executor.timer(std::time::Duration::from_millis(200)).await;
+            while view.read_with(cx, |v, _| v.nav.other_listing().is_none()) {
+                executor.timer(std::time::Duration::from_millis(20)).await;
+            }
             view.read_with(cx, |v, _| {
                 let (folder, files) = v.nav.other_listing().expect("listing");
                 assert_eq!(folder, Path::new("/w/web"));
@@ -2103,6 +2128,7 @@ fn the_explorer_lists_the_files_of_a_workers_worktree() {
             cx.update(|cx| cx.quit());
         })
         .detach();
+        stop_after(cx, 30_000, |_| {});
     });
     assert!(done.get(), "the script did not finish");
 }
