@@ -33,6 +33,7 @@ use pr00fview_core::{
         highlight::{LineSpans, fit},
         remote::extension_link,
     },
+    ports::terminal::{Command, SavedList, TerminalHost},
     ports::{files::FileReader, highlight::Highlighter},
 };
 use verify_core::{
@@ -400,12 +401,18 @@ fn main() {
         .flat_map(|(_, set)| set.always_shown.clone());
     ui::set_always_shown(shown.collect());
     ui::set_file_icons(extensions.icons, built_in);
-    ui::run(
-        mode,
-        services,
-        verify_core::terminal::start_for_user(),
-        instance(&env),
-    );
+    ui::run(mode, services, terminals(), instance(&env));
+}
+
+/// The stored terminal list and its service.
+fn terminals() -> (SavedList, Box<dyn TerminalHost>) {
+    let (list, host) = verify_core::terminal::start_for_user();
+    // With nothing listed the service is not asked, and the buttons of the declared
+    // commands come from it.
+    if list.sessions.is_empty() && verify_core::command_store::any() {
+        host.send(Command::Connect);
+    }
+    (list, host)
 }
 
 /// The stored extension preferences of `root`, with the reasons part of them was ignored.

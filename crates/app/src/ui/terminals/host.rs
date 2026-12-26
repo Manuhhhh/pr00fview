@@ -11,7 +11,6 @@ impl ReviewView {
         &mut self,
         list: SavedList,
         host: Box<dyn TerminalHost>,
-        declared: bool,
         cx: &mut Context<Self>,
     ) {
         // Read when the service says so: a timer would hold every echo until its next tick.
@@ -20,11 +19,6 @@ impl ReviewView {
             // One pending wake is enough: `poll` takes everything.
             let _ = wake.try_send(());
         }));
-        // With nothing listed the service is not asked, and the buttons of the declared
-        // commands come from it.
-        if list.sessions.is_empty() && declared {
-            host.send(Command::Connect);
-        }
         self.adopt_terminals(list, host, cx);
         cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
