@@ -424,6 +424,11 @@ impl Navigator {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn folder_open(&self, folder: &Path) -> bool {
+        self.expanded.contains(folder)
+    }
+
     pub fn reveal(&mut self, path: &Path, cx: &App) {
         self.expanded
             .extend(path.ancestors().skip(1).map(Path::to_owned));

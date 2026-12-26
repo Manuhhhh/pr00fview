@@ -1483,7 +1483,8 @@ impl ReviewView {
                                 }
                             }
                         }
-                        this.open_target(0, cx);
+                        // No file opens by itself: the previous answer must not stay.
+                        this.request_statements(cx);
                         this.open_waiting(cx);
                         if trusted.is_none()
                             && this.discard.is_none()
@@ -2803,7 +2804,7 @@ impl ReviewView {
             .when_some(
                 self.statements
                     .footer_note()
-                    .filter(|_| !self.using_catalog() && lean),
+                    .filter(|_| self.editor.is_some() && !self.using_catalog() && lean),
                 |el, note| el.child(div().min_w_0().flex_shrink(1.).truncate().child(note)),
             )
             .when_some(
