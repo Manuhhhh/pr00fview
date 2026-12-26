@@ -40,7 +40,7 @@ pub(in crate::ui) struct Talks {
     reading: bool,
     /// The groups of tools shown whole, by the id of their first one.
     open: HashSet<String>,
-    scroll: ScrollHandle,
+    pub(in crate::ui) scroll: ScrollHandle,
     /// The list open over the box, and the row the keys are on.
     menu: Option<Opened>,
     /// The row the keys are on, and the text it was chosen for.
@@ -309,11 +309,7 @@ impl ReviewView {
         if self.terminals.streaming != Some(tab) {
             return;
         }
-        let scroll = &self.terminals.talks.scroll;
-        let at_end = scroll.offset().y <= -scroll.max_offset().y + zpx(AT_END);
-        if at_end {
-            scroll.scroll_to_bottom();
-        }
+        self.follow_chat();
         self.terminals.talks.prompts.entry(tab).or_insert_with(|| {
             let input = cx.new(Editor::text_box);
             cx.subscribe(&input, |_, _, _: &editor::TextChanged, cx| cx.notify())
@@ -322,6 +318,14 @@ impl ReviewView {
         });
         self.terminals.talks.shown = Some((tab, conversation));
         self.read_messages(cx);
+    }
+
+    /// Keeps the end of the conversation in view for who was reading it.
+    fn follow_chat(&self) {
+        let scroll = &self.terminals.talks.scroll;
+        if scroll.offset().y <= -scroll.max_offset().y + zpx(AT_END) {
+            scroll.scroll_to_bottom();
+        }
     }
 
     /// Reads as Markdown, one batch at a time, the messages on screen that changed.
@@ -360,6 +364,8 @@ impl ReviewView {
             let read = read.await;
             this.update(cx, |v, cx| {
                 v.terminals.talks.reading = false;
+                // What was read makes it taller than when it arrived.
+                v.follow_chat();
                 for (at, text, blocks) in read {
                     v.terminals.talks.read.insert(at, (text, Rc::new(blocks)));
                 }

@@ -3615,3 +3615,80 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
         [Command::Commands(CommandAction::Yolo(false))]
     );
 }
+
+#[test]
+fn a_message_that_grows_stays_in_view_once_its_markdown_is_read() {
+    let host = FakeHost::default();
+    let conversation = |paragraphs: usize| {
+        Arc::new(Conversation {
+            entries: vec![Entry::Message {
+                id: "m".into(),
+                text: "A line of the answer.\n\n".repeat(paragraphs),
+            }],
+            phase: Phase::Working,
+            ..Conversation::default()
+        })
+    };
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.markdown = verify_core::markdown::parse;
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::OpenCode)), w, cx);
+                    v.terminals.current_tab().unwrap().id
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+            ]);
+            // The window shows the tab before its conversation arrives.
+            window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            for paragraphs in [60, 120] {
+                answers.answer([Update::Conversation(tab, conversation(paragraphs))]);
+                window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+                // Drawn before the Markdown is read, and again after.
+                for _ in 0..2 {
+                    gpui::AnyWindowHandle::from(window)
+                        .update(cx, |_, w, cx| {
+                            w.refresh();
+                            w.draw(cx).clear(cx);
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                }
+                window
+                    .update(cx, |v, _, _| {
+                        let scroll = &v.terminals.talks.scroll;
+                        assert!(scroll.max_offset().y > gpui::px(0.));
+                        assert_eq!(scroll.offset().y, -scroll.max_offset().y, "{paragraphs}");
+                    })
+                    .unwrap();
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
