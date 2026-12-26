@@ -66,7 +66,7 @@ Wave A (independent):
 - T20 (S24) inline. done, in develop
 - T21 (S25) inline. done, in develop
 - T22 (S26) inline. done, in develop
-- T23 (S27) worker. running on feat/choose-lsp
+- T23 (S27) done, in develop
 - T24 (S28) worker. running on feat/sessions-buttons
 - T25 (S29) worker. waiting for a free worker
 - T26 (S30) worker. waiting for a free worker
