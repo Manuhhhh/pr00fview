@@ -98,6 +98,7 @@ pub struct Worker {
 }
 
 /// Most processes told of one agent.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const MAX_PROCESSES: usize = 40;
 
 /// A process below the agent of a worker.

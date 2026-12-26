@@ -2,13 +2,17 @@
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome, Queue, Rejected};
 use std::{path::Path, time::Duration};
 
+/// Absolute on the system the tests run on: a declaration takes no other folder.
+const W: &str = if cfg!(windows) { r"C:\w" } else { "/w" };
+const X: &str = if cfg!(windows) { r"C:\x" } else { "/x" };
+
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
 /// A queue with `label` declared in `/w` and approved.
 fn approved(queue: &mut Queue, label: &str, command: &str) -> u64 {
-    let folder = Path::new("/w");
+    let folder = Path::new(W);
     let id = queue.declare(folder, label, command, false).unwrap();
     assert!(queue.approve(folder, label, command, false));
     id
@@ -17,16 +21,16 @@ fn approved(queue: &mut Queue, label: &str, command: &str) -> u64 {
 #[test]
 fn a_command_runs_only_once_the_user_approved_that_text_in_that_folder() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let id = queue.declare(w, "test", "make test", false).unwrap();
     assert_eq!(queue.request(w, "test", None), Err(Rejected::Unapproved));
     // What was shown is no longer what is declared, or it is another folder.
     assert!(!queue.approve(w, "test", "make tests", false));
     assert!(!queue.approve(w, "test", "make test", true));
-    assert!(!queue.approve(Path::new("/x"), "test", "make test", false));
+    assert!(!queue.approve(Path::new(X), "test", "make test", false));
     assert!(queue.approve(w, "test", "make test", false));
     assert_eq!(
-        queue.request(Path::new("/x"), "test", None),
+        queue.request(Path::new(X), "test", None),
         Err(Rejected::Unknown)
     );
     assert_eq!(queue.request(w, "test", None), Ok(id));
@@ -35,7 +39,7 @@ fn a_command_runs_only_once_the_user_approved_that_text_in_that_folder() {
 #[test]
 fn a_changed_declaration_is_approved_again_and_loses_its_times_and_queued_run() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let id = approved(&mut queue, "test", "make test");
     queue.request(w, "test", None).unwrap();
     queue.start();
@@ -56,7 +60,7 @@ fn a_changed_declaration_is_approved_again_and_loses_its_times_and_queued_run() 
 #[test]
 fn what_hides_or_splits_a_line_is_not_declared() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let long = "x".repeat(301);
     for command in ["", "  ", "a\nrm b", "a\u{1b}[2K", "a \u{202e}b", &long] {
         let declared = queue.declare(w, "test", command, false);
@@ -87,7 +91,7 @@ fn the_built_in_labels_are_told_apart_from_the_others() {
 #[test]
 fn commands_wait_their_turn_except_run_and_one_is_not_queued_twice() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let build = approved(&mut queue, "build", "b");
     let test = approved(&mut queue, "test", "t");
     let run = approved(&mut queue, "run", "r");
@@ -115,7 +119,7 @@ fn the_limit_is_the_longest_passing_run_and_a_margin_with_a_floor() {
     let limit = Limit::default();
     assert_eq!((limit.margin, limit.floor), (20, secs(30)));
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let id = approved(&mut queue, "test", "t");
     let ran = |queue: &mut Queue, outcome| {
         queue.request(w, "test", None).unwrap();
@@ -148,7 +152,7 @@ fn the_limit_is_the_longest_passing_run_and_a_margin_with_a_floor() {
 #[test]
 fn a_run_command_has_no_limit() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let id = approved(&mut queue, "run", "r");
     queue.request(w, "run", None).unwrap();
     queue.start();
@@ -171,7 +175,7 @@ fn the_limit_is_stored_as_written_and_nonsense_keeps_the_default() {
 #[test]
 fn a_run_of_the_old_text_measures_nothing_for_the_new_one_even_once_approved() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let id = approved(&mut queue, "test", "make test");
     queue.request(w, "test", None).unwrap();
     queue.start();
@@ -210,7 +214,7 @@ const UNSEEN: [char; 21] = [
 #[test]
 fn text_that_cannot_be_seen_is_not_declared() {
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     for unseen in UNSEEN {
         let text = format!("ls{unseen}x");
         let folder = format!("/{text}");
@@ -250,7 +254,7 @@ fn a_stored_line_passes_the_same_check_as_a_declared_one() {
 fn a_running_line_and_its_limit_stay_with_the_run_while_the_new_one_waits() {
     let limit = Limit::default();
     let mut queue = Queue::default();
-    let w = Path::new("/w");
+    let w = Path::new(W);
     let id = approved(&mut queue, "test", "sleep 5");
     queue.request(w, "test", None).unwrap();
     queue.start();

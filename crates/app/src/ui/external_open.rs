@@ -90,7 +90,7 @@ impl ReviewView {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::ui::editor_regressions::{services_with, statement_check, test_view};

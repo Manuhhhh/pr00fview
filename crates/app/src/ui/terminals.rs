@@ -9,7 +9,7 @@ mod links;
 mod list;
 mod overview;
 pub(in crate::ui) use list::{ABOVE_WORKSPACES, activity_text};
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(in crate::ui) use overview::TaskRow;
 mod screen;
 mod view;
@@ -616,7 +616,7 @@ impl ReviewView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn type_in_name(&mut self, text: &str, cx: &mut Context<Self>) {
         self.terminals
             .rename

@@ -70,14 +70,14 @@ impl ReviewView {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn instructions_text(&self, cx: &Context<Self>) -> Option<String> {
         let input = self.nav.instructions.input.as_ref()?;
         Some(input.read(cx).text().into())
     }
 
     /// Types at the end of the box.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn type_instructions(&mut self, text: &str, cx: &mut Context<Self>) {
         let input = self.nav.instructions.input.clone().unwrap();
         input.update(cx, |input, cx| {

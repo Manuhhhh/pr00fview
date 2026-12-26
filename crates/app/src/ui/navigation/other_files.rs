@@ -39,7 +39,7 @@ impl OtherFiles {
 
 impl Navigator {
     /// The worktree listed by the explorer beside a terminal of another one.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::ui) fn other_listing(&self) -> Option<(&Path, &[PathBuf])> {
         let files = self.other.files.as_ref()?.as_ref().ok()?;
         Some((self.other.folder.as_deref()?, files))
