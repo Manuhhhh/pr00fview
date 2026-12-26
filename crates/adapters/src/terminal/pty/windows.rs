@@ -231,6 +231,11 @@ pub fn at_prompt(_: &Master, shell: &Leader) -> bool {
     shell.0.job.members().len() == 1
 }
 
+/// The shell only tells its folder through what it prints, which [`cwd`] reads.
+pub fn shell_cwd(_: &Leader) -> Option<PathBuf> {
+    None
+}
+
 pub fn cwd(master: &Master) -> Option<PathBuf> {
     let folder = &master.folder;
     Some(

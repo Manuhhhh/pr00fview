@@ -214,8 +214,8 @@ impl Setting {
                 "An agent may open others, each in its own worktree (--agents spawn).",
             ),
             Self::AiClose => tr(
-                "El orquestador puede cerrar las terminales de sus subagentes (--agents close).",
-                "An orchestrator may close the terminals of its workers (--agents close).",
+                "Los agentes pueden cerrar sus subagentes y borrar worktrees sin uso (--agents close, worktree remove).",
+                "Agents may close their workers and remove unused worktrees (--agents close, worktree remove).",
             ),
             Self::AiCommands => tr(
                 "Un agente puede declarar comandos; cada uno corre solo si lo aprobás.",
@@ -266,7 +266,9 @@ impl Setting {
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
             Self::AiSpawn => "ia ai agente agent worker subagente orquestador spawn",
-            Self::AiClose => "ia ai agente agent worker subagente orquestador close",
+            Self::AiClose => {
+                "ia ai agente agent worker subagente orquestador close worktree remove borrar"
+            }
             Self::AiNotify => "ia ai agente agent informe report aviso notify orquestador",
             Self::AiInstructions => "ia ai agente agent worker subagente prompt instructions",
             Self::AiCommands => "ia ai agente agent comando command cola queue build test",

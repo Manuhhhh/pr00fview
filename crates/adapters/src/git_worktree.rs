@@ -255,15 +255,8 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
             _ => changed.push(path),
         }
     }
-    // Files Git was told to take as unchanged, whatever they hold: it would not refuse them.
-    let listed = raw(git(folder).args(["ls-files", "-v", "-z"]))?;
-    for record in records(&listed).filter(|r| r.len() > 2) {
-        let told = record[0].is_ascii_lowercase() || record[0] == b'S';
-        let path = path_of(&record[2..]);
-        if told && folder.join(&path).symlink_metadata().is_ok() {
-            ignored.push(path);
-        }
-    }
+    // Git would not refuse them: they are lost like the ignored ones.
+    ignored.extend(unwatched(folder)?);
     // Git does not look into the folder of a submodule that was not fetched, and takes it away
     // with whatever was written there. One that was fetched it refuses to remove by itself.
     let listed = raw(git(folder).args(["ls-files", "--stage", "-z"]))?;
@@ -283,6 +276,17 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     changed.dedup();
     ignored.sort();
     Ok((changed, ignored))
+}
+
+/// Files Git was told to take as unchanged, whatever they hold, that are there.
+fn unwatched(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let listed = raw(git(folder).args(["ls-files", "-v", "-z"]))?;
+    let told = |r: &&[u8]| r.len() > 2 && (r[0].is_ascii_lowercase() || r[0] == b'S');
+    Ok(records(&listed)
+        .filter(told)
+        .map(|record| path_of(&record[2..]))
+        .filter(|path| folder.join(path).symlink_metadata().is_ok())
+        .collect())
 }
 
 /// The entry of `folder`, when it is one that may be removed from `root`.
@@ -486,6 +490,29 @@ impl Worktrees for Project {
         output(&mut cmd)
             .map(drop)
             .map_err(|e| RemoveError::Git(e.to_string()))
+    }
+
+    fn merged(&self, root: &Path, commit: &str) -> io::Result<bool> {
+        let mut cmd = git(root);
+        cmd.args([
+            "merge-base",
+            "--is-ancestor",
+            "--end-of-options",
+            commit,
+            "HEAD",
+        ]);
+        let out = cmd.output()?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            )),
+        }
+    }
+
+    fn unwatched(&self, folder: &Path) -> io::Result<Vec<PathBuf>> {
+        unwatched(folder)
     }
 
     fn private_files(&self, root: &Path) -> io::Result<Vec<PathBuf>> {

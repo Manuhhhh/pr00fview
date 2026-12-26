@@ -2,6 +2,7 @@
 //! writes to them, and how it opens, hears, checks and closes its workers. Its readers are
 //! programs, so it speaks English only. It also keeps the task list of a project. A check shows facts and stops nothing.
 use pr00fview_core::{
+    application::worktree_cleanup::{Kept, unused},
     domain::{
         agent::{Activity, AiFeature, possibly_stuck},
         commands::Outcome,
@@ -10,7 +11,7 @@ use pr00fview_core::{
     ports::{
         git::{GitRead, Status},
         terminal::CommandEntry,
-        worktree::{CreateError, Worktrees},
+        worktree::{CreateError, RemoveError, Worktree, Worktrees},
     },
 };
 use std::{
@@ -319,6 +320,138 @@ pub fn close(target: Option<&str>) -> i32 {
             0
         }
         Err(e) => fail(&e),
+    }
+}
+
+/// Files of a worktree named in a reason.
+const MAX_NAMED: usize = 5;
+
+/// A path as it compares with the others.
+fn resolved(folder: PathBuf) -> PathBuf {
+    folder.canonicalize().map_or(folder, plain)
+}
+
+/// Where the command is called from, the worktrees of its repository and the folders with a
+/// terminal. `Err` with the exit code once it said why they cannot be known.
+fn surroundings() -> Result<(PathBuf, Vec<Worktree>, Vec<PathBuf>), i32> {
+    let env = std::env::vars_os().collect();
+    let failed = |e: io::Error| {
+        eprintln!("pr00fview: the worktrees cannot be read: {e}");
+        1
+    };
+    // Without them nothing can be called unused.
+    let terminals = agents::folders(&env).map_err(|e| fail(&e))?;
+    let terminals = terminals.into_iter().map(resolved).collect();
+    let root = command_folder().map_err(failed)?;
+    let listed = verify_core::navigation::Project
+        .list(&root)
+        .map_err(failed)?;
+    Ok((root, listed, terminals))
+}
+
+pub fn worktree_list() -> i32 {
+    let (root, listed, terminals) = match surroundings() {
+        Ok(found) => found,
+        Err(code) => return code,
+    };
+    let git = verify_core::navigation::Project;
+    for worktree in listed {
+        let folder = resolved(worktree.folder);
+        let branch = worktree.branch.as_deref().unwrap_or("no branch");
+        let verdict = match unused(&git, &root, &folder, &terminals) {
+            Ok(_) => "unused, can be removed".into(),
+            Err(why) => format!("kept, {}", reason(&why)),
+        };
+        println!("- {} [{branch}]: {verdict}", folder.display());
+    }
+    0
+}
+
+pub fn worktree_remove(target: &str) -> i32 {
+    // Removing what a worker left is part of closing it.
+    if let Some(off) = switched_off(AiFeature::Close, Refused::CloseOff) {
+        return fail(&off);
+    }
+    let folder = match worker_folder(target) {
+        Ok(folder) => resolved(folder),
+        Err(e) => return fail(&Error::Io(e)),
+    };
+    let (root, _, terminals) = match surroundings() {
+        Ok(found) => found,
+        Err(code) => return code,
+    };
+    let git = verify_core::navigation::Project;
+    let done = unused(&git, &root, &folder, &terminals).and_then(|loss| {
+        git.remove(&root, &folder, &loss).map_err(Kept::Refused)?;
+        Ok(loss)
+    });
+    match done {
+        Ok(loss) => {
+            let branch = loss.branch.unwrap_or_default();
+            println!(
+                "Removed the worktree {}. The branch {branch} is kept.",
+                folder.display()
+            );
+            if !loss.ignored.is_empty() {
+                println!("Its ignored files went with it: {}", named(&loss.ignored));
+            }
+            0
+        }
+        Err(why) => {
+            eprintln!("pr00fview: {} was kept: {}", folder.display(), reason(&why));
+            1
+        }
+    }
+}
+
+fn named(files: &[PathBuf]) -> String {
+    let mut named: Vec<String> = files
+        .iter()
+        .take(MAX_NAMED)
+        .map(|f| f.display().to_string())
+        .collect();
+    if let Some(rest) = files.len().checked_sub(MAX_NAMED).filter(|n| *n > 0) {
+        named.push(format!("and {rest} more"));
+    }
+    named.join(", ")
+}
+
+fn reason(why: &Kept) -> String {
+    match why {
+        Kept::Terminal(folder) => format!("a terminal is open in it ({})", folder.display()),
+        Kept::Detached => "it is on no branch".into(),
+        Kept::NoCurrentBranch => "no branch is checked out where you are".into(),
+        Kept::Unmerged { branch, into } => {
+            format!("its branch {branch} is not merged into {into}")
+        }
+        Kept::Uncommitted(files) => {
+            format!("it has uncommitted or untracked files: {}", named(files))
+        }
+        Kept::Unwatched(files) => format!(
+            "it has files that may hold changes Git was told not to look at: {}",
+            named(files)
+        ),
+        Kept::Repositories(folders) => format!(
+            "an ignored folder of it holds a repository of its own: {}",
+            named(folders)
+        ),
+        Kept::Refused(error) => match error {
+            RemoveError::Unknown => "it is no worktree of this repository".into(),
+            RemoveError::Main => "it is the main worktree".into(),
+            RemoveError::Locked => "it is locked".into(),
+            RemoveError::Open => "you are in it".into(),
+            RemoveError::Holds(other) => {
+                format!("another worktree is inside it: {}", other.display())
+            }
+            RemoveError::Missing => "its folder is gone".into(),
+            RemoveError::Unfinished => "a merge, rebase or cherry-pick is unfinished in it".into(),
+            RemoveError::Modified(files) => {
+                format!("it has uncommitted or untracked files: {}", named(files))
+            }
+            RemoveError::Unreachable(_) => "nothing else would keep its commits".into(),
+            RemoveError::Changed => "it changed while it was being looked at".into(),
+            RemoveError::Git(said) => said.clone(),
+        },
     }
 }
 
@@ -700,7 +833,8 @@ fn explain(error: &Error) -> String {
                 "the user turned off opening workers, in Pr00fview's Settings > AI"
             }
             Refused::CloseOff => {
-                "the user turned off closing workers, in Pr00fview's Settings > AI"
+                "the user turned off closing workers and removing worktrees, in Pr00fview's \
+                 Settings > AI"
             }
             Refused::CommandsOff => {
                 "the user turned off declared commands, in Pr00fview's Settings > AI"

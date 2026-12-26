@@ -111,6 +111,8 @@ struct Terminal {
     /// Tells its process apart from an earlier one of the same tab.
     serial: u64,
     leader: pty::Leader,
+    /// The folder it was opened in.
+    opened: PathBuf,
     state: TabState,
     emulator: Emulator,
     master: pty::Master,
@@ -539,6 +541,7 @@ impl Service {
             }
             agents::Question::Command { from, ask } => self.ask_commands(list, from, ask),
             agents::Question::News { from } => agents::encode_news(&self.news(list, from)),
+            agents::Question::Folders => agents::encode_folders(&self.folders()),
             agents::Question::Status { from, folder } => {
                 agents::encode_status(self.status(list, from, folder.as_deref()))
             }
@@ -549,6 +552,17 @@ impl Service {
     }
 
     /// Leaves a message in the prompt of another agent. It is never sent: that is the user's.
+    /// Where there is a terminal, or one is about to start: of every list.
+    fn folders(&self) -> Vec<PathBuf> {
+        let open = self.terminals.values().flat_map(|t| {
+            let shell = (t.state == TabState::Live)
+                .then(|| pty::shell_cwd(&t.leader))
+                .flatten();
+            [Some(t.opened.clone()), t.cwd(), shell]
+        });
+        open.flatten().chain(self.awaited()).collect()
+    }
+
     fn tell(&mut self, list: &str, from: u64, to: u64, text: &str) -> Result<(), Refusal> {
         if from == to {
             return Err(Refusal::Yourself);
@@ -639,6 +653,7 @@ impl Service {
         Ok(Terminal {
             serial,
             leader,
+            opened: cwd.into(),
             state: TabState::Live,
             emulator: Emulator::new(size.0, size.1),
             master,

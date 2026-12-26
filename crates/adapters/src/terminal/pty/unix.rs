@@ -292,6 +292,11 @@ fn command_line(pid: libc::pid_t) -> String {
     }
 }
 
+/// The folder of the shell itself, which may not be that of what runs in front.
+pub fn shell_cwd(shell: &Leader) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{}/cwd", shell.0)).ok()
+}
+
 /// The folder of what runs in front.
 pub fn cwd(master: &Master) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{}/cwd", foreground(master)?)).ok()

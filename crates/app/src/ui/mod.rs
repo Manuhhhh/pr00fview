@@ -3358,6 +3358,8 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                             | Mode::Report(_)
                             | Mode::TaskAdd { .. }
                             | Mode::TaskDone(_)
+                            | Mode::Worktrees
+                            | Mode::RemoveWorktree(_)
                             | Mode::Command(_)
                             | Mode::Wait => {}
                             Mode::Open(files) => view.open_at_start(files, cx),

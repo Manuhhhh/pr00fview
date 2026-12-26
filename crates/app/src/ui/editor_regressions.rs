@@ -291,6 +291,12 @@ mod no_worktrees {
         fn remove(&self, _: &Path, _: &Path, _: &Loss) -> Result<(), RemoveError> {
             Err(RemoveError::Unknown)
         }
+        fn merged(&self, _: &Path, _: &str) -> io::Result<bool> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn unwatched(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
         fn private_files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
             Err(io::ErrorKind::Unsupported.into())
         }

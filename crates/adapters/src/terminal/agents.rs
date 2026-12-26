@@ -70,6 +70,7 @@ pub(super) enum Question {
     News {
         from: u64,
     },
+    Folders,
     Close {
         from: u64,
         folder: Option<PathBuf>,
@@ -151,6 +152,7 @@ pub(super) fn decode_question(value: &Value) -> Option<Question> {
             text: value["text"].as_str()?.into(),
         },
         "news" => Question::News { from: from? },
+        "folders" => Question::Folders,
         "close" => Question::Close {
             from: from?,
             folder: value["folder"].as_str().map(Into::into),
@@ -222,6 +224,26 @@ pub fn list(env: &Env) -> Result<Agents, Error> {
         })
         .collect();
     Ok(Agents { you, others })
+}
+
+/// Every folder a terminal is in or was opened in, whatever its list, and those where a
+/// worker is still to start.
+pub fn folders(env: &Env) -> Result<Vec<PathBuf>, Error> {
+    let (_, answer) = ask(
+        env,
+        |from| json!({"do": "folders", "from": from}),
+        "folders",
+    )?;
+    let folders = answer["folders"].as_array().ok_or(Error::Unsupported)?;
+    Ok(folders
+        .iter()
+        .filter_map(|f| f.as_str().map(Into::into))
+        .collect())
+}
+
+pub(super) fn encode_folders(folders: &[PathBuf]) -> Value {
+    let folders: Vec<_> = folders.iter().map(|f| f.to_string_lossy()).collect();
+    json!({"is": "folders", "folders": folders})
 }
 
 /// Leaves `text` in the prompt of the agent in terminal `to`, signed and not sent.

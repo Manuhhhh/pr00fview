@@ -5,12 +5,12 @@
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task done <number> |
 //! command set <label> <command> [--overrides] | command run <label> | command stop <number> |
-//! command list]`.
+//! command list | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -45,6 +45,10 @@ pub enum Mode {
     },
     /// Mark a task of this project done and exit.
     TaskDone(u64),
+    /// List the worktrees, telling which are unused, and exit.
+    Worktrees,
+    /// Remove the unused worktree of this branch or folder and exit.
+    RemoveWorktree(String),
     /// Declare, queue, stop or list commands and exit.
     Command(CommandMode),
 }
@@ -105,6 +109,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
             }
             [_, task, done, id] if task == "task" && done == "done" => {
                 Some(Mode::TaskDone(id.parse().ok()?))
+            }
+            [_, worktree, list] if worktree == "worktree" && list == "list" => {
+                Some(Mode::Worktrees)
+            }
+            [_, worktree, remove, target]
+                if worktree == "worktree" && remove == "remove" && !target.trim().is_empty() =>
+            {
+                Some(Mode::RemoveWorktree(target.clone()))
             }
             [_, command, rest @ ..] if command == "command" => {
                 command_mode(rest).map(Mode::Command)
@@ -319,6 +331,28 @@ mod tests {
         assert_eq!(parsed(&["--agents", "close", " "]), None);
         assert_eq!(parsed(&["--agents", "spawn", "feat/x", " "]), None);
         assert_eq!(parsed(&["--agents", "report"]), None);
+    }
+
+    #[test]
+    fn worktrees_are_listed_and_removed_one_at_a_time() {
+        let parsed = |items: &[&str]| parse(argv(items));
+        assert_eq!(
+            parsed(&["--agents", "worktree", "list"]),
+            Some(Mode::Worktrees)
+        );
+        assert_eq!(
+            parsed(&["--agents", "worktree", "remove", "feat/x"]),
+            Some(Mode::RemoveWorktree("feat/x".into()))
+        );
+        for wrong in [
+            &["--agents", "worktree"][..],
+            &["--agents", "worktree", "remove"],
+            &["--agents", "worktree", "remove", " "],
+            &["--agents", "worktree", "remove", "a", "b"],
+            &["--agents", "worktree", "remove", "a", "--force"],
+        ] {
+            assert_eq!(parsed(wrong), None, "{wrong:?}");
+        }
     }
 
     #[test]

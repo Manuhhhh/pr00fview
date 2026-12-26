@@ -149,6 +149,12 @@ impl Service {
         }
     }
 
+    /// The folders of the workers whose terminals are yet to start.
+    pub(super) fn awaited(&self) -> impl Iterator<Item = PathBuf> {
+        let waiting = self.spawned.iter().filter(|s| s.line.is_some());
+        waiting.map(|s| s.folder.clone())
+    }
+
     /// Asks the window to list a terminal in `folder`, to be started on the task of `task`.
     pub(super) fn spawn_worker(
         &mut self,

@@ -119,6 +119,12 @@ impl Port for Repo {
         self.gone.store(true, Relaxed);
         Ok(())
     }
+    fn merged(&self, _: &Path, _: &str) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn unwatched(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn private_files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
         Ok(vec![".env".into(), "web/.env".into()])
     }

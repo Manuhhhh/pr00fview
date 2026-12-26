@@ -1,0 +1,352 @@
+//! `--agents worktree list` and `remove` against a real repository and a terminal service of
+//! their own, in an isolated runtime folder. Each refusal leaves the folder where it was.
+#![cfg(target_os = "linux")]
+use pr00fview_core::{
+    domain::{keys::KeyPress, terminal::TabState},
+    ports::terminal::{Command as Ask, TerminalHost, Update},
+};
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::{Duration, Instant},
+};
+use verify_core::terminal::{Config, Env, Host, SERVICE_ARGUMENT, start};
+
+struct Sandbox {
+    root: PathBuf,
+    env: Env,
+    host: Option<Host>,
+    live: Vec<u64>,
+    tabs: u64,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Self {
+        // Short, for the socket.
+        let root = std::env::temp_dir().join(format!("pvw-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut env = Env::new();
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (variable, folder) in [("HOME", "h"), ("XDG_RUNTIME_DIR", "r"), ("W", "w")] {
+            let path = root.join(folder);
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            env.insert(variable.into(), path.into());
+        }
+        for (variable, value) in [("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/sh")] {
+            env.insert(variable.into(), value.into());
+        }
+        let home = root.join("h");
+        env.insert("XDG_CONFIG_HOME".into(), home.clone().into());
+        env.insert("XDG_STATE_HOME".into(), home.into());
+        let sandbox = Self {
+            root,
+            env,
+            host: None,
+            live: Vec::new(),
+            tabs: 0,
+        };
+        let main = sandbox.main();
+        fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "develop"]);
+        fs::write(main.join(".gitignore"), "ignored/\n").unwrap();
+        fs::write(main.join("a.txt"), "a\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-qm", "start"]);
+        sandbox
+    }
+
+    fn main(&self) -> PathBuf {
+        self.root.join("w/repo")
+    }
+
+    /// A worktree on a new branch `name`, with nothing of its own yet.
+    fn worktree(&self, name: &str) -> PathBuf {
+        let folder = self.root.join("w").join(name);
+        let path = folder.to_str().unwrap();
+        git(&self.main(), &["worktree", "add", "-q", "-b", name, path]);
+        folder
+    }
+
+    /// Opens a terminal in `cwd`, in a window that stays for the rest of the test.
+    fn terminal(&mut self, cwd: &Path) -> u64 {
+        if self.host.is_none() {
+            let (_, host) = start(Config {
+                env: self.env.clone(),
+                service: vec![
+                    env!("CARGO_BIN_EXE_pr00fview").into(),
+                    SERVICE_ARGUMENT.into(),
+                ],
+                folder: Some(self.root.join("list")),
+            });
+            self.host = Some(host);
+        }
+        self.tabs += 1;
+        let tab = self.tabs;
+        let host = self.host.as_ref().unwrap();
+        host.send(Ask::Show(Some(tab)));
+        host.send(Ask::Launch {
+            tab,
+            cwd: cwd.into(),
+        });
+        let live = &mut self.live;
+        until("a live shell", || {
+            for update in host.poll() {
+                match update {
+                    Update::State(tab, TabState::Live) => live.push(tab),
+                    Update::Snapshot(all) => {
+                        let found = all.iter().filter(|r| r.1 == TabState::Live);
+                        live.extend(found.map(|r| r.0));
+                    }
+                    _ => {}
+                }
+            }
+            live.contains(&tab)
+        });
+        tab
+    }
+
+    fn type_in(&self, tab: u64, line: &str) {
+        let host = self.host.as_ref().unwrap();
+        host.send(Ask::Show(Some(tab)));
+        host.send(Ask::Paste(line.into()));
+        host.send(Ask::Key(KeyPress {
+            key: "enter".into(),
+            ..KeyPress::default()
+        }));
+    }
+
+    /// The commands that follow are those of a program in a new terminal.
+    fn inside(&mut self) {
+        let outside = self.root.join("w");
+        let tab = self.terminal(&outside);
+        let file = outside.join("me");
+        self.type_in(tab, "printf '%s.' \"$PR00FVIEW_TERMINAL\" > me");
+        let mut me = String::new();
+        until("its name", || {
+            me = fs::read_to_string(&file).unwrap_or_default();
+            me.ends_with('.')
+        });
+        me.pop();
+        self.env.insert("PR00FVIEW_TERMINAL".into(), me.into());
+    }
+
+    fn run(&self, cwd: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_pr00fview"))
+            .arg("--agents")
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(&self.env)
+            .output()
+            .unwrap()
+    }
+
+    fn remove(&self, target: &str) -> Output {
+        self.run(&self.main(), &["worktree", "remove", target])
+    }
+
+    /// Removing `folder` fails for `reason`, and it is still there.
+    fn kept(&self, folder: &Path, reason: &str) {
+        let out = self.remove(folder.to_str().unwrap());
+        refused(&out, reason);
+        assert!(folder.join("a.txt").exists(), "{reason}: removed");
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let marker = format!("XDG_RUNTIME_DIR={}", self.root.join("r").display());
+        let has = |file: PathBuf, wanted: &str| {
+            fs::read(file).is_ok_and(|all| all.split(|b| *b == 0).any(|p| p == wanted.as_bytes()))
+        };
+        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let process = entry.path();
+            if has(process.join("cmdline"), SERVICE_ARGUMENT)
+                && has(process.join("environ"), &marker)
+            {
+                let _ = Command::new("kill")
+                    .arg("-9")
+                    .arg(entry.file_name())
+                    .status();
+            }
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(done.success(), "git {args:?}");
+}
+
+fn refused(out: &Output, reason: &str) {
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{reason}: {said}");
+    assert!(said.contains(reason), "{reason}: {said}");
+}
+
+fn succeeded(out: &Output) -> String {
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_merged_clean_worktree_is_removed_and_its_branch_stays() {
+    let mut sandbox = Sandbox::new("ok");
+    let done = sandbox.worktree("done");
+    fs::write(done.join("b.txt"), "b\n").unwrap();
+    git(&done, &["add", "."]);
+    git(&done, &["commit", "-qm", "b"]);
+    git(&sandbox.main(), &["merge", "-q", "done"]);
+    fs::create_dir(done.join("ignored")).unwrap();
+    fs::write(done.join("ignored/out"), "x").unwrap();
+    sandbox.inside();
+
+    let listed = succeeded(&sandbox.run(&sandbox.main(), &["worktree", "list"]));
+    assert!(
+        listed.contains(&format!("{} [done]: unused", done.display())),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("[develop]: kept, it is the main worktree"),
+        "{listed}"
+    );
+    assert!(done.exists(), "listing removes nothing");
+
+    let said = succeeded(&sandbox.remove("done"));
+    assert!(said.contains("branch done is kept"), "{said}");
+    assert!(
+        said.contains("ignored files went with it: ignored"),
+        "{said}"
+    );
+    assert!(!done.exists());
+    git(&sandbox.main(), &["rev-parse", "-q", "--verify", "done"]);
+}
+
+#[test]
+fn what_git_holds_keeps_a_worktree() {
+    let mut sandbox = Sandbox::new("git");
+    sandbox.inside();
+
+    let ahead = sandbox.worktree("ahead");
+    fs::write(ahead.join("b.txt"), "b\n").unwrap();
+    git(&ahead, &["add", "."]);
+    git(&ahead, &["commit", "-qm", "b"]);
+    sandbox.kept(&ahead, "its branch ahead is not merged into develop");
+
+    let edited = sandbox.worktree("edited");
+    fs::write(edited.join("a.txt"), "changed\n").unwrap();
+    sandbox.kept(&edited, "uncommitted or untracked files: a.txt");
+
+    let new = sandbox.worktree("new");
+    fs::write(new.join("mine.txt"), "mine\n").unwrap();
+    sandbox.kept(&new, "uncommitted or untracked files: mine.txt");
+    assert!(new.join("mine.txt").exists());
+
+    let hidden = sandbox.worktree("hidden");
+    git(&hidden, &["update-index", "--assume-unchanged", "a.txt"]);
+    fs::write(hidden.join("a.txt"), "changed\n").unwrap();
+    sandbox.kept(&hidden, "Git was told not to look at: a.txt");
+
+    let nested = sandbox.worktree("nested");
+    fs::create_dir_all(nested.join("ignored/own")).unwrap();
+    git(&nested.join("ignored/own"), &["init", "-q"]);
+    sandbox.kept(&nested, "a repository of its own");
+
+    let detached = sandbox.worktree("detached");
+    git(&detached, &["checkout", "-q", "--detach"]);
+    sandbox.kept(&detached, "it is on no branch");
+
+    let locked = sandbox.worktree("locked");
+    git(
+        &sandbox.main(),
+        &["worktree", "lock", locked.to_str().unwrap()],
+    );
+    sandbox.kept(&locked, "it is locked");
+
+    let main = sandbox.main();
+    sandbox.kept(&main, "it is the main worktree");
+
+    let own = sandbox.worktree("own");
+    let out = sandbox.run(&own, &["worktree", "remove", "own"]);
+    refused(&out, "you are in it");
+    assert!(own.exists());
+
+    // Merged is told against the branch of where it is called from.
+    let out = sandbox.run(&ahead, &["worktree", "remove", "own"]);
+    succeeded(&out);
+
+    refused(&sandbox.remove("nothing"), "no worktree of this repository");
+
+    git(&main, &["checkout", "-q", "--detach"]);
+    sandbox.kept(&new, "uncommitted");
+    let merged = sandbox.worktree("merged");
+    sandbox.kept(&merged, "no branch is checked out where you are");
+}
+
+#[test]
+fn an_open_terminal_keeps_a_worktree() {
+    let mut sandbox = Sandbox::new("term");
+    sandbox.inside();
+    let reason = "a terminal is open in it";
+
+    let opened = sandbox.worktree("opened");
+    let tab = sandbox.terminal(&opened);
+    sandbox.kept(&opened, reason);
+    // Also once its shell went elsewhere: the session is still of that folder.
+    sandbox.type_in(tab, "cd .. && touch moved");
+    until("cd", || sandbox.root.join("w/moved").exists());
+    sandbox.kept(&opened, reason);
+
+    let visited = sandbox.worktree("visited");
+    let tab = sandbox.terminal(&sandbox.root.join("w"));
+    sandbox.type_in(tab, "cd visited && touch ../there");
+    until("cd", || sandbox.root.join("w/there").exists());
+    sandbox.kept(&visited, reason);
+
+    // Asked for and not yet started.
+    let main = sandbox.main();
+    succeeded(&sandbox.run(&main, &["spawn", "awaited", "do it"]));
+    let awaited = sandbox.root.join("w/repo-worktrees/awaited");
+    sandbox.kept(&awaited, reason);
+}
+
+#[test]
+fn nothing_is_removed_without_knowing_the_terminals_or_with_closing_switched_off() {
+    let mut sandbox = Sandbox::new("off");
+    let done = sandbox.worktree("done");
+    let main = sandbox.main();
+    refused(&sandbox.remove("done"), "not a Pr00fview terminal");
+    refused(
+        &sandbox.run(&main, &["worktree", "list"]),
+        "not a Pr00fview terminal",
+    );
+    assert!(done.exists());
+
+    sandbox.inside();
+    let config = sandbox.root.join("h/pr00fview");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("ai"), "close=off\n").unwrap();
+    sandbox.kept(&done, "the user turned off closing workers");
+    // Listing changes nothing, so it stays.
+    succeeded(&sandbox.run(&main, &["worktree", "list"]));
+}
