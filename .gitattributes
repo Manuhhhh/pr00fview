@@ -1,3 +1,5 @@
 # The tests read files byte by byte: every clone gets the ones that were committed.
 * text=auto eol=lf
 *.cmd text eol=crlf
+# Captured terminal output.
+*.ansi -text
