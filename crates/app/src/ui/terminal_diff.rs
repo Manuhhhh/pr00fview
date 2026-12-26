@@ -713,7 +713,11 @@ impl ReviewView {
         let shown = crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents);
         let tasks = self.tasks_view();
         let button = |id, name, to_tasks: bool| {
+            // Half of the panel each, whatever their words measure.
             segment(id, name, tasks == to_tasks)
+                .flex_1()
+                .flex()
+                .justify_center()
                 .on_click(cx.listener(move |v, _, _, cx| v.choose_beside_view(to_tasks, cx)))
         };
         let buttons = vec![
@@ -725,7 +729,7 @@ impl ReviewView {
                 .flex_none()
                 .px(zpx(12.))
                 .pt(zpx(6.))
-                .child(segments(buttons))
+                .child(segments(buttons).flex_1())
         })
     }
 
