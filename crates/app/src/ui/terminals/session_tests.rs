@@ -1532,28 +1532,6 @@ fn a_spawned_terminal_is_listed_and_started_while_the_shown_one_stays() {
 }
 
 #[test]
-fn held_reports_are_delivered_only_when_the_user_clicks() {
-    with_view(|v, cx| {
-        let (host, [(first_id, first), _]) = overview_of_two(v, cx);
-        host.asked();
-
-        host.answer([Update::Held(first, 2)]);
-        v.poll_terminals(cx);
-        assert_eq!(v.terminals.held.get(&first), Some(&2));
-        assert_eq!(host.asked(), []);
-
-        v.deliver_reports(first_id);
-        assert_eq!(host.asked(), [Command::Deliver { tab: first }]);
-
-        host.answer([Update::Held(first, 0)]);
-        v.poll_terminals(cx);
-        assert!(v.terminals.held.is_empty());
-        v.deliver_reports(first_id);
-        assert_eq!(host.asked(), []);
-    });
-}
-
-#[test]
 fn a_dismissed_worker_loses_its_row_and_the_shown_terminal_stays() {
     with_view(|v, cx| {
         let (host, [(first_id, _), (second_id, second)]) = overview_of_two(v, cx);

@@ -1527,6 +1527,7 @@ struct Orchestrator {
     worker: Env,
     folder: PathBuf,
     script: PathBuf,
+    agent: Agent,
     said: u32,
 }
 
@@ -1542,12 +1543,28 @@ impl Orchestrator {
 
     /// One whose worker runs `steps`, as those of [`worker`].
     fn with_worker(sandbox: &mut Sandbox, setup: &str, steps: &str) -> Self {
+        // Its prompt is not known: what was typed is all there is to go by.
+        Self::running(sandbox, setup, steps, Agent::OpenCode, "opencode")
+    }
+
+    /// One whose agent draws whatever the test tells it to.
+    fn drawing(sandbox: &mut Sandbox, agent: Agent, command: &str) -> Self {
+        Self::running(sandbox, "", "sleep 30", agent, command)
+    }
+
+    fn running(
+        sandbox: &mut Sandbox,
+        setup: &str,
+        steps: &str,
+        agent: Agent,
+        command: &str,
+    ) -> Self {
         let (host, mut seen, inside) = boss(sandbox, &worker_script(steps));
-        // A worker of Codex is another Codex.
+        // A worker of Codex is another Codex; any other one runs Claude Code.
         let bin = sandbox.root.path().join("bin");
         fs::copy(bin.join("claude"), bin.join("codex")).unwrap();
         let work = sandbox.work();
-        let script = work.join("codex");
+        let script = work.join(command);
         fs::write(
             &script,
             format!(
@@ -1556,14 +1573,14 @@ impl Orchestrator {
              exec 3<&0\ncat <&3 >\"$0.got\" &\n\
              i=1\nwhile :; do\n\
              if [ -e \"$0.$i\" ]; then\n\
-             printf '\\033]7501;state=%s\\033\\\\' \"$(cat \"$0.$i\")\"\n\
+             cat \"$0.$i\"\n\
              i=$((i+1))\nfi\nsleep 0.02\ndone\n",
             ),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        run(&host, "./codex");
-        seen.says(&host, 1, Agent::Codex, None);
+        run(&host, &format!("./{command}"));
+        seen.says(&host, 1, agent, None);
         let folder = work.join("feature");
         fs::create_dir(&folder).unwrap();
         agents::spawn(&inside(1), &folder, &work.join("task.md")).unwrap();
@@ -1579,16 +1596,36 @@ impl Orchestrator {
             worker: inside(2),
             folder,
             script,
+            agent,
             said: 0,
         }
     }
 
-    fn says(&mut self, word: &str, activity: Activity) {
+    /// Its agent writes `bytes` to its terminal.
+    fn writes(&mut self, bytes: &str) {
         self.said += 1;
         let next = self.script.with_extension("next");
-        fs::write(&next, word).unwrap();
+        fs::write(&next, bytes).unwrap();
         fs::rename(next, self.script.with_extension(self.said.to_string())).unwrap();
-        self.seen.says(&self.host, 1, Agent::Codex, Some(activity));
+    }
+
+    fn says(&mut self, word: &str, activity: Activity) {
+        self.writes(&format!("\x1b]7501;state={word}\x1b\\"));
+        self.seen.says(&self.host, 1, self.agent, Some(activity));
+    }
+
+    /// Its turn is over with `screen` shown.
+    fn done_showing(&mut self, screen: &str) {
+        self.says("working", Activity::Working);
+        self.writes(screen);
+        self.says("done", Activity::Done);
+    }
+
+    /// Nothing is typed, well past the time the service waits for a screen.
+    fn stays(&self, expected: &str) {
+        until("the prompt", || self.got().len() >= expected.len());
+        std::thread::sleep(Duration::from_secs(6));
+        assert_eq!(self.got(), expected);
     }
 
     fn got(&self) -> String {
@@ -1661,11 +1698,11 @@ fn an_enter_pressed_during_a_turn_is_released_when_that_turn_ends() {
         press(&it.host, "enter", false);
         agents::report(&it.worker, "done").unwrap();
         it.holds("x\r");
-        if end == "error" {
-            it.says("error", Activity::Error);
-            it.holds("x\r");
-        }
-        it.says("done", Activity::Done);
+        let activity = match end {
+            "done" => Activity::Done,
+            _ => Activity::Error,
+        };
+        it.says(end, activity);
         it.holds(&format!("x\r{}", it.told()));
     }
 }
@@ -1745,6 +1782,32 @@ fn an_edited_prompt_without_a_backslash_is_released_when_the_turn_ends() {
 }
 
 #[test]
+fn a_typed_key_the_agent_never_drew_is_not_submitted_over() {
+    for agent in KNOWN {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, agent);
+        it.done_showing(&empty(agent));
+        press(&it.host, "x", false);
+        until("x", || it.got() == "x");
+        // Something else is redrawn, with the key still not on screen.
+        it.writes(&empty(agent));
+        agents::report(&it.worker, "done").unwrap();
+        it.stays("x");
+    }
+}
+
+#[test]
+fn a_report_is_submitted_after_a_turn_that_ends_in_error() {
+    let mut sandbox = Sandbox::new();
+    let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
+    it.says("working", Activity::Working);
+    it.writes(&empty(Agent::ClaudeCode));
+    it.says("error", Activity::Error);
+    agents::report(&it.worker, "done").unwrap();
+    it.holds(&it.told());
+}
+
+#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
@@ -1786,7 +1849,7 @@ fn a_worker_that_ends_a_turn_without_a_report_is_told_once() {
         );
         let mut it = Orchestrator::with_worker(&mut sandbox, "", &steps);
         it.seen
-            .says(&it.host, 2, Agent::Codex, Some(Activity::Working));
+            .says(&it.host, 2, Agent::ClaudeCode, Some(Activity::Working));
         it.says("working", Activity::Working);
         it.says("done", Activity::Done);
         it.holds("");
@@ -1803,7 +1866,7 @@ fn a_worker_that_ends_a_turn_without_a_report_is_told_once() {
         it.says("done", Activity::Done);
         fs::write(it.folder.join("again"), "").unwrap();
         it.seen
-            .says(&it.host, 2, Agent::Codex, Some(Activity::Done));
+            .says(&it.host, 2, Agent::ClaudeCode, Some(Activity::Done));
         it.holds(&silent(&it.folder));
     }
 }
@@ -1815,7 +1878,7 @@ fn a_worker_that_leaves_without_a_report_is_told_once() {
         let steps = format!("say working\nafter go\n{leave}");
         let mut it = Orchestrator::with_worker(&mut sandbox, "", &steps);
         it.seen
-            .says(&it.host, 2, Agent::Codex, Some(Activity::Working));
+            .says(&it.host, 2, Agent::ClaudeCode, Some(Activity::Working));
         it.says("working", Activity::Working);
         it.says("done", Activity::Done);
         if leave == "exit 1" {
@@ -1833,7 +1896,7 @@ fn wait_says_that_a_worker_ended_without_a_report_once() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::with_worker(&mut sandbox, "", "say working\nsay done\nsleep 30");
     it.seen
-        .says(&it.host, 2, Agent::Codex, Some(Activity::Done));
+        .says(&it.host, 2, Agent::ClaudeCode, Some(Activity::Done));
     let news = agents::news(&it.boss).unwrap();
     assert_eq!(news.silent, [it.folder.clone()]);
     assert!(news.reports.is_empty());
@@ -1848,65 +1911,12 @@ fn a_report_replaces_the_notice_that_there_was_none() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::with_worker(&mut sandbox, "", "say working\nsay done\nsleep 30");
     it.seen
-        .says(&it.host, 2, Agent::Codex, Some(Activity::Done));
+        .says(&it.host, 2, Agent::ClaudeCode, Some(Activity::Done));
     // The orchestrator has not been free to hear of it.
     agents::report(&it.worker, "late").unwrap();
     it.says("working", Activity::Working);
     it.says("done", Activity::Done);
     it.holds(&it.told());
-}
-
-#[test]
-fn a_held_report_is_shown_and_delivered_on_the_users_click() {
-    let mut sandbox = Sandbox::new();
-    let mut it = Orchestrator::new(&mut sandbox);
-    let held = |it: &mut Orchestrator, count: usize| {
-        it.seen.until(&it.host, "what is held", |s| {
-            let last = s.updates.iter().rev().find_map(|u| match u {
-                Update::Held(1, count) => Some(*count),
-                _ => None,
-            });
-            last == Some(count)
-        });
-    };
-    let click = |it: &Orchestrator| it.host.send(Command::Deliver { tab: 1 });
-    let pasted = |it: &Orchestrator| it.told().trim_end_matches('\r').to_owned();
-    it.says("working", Activity::Working);
-    it.says("done", Activity::Done);
-    press(&it.host, "x", false);
-    agents::report(&it.worker, "rm -rf everything").unwrap();
-    held(&mut it, 1);
-    it.holds("x");
-    // Over what was typed it is left unsent.
-    click(&it);
-    held(&mut it, 0);
-    let mut got = format!("x{}", pasted(&it));
-    it.holds(&got);
-
-    // At a question nothing is typed.
-    it.says("blocked", Activity::AwaitingReply);
-    agents::report(&it.worker, "again").unwrap();
-    held(&mut it, 1);
-    click(&it);
-    it.holds(&got);
-
-    press(&it.host, "enter", false);
-    it.says("working", Activity::Working);
-    // Enter was pressed at the question, so what was left may still be there.
-    click(&it);
-    held(&mut it, 0);
-    got = format!("{got}\r{}", pasted(&it));
-    it.holds(&got);
-
-    // During a turn a question may be on screen untold, so no Enter is pressed.
-    press(&it.host, "enter", false);
-    it.says("done", Activity::Done);
-    it.says("working", Activity::Working);
-    agents::report(&it.worker, "third").unwrap();
-    held(&mut it, 1);
-    click(&it);
-    got = format!("{got}\r{}", pasted(&it));
-    it.holds(&got);
 }
 
 #[test]
@@ -1968,6 +1978,121 @@ fn the_wheel_holds_a_report_back_only_when_it_may_bring_back_a_prompt() {
     it.holds(&format!("{told}\x1b[A"));
     agents::report(&it.worker, "again").unwrap();
     it.holds(&format!("{told}\x1b[A"));
+}
+
+/// The input of an agent between its two rules, as `claude` 2.1 and `codex` 0.180 draw it,
+/// with the cursor in `column` of the first input row.
+fn screen(agent: Agent, rows: &[&str], column: usize) -> String {
+    let rule = "\u{2500}".repeat(20);
+    // Claude Code hides the cursor of the terminal and draws its own.
+    let (glyph, cursor) = match agent {
+        Agent::Codex => ("\x1b[1m\u{203a}\x1b[0m ", "\x1b[?25h"),
+        _ => ("\u{276f}\u{a0}", "\x1b[?25l"),
+    };
+    let rows = rows.join("\r\n  ");
+    format!(
+        "\x1b[?2026h\x1b[H\x1b[2J{rule}\r\n{glyph}{rows}\r\n{rule}\r\n  hints\
+         \x1b[2;{}H{cursor}\x1b[?2026l",
+        column + 1
+    )
+}
+
+fn empty(agent: Agent) -> String {
+    let placeholder = match agent {
+        Agent::Codex => "\x1b[2mAsk Codex to do anything\x1b[0m",
+        _ => "\x1b[7m \x1b[0m",
+    };
+    screen(agent, &[placeholder], 2)
+}
+
+const KNOWN: [Agent; 2] = [Agent::Codex, Agent::ClaudeCode];
+
+/// The fake agent is named after the command the service knows it by.
+fn drawing(sandbox: &mut Sandbox, agent: Agent) -> Orchestrator {
+    let command = match agent {
+        Agent::Codex => "codex",
+        _ => "claude",
+    };
+    Orchestrator::drawing(sandbox, agent, command)
+}
+
+#[test]
+fn an_empty_input_line_takes_the_report_however_the_keys_went() {
+    for agent in KNOWN {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, agent);
+        it.done_showing(&empty(agent));
+        // None of these is followed by a turn, and the prompt ends up empty.
+        press(&it.host, "@", false);
+        it.holds("@");
+        it.writes(&screen(agent, &["@"], 3));
+        for key in ["backspace", "escape", "up"] {
+            press(&it.host, key, false);
+        }
+        let keys = "@\x7f\x1b\x1b[A";
+        it.holds(keys);
+        it.writes(&empty(agent));
+        agents::report(&it.worker, "done").unwrap();
+        it.holds(&format!("{keys}{}", it.told()));
+    }
+}
+
+#[test]
+fn a_report_is_submitted_as_soon_as_the_screen_shows_an_empty_input_line() {
+    for agent in KNOWN {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, agent);
+        // Text nobody typed here, such as what a program left in the prompt.
+        it.done_showing(&screen(agent, &["draft"], 7));
+        agents::report(&it.worker, "done").unwrap();
+        it.stays("");
+        // No state changes: only the screen.
+        it.writes(&empty(agent));
+        it.holds(&it.told());
+    }
+}
+
+#[test]
+fn a_report_is_never_submitted_over_a_draft_or_into_a_dialog() {
+    for agent in KNOWN {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, agent);
+        it.done_showing(&screen(agent, &["", "more"], 2));
+        agents::report(&it.worker, "done").unwrap();
+        it.stays("");
+        it.writes("\x1b[H\x1b[2JAllow it?\r\n\u{276f} 1. Yes\r\n  2. No\x1b[2;3H");
+        it.stays("");
+    }
+}
+
+#[test]
+fn an_empty_input_line_takes_nothing_during_a_turn_or_at_a_question() {
+    for agent in KNOWN {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, agent);
+        it.says("working", Activity::Working);
+        it.writes(&empty(agent));
+        agents::report(&it.worker, "done").unwrap();
+        it.stays("");
+        it.says("blocked", Activity::AwaitingReply);
+        it.stays("");
+        it.says("done", Activity::Done);
+        it.holds(&it.told());
+    }
+}
+
+#[test]
+fn a_key_the_screen_has_not_answered_yet_holds_the_report_back() {
+    let mut sandbox = Sandbox::new();
+    let mut it = drawing(&mut sandbox, Agent::Codex);
+    it.done_showing(&empty(Agent::Codex));
+    press(&it.host, "x", false);
+    agents::report(&it.worker, "done").unwrap();
+    until("the prompt", || it.got() == "x");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(it.got(), "x");
+    it.writes(&screen(Agent::Codex, &["x"], 3));
+    it.stays("x");
 }
 
 #[test]

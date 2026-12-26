@@ -75,7 +75,6 @@ impl ReviewView {
                     self.terminals.agents.clear();
                     self.terminals.free.clear();
                     self.terminals.commands.clear();
-                    self.terminals.held.clear();
                 }
                 self.terminals.link = link;
             }
@@ -85,7 +84,6 @@ impl ReviewView {
                 // The agents and the free shells follow the snapshot.
                 self.terminals.agents.clear();
                 self.terminals.free.clear();
-                self.terminals.held.clear();
                 // Return to the terminal that was on screen, if it still runs.
                 let visible = self.terminals.restore.take();
                 if !self.terminals.shown
@@ -131,12 +129,6 @@ impl ReviewView {
                 match folder {
                     Some(folder) => self.terminals.free.insert(tab, folder),
                     None => self.terminals.free.remove(&tab),
-                };
-            }
-            Update::Held(tab, count) => {
-                match count {
-                    0 => self.terminals.held.remove(&tab),
-                    count => self.terminals.held.insert(tab, count),
                 };
             }
             Update::Screen(tab, screen) => {

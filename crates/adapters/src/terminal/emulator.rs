@@ -11,7 +11,7 @@ use alacritty_terminal::{
 };
 use pr00fview_core::{
     domain::{
-        agent::Report,
+        agent::{Agent, Report},
         keys::{encode_mouse, encode_wheel},
         screen::{Color, Run, Screen, Style},
     },
@@ -131,6 +131,80 @@ impl Emulator {
 
     pub fn bracketed_paste(&self) -> bool {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// Whether the screen shows that the input line of `agent` is empty, so that Enter after
+    /// a paste sends the paste alone. `None` when how it draws its input is not known.
+    pub fn input_is_empty(&self, agent: Agent) -> Option<bool> {
+        // As drawn by `claude` 2.1 and `codex` 0.180. Claude Code hides the cursor of the
+        // terminal and draws its own; Codex hides it where its input takes no keys.
+        let (glyph, own_cursor) = match agent {
+            Agent::ClaudeCode => ('\u{276f}', true),
+            Agent::Codex => ('\u{203a}', false),
+            _ => return None,
+        };
+        Some(self.shows_empty_input(glyph, own_cursor))
+    }
+
+    /// Whether the input line of `agent` shows something written: a row below a rule, with
+    /// its glyph, the cursor on it, and text that is not a placeholder.
+    pub fn shows_input_text(&self, agent: Agent) -> bool {
+        let (glyph, own_cursor) = match agent {
+            Agent::ClaudeCode => ('\u{276f}', true),
+            Agent::Codex => ('\u{203a}', false),
+            _ => return false,
+        };
+        let grid = self.term.grid();
+        let line = grid.cursor.point.line;
+        if line.0 < 1 || self.term.columns() < 3 {
+            return false;
+        }
+        let above = |c| grid[Line(line.0 - 1)][Column(c)].c == '\u{2500}';
+        let cell = |column: usize| &grid[line][Column(column)];
+        above(0)
+            && above(1)
+            && cell(0).c == glyph
+            && (2..self.term.columns()).any(|column| {
+                let cell = cell(column);
+                !matches!(cell.c, ' ' | '\u{a0}')
+                    && !cell.flags.contains(Flags::DIM)
+                    && !(own_cursor && cell.flags.contains(Flags::INVERSE))
+            })
+    }
+
+    /// The one shape that is empty: between two rules, a row with the glyph, a blank, the
+    /// cursor and at most a dim placeholder. A draft of more rows has no rule right below,
+    /// and a dialog or a panel writes something that is not dim.
+    fn shows_empty_input(&self, glyph: char, own_cursor: bool) -> bool {
+        let grid = self.term.grid();
+        let cursor = grid.cursor.point;
+        let row = cursor.line.0;
+        if cursor.column != Column(2)
+            || row < 1
+            || row as usize + 1 >= self.term.screen_lines()
+            || self.term.columns() < 3
+            || !(own_cursor || self.term.mode().contains(TermMode::SHOW_CURSOR))
+        {
+            return false;
+        }
+        let rule = |line: i32| (0..2).all(|c| grid[Line(line)][Column(c)].c == '\u{2500}');
+        let blank = |c: char| c == ' ' || c == '\u{a0}';
+        let cell = |column: usize| &grid[cursor.line][Column(column)];
+        if !rule(row - 1) || !rule(row + 1) || cell(0).c != glyph || !blank(cell(1).c) {
+            return false;
+        }
+        let written: Vec<usize> = (2..self.term.columns())
+            .filter(|c| !blank(cell(*c).c))
+            .collect();
+        let dim = |column: &usize| cell(*column).flags.contains(Flags::DIM);
+        written.iter().all(|column| {
+            // A drawn cursor is on the first letter of the placeholder, and need not be dim.
+            dim(column)
+                || own_cursor
+                    && *column == 2
+                    && cell(2).flags.contains(Flags::INVERSE)
+                    && written.len() > 1
+        })
     }
 
     /// A full-screen program without mouse support, where the wheel sends arrows.
@@ -410,6 +484,55 @@ mod tests {
         term.resize(40, 5);
         assert!(term.screen().text().starts_with("copy this text"));
         assert_eq!(term.screen().columns, 40);
+    }
+
+    #[test]
+    fn only_an_input_line_with_nothing_but_a_dim_placeholder_is_empty() {
+        let rule = "\u{2500}".repeat(20);
+        // Rows between the rules, and where the cursor is in them.
+        let shown = |agent, rows: &str, row: u16, column: u16| {
+            let (glyph, cursor) = match agent {
+                Agent::Codex => ("\x1b[1m\u{203a}\x1b[0m ", "\x1b[?25h"),
+                _ => ("\u{276f}\u{a0}", "\x1b[?25l"),
+            };
+            let mut term = Emulator::new(40, 10);
+            let screen = format!(
+                "{rule}\r\n{glyph}{rows}\r\n{rule}\r\n  hints\x1b[{};{}H{cursor}",
+                row + 2,
+                column + 1
+            );
+            term.feed(screen.as_bytes());
+            term.input_is_empty(agent)
+        };
+        for agent in [Agent::Codex, Agent::ClaudeCode] {
+            let empty = |rows, row, column| shown(agent, rows, row, column) == Some(true);
+            assert!(empty("", 0, 2), "{agent:?}");
+            assert!(empty("\x1b[2mAsk anything\x1b[0m", 0, 2), "{agent:?}");
+            // A draft, spaces, one letter with the cursor moved before it, a shell command.
+            assert!(!empty("hello", 0, 7), "{agent:?}");
+            assert!(!empty("hello", 0, 2), "{agent:?}");
+            assert!(!empty("   ", 0, 5), "{agent:?}");
+            assert!(!empty("\x1b[7mx\x1b[0m", 0, 2), "{agent:?}");
+            assert!(!empty("[Image #1]", 0, 2), "{agent:?}");
+            // More rows: below the cursor, above it, and a line continuation.
+            assert!(!empty("\r\n  more", 0, 2), "{agent:?}");
+            assert!(!empty("\r\n", 0, 2), "{agent:?}");
+            assert!(!empty("ab\r\n  ", 1, 2), "{agent:?}");
+            assert!(!empty("\\\r\n  ", 1, 2), "{agent:?}");
+            // Grey that is not dim, as the panel of agents of Claude Code writes.
+            assert!(!empty("\x1b[7md\x1b[0m\x1b[38;5;248mescribe\x1b[0m", 0, 2));
+            // The cursor elsewhere, as in a search of the history.
+            assert!(!empty("", 3, 10), "{agent:?}");
+        }
+        // Claude Code draws its cursor on the first letter of the placeholder.
+        let drawn = "\x1b[7mT\x1b[0;2mry this\x1b[0m";
+        assert_eq!(shown(Agent::ClaudeCode, drawn, 0, 2), Some(true));
+        assert_eq!(shown(Agent::Codex, drawn, 0, 2), Some(false));
+        // Another glyph, such as the one of its shell mode, or a choice with no rules.
+        let mut term = Emulator::new(40, 10);
+        term.feed("\u{276f} 1. Yes\r\n  2. No\x1b[1;3H".as_bytes());
+        assert_eq!(term.input_is_empty(Agent::ClaudeCode), Some(false));
+        assert_eq!(term.input_is_empty(Agent::OpenCode), None);
     }
 
     #[test]

@@ -141,6 +141,9 @@ struct Terminal {
     /// An Enter may have sent nothing, so only a new turn takes it: an `@` may have opened
     /// a completion, or an edit may have left the cursor after a `\`.
     doubtful: bool,
+    /// Text went to its agent that has not been seen in the input line: until it is, or a
+    /// turn begins, a line that looks empty may only be one not drawn yet.
+    undrawn: bool,
 }
 
 impl Terminal {
@@ -167,6 +170,16 @@ impl Terminal {
         (self.typed.elapsed() >= SETTLED && pty::at_prompt(&self.master, &self.leader))
             .then(|| self.cwd())
             .flatten()
+    }
+
+    /// Whether a paste and Enter would send the paste alone. The screen of an agent whose
+    /// prompt is known says so, however the keys went; of others, only what was typed does.
+    fn prompt_free(&self) -> bool {
+        let agent = self.presence.map(|p| p.agent);
+        match agent.and_then(|agent| self.emulator.input_is_empty(agent)) {
+            Some(empty) => empty && !self.undrawn,
+            None => self.draft.is_none() && !self.answering,
+        }
     }
 
     /// What runs below its agent. Read when asked, sent to who asked and not kept.
@@ -231,8 +244,6 @@ struct Service {
     probed: Instant,
     spawned: Vec<orchestration::Spawned>,
     reports: Vec<orchestration::Report>,
-    /// How many reports the windows were last told wait for each terminal.
-    held: HashMap<Name, usize>,
     /// Workers that were closed. A window that was not there to hear of it is told when it
     /// connects, or it would keep their rows.
     dismissed: Vec<Name>,
@@ -392,9 +403,6 @@ impl Service {
             // any program of the user can say so, so this is not a sandbox.
             Command::Commands(action) if window => self.command_action(action),
             Command::Commands(_) => {}
-            // The user's click: no program may stand in for it.
-            Command::Deliver { tab } if window => self.deliver_held(&(list, tab)),
-            Command::Deliver { .. } => {}
             Command::Connect => {
                 client.window = true;
                 let records = self
@@ -414,7 +422,6 @@ impl Service {
                     self.send(id, &Update::Dismiss(tab));
                 }
                 self.send_commands(id);
-                self.send_held(id, &list);
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -598,6 +605,8 @@ impl Service {
             .map_err(|_| Refusal::NotReady)?;
         terminal.wrote(Draft::Unsent);
         terminal.typed_text(message);
+        terminal.undrawn = true;
+        terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
         }
@@ -670,6 +679,7 @@ impl Service {
             escaped: false,
             backslash: false,
             doubtful: false,
+            undrawn: false,
         })
     }
 
@@ -692,6 +702,9 @@ impl Service {
                 activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
             let ended = matches!(activity, Some(Activity::Done | Activity::Error))
                 && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
+            if began {
+                terminal.undrawn = false;
+            }
             if moved
                 && (began || ended && !terminal.doubtful)
                 && terminal.draft == Some(Draft::Submitted)
@@ -861,6 +874,10 @@ impl Service {
             let text = if press.key == "enter" { "" } else { text };
             if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
                 terminal.typed_text(text);
+                // Ctrl+V attaches what the clipboard holds.
+                let writes = !(press.control || press.alt) && text.chars().count() == 1;
+                terminal.undrawn |=
+                    writes || press.key == "space" || press.control && press.key == "v";
             }
         }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
@@ -874,6 +891,7 @@ impl Service {
         self.wrote(name.as_ref(), Draft::Unsent);
         if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
             terminal.typed_text(text);
+            terminal.undrawn = true;
         }
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
@@ -915,7 +933,9 @@ impl Service {
         };
         match bytes {
             Some(bytes) => {
-                let _ = terminal.input.try_send(bytes);
+                if terminal.input.try_send(bytes).is_ok() {
+                    terminal.typed = Instant::now();
+                }
             }
             None => self.scroll(name, lines),
         }
@@ -937,6 +957,13 @@ impl Service {
         };
         terminal.printed = Instant::now();
         let reports = terminal.emulator.feed(bytes);
+        if terminal.undrawn
+            && terminal
+                .presence
+                .is_some_and(|p| terminal.emulator.shows_input_text(p.agent))
+        {
+            terminal.undrawn = false;
+        }
         let replies = terminal.emulator.take_replies();
         if !replies.is_empty() {
             let _ = terminal.input.try_send(replies);
@@ -1008,7 +1035,6 @@ impl Service {
             }
         }
         self.tell_reports();
-        self.tell_held();
         self.watch_commands();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
@@ -1107,7 +1133,6 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
         spawned: Vec::new(),
         reports: Vec::new(),
-        held: HashMap::new(),
         dismissed: Vec::new(),
         commands: commands::Commands::load(),
     };
