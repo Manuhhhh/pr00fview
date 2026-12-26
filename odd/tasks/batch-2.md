@@ -16,7 +16,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S8.** Integrated agent mode (docs/agent-integrations.md), then a resource monitor that postpones commands, in that mode only.
 - **S9.** Follow-ups of the review of batch 1: `close` acts on a worker with no reported state and selects by folder; `Dismiss` is lost with no window; a report line can stall after some Enter or wheel input; a flaky 200 ms wait test.
 - **S10.** "quiero que los subagentes de un orquetstador se puedan contraer para no mostrar todos": an orchestrator's workers can be collapsed in the terminal lists. "Y uno de estos por sesion, no por agente" (screenshot of the collapsed rail showing P, F, F): the rail has one icon per session, the orchestrator's with its workers in it (assumption), which still signals a worker that needs you or failed.
-- **S11.** Advisories of the wave A review: an unreadable task list renews the notice every 2 s and drops the last list read; a failed worktree listing looks like a folder outside Git; no process test covers `report` marking a task.
+- **S11.** Advisories of the wave A review: an unreadable task list renews the notice every 2 s and drops the last list read; a failed worktree listing looks like a folder outside Git; no process test covers `report` marking a task. From the T8 review: pending dismissals live only in the service's memory and README promises more than that; a test in session_tests.rs writes its expectation after the switch it checks.
 - **S12.** "quizas mas que workspaces se podrian llamar work branches o algo asi", then "Vamos con sessions": the terminal workspaces of the side bar are called **Sessions** in the interface and the docs. Opened folders keep their name.
 - **S13.** (amends S6) "Cuando el ide tenga el umbral de tiempo, que el orquestador pueda decidir si cortar el proceso o no (quizas tardo mas porque se borro target y hubo que reconstruir la cache), que el orquestador juzgue eso": passing the limit never stops a command by itself. The orchestrator is told, with what it needs to judge (command, elapsed, usual longest, processor time), and can stop it or leave it running; the user can always stop it. Assumption: a command with no orchestrator only warns.
 - **S14.** "Saca este simbolo el principal" (screenshot: the "1" and turning mark at the lower right of the orchestrator's row, above its workers): the orchestrator's row, the one with workers, does not show that count and mark (assumption); the workers' rows keep it.
@@ -34,11 +34,11 @@ Wave A (independent):
 - T1 (S1) worker. done, 1ba2ad0
 - T2 (S2) worker. done, be8b533
 - T3 (S3) worker. done, 3bc215e
-- T8 (S9) worker. running on fix/orchestration-follow-ups
-- T9 (S10) worker. running on feat/collapse-workers
+- T8 (S9) worker. done, reviewed
+- T9 (S10) worker. done, 23a90ae; rail icon per session moved to T11
 
 - T10 (S11) pending; with wave B
-- T11 (S12, S14) inline, after T8 and T9 are integrated (same files). pending
+- T11 (S10 rail, S12, S14) inline. done, 00c4e90
 
 Wave B:
 - T4 (S4) pending
