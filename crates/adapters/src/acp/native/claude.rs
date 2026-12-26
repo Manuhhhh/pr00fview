@@ -5,7 +5,7 @@ use pr00fview_core::domain::session::{
     Ask, Choice, Happened, MAX_ASKS, Model, Options, Slash, ToolState, Usage, YOLO,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const ARGS: &[&str] = &[
     "--print",
@@ -44,6 +44,8 @@ pub(crate) fn chosen(options: &Options, resume: Option<&str>) -> Vec<String> {
 #[derive(Default)]
 pub(super) struct Claude {
     active: bool,
+    /// Whether the user has prompted it: before that no turn is its own.
+    prompted: bool,
     cancelling: bool,
     message: String,
     streamed: usize,
@@ -53,6 +55,8 @@ pub(super) struct Claude {
     /// The permission that waits to leave plan mode.
     plan: Option<u64>,
     usage: Usage,
+    /// Subagents that may still ask for a permission after the turn ended.
+    subagents: HashSet<String>,
 }
 
 /// The commands and models the initialization answers.
@@ -83,6 +87,22 @@ fn catalog(answer: &Value) -> Happened {
             .filter(|model| !model.id.is_empty())
             .collect(),
     }
+}
+
+/// A tool by its name and what it was called on.
+fn called(name: &str, input: &Value) -> String {
+    let on = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "description",
+        "url",
+        "query",
+    ]
+    .iter()
+    .find_map(|key| input[key].as_str());
+    on.map_or_else(|| name.into(), |on| format!("{name} · {on}"))
 }
 
 fn control(id: &str, subtype: &str) -> Action {
@@ -118,7 +138,11 @@ impl Claude {
             return Ok(permission(id, None));
         };
         let input = &req["input"];
-        if !self.active || self.cancelling || !input.is_object() || self.pending.len() >= MAX_ASKS {
+        if (!self.active && self.subagents.is_empty())
+            || self.cancelling
+            || !input.is_object()
+            || self.pending.len() >= MAX_ASKS
+        {
             return Ok(permission(id, None));
         }
         // Show exactly the input sent back on approval. No suggested persistent rules.
@@ -174,10 +198,51 @@ impl Claude {
         }
     }
 
+    /// What the system says of the turns and of the tasks it runs aside.
+    fn system(&mut self, frame: &Value, out: &mut Vec<Action>) {
+        let text = |key: &str| frame[key].as_str().map(String::from);
+        let id = text("task_id").unwrap_or_default();
+        match frame["subtype"].as_str() {
+            Some("init") => {
+                let session = text("session_id");
+                out.extend(session.map(|id| Action::Tell(Happened::Session(id))));
+                // Each turn opens with it: one nobody prompted is the agent's own.
+                if self.prompted && !self.active {
+                    self.active = true;
+                    self.said = false;
+                    self.streamed = 0;
+                    out.push(Action::Tell(Happened::Resumed));
+                }
+            }
+            Some("task_started") if frame["task_type"] == "local_agent" => {
+                self.subagents.insert(id.clone());
+                out.push(Action::Tell(Happened::Subagent {
+                    id,
+                    title: text("description"),
+                    doing: None,
+                }));
+            }
+            Some("task_progress") if self.subagents.contains(&id) => {
+                out.push(Action::Tell(Happened::Subagent {
+                    id,
+                    title: None,
+                    doing: text("description"),
+                }));
+            }
+            Some("task_notification") if self.subagents.remove(&id) => {
+                out.push(Action::Tell(Happened::SubagentEnded(id)));
+            }
+            _ => {}
+        }
+    }
+
     fn message(&mut self, frame: &Value, out: &mut Vec<Action>) {
+        // What a subagent does is told as its progress, not as part of this conversation.
+        if !frame["parent_tool_use_id"].is_null() {
+            return;
+        }
         let message = &frame["message"];
-        // What a subagent used is not in this conversation's context.
-        if frame["type"] == "assistant" && frame["parent_tool_use_id"].is_null() {
+        if frame["type"] == "assistant" {
             let used = &message["usage"];
             let context = [
                 "input_tokens",
@@ -212,7 +277,9 @@ impl Claude {
                 }
                 Some("tool_use") if frame["type"] == "assistant" => (
                     &block["id"],
-                    block["name"].as_str().map(String::from),
+                    block["name"]
+                        .as_str()
+                        .map(|name| called(name, &block["input"])),
                     ToolState::Running,
                 ),
                 Some("tool_result") => (
@@ -262,21 +329,39 @@ impl Claude {
             Some("control_request") => out.push(self.request(&frame)?),
             Some("rate_limit_event") => {
                 let info = &frame["rate_limit_info"];
-                // Without a figure nothing is shown: it is never estimated.
-                if let Some(used) = info["utilization"].as_f64() {
-                    let used = Some((used * 100.).round().clamp(0., 100.) as u8);
-                    match info["rateLimitType"].as_str() {
-                        Some("five_hour") => self.usage.five_hour = used,
-                        Some("seven_day") => self.usage.weekly = used,
-                        _ => return Ok(()),
-                    }
+                let windows = &info["unifiedWindows"];
+                let mut told = false;
+                for (name, used, resets) in [
+                    (
+                        "five_hour",
+                        &mut self.usage.five_hour,
+                        &mut self.usage.five_hour_resets,
+                    ),
+                    (
+                        "seven_day",
+                        &mut self.usage.weekly,
+                        &mut self.usage.weekly_resets,
+                    ),
+                ] {
+                    // Older versions name one window at a time, at the top.
+                    let window = match windows[name].is_object() {
+                        true => &windows[name],
+                        false if info["rateLimitType"] == name => info,
+                        false => continue,
+                    };
+                    // Without a figure nothing is shown: it is never estimated.
+                    let Some(share) = window["utilization"].as_f64() else {
+                        continue;
+                    };
+                    *used = Some((share * 100.).round().clamp(0., 100.) as u8);
+                    *resets = window["resetsAt"].as_u64().unwrap_or(0);
+                    told = true;
+                }
+                if told {
                     out.push(Action::Tell(Happened::Usage(self.usage)));
                 }
             }
-            Some("system") if frame["subtype"] == "init" => {
-                let id = frame["session_id"].as_str();
-                out.extend(id.map(|id| Action::Tell(Happened::Session(id.into()))));
-            }
+            Some("system") => self.system(&frame, out),
             Some("control_cancel_request") => {
                 let withdrawn = self
                     .pending
@@ -287,7 +372,9 @@ impl Claude {
                     out.push(Action::Tell(Happened::Withdrawn(ask)));
                 }
             }
-            Some("stream_event") if self.active => self.stream(&frame["event"], out),
+            Some("stream_event") if self.active && frame["parent_tool_use_id"].is_null() => {
+                self.stream(&frame["event"], out);
+            }
             Some("assistant" | "user") if self.active => self.message(&frame, out),
             Some("result") if self.active => {
                 let result = frame["result"].as_str().unwrap_or_default();
@@ -315,7 +402,9 @@ impl Claude {
                     None
                 };
                 self.active = false;
-                self.pending.clear();
+                if self.subagents.is_empty() {
+                    self.pending.clear();
+                }
                 let windows = frame["modelUsage"].as_object().into_iter().flatten();
                 let window = windows
                     .filter_map(|(_, model)| model["contextWindow"].as_u64())
@@ -343,6 +432,7 @@ impl Protocol for Claude {
             Input::Start(_) => out.push(control("init", "initialize")),
             Input::Prompt(text) => {
                 self.active = true;
+                self.prompted = true;
                 self.cancelling = false;
                 self.said = false;
                 self.message.clear();
@@ -571,5 +661,53 @@ mod tests {
         }
         let skip = Input::Mode("bypassPermissions".into());
         assert!(session.handle(skip).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_subagent_does_is_followed_past_the_turn_that_started_it() {
+        let mut session = turn();
+        let mut told = |frame| session.handle(Input::Frame(frame)).unwrap();
+        let used = told(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"u","name":"Bash","input":{"command":"ls"}}]}}));
+        assert!(
+            matches!(used.as_slice(), [Action::Tell(Happened::Tool { title, .. })]
+            if title.as_deref() == Some("Bash · ls"))
+        );
+        let started = told(
+            json!({"type":"system","subtype":"task_started","task_id":"a",
+            "task_type":"local_agent","description":"look"}),
+        );
+        assert!(matches!(
+            started.as_slice(),
+            [Action::Tell(Happened::Subagent { .. })]
+        ));
+        let inner = told(json!({"type":"assistant","parent_tool_use_id":"u",
+            "message":{"content":[{"type":"text","text":"inner"}]}}));
+        assert!(inner.is_empty());
+        told(json!({"type":"result","subtype":"success","result":"ok"}));
+        // Its permission is asked, though the turn is over.
+        let asked = told(json!({"type":"control_request","request_id":"r",
+            "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"pwd"}}}));
+        assert!(matches!(
+            asked.as_slice(),
+            [Action::Tell(Happened::Asked(_))]
+        ));
+        let ended = told(json!({"type":"system","subtype":"task_notification","task_id":"a"}));
+        assert!(matches!(
+            ended.as_slice(),
+            [Action::Tell(Happened::SubagentEnded(_))]
+        ));
+        let resumed = told(json!({"type":"system","subtype":"init"}));
+        assert!(matches!(
+            resumed.as_slice(),
+            [Action::Tell(Happened::Resumed)]
+        ));
+        let windows = json!({"five_hour":{"utilization":0.5,"resetsAt":9}});
+        let limits =
+            told(json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":windows}}));
+        assert!(
+            matches!(limits.as_slice(), [Action::Tell(Happened::Usage(u))]
+            if u.five_hour == Some(50) && u.five_hour_resets == 9 && u.weekly.is_none())
+        );
     }
 }

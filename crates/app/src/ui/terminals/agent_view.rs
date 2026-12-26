@@ -218,11 +218,18 @@ fn used(usage: Usage) -> String {
     if usage.cost > 0 {
         said.push(format!("${:.2}", usage.cost as f64 / 1e6));
     }
+    let now = seconds();
+    let resets = |said: String, at: u64| match left(at, now) {
+        Some(time) => localize!("{said} (reinicia en {time})", "{said} (resets in {time})"),
+        None => said,
+    };
     if let Some(percent) = usage.five_hour {
-        said.push(localize!("5 h {percent}%", "5h {percent}%"));
+        let limit = localize!("5 h {percent}%", "5h {percent}%");
+        said.push(resets(limit, usage.five_hour_resets));
     }
     if let Some(percent) = usage.weekly {
-        said.push(localize!("Semana {percent}%", "Week {percent}%"));
+        let limit = localize!("Semana {percent}%", "Week {percent}%");
+        said.push(resets(limit, usage.weekly_resets));
     }
     said.join(" · ")
 }
@@ -233,6 +240,51 @@ fn elapsed(seconds: u64) -> String {
         0..60 => format!("{seconds}s"),
         _ => format!("{}m {:02}s", seconds / 60, seconds % 60),
     }
+}
+
+/// How long until a limit starts over, when the agent says when.
+fn left(resets: u64, now: u64) -> Option<String> {
+    let minutes = resets.checked_sub(now).filter(|_| resets > 0)? / 60;
+    Some(match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, minutes) => format!("{hours}h {minutes:02}m"),
+        (days, hours, _) => format!("{days}d {hours}h"),
+    })
+}
+
+/// The subagents at work, which may go on after the turn.
+fn subagents(c: &Conversation) -> Div {
+    let now = seconds();
+    div()
+        .flex()
+        .flex_col()
+        .gap(zpx(4.))
+        .children(c.subagents.iter().map(|s| {
+            let time = (s.since > 0).then(|| elapsed(now.saturating_sub(s.since)));
+            let said = [Some(s.title.clone()), Some(s.doing.clone()), time];
+            let said: Vec<String> = said
+                .into_iter()
+                .flatten()
+                .filter(|p| !p.is_empty())
+                .collect();
+            row()
+                .min_w_0()
+                .gap(zpx(8.))
+                .text_size(zpx(12.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(ink::amber()))
+                        .child(tr("Subagente", "Subagent")),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(ink::muted()))
+                        .child(said.join(" · ")),
+                )
+        }))
 }
 
 /// The sign of a turn under way: what it does now, and for how long.
@@ -281,11 +333,7 @@ struct Editing {
 impl Editing {
     fn new(c: &Conversation, text: String) -> Self {
         let (queued, sent) = Self::count(c, &text);
-        Self {
-            text,
-            queued,
-            sent,
-        }
+        Self { text, queued, sent }
     }
 
     fn count(c: &Conversation, text: &str) -> (usize, usize) {
@@ -336,12 +384,24 @@ fn note(text: impl Into<gpui::SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-fn tool(title: &str, state: ToolState) -> Div {
+fn seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |since| since.as_secs())
+}
+
+fn tool(title: &str, state: ToolState, since: u64, took: Option<u64>) -> Div {
+    let kind = state;
     let (state, color) = match state {
         ToolState::Pending => (tr("pendiente", "pending"), ink::muted()),
         ToolState::Running => (tr("en curso", "running"), ink::amber()),
         ToolState::Done => (tr("terminó", "done"), ink::muted()),
         ToolState::Failed => (tr("falló", "failed"), ink::red()),
+    };
+    let running = matches!(kind, ToolState::Running) && since > 0;
+    let time = took.or(running.then(|| seconds().saturating_sub(since)));
+    let state = match time {
+        Some(time) => format!("{state} · {}", elapsed(time)),
+        None => state.to_owned(),
     };
     row()
         .min_w_0()
@@ -413,7 +473,7 @@ impl ReviewView {
         let working = conversation.phase == Phase::Working;
         self.terminals.talks.shown = Some((tab, conversation));
         self.read_messages(cx);
-        if working {
+        if working || !self.chat_idle() {
             self.tick_chat(cx);
         }
     }
@@ -427,7 +487,10 @@ impl ReviewView {
         if queued >= editing.queued {
             self.terminals.talks.editing.insert(tab, editing);
         } else if sent > editing.sent {
-            let late = tr("El mensaje ya se había enviado", "The message was already sent");
+            let late = tr(
+                "El mensaje ya se había enviado",
+                "The message was already sent",
+            );
             self.notice = Some(late.into());
         } else if let Some(input) = self.terminals.talks.prompts.get(&tab) {
             input.update(cx, |input, cx| {
@@ -435,6 +498,12 @@ impl ReviewView {
                 input.type_text(&format!("{joint}{}", editing.text), cx);
             });
         }
+    }
+
+    /// Whether no subagent of the conversation on screen is at work.
+    fn chat_idle(&self) -> bool {
+        let shown = self.terminals.talks.shown.as_ref();
+        shown.is_none_or(|(_, c)| c.subagents.is_empty())
     }
 
     /// Redraws while the turn on screen goes on.
@@ -451,10 +520,10 @@ impl ReviewView {
                         .then(|| v.integrated_tab())
                         .flatten();
                     let talks = &mut v.terminals.talks;
-                    let working = talks
-                        .shown
-                        .as_ref()
-                        .is_some_and(|(on, c)| Some(*on) == seen && c.phase == Phase::Working);
+                    let working = talks.shown.as_ref().is_some_and(|(on, c)| {
+                        let busy = c.phase == Phase::Working || !c.subagents.is_empty();
+                        Some(*on) == seen && busy
+                    });
                     talks.ticking = working;
                     cx.notify();
                     working
@@ -631,7 +700,9 @@ impl ReviewView {
         }
         // What would not fit in the queue stays in the box.
         let shown = self.terminals.talks.shown.as_ref();
-        if shown.is_some_and(|(_, c)| matches!(c.phase, Phase::Working | Phase::Starting) && !c.fits(&text)) {
+        if shown.is_some_and(|(_, c)| {
+            matches!(c.phase, Phase::Working | Phase::Starting) && !c.fits(&text)
+        }) {
             self.notice = Some(tr("La cola está llena", "The queue is full").into());
             cx.notify();
             return;
@@ -1166,7 +1237,9 @@ impl ReviewView {
                         // While it grows, what was read of its start stands.
                         text.starts_with(&read.0)
                     }) {
-                        Some((_, blocks)) => markdown::message(self, at, blocks, (cx.entity(), place)),
+                        Some((_, blocks)) => {
+                            markdown::message(self, at, blocks, (cx.entity(), place))
+                        }
                         None => div().child(text.clone()),
                     },
                 )
@@ -1201,7 +1274,13 @@ impl ReviewView {
                     .when(open, |el| {
                         el.pl(zpx(2.))
                             .children(group.iter().filter_map(|entry| match entry {
-                                Entry::Tool { title, state, .. } => Some(tool(title, *state)),
+                                Entry::Tool {
+                                    title,
+                                    state,
+                                    since,
+                                    took,
+                                    ..
+                                } => Some(tool(title, *state, *since, *took)),
                                 _ => None,
                             }))
                     })
@@ -1241,16 +1320,18 @@ impl ReviewView {
                 .child(note(tr("En cola", "Queued"), ink::muted()).flex_none())
                 .child(div().flex_1().min_w_0().truncate().child(first))
                 .child(
-                    action("agent-queue-edit", at, tr("Editar", "Edit"))
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                    action("agent-queue-edit", at, tr("Editar", "Edit")).on_click(cx.listener(
+                        move |v, _, _, cx| {
                             v.chat_unqueue(tab, at, true, cx);
-                        })),
+                        },
+                    )),
                 )
                 .child(
-                    action("agent-queue-remove", at, tr("Quitar", "Remove"))
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                    action("agent-queue-remove", at, tr("Quitar", "Remove")).on_click(cx.listener(
+                        move |v, _, _, cx| {
                             v.chat_unqueue(tab, at, false, cx);
-                        })),
+                        },
+                    )),
                 )
         });
         Some(
@@ -1313,14 +1394,12 @@ impl ReviewView {
         if phase == Some(Phase::Working) {
             // During a turn what is written is queued.
             buttons_in_box.extend(written.then(send));
-            buttons_in_box.push(
-                round("agent-stop", Icon::Close, ink::amber()).on_click(cx.listener(
-                    move |v, _, _, _| {
-                        v.terminals
-                            .command(Command::Agent(AgentCommand::Cancel { tab }));
-                    },
-                )),
-            );
+            buttons_in_box.push(round("agent-stop", Icon::Close, ink::amber()).on_click(
+                cx.listener(move |v, _, _, _| {
+                    v.terminals
+                        .command(Command::Agent(AgentCommand::Cancel { tab }));
+                }),
+            ));
         } else if phase == Some(Phase::Ready) {
             buttons_in_box.push(send());
         }
@@ -1498,6 +1577,9 @@ impl ReviewView {
                 let armed = armed.is_some_and(|(on, at)| on == tab && at.elapsed() < AGAIN);
                 column(working(c, armed))
             });
+        let aside = conversation
+            .filter(|c| !c.subagents.is_empty())
+            .map(|c| column(subagents(c)));
         let asks: Vec<Div> = conversation
             .iter()
             .flat_map(|c| &c.asks)
@@ -1539,7 +1621,8 @@ impl ReviewView {
                         .overflow_y_scroll()
                         .track_scroll(&talks.scroll)
                         .children(said)
-                        .children(working),
+                        .children(working)
+                        .children(aside),
                 )
             })
             .children(asks)

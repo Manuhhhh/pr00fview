@@ -43,6 +43,10 @@ pub enum Entry {
         id: String,
         title: String,
         state: ToolState,
+        /// When it began to run, in seconds since the Unix epoch; 0 when not known.
+        since: u64,
+        /// The seconds it took, once over.
+        took: Option<u64>,
     },
     /// The turn or the session did not end normally; holds why, in the agent's words.
     Notice(String),
@@ -117,6 +121,9 @@ pub struct Usage {
     /// Percent used of the account's five hour and weekly limits, when the agent says.
     pub five_hour: Option<u8>,
     pub weekly: Option<u8>,
+    /// When each limit starts over, in seconds since the Unix epoch; 0 when not said.
+    pub five_hour_resets: u64,
+    pub weekly_resets: u64,
 }
 
 /// A conversation that ended or was left, which can be continued.
@@ -124,6 +131,16 @@ pub struct Usage {
 pub struct Past {
     pub id: String,
     pub title: String,
+}
+
+/// A subagent at work, which may go on after the turn that started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subagent {
+    pub id: String,
+    pub title: String,
+    /// What it does now, as last said; empty when not said.
+    pub doing: String,
+    pub since: u64,
 }
 
 /// What the agent's side reports.
@@ -140,6 +157,15 @@ pub enum Happened {
         state: Option<ToolState>,
     },
     Asked(Ask),
+    /// A subagent started, or says what it does now.
+    Subagent {
+        id: String,
+        title: Option<String>,
+        doing: Option<String>,
+    },
+    SubagentEnded(String),
+    /// The agent began a turn by itself, as when a subagent ends.
+    Resumed,
     /// What it can be asked to do and to run as.
     Catalog {
         commands: Vec<Slash>,
@@ -180,6 +206,7 @@ pub struct Conversation {
     pub queued: Vec<String>,
     /// When the turn began, in seconds since the Unix epoch; 0 when not known.
     pub since: u64,
+    pub subagents: Vec<Subagent>,
 }
 
 /// At most `limit` bytes, cut between characters.
@@ -261,6 +288,32 @@ impl Conversation {
         ready.then(|| self.queued.remove(0))
     }
 
+    /// Dates what began or ended since the last call, `now` in seconds since the Unix epoch.
+    pub fn stamp(&mut self, now: u64) {
+        if self.phase == Phase::Working && self.since == 0 {
+            self.since = now;
+        }
+        for entry in &mut self.entries {
+            if let Entry::Tool {
+                state, since, took, ..
+            } = entry
+            {
+                match state {
+                    ToolState::Running if *since == 0 => *since = now,
+                    ToolState::Done | ToolState::Failed if *since > 0 && took.is_none() => {
+                        *took = Some(now.saturating_sub(*since));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for subagent in &mut self.subagents {
+            if subagent.since == 0 {
+                subagent.since = now;
+            }
+        }
+    }
+
     /// Takes the user's answer to the permission `ask`; false unless it is still waiting and
     /// `choice` is one of its own.
     pub fn answer(&mut self, ask: u64, choice: &str) -> bool {
@@ -337,6 +390,8 @@ impl Conversation {
                     cost: kept(usage.cost, old.cost),
                     five_hour: usage.five_hour.or(old.five_hour),
                     weekly: usage.weekly.or(old.weekly),
+                    five_hour_resets: kept(usage.five_hour_resets, old.five_hour_resets),
+                    weekly_resets: kept(usage.weekly_resets, old.weekly_resets),
                 });
             }
             Happened::ModeEnded => self.options.mode = None,
@@ -367,6 +422,7 @@ impl Conversation {
                         id: own,
                         title,
                         state,
+                        ..
                     } if *own == id => Some((title, state)),
                     _ => None,
                 });
@@ -383,6 +439,8 @@ impl Conversation {
                         title: label(title.as_deref().unwrap_or(&id)),
                         state: state.unwrap_or(ToolState::Pending),
                         id,
+                        since: 0,
+                        took: None,
                     }),
                 }
             }
@@ -403,9 +461,40 @@ impl Conversation {
                 ask.choices.truncate(MAX_CHOICES);
                 self.asks.push(ask);
             }
+            Happened::Subagent {
+                mut id,
+                title,
+                doing,
+            } => {
+                cut(&mut id, MAX_LABEL);
+                if let Some(known) = self.subagents.iter_mut().find(|s| s.id == id) {
+                    if let Some(doing) = doing {
+                        known.doing = label(&doing);
+                    }
+                } else if let Some(title) = title
+                    && self.subagents.len() < MAX_CHOICES
+                {
+                    self.subagents.push(Subagent {
+                        id,
+                        title: label(&title),
+                        doing: String::new(),
+                        since: 0,
+                    });
+                }
+            }
+            Happened::SubagentEnded(id) => self.subagents.retain(|s| s.id != id),
+            Happened::Resumed => {
+                if self.phase == Phase::Ready {
+                    self.phase = Phase::Working;
+                    self.since = 0;
+                }
+            }
             Happened::Stopped { why } => {
                 self.phase = Phase::Ready;
-                self.asks.clear();
+                // A subagent that goes on may still wait for its permission.
+                if self.subagents.is_empty() {
+                    self.asks.clear();
+                }
                 self.ran = true;
                 self.failed = false;
                 if let Some(why) = why {
@@ -415,6 +504,7 @@ impl Conversation {
             Happened::Failed(why) => {
                 self.phase = Phase::Over;
                 self.asks.clear();
+                self.subagents.clear();
                 self.failed = true;
                 self.push(Entry::Notice(clean(&why)));
             }
@@ -458,6 +548,47 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_and_subagents_are_timed_and_a_subagent_outlives_its_turn() {
+        let mut conversation = ready();
+        conversation.prompt("go");
+        let tool = |state| Happened::Tool {
+            id: "t".into(),
+            title: None,
+            state: Some(state),
+        };
+        conversation.apply(tool(ToolState::Running));
+        conversation.stamp(10);
+        conversation.apply(tool(ToolState::Done));
+        conversation.stamp(14);
+        conversation.stamp(99);
+        assert!(matches!(
+            conversation.entries.last(),
+            Some(Entry::Tool {
+                since: 10,
+                took: Some(4),
+                ..
+            })
+        ));
+        conversation.apply(Happened::Subagent {
+            id: "a".into(),
+            title: Some("look".into()),
+            doing: None,
+        });
+        conversation.apply(Happened::Stopped { why: None });
+        conversation.apply(Happened::Subagent {
+            id: "a".into(),
+            title: None,
+            doing: Some("reading".into()),
+        });
+        assert_eq!(conversation.subagents[0].title, "look");
+        assert_eq!(conversation.subagents[0].doing, "reading");
+        conversation.apply(Happened::SubagentEnded("a".into()));
+        assert!(conversation.subagents.is_empty());
+        conversation.apply(Happened::Resumed);
+        assert_eq!(conversation.phase, Phase::Working);
+    }
 
     #[test]
     fn what_the_agent_offers_is_kept_short_and_the_newest_wins() {
@@ -572,7 +703,9 @@ mod tests {
             [Entry::Tool {
                 id: "t".into(),
                 title: "write".into(),
-                state: ToolState::Done
+                state: ToolState::Done,
+                since: 0,
+                took: None,
             }]
         );
     }

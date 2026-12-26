@@ -52,6 +52,11 @@ pub(super) struct Integrated {
     pub(super) owed: Option<&'static str>,
 }
 
+fn seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |since| since.as_secs())
+}
+
 impl Integrated {
     /// Sends `text` as a prompt, when one can be taken. What is owed goes with it, out of
     /// the conversation; not with a command of the agent, which must stand alone.
@@ -67,8 +72,7 @@ impl Integrated {
         if !self.conversation.prompt(text) {
             return false;
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        self.conversation.since = now.map_or(0, |since| since.as_secs());
+        self.conversation.since = seconds();
         match self.owed.filter(|_| !text.starts_with('/')) {
             Some(note) => {
                 session.prompt(&format!("{text}\n\n{}", note.trim()));
@@ -446,6 +450,7 @@ impl Service {
         };
         let before = held.presence();
         held.conversation.apply(happened);
+        held.conversation.stamp(seconds());
         // Granted before anyone is told it waits.
         held.grant(all);
         if held.conversation.phase == Phase::Ready

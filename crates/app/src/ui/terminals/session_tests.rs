@@ -2705,6 +2705,8 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                     id: "t".into(),
                     title: "write /w/notes".into(),
                     state: ToolState::Running,
+                    since: 0,
+                    took: None,
                 },
                 Entry::Notice("Stopped".into()),
             ],
@@ -3646,10 +3648,12 @@ fn a_message_that_grows_stays_in_view_once_its_markdown_is_read() {
         services.markdown = |text| {
             let lines = text.lines().filter(|line| !line.is_empty());
             lines
-                .map(|line| Block::Paragraph(Prose {
-                    text: line.into(),
-                    ..Prose::default()
-                }))
+                .map(|line| {
+                    Block::Paragraph(Prose {
+                        text: line.into(),
+                        ..Prose::default()
+                    })
+                })
                 .collect()
         };
         let open = cx.open_window(Default::default(), move |_, cx| {

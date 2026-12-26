@@ -3,7 +3,7 @@
 use pr00fview_core::{
     domain::agent::Agent,
     domain::session::{
-        Ask, Choice, Conversation, Entry, Model, Options, Phase, Slash, ToolState, Usage,
+        Ask, Choice, Conversation, Entry, Model, Options, Phase, Slash, Subagent, ToolState, Usage,
     },
     ports::terminal::AgentCommand,
 };
@@ -132,9 +132,14 @@ fn entry(entry: &Entry) -> Value {
     match entry {
         Entry::Prompt(text) => json!({"prompt": text}),
         Entry::Message { id, text } => json!({"message": id, "text": text}),
-        Entry::Tool { id, title, state } => {
-            json!({"tool": id, "title": title, "state": code(&TOOL_STATES, *state)})
-        }
+        Entry::Tool {
+            id,
+            title,
+            state,
+            since,
+            took,
+        } => json!({"tool": id, "title": title, "state": code(&TOOL_STATES, *state),
+            "since": since, "took": took}),
         Entry::Notice(text) => json!({"notice": text}),
     }
 }
@@ -153,6 +158,8 @@ fn read_entry(value: &Value) -> Option<Entry> {
             id,
             title: text("title")?,
             state: read_code(&TOOL_STATES, &value["state"])?,
+            since: value["since"].as_u64().unwrap_or(0),
+            took: value["took"].as_u64(),
         })
     } else {
         text("notice").map(Entry::Notice)
@@ -181,7 +188,8 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "session": conversation.session,
         "commands": conversation.commands.iter().map(|c| json!([c.name, c.about])).collect::<Vec<_>>(),
         "models": conversation.models.iter().map(|m| json!([m.id, m.name, m.efforts])).collect::<Vec<_>>(),
-        "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly])),
+        "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly, u.five_hour_resets, u.weekly_resets])),
+        "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since])).collect::<Vec<_>>(),
         "options": encode_options(&conversation.options),
         "queued": conversation.queued,
         "since": conversation.since,
@@ -249,11 +257,21 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
                 cost: u.get(2)?.as_u64()?,
                 five_hour: u.get(3).and_then(Value::as_u64).map(|p| p.min(100) as u8),
                 weekly: u.get(4).and_then(Value::as_u64).map(|p| p.min(100) as u8),
+                five_hour_resets: u.get(5).and_then(Value::as_u64).unwrap_or(0),
+                weekly_resets: u.get(6).and_then(Value::as_u64).unwrap_or(0),
             })
         }),
         options: read_options(&value["options"]),
         queued: read_list(&value["queued"], |q| q.as_str().map(String::from)),
         since: value["since"].as_u64().unwrap_or(0),
+        subagents: read_list(&value["subagents"], |s| {
+            Some(Subagent {
+                id: s[0].as_str()?.into(),
+                title: s[1].as_str()?.into(),
+                doing: s[2].as_str()?.into(),
+                since: s[3].as_u64()?,
+            })
+        }),
     })
 }
 
@@ -315,6 +333,12 @@ mod tests {
         let conversation = Conversation {
             queued: vec!["next".into()],
             since: 7,
+            subagents: vec![Subagent {
+                id: "a".into(),
+                title: "look".into(),
+                doing: "read".into(),
+                since: 2,
+            }],
             session: Some("one".into()),
             commands: vec![Slash {
                 name: "review".into(),
@@ -331,6 +355,8 @@ mod tests {
                 cost: 3,
                 five_hour: Some(4),
                 weekly: None,
+                five_hour_resets: 8,
+                weekly_resets: 9,
             }),
             options: Options {
                 effort: Some("low".into()),
@@ -349,6 +375,8 @@ mod tests {
                     id: "t".into(),
                     title: "write".into(),
                     state: ToolState::Failed,
+                    since: 3,
+                    took: Some(4),
                 },
                 Entry::Notice("n".into()),
             ],

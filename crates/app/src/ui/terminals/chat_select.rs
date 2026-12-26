@@ -29,7 +29,6 @@ impl Marked {
         self.painted.borrow_mut().clear();
     }
 
-
     /// The bytes of a text that are selected.
     fn within(&self, key: (usize, usize), text: &str) -> Option<Range<usize>> {
         let (anchor, head) = self.ends?;
@@ -79,7 +78,9 @@ fn word(text: &str, at: usize) -> Range<usize> {
     let part = |c: char| c.is_alphanumeric() || c == '_';
     let at = text.floor_char_boundary(at.min(text.len()));
     let start = text[..at].rfind(|c| !part(c));
-    let start = start.map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let start = start.map_or(0, |i| {
+        i + text[i..].chars().next().map_or(1, char::len_utf8)
+    });
     let end = text[at..].find(|c| !part(c)).map_or(text.len(), |i| at + i);
     start..end.max(start)
 }

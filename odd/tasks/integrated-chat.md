@@ -62,6 +62,7 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [x] T20 S22 inline
 - [x] T21 S23 inline
 - [x] T22 S24 inline (task 49)
+- [x] T23 S14 A3 A4 A5 inline (task 46)
 
 ## Log
 
@@ -90,3 +91,4 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - L14 (2026-12-26): S22 and S23 verbatim, then "y si arregla lo que me dijiste ahora".
 - 2026-12-26 T20-T22 done (parent inline). RED/GREEN: planning text and paste over a typed draft (terminal_service). Follow-ups fixed; queue bounds, edit race and Escape across turns have tests, redraw loop and selection reset do not. Checks: pr00fview bin 604, terminal_service 86, pr00fview-core, make lint. Not reproduced: a report itself landing mid-message (tell_reports already waits for an empty prompt); the unguarded pastes were planning and tell. Risk: item 4 (ordering).
 - 2026-12-26 review review-a470c59f9b863cc1 approved. Fixed its two regressions (second edit lost the first prompt; queue unbounded while starting) and a paste after Enter counted as the user writing. Left: ticker may stay still on return if no update arrives; no test for the tell refusals.
+- 2026-12-26 T23 S14 A3 A4 A5 done (inline, task 46). Protocol verified on 2.1.357 with a haiku probe: subagents run past the result and Claude then opens a turn by itself, which the adapter dropped (and denied its permissions); limits come in rate_limit_info.unifiedWindows, so none was shown before. Claude only: other agents report no subagents or limits, and nothing is shown for them. Screenshot with a fake claude. Risk: item 3 (additive wire fields since, took, subagents, resets).
