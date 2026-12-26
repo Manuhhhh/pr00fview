@@ -1138,6 +1138,18 @@ impl ReviewView {
         if plain && self.prompting(window, cx) && self.menu_key(&key.key, cx) {
             return Some(true);
         }
+        let held = &key.modifiers;
+        let chord = held.control && !held.shift && !held.alt && !held.platform;
+        if chord && self.prompting(window, cx) {
+            match key.key.as_str() {
+                "up" if self.chat_edit_queue(cx) => return Some(true),
+                "enter" => {
+                    self.send_now(cx);
+                    return Some(true);
+                }
+                _ => {}
+            }
+        }
         let leaves = key.key == "b" && key.modifiers.control && !key.modifiers.shift;
         if leaves && self.prompting(window, cx) && self.chat_background(cx) {
             return Some(true);

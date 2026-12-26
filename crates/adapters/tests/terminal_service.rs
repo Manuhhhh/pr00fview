@@ -3433,8 +3433,10 @@ fn an_integrated_agent_keeps_what_comes_while_it_works_and_drops_planning_when_i
     );
     seen.reaches(&host, "both sent", |c| {
         c.phase == Phase::Ready
-            && said(c).iter().any(|text| text.contains("from a peer"))
-            && said(c).contains(&"done: later")
+            // What waited together went as one prompt.
+            && said(c).iter().any(|text| {
+                text.starts_with("done:") && text.contains("from a peer") && text.contains("later")
+            })
     });
 
     host.send(Command::Planning { tab: 1, on: true });

@@ -4,6 +4,7 @@
 use crate::domain::{
     agent::{Activity, clean},
     commands::unseen,
+    prompt,
 };
 
 /// Entries kept; older ones are dropped.
@@ -235,6 +236,11 @@ pub struct Conversation {
     pub options: Options,
     /// Prompts written while it could not take them, oldest first.
     pub queued: Vec<String>,
+    /// What was last taken back from the queue to be written again, and how often.
+    pub reclaimed: Vec<String>,
+    pub reclaims: u64,
+    /// The turn was asked to stop, so nothing more is added to it.
+    pub stopping: bool,
     /// When the turn began, in seconds since the Unix epoch; 0 when not known.
     pub since: u64,
     pub subagents: Vec<Subagent>,
@@ -291,6 +297,7 @@ impl Conversation {
             return false;
         }
         self.phase = Phase::Working;
+        self.stopping = false;
         self.since = 0;
         self.push(Entry::Prompt(text.into()));
         true
@@ -322,10 +329,53 @@ impl Conversation {
         found
     }
 
+    /// What is queued is taken back, to be written again. What was already sent is not
+    /// among it, so nothing is ever sent twice. A command cannot be joined to other text:
+    /// it stays queued, unless commands are all there is, and then the first comes back.
+    pub fn reclaim(&mut self) {
+        if self.queued.is_empty() {
+            return;
+        }
+        let (mut kept, mut taken): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|text| text.starts_with('/'));
+        if taken.is_empty() {
+            taken.push(kept.remove(0));
+        }
+        self.queued = kept;
+        self.reclaimed = taken;
+        self.reclaims += 1;
+    }
+
     /// The prompt whose turn has come.
     pub fn next_queued(&mut self) -> Option<String> {
-        let ready = self.phase == Phase::Ready && !self.queued.is_empty();
-        ready.then(|| self.queued.remove(0))
+        if self.phase != Phase::Ready || self.queued.is_empty() {
+            return None;
+        }
+        // A command of the agent stands alone.
+        self.together().or_else(|| Some(self.queued.remove(0)))
+    }
+
+    /// Hands what is queued to the turn under way, as the one prompt it then shows.
+    pub fn steer(&mut self) -> Option<String> {
+        if self.phase != Phase::Working || self.stopping {
+            return None;
+        }
+        let text = self.together()?;
+        self.push(Entry::Prompt(text.clone()));
+        Some(text)
+    }
+
+    /// Takes the queued prompts before the first command, merged into one.
+    fn together(&mut self) -> Option<String> {
+        let commands = |text: &String| text.starts_with('/');
+        let count = self.queued.iter().position(commands);
+        let count = count.unwrap_or(self.queued.len());
+        let taken: Vec<String> = self.queued.drain(..count).collect();
+        (!taken.is_empty()).then(|| {
+            let (text, files) = prompt::merge(&taken, "", &[]);
+            prompt::compose(&text, &files)
+        })
     }
 
     /// Dates what began or ended since the last call, `now` in seconds since the Unix epoch.
@@ -398,6 +448,7 @@ impl Conversation {
             return false;
         }
         self.asks.clear();
+        self.stopping = true;
         true
     }
 
@@ -568,6 +619,7 @@ impl Conversation {
                 }
             }
             Happened::Stopped { why } => {
+                self.stopping = false;
                 self.phase = Phase::Ready;
                 // A subagent that goes on may still wait for its permission.
                 if self.subagents.is_empty() {
@@ -974,6 +1026,45 @@ mod tests {
         }
         assert_eq!(conversation.grant(), [(1, "once".to_owned())]);
         assert_eq!(conversation.asks[0].id, 2);
+    }
+
+    #[test]
+    fn the_queue_reaches_a_turn_as_one_prompt_and_stops_at_a_command() {
+        let mut conversation = Conversation::default();
+        conversation.apply(Happened::Ready);
+        assert_eq!(conversation.steer(), None);
+        conversation.prompt("go");
+        for text in ["one", "two", "/compact", "three"] {
+            assert!(conversation.queue(text));
+        }
+        assert_eq!(conversation.steer().as_deref(), Some("one\ntwo"));
+        assert_eq!(
+            conversation.entries.last(),
+            Some(&Entry::Prompt("one\ntwo".into()))
+        );
+        assert_eq!(conversation.steer(), None, "a command waits for the turn");
+        conversation.apply(Happened::Stopped { why: None });
+        assert_eq!(conversation.next_queued().as_deref(), Some("/compact"));
+        conversation.reclaim();
+        assert_eq!(conversation.reclaimed, ["three"]);
+        assert!(conversation.queued.is_empty());
+        // Nothing left: what was taken stays for whoever has not read it yet.
+        conversation.reclaim();
+        assert_eq!(conversation.reclaimed, ["three"]);
+        assert_eq!(conversation.reclaims, 1);
+        conversation.prompt("again");
+        for text in ["/a", "text", "/b"] {
+            assert!(conversation.queue(text));
+        }
+        conversation.reclaim();
+        assert_eq!(conversation.reclaimed, ["text"]);
+        assert_eq!(conversation.queued, ["/a", "/b"]);
+        conversation.reclaim();
+        assert_eq!(conversation.reclaimed, ["/a"]);
+        assert!(conversation.cancel());
+        assert!(conversation.queue("late"));
+        conversation.queued.remove(0);
+        assert_eq!(conversation.steer(), None, "the turn is stopping");
     }
 
     #[test]

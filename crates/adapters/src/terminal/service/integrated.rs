@@ -65,6 +65,21 @@ impl Integrated {
         self.ready() || self.conversation.fits(text)
     }
 
+    /// Gives the queue to the turn under way, where the agent takes that.
+    fn steer(&mut self) {
+        let Some(session) = self.session.as_ref().filter(|s| s.steers()) else {
+            return;
+        };
+        let Some(text) = self.conversation.steer() else {
+            return;
+        };
+        // What is owed goes with it, as with any prompt.
+        match self.owed.take() {
+            Some(note) => session.steer(&format!("{text}\n\n{}", note.trim())),
+            None => session.steer(&text),
+        }
+    }
+
     fn say(&mut self, text: &str) -> bool {
         let Some(session) = &self.session else {
             return false;
@@ -191,6 +206,13 @@ impl Service {
                 resume,
             } => self.restart_agent(id, (list.into(), tab), options, resume),
             AgentCommand::Mode { tab, mode } => self.change_mode(&(list.into(), tab), mode),
+            AgentCommand::Reclaim { tab } => {
+                let name = (list.into(), tab);
+                if let Some(held) = self.agents.get_mut(&name) {
+                    held.conversation.reclaim();
+                    self.redraw(&name);
+                }
+            }
             AgentCommand::Unqueue { tab, at, text } => {
                 let name = (list.into(), tab);
                 if let Some(held) = self.agents.get_mut(&name)
@@ -301,6 +323,8 @@ impl Service {
         let first = held.first.clone();
         let planning = held.planning;
         let queued = held.conversation.queued.clone();
+        let reclaims = held.conversation.reclaims;
+        let reclaimed = held.conversation.reclaimed.clone();
         let (session, owed) = (held.conversation.session.clone(), held.owed);
         // Looked for before anything ends: a conversation is not lost to an agent that
         // cannot start.
@@ -346,6 +370,8 @@ impl Service {
         conversation.session = resume;
         conversation.options = options;
         conversation.queued = queued;
+        conversation.reclaims = reclaims;
+        conversation.reclaimed = reclaimed;
         self.close_agent(&name);
         self.start_agent(id, name.clone(), &cwd, agent, first, &chosen);
         if let Some(held) = self.agents.get_mut(&name) {
@@ -509,7 +535,13 @@ impl Service {
             return;
         };
         let before = held.presence();
+        // A tool that starts is sure to answer, and the agent reads with the answer
+        // what was written to it meanwhile.
+        let runs = matches!(&happened, Happened::Tool { title: Some(_), .. });
         held.conversation.apply(happened);
+        if runs {
+            held.steer();
+        }
         held.conversation.stamp(seconds());
         // Granted before anyone is told it waits.
         held.grant(all);

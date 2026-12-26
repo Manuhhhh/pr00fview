@@ -54,6 +54,7 @@ pub struct Start<'a> {
 const LEFT_OUT: &str = "[not all of it can be shown, so it cannot be allowed]";
 enum Order {
     Prompt(String),
+    Steer(String),
     Answer(u64, String),
     Cancel,
     Mode(String),
@@ -65,6 +66,8 @@ enum Order {
 pub struct Session {
     orders: smol::channel::Sender<Order>,
     process: Arc<Process>,
+    /// Whether more can be written to a turn under way.
+    steers: bool,
 }
 
 /// Process groups not yet ended.
@@ -124,6 +127,14 @@ impl Drop for Session {
 impl AgentSession for Session {
     fn prompt(&self, text: &str) {
         let _ = self.orders.try_send(Order::Prompt(text.into()));
+    }
+
+    fn steers(&self) -> bool {
+        self.steers
+    }
+
+    fn steer(&self, text: &str) {
+        let _ = self.orders.try_send(Order::Steer(text.into()));
     }
 
     fn answer(&self, ask: u64, choice: &str) {
@@ -194,6 +205,7 @@ fn launch(
     tell: impl Fn(Happened) + Send + Sync + 'static,
     ended: impl FnOnce(Option<i32>) + Send + 'static,
 ) -> io::Result<Session> {
+    let steers = provider.as_ref().is_some_and(|p| p.steers());
     let mut command = Command::new(&start.program);
     command
         .args(start.arguments)
@@ -300,7 +312,11 @@ fn launch(
             ended(code);
         });
     });
-    Ok(Session { orders, process })
+    Ok(Session {
+        orders,
+        process,
+        steers,
+    })
 }
 
 type Tell = Arc<dyn Fn(Happened) + Send + Sync>;
@@ -501,7 +517,7 @@ async fn talk(
                     // This protocol has no modes: what is granted is granted by Pr00fview.
                     Order::Mode(_) => {}
                     // Nor questions, a choice of model mid turn or commands left running.
-                    Order::Reply(..) | Order::Tune(..) | Order::Background => {}
+                    Order::Steer(_) | Order::Reply(..) | Order::Tune(..) | Order::Background => {}
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
                         cancel_asks(&waiting)?;

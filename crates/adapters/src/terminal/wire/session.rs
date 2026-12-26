@@ -50,6 +50,9 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
         AgentCommand::Unqueue { tab, at, text } => {
             json!({"do": "agent", "act": "unqueue", "tab": tab, "at": at, "text": text})
         }
+        AgentCommand::Reclaim { tab } => {
+            json!({"do": "agent", "act": "reclaim", "tab": tab})
+        }
         AgentCommand::Restart {
             tab,
             options,
@@ -100,6 +103,7 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
         },
         "background" => AgentCommand::Background { tab },
         "cancel" => AgentCommand::Cancel { tab },
+        "reclaim" => AgentCommand::Reclaim { tab },
         "unqueue" => AgentCommand::Unqueue {
             tab,
             at: usize::try_from(value["at"].as_u64()?).ok()?,
@@ -229,6 +233,8 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since, s.command])).collect::<Vec<_>>(),
         "options": encode_options(&conversation.options),
         "queued": conversation.queued,
+        "reclaimed": conversation.reclaimed,
+        "reclaims": conversation.reclaims,
         "since": conversation.since,
     })
 }
@@ -310,6 +316,10 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         options: read_options(&value["options"]),
         queued: read_list(&value["queued"], |q| q.as_str().map(String::from)),
         since: value["since"].as_u64().unwrap_or(0),
+        reclaimed: read_list(&value["reclaimed"], |q| q.as_str().map(String::from)),
+        reclaims: value["reclaims"].as_u64().unwrap_or(0),
+        // Only the service adds to a turn.
+        stopping: false,
         compacting: value["compacting"] == true,
         subagents: read_list(&value["subagents"], |s| {
             Some(Subagent {
@@ -367,6 +377,7 @@ mod tests {
                 effort: None,
             },
             AgentCommand::Background { tab: 1 },
+            AgentCommand::Reclaim { tab: 1 },
             AgentCommand::Unqueue {
                 tab: 1,
                 at: 0,
@@ -391,6 +402,9 @@ mod tests {
         }
         let conversation = Conversation {
             queued: vec!["next".into()],
+            reclaimed: vec!["back".into()],
+            reclaims: 2,
+            stopping: false,
             since: 7,
             compacting: true,
             subagents: vec![Subagent {

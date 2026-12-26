@@ -29,6 +29,7 @@ pub mod overview;
 pub mod palette;
 pub mod panel;
 pub mod pointed;
+pub mod prompt;
 pub mod recent;
 pub mod remote;
 pub mod screen;

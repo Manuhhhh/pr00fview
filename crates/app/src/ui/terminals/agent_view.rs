@@ -8,6 +8,7 @@ use gpui::{
     Stateful,
 };
 use pr00fview_core::domain::markdown::Block;
+use pr00fview_core::domain::prompt::{self, Attached};
 use pr00fview_core::{
     domain::{
         agent::Agent,
@@ -38,7 +39,9 @@ pub(in crate::ui) struct Talks {
     /// of its entry, with the text that was read.
     read: HashMap<usize, (String, Rc<Vec<Block>>)>,
     /// The files to go with the next prompt of each tab.
-    pub(super) attached: HashMap<u64, Vec<PathBuf>>,
+    pub(super) attached: HashMap<u64, Vec<Attached>>,
+    /// By tab: the number of the last image pasted into the box.
+    marks: HashMap<u64, u32>,
     /// Pasted images of each tab still being written.
     saving: HashMap<u64, usize>,
     /// Messages are being read off the window's thread.
@@ -62,8 +65,8 @@ pub(in crate::ui) struct Talks {
     pub(in crate::ui) preview: Option<super::chat_select::Preview>,
     /// The tab whose turn Escape was pressed once on, and when.
     armed: Option<(u64, Instant)>,
-    /// By tab: the queued prompt on its way back to the box.
-    editing: HashMap<u64, Editing>,
+    /// By tab: how often the queue had been taken back when it was asked back again.
+    editing: HashMap<u64, u64>,
     pub(super) asking: super::chat_asks::Asking,
     /// The view is redrawn for the time a turn has been under way.
     ticking: bool,
@@ -205,37 +208,82 @@ fn commands(c: &Conversation, typed: &str) -> Vec<Choosable> {
     rows
 }
 
+/// One share of a limit as a small bar; the pointer over it says more.
+fn meter(id: &'static str, label: &str, percent: u64, about: String) -> Stateful<Div> {
+    let color = match percent {
+        80.. => ink::amber(),
+        _ => ink::muted(),
+    };
+    let fill = div()
+        .h_full()
+        .rounded_full()
+        .bg(rgb(color))
+        .w(gpui::relative(percent.min(100) as f32 / 100.));
+    row()
+        .id(id)
+        .gap(zpx(5.))
+        .child(note(label.to_owned(), ink::muted()))
+        .child(
+            div()
+                .w(zpx(44.))
+                .h(zpx(5.))
+                .rounded_full()
+                .bg(rgb(ink::selected()))
+                .child(fill),
+        )
+        .child(note(format!("{percent}%"), color))
+        .tooltip(move |_, cx| {
+            let about = about.clone().into();
+            cx.new(|_| super::list::Name(about)).into()
+        })
+}
+
 /// What is shown of the use so far; nothing that the agent did not say.
-fn used(usage: Usage) -> String {
+fn used(usage: Usage) -> Vec<AnyElement> {
     let mut said = Vec::new();
-    if usage.context > 0 {
-        said.push(match usage.context * 100 / usage.window.max(1) {
-            percent if usage.window > 0 => {
-                localize!("Contexto {percent}%", "Context {percent}%")
-            }
-            _ => {
-                let thousands = usage.context / 1000;
-                format!("{thousands}k tokens")
-            }
-        });
-    }
     if usage.cost > 0 {
-        said.push(format!("${:.2}", usage.cost as f64 / 1e6));
+        let cost = format!("${:.2}", usage.cost as f64 / 1e6);
+        said.push(note(cost, ink::muted()).into_any_element());
+    }
+    if usage.context > 0 {
+        if let Some(percent) = (usage.context * 100).checked_div(usage.window) {
+            let about = localize!("Contexto usado: {percent}%", "Context used: {percent}%");
+            let label = tr("Contexto", "Context");
+            said.push(meter("usage-context", label, percent, about).into_any_element());
+        } else {
+            let tokens = format!("{}k tokens", usage.context / 1000);
+            said.push(note(tokens, ink::muted()).into_any_element());
+        }
     }
     let now = seconds();
-    let resets = |said: String, at: u64| match left(at, now) {
-        Some(time) => localize!("{said} (reinicia en {time})", "{said} (resets in {time})"),
-        None => said,
-    };
-    if let Some(percent) = usage.five_hour {
-        let limit = localize!("5 h {percent}%", "5h {percent}%");
-        said.push(resets(limit, usage.five_hour_resets));
+    let limits = [
+        (
+            "usage-five-hours",
+            tr("5 h", "5h"),
+            tr("Límite de 5 horas", "5-hour limit"),
+            usage.five_hour,
+            usage.five_hour_resets,
+        ),
+        (
+            "usage-week",
+            tr("Semana", "Week"),
+            tr("Límite semanal", "Weekly limit"),
+            usage.weekly,
+            usage.weekly_resets,
+        ),
+    ];
+    for (id, label, name, percent, resets) in limits {
+        let Some(percent) = percent else {
+            continue;
+        };
+        let about = format!("{name}: {percent}%");
+        let about = match left(resets, now) {
+            Some(time) => localize!("{about} (reinicia en {time})", "{about} (resets in {time})"),
+            None => about,
+        };
+        said.push(meter(id, label, percent.into(), about).into_any_element());
     }
-    if let Some(percent) = usage.weekly {
-        let limit = localize!("Semana {percent}%", "Week {percent}%");
-        said.push(resets(limit, usage.weekly_resets));
-    }
-    said.join(" · ")
+    said
 }
 
 /// How long something has been going on.
@@ -341,25 +389,41 @@ fn working(c: &Conversation, armed: bool, leaves: bool) -> Div {
         }))
 }
 
-/// A queued prompt being taken back to the box.
-struct Editing {
-    text: String,
-    /// How often it was queued and had been sent when it was asked back.
-    queued: usize,
-    sent: usize,
-}
-
-impl Editing {
-    fn new(c: &Conversation, text: String) -> Self {
-        let (queued, sent) = Self::count(c, &text);
-        Self { text, queued, sent }
-    }
-
-    fn count(c: &Conversation, text: &str) -> (usize, usize) {
-        let queued = c.queued.iter().filter(|q| *q == text).count();
-        let is = |e: &&Entry| matches!(e, Entry::Prompt(sent) if sent == text);
-        (queued, c.entries.iter().filter(is).count())
-    }
+/// A file as it is shown: an image by its picture, anything else by its name.
+fn file_card(
+    id: impl Into<gpui::ElementId>,
+    one: &Attached,
+    action: &'static str,
+) -> Stateful<Div> {
+    let name = match one.number {
+        Some(number) => prompt::mark(number),
+        None => {
+            let name = one.file.file_name().unwrap_or(one.file.as_os_str());
+            name.to_string_lossy().into_owned()
+        }
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(zpx(2.))
+        .p(zpx(4.))
+        .rounded(zpx(8.))
+        .border_1()
+        .border_color(rgb(ink::border()))
+        .bg(rgb(ink::panel()))
+        .text_size(zpx(11.))
+        .text_color(rgb(ink::muted()))
+        .when(prompt::is_image(&one.file), |el| {
+            el.child(
+                gpui::img(one.file.clone())
+                    .size(zpx(72.))
+                    .rounded(zpx(4.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+        })
+        .child(format!("{name} {action}").trim().to_owned())
 }
 
 /// Entries shown together: a run of tools takes one line.
@@ -507,24 +571,34 @@ impl ReviewView {
         }
     }
 
-    /// Writes in the box the queued prompt being edited, once the queue no longer holds it.
+    /// Writes in the box what was taken back from the queue, before what it held.
     fn take_back(&mut self, tab: u64, now: &Conversation, cx: &mut Context<Self>) {
-        let Some(editing) = self.terminals.talks.editing.remove(&tab) else {
+        let talks = &mut self.terminals.talks;
+        let Some(&seen) = talks.editing.get(&tab) else {
             return;
         };
-        let (queued, sent) = Editing::count(now, &editing.text);
-        if queued >= editing.queued {
-            self.terminals.talks.editing.insert(tab, editing);
-        } else if sent > editing.sent {
+        // With nothing left to take, all of it was sent meanwhile.
+        let taken = now.reclaims > seen;
+        if !taken && !now.queued.is_empty() {
+            return;
+        }
+        talks.editing.remove(&tab);
+        if !taken {
             let late = tr(
                 "El mensaje ya se había enviado",
                 "The message was already sent",
             );
             self.notice = Some(late.into());
-        } else if let Some(input) = self.terminals.talks.prompts.get(&tab) {
+        } else if let Some(input) = talks.prompts.get(&tab).cloned() {
+            let held = talks.attached.remove(&tab).unwrap_or_default();
+            let draft = input.read(cx).text().to_owned();
+            let (text, files) = prompt::merge(&now.reclaimed, &draft, &held);
+            let last = files.iter().filter_map(|a| a.number).max();
+            talks.marks.insert(tab, last.unwrap_or(0));
+            talks.attached.insert(tab, files);
             input.update(cx, |input, cx| {
-                let joint = if input.text().is_empty() { "" } else { "\n" };
-                input.type_text(&format!("{joint}{}", editing.text), cx);
+                input.reset("", cx);
+                input.type_text(&text, cx);
             });
         }
     }
@@ -565,33 +639,74 @@ impl ReviewView {
         .detach();
     }
 
-    /// Takes a queued prompt back: to write it again, or to drop it.
-    pub(in crate::ui) fn chat_unqueue(
-        &mut self,
-        tab: u64,
-        at: usize,
-        edit: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Drops a queued prompt.
+    pub(in crate::ui) fn chat_unqueue(&mut self, tab: u64, at: usize, cx: &mut Context<Self>) {
         let Some((shown, c, _)) = self.chat_talk() else {
             return;
         };
         let Some(text) = c.queued.get(at).cloned() else {
             return;
         };
-        // One edit at a time: a second would forget the first.
-        let pending = edit && self.terminals.talks.editing.contains_key(&tab);
-        if shown != tab || pending || self.terminals.link != Link::Connected {
+        if shown != tab || self.terminals.link != Link::Connected {
             return;
         }
-        // Written again only once it is known not to have been sent meanwhile.
-        if edit {
-            let editing = Editing::new(&c, text.clone());
-            self.terminals.talks.editing.insert(tab, editing);
-        }
-        let back = AgentCommand::Unqueue { tab, at, text };
-        self.terminals.command(Command::Agent(back));
+        let drop = AgentCommand::Unqueue { tab, at, text };
+        self.terminals.command(Command::Agent(drop));
         cx.notify();
+    }
+
+    /// Takes the whole queue back into the box. False when nothing is queued.
+    pub(in crate::ui) fn chat_edit_queue(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((tab, c, _)) = self.chat_talk() else {
+            return false;
+        };
+        if c.queued.is_empty() {
+            return false;
+        }
+        let commands = c.queued.iter().all(|text| text.starts_with('/'));
+        let drafted = self
+            .chat_talk()
+            .is_some_and(|(.., input)| !input.read(cx).text().trim().is_empty());
+        if commands && drafted {
+            let why = tr(
+                "Vacía la caja para editar un comando en cola",
+                "Empty the box to edit a queued command",
+            );
+            self.notice = Some(why.into());
+            cx.notify();
+            return true;
+        }
+        // An image still being written keeps the number it was given.
+        let talks = &mut self.terminals.talks;
+        let busy = talks.editing.contains_key(&tab) || talks.saving.contains_key(&tab);
+        if !busy && self.terminals.link == Link::Connected {
+            talks.editing.insert(tab, c.reclaims);
+            let back = AgentCommand::Reclaim { tab };
+            self.terminals.command(Command::Agent(back));
+            cx.notify();
+        }
+        true
+    }
+
+    /// Stops the turn so that what waits, and what is written, goes at once.
+    pub(in crate::ui) fn send_now(&mut self, cx: &mut Context<Self>) {
+        let Some((tab, c, input)) = self.chat_talk() else {
+            return self.send_prompt(cx);
+        };
+        let text = input.read(cx).text().trim().to_owned();
+        let files = self.terminals.talks.attached.get(&tab);
+        let filed = files.is_some_and(|f| f.iter().any(|one| prompt::goes(one, &text)));
+        let written = !text.is_empty() || filed;
+        self.send_prompt(cx);
+        // What could not be sent stays in the box, and the turn goes on. A command leaves
+        // the files for a later prompt.
+        let files = self.terminals.talks.attached.get(&tab);
+        let sent = input.read(cx).text().trim().is_empty()
+            && (!text.is_empty() || files.is_none_or(Vec::is_empty));
+        if c.phase == Phase::Working && sent && (written || !c.queued.is_empty()) {
+            self.terminals
+                .command(Command::Agent(AgentCommand::Cancel { tab }));
+        }
     }
 
     /// Escape on a turn under way: the first says so, a second one soon after stops it.
@@ -723,7 +838,7 @@ impl ReviewView {
             return;
         }
         let files = self.terminals.talks.attached.get(&tab);
-        let none = files.is_none_or(Vec::is_empty);
+        let none = !files.is_some_and(|files| files.iter().any(|a| prompt::goes(a, &text)));
         if !ready || (text.is_empty() && none) || self.terminals.link != Link::Connected {
             return;
         }
@@ -741,7 +856,8 @@ impl ReviewView {
             true => text,
             false => {
                 let files = self.terminals.talks.attached.remove(&tab);
-                with_attachments(&text, &files.unwrap_or_default())
+                self.terminals.talks.marks.remove(&tab);
+                prompt::compose(&text, &files.unwrap_or_default())
             }
         };
         self.terminals
@@ -752,13 +868,32 @@ impl ReviewView {
     }
 
     pub(in crate::ui) fn attach(&mut self, tab: u64, files: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let held = self.terminals.talks.attached.entry(tab).or_default();
         for file in files {
-            if !held.contains(&file) {
-                held.push(file);
-            }
+            self.hold(tab, Attached { number: None, file }, cx);
+        }
+    }
+
+    fn hold(&mut self, tab: u64, one: Attached, cx: &mut Context<Self>) {
+        let held = self.terminals.talks.attached.entry(tab).or_default();
+        if !held.contains(&one) {
+            held.push(one);
         }
         cx.notify();
+    }
+
+    /// Writes the mark of one more pasted image in the box.
+    fn mark_image(&mut self, tab: u64, cx: &mut Context<Self>) -> u32 {
+        let talks = &mut self.terminals.talks;
+        let held = talks.attached.get(&tab).into_iter().flatten();
+        let highest = held.filter_map(|a| a.number).max().unwrap_or(0);
+        let last = talks.marks.entry(tab).or_default();
+        *last = highest.max(*last) + 1;
+        let number = *last;
+        if let Some(input) = talks.prompts.get(&tab) {
+            let mark = format!("{} ", prompt::mark(number));
+            input.update(cx, |input, cx| input.type_text(&mark, cx));
+        }
+        number
     }
 
     /// Asks for files to go with the next prompt.
@@ -802,10 +937,25 @@ impl ReviewView {
         }
         // The text of copied files is their paths; text beside an image is pasted too.
         let alone = !files.is_empty() || !text;
-        self.attach(tab, files, cx);
+        // A number given now could be one of what is on its way back from the queue.
+        let marked = !images.is_empty() || files.iter().any(|f| prompt::is_image(f));
+        if marked && self.terminals.talks.editing.contains_key(&tab) {
+            let why = tr(
+                "Pega la imagen de nuevo: la cola está volviendo",
+                "Paste the image again: the queue is coming back",
+            );
+            self.notice = Some(why.into());
+            cx.notify();
+            return true;
+        }
+        for file in files {
+            let number = prompt::is_image(&file).then(|| self.mark_image(tab, cx));
+            self.hold(tab, Attached { number, file }, cx);
+        }
         if images.is_empty() {
             return true;
         }
+        let numbers: Vec<u32> = images.iter().map(|_| self.mark_image(tab, cx)).collect();
         *self.terminals.talks.saving.entry(tab).or_default() += 1;
         let save = self.services.save_attachment;
         let saved = cx.background_spawn(async move {
@@ -825,8 +975,16 @@ impl ReviewView {
                     }
                 }
                 match saved {
-                    Ok(files) => v.attach(tab, files, cx),
+                    Ok(files) => {
+                        for (number, file) in numbers.into_iter().zip(files) {
+                            let number = Some(number);
+                            v.hold(tab, Attached { number, file }, cx);
+                        }
+                    }
                     Err(e) => {
+                        for number in numbers {
+                            v.unmark(tab, number, cx);
+                        }
                         let why = tr(
                             "No se pudo adjuntar la imagen",
                             "The image was not attached",
@@ -841,34 +999,41 @@ impl ReviewView {
         alone
     }
 
-    /// The files to go with the next prompt, each with a way to leave it out.
-    fn attached(&self, tab: u64, cx: &mut Context<Self>) -> Option<Div> {
-        let files = self.terminals.talks.attached.get(&tab)?;
-        if files.is_empty() {
-            return None;
+    fn unmark(&mut self, tab: u64, number: u32, cx: &mut Context<Self>) {
+        if let Some(input) = self.terminals.talks.prompts.get(&tab) {
+            let mark = prompt::mark(number);
+            let text = input.read(cx).text();
+            let text = text.replace(&format!("{mark} "), "").replace(&mark, "");
+            input.update(cx, |input, cx| input.rewrite(&text, cx));
         }
-        let chips = files.iter().enumerate().map(|(at, file)| {
-            let name = file.file_name().unwrap_or(file.as_os_str());
-            div()
-                .id(("agent-attached", at))
-                .px(zpx(8.))
-                .rounded(zpx(6.))
-                .border_1()
-                .border_color(rgb(ink::border()))
-                .text_size(zpx(12.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(ink::selected())))
-                .child(format!("{} ×", name.to_string_lossy()))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Some(files) = v.terminals.talks.attached.get_mut(&tab)
-                        && at < files.len()
-                    {
-                        files.remove(at);
-                        cx.notify();
-                    }
-                }))
-        });
-        Some(row().gap(zpx(6.)).flex_wrap().children(chips))
+    }
+
+    /// The files to go with the next prompt, each with a way to leave it out.
+    fn attached(&self, tab: u64, text: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let files = self.terminals.talks.attached.get(&tab)?;
+        let cards: Vec<_> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, one)| prompt::goes(one, text))
+            .map(|(at, one)| {
+                let number = one.number;
+                file_card(("agent-attached", at), one, "×")
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(files) = v.terminals.talks.attached.get_mut(&tab)
+                            && at < files.len()
+                        {
+                            files.remove(at);
+                            if let Some(number) = number {
+                                v.unmark(tab, number, cx);
+                            }
+                            cx.notify();
+                        }
+                    }))
+            })
+            .collect();
+        (!cards.is_empty()).then(|| row().gap(zpx(6.)).flex_wrap().children(cards))
     }
 
     /// The conversation of the tab on screen and the box of its next prompt.
@@ -1445,11 +1610,9 @@ impl ReviewView {
 
     fn said(&self, at: usize, place: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
         match &group[0] {
-            Entry::Prompt(text) => div()
-                .flex()
-                .justify_end()
-                .py(zpx(8.))
-                .child(
+            Entry::Prompt(text) => {
+                let (body, files) = prompt::split(text);
+                let body = (!body.is_empty()).then(|| {
                     div()
                         .min_w_0()
                         .max_w(zpx(COLUMN * 0.8))
@@ -1460,13 +1623,26 @@ impl ReviewView {
                         .child(self.selectable(
                             &cx.entity(),
                             (place, 0),
-                            text.clone().into(),
+                            body.to_owned().into(),
                             Vec::new(),
                             Vec::new(),
                             |text| text.into_any_element(),
-                        )),
-                )
-                .into_any_element(),
+                        ))
+                });
+                let cards = files
+                    .iter()
+                    .enumerate()
+                    .map(|(file, one)| file_card(("agent-sent-file", place * 100 + file), one, ""));
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(zpx(6.))
+                    .py(zpx(8.))
+                    .children(body)
+                    .child(row().gap(zpx(6.)).flex_wrap().justify_end().children(cards))
+                    .into_any_element()
+            }
             Entry::Message { text, .. } => div()
                 .id(("agent-message", at))
                 .min_w_0()
@@ -1546,15 +1722,16 @@ impl ReviewView {
         }
     }
 
-    /// The prompts that wait for the turn to end.
+    /// The prompts not sent yet, shown apart from what was.
     fn queue(&self, tab: u64, cx: &mut Context<Self>) -> Option<Div> {
         let c = self.chat_talk().map(|talk| talk.1)?;
-        if c.queued.is_empty() {
+        let count = c.queued.len();
+        if count == 0 {
             return None;
         }
-        let action = |id: &'static str, at: usize, label: &'static str| {
+        let action = |id: gpui::ElementId, label: &'static str| {
             div()
-                .id((id, at))
+                .id(id)
                 .flex_none()
                 .px(zpx(6.))
                 .rounded(zpx(6.))
@@ -1564,44 +1741,68 @@ impl ReviewView {
                 .hover(|s| s.bg(rgb(ink::selected())).text_color(rgb(ink::white())))
                 .child(label)
         };
+        let waiting = localize!(
+            "{count} en cola · sin enviar",
+            "{count} in queue · not sent yet"
+        );
+        let header = row()
+            .gap(zpx(8.))
+            .flex_wrap()
+            .px(zpx(4.))
+            .child(note(waiting, ink::amber()))
+            .child(div().flex_1())
+            .child(note(
+                tr("Ctrl+Enter para enviar ya", "Ctrl+Enter to send now"),
+                ink::muted(),
+            ))
+            .child(
+                action(
+                    "agent-queue-edit".into(),
+                    tr("Editar (Ctrl+↑)", "Edit (Ctrl+↑)"),
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.chat_edit_queue(cx);
+                })),
+            );
         let rows = c.queued.iter().enumerate().map(|(at, text)| {
-            let first = text.lines().next().unwrap_or_default().to_owned();
+            let (body, files) = prompt::split(text);
+            let files = files.len();
             row()
-                .gap(zpx(6.))
-                .px(zpx(12.))
-                .py(zpx(4.))
-                .border_1()
-                .border_color(rgb(ink::border()))
-                .rounded(zpx(8.))
-                .child(note(tr("En cola", "Queued"), ink::muted()).flex_none())
-                .child(div().flex_1().min_w_0().truncate().child(first))
+                .justify_end()
+                .gap(zpx(4.))
                 .child(
-                    action("agent-queue-edit", at, tr("Editar", "Edit")).on_click(cx.listener(
-                        move |v, _, _, cx| {
-                            v.chat_unqueue(tab, at, true, cx);
-                        },
-                    )),
+                    div()
+                        .min_w_0()
+                        .max_w(zpx(COLUMN * 0.8))
+                        .px(zpx(14.))
+                        .py(zpx(6.))
+                        .rounded(zpx(12.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(ink::border()))
+                        .text_color(rgb(ink::muted()))
+                        .child(div().line_clamp(3).child(body.to_owned()))
+                        .when(files > 0, |el| {
+                            el.child(note(
+                                localize!("Adjuntos: {files}", "Attachments: {files}"),
+                                ink::muted(),
+                            ))
+                        }),
                 )
                 .child(
-                    action("agent-queue-remove", at, tr("Quitar", "Remove")).on_click(cx.listener(
-                        move |v, _, _, cx| {
-                            v.chat_unqueue(tab, at, false, cx);
-                        },
-                    )),
+                    action(("agent-queue-remove", at).into(), "×")
+                        .on_click(cx.listener(move |v, _, _, cx| v.chat_unqueue(tab, at, cx))),
                 )
         });
         Some(
-            div()
-                .id("agent-queue")
-                .flex()
-                .flex_col()
-                .gap(zpx(4.))
-                .max_h(zpx(160.))
-                .overflow_y_scroll()
-                .child(div().flex().flex_col().gap(zpx(4.)).children(rows))
-                .into_any_element(),
+            div().flex().flex_col().gap(zpx(4.)).child(header).child(
+                div()
+                    .id("agent-queue")
+                    .max_h(zpx(160.))
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_col().gap(zpx(4.)).children(rows)),
+            ),
         )
-        .map(|queue| div().child(queue))
     }
 
     /// The box for the next prompt, with what it goes to under it.
@@ -1636,7 +1837,8 @@ impl ReviewView {
                 .child(icon(mark, color))
         };
         let attached = self.terminals.talks.attached.get(&tab);
-        let written = !text.trim().is_empty() || attached.is_some_and(|a| !a.is_empty());
+        let written = !text.trim().is_empty()
+            || attached.is_some_and(|a| a.iter().any(|a| prompt::goes(a, &text)));
         let send = || {
             let color = if written {
                 ink::white()
@@ -1650,12 +1852,21 @@ impl ReviewView {
         if phase == Some(Phase::Working) {
             // During a turn what is written is queued.
             buttons_in_box.extend(written.then(send));
-            buttons_in_box.push(round("agent-stop", Icon::Close, ink::amber()).on_click(
-                cx.listener(move |v, _, _, _| {
-                    v.terminals
-                        .command(Command::Agent(AgentCommand::Cancel { tab }));
-                }),
-            ));
+            buttons_in_box.push(
+                row()
+                    .id("agent-stop")
+                    .flex_none()
+                    .justify_center()
+                    .size(zpx(side))
+                    .rounded(zpx(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::selected())))
+                    .child(div().size(zpx(10.)).rounded(zpx(2.)).bg(rgb(ink::amber())))
+                    .on_click(cx.listener(move |v, _, _, _| {
+                        v.terminals
+                            .command(Command::Agent(AgentCommand::Cancel { tab }));
+                    })),
+            );
         } else if phase == Some(Phase::Ready) {
             buttons_in_box.push(send());
         }
@@ -1693,6 +1904,15 @@ impl ReviewView {
             .flex_col()
             .gap(zpx(6.))
             .relative()
+            // The pictures float over the conversation, so pasting one moves nothing.
+            .children(self.attached(tab, &text, cx).map(|cards| {
+                row()
+                    .absolute()
+                    .bottom(gpui::relative(1.))
+                    .left_0()
+                    .pb(zpx(6.))
+                    .child(gpui::deferred(cards.occlude()))
+            }))
             // The lists float over the conversation, so opening one moves nothing.
             // Those of the model and the effort hang from their buttons.
             .children(self.chat_list_here(cx).map(|list| {
@@ -1705,7 +1925,6 @@ impl ReviewView {
                     .child(gpui::deferred(list.occlude()))
             }))
             .children(self.queue(tab, cx))
-            .children(self.attached(tab, cx))
             .child(
                 div()
                     .id("agent-prompt")
@@ -1761,7 +1980,6 @@ impl ReviewView {
                     .px(zpx(4.))
                     .children(folder.map(|f| note(f, ink::muted())))
                     .children(status.map(|s| note(s, ink::amber())))
-                    .children(usage.map(|u| note(u, ink::muted())))
                     .children((claude && phase == Some(Phase::Ready)).then(|| {
                         div()
                             .id("agent-compact")
@@ -1788,13 +2006,14 @@ impl ReviewView {
                             .map(|a| note(a.name(), ink::white())),
                     ),
             )
-            .child(note(
-                tr(
-                    "El agente puede actuar sin pedir permiso. Revisa su configuración.",
-                    "The agent may act without asking. Check its permission settings.",
-                ),
-                ink::muted(),
-            ))
+            .children(usage.map(|meters| {
+                row()
+                    .justify_end()
+                    .flex_wrap()
+                    .gap(zpx(14.))
+                    .px(zpx(4.))
+                    .children(meters)
+            }))
     }
 
     /// The switch of parallel planning, which an integrated agent has under its box.
@@ -1906,20 +2125,6 @@ impl ReviewView {
             .children(composer)
             .children(self.chat_preview())
     }
-}
-
-/// The prompt with the paths of its files, which the agent reads from there.
-fn with_attachments(text: &str, files: &[PathBuf]) -> String {
-    if files.is_empty() {
-        return text.to_owned();
-    }
-    let list: String = files
-        .iter()
-        .map(|file| format!("\n- {}", file.display()))
-        .collect();
-    format!("{text}\n\nAttached files:{list}")
-        .trim_start()
-        .to_owned()
 }
 
 fn extension(format: ImageFormat) -> &'static str {

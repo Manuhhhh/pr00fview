@@ -16,6 +16,8 @@ use std::{path::PathBuf, time::Duration};
 pub(super) enum Input {
     Start(PathBuf),
     Prompt(String),
+    /// More for the turn under way.
+    Steer(String),
     Answer(u64, String),
     Cancel,
     Mode(String),
@@ -33,6 +35,10 @@ pub(super) enum Action {
 
 pub(super) trait Protocol: Send {
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String>;
+    /// Whether it takes [`Input::Steer`].
+    fn steers(&self) -> bool {
+        false
+    }
 }
 
 pub(super) fn provider(agent: Agent) -> (&'static [&'static str], Option<Box<dyn Protocol>>) {
@@ -79,6 +85,7 @@ pub(super) async fn talk(
         let order = async {
             Ok(match orders.recv().await {
                 Ok(Order::Prompt(text)) => Some(Input::Prompt(text)),
+                Ok(Order::Steer(text)) => Some(Input::Steer(text)),
                 Ok(Order::Answer(id, choice)) => Some(Input::Answer(id, choice)),
                 Ok(Order::Cancel) => Some(Input::Cancel),
                 Ok(Order::Mode(mode)) => Some(Input::Mode(mode)),

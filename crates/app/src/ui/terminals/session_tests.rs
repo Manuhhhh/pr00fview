@@ -3736,6 +3736,7 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
             Command::Agent(AgentCommand::Unqueue { at, text, .. }) => {
                 Some(format!("unqueue {at} {text}"))
             }
+            Command::Agent(AgentCommand::Reclaim { .. }) => Some("reclaim".into()),
             Command::Agent(AgentCommand::Cancel { .. }) => Some("cancel".into()),
             _ => None,
         });
@@ -3784,6 +3785,8 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
             draw(cx);
             let later = Conversation {
                 queued: vec![],
+                reclaimed: vec!["first".into(), "third".into()],
+                reclaims: 1,
                 ..(*conversation).clone()
             };
             let next = Conversation {
@@ -3801,12 +3804,12 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
                     input.update(cx, |input, cx| input.type_text("third", cx));
                     v.send_prompt(cx);
                     assert_eq!(input.read(cx).text(), "");
-                    v.chat_unqueue(tab, 1, false, cx);
+                    v.chat_unqueue(tab, 1, cx);
                     // Editing takes it back into the box, after what is there.
                     input.update(cx, |input, cx| input.type_text("draft", cx));
-                    v.chat_unqueue(tab, 0, true, cx);
+                    assert!(v.chat_edit_queue(cx));
                     // A second edit does not take the place of the one on its way.
-                    v.chat_unqueue(tab, 1, true, cx);
+                    assert!(v.chat_edit_queue(cx));
                     // Not before the queue lets go of it: it could be on its way.
                     assert_eq!(input.read(cx).text(), "draft");
                 })
@@ -3816,7 +3819,7 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
             window
                 .update(cx, |v, _, cx| {
                     let input = v.terminals.talks.prompts[&tab].clone();
-                    assert_eq!(input.read(cx).text(), "draft\nfirst");
+                    assert_eq!(input.read(cx).text(), "first\nthird\ndraft");
                     assert!(v.menu_key("escape", cx));
                 })
                 .unwrap();
@@ -3826,14 +3829,18 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
             window
                 .update(cx, |v, _, cx| assert!(v.menu_key("escape", cx)))
                 .unwrap();
-            assert_eq!(
-                told(),
-                ["prompt third", "unqueue 1 second", "unqueue 0 first"]
-            );
+            assert_eq!(told(), ["prompt third", "unqueue 1 second", "reclaim"]);
             window
                 .update(cx, |v, _, cx| assert!(v.menu_key("escape", cx)))
                 .unwrap();
             assert_eq!(told().last().map(String::as_str), Some("cancel"));
+            // Sent now: it is queued first, then the turn that holds it is stopped.
+            window.update(cx, |v, _, cx| v.send_now(cx)).unwrap();
+            let sent = told();
+            assert_eq!(
+                sent[sent.len() - 2..],
+                ["prompt first\nthird\ndraft", "cancel"]
+            );
             cx.update(|cx| cx.quit());
         })
         .detach();

@@ -257,6 +257,7 @@ impl Claude {
                 // Each turn opens with it: one nobody prompted is the agent's own.
                 if self.prompted && !self.active {
                     self.active = true;
+                    self.cancelling = false;
                     self.said = false;
                     self.streamed = 0;
                     out.push(Action::Tell(Happened::Resumed));
@@ -522,7 +523,18 @@ impl Claude {
     }
 }
 
+fn user(text: &str) -> Action {
+    Action::Send(json!({
+        "type":"user","session_id":"","parent_tool_use_id":null,
+        "message":{"role":"user","content":text}
+    }))
+}
+
 impl Protocol for Claude {
+    fn steers(&self) -> bool {
+        true
+    }
+
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String> {
         let mut out = vec![];
         match input {
@@ -534,11 +546,10 @@ impl Protocol for Claude {
                 self.said = false;
                 self.message.clear();
                 self.streamed = 0;
-                out.push(Action::Send(json!({
-                    "type":"user","session_id":"","parent_tool_use_id":null,
-                    "message":{"role":"user","content":text}
-                })));
+                out.push(user(&text));
             }
+            // One it reads too late opens a turn of its own, told as resumed.
+            Input::Steer(text) => out.push(user(&text)),
             Input::Cancel if self.active && !self.cancelling => {
                 self.cancelling = true;
                 for (_, (id, _)) in self.pending.drain() {
@@ -933,5 +944,16 @@ mod tests {
             [Action::Tell(Happened::Refused { model: true, effort: false, why })]
                 if why.ends_with("not on this plan")
         ));
+    }
+
+    #[test]
+    fn a_steered_prompt_is_written_without_starting_the_turn_over() {
+        let mut claude = Claude::default();
+        assert!(claude.steers());
+        claude.handle(Input::Prompt("go".into())).unwrap();
+        claude.said = true;
+        let sent = claude.handle(Input::Steer("more".into())).unwrap();
+        assert!(matches!(&sent[..], [Action::Send(v)] if v["message"]["content"] == "more"));
+        assert!(claude.said, "what the turn already said still counts");
     }
 }

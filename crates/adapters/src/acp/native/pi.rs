@@ -243,7 +243,11 @@ impl Protocol for Pi {
                 ));
             }
             Input::Cancel => {}
-            Input::Mode(_) | Input::Reply(..) | Input::Tune(..) | Input::Background => {}
+            Input::Steer(_)
+            | Input::Mode(_)
+            | Input::Reply(..)
+            | Input::Tune(..)
+            | Input::Background => {}
             Input::Frame(frame) => self.event(&frame, &mut out)?,
         }
         Ok(out)

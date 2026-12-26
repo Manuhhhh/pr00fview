@@ -153,6 +153,10 @@ pub enum AgentCommand {
     Cancel {
         tab: u64,
     },
+    /// Take back everything queued, to write it again.
+    Reclaim {
+        tab: u64,
+    },
     /// Take back the prompt queued at `at`, when it still reads `text`.
     Unqueue {
         tab: u64,

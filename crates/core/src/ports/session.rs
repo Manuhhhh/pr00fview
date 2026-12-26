@@ -4,6 +4,13 @@
 pub trait AgentSession: Send {
     /// Starts a turn. Never blocks.
     fn prompt(&self, text: &str);
+    /// Whether it takes more for a turn under way.
+    fn steers(&self) -> bool {
+        false
+    }
+    /// Adds to the turn under way, read when the tool it runs answers. Only where
+    /// [`Self::steers`].
+    fn steer(&self, _text: &str) {}
     /// The user's answer to the permission `ask`. Nothing else ever answers one.
     fn answer(&self, ask: u64, choice: &str);
     /// Changes how permissions are asked, within the turn under way. An agent with no such
