@@ -59,7 +59,7 @@ pub fn hello(list: &str) -> Value {
 
 pub fn welcome() -> Value {
     // Added later: a window asks a service from before for no integrated agent.
-    json!({"welcome": VERSION, "acp": true})
+    json!({"welcome": VERSION, "acp": true, "acp_profiles": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {
@@ -312,7 +312,7 @@ pub fn read_activity(value: &Value) -> Option<Activity> {
 pub fn read_presence(value: &Value) -> Option<Presence> {
     let agent = value["agent"].as_str()?;
     Some(Presence {
-        agent: Agent::ALL.into_iter().find(|a| a.command() == agent)?,
+        agent: Agent::from_command(agent)?,
         activity: read_activity(&value["activity"]),
     })
 }

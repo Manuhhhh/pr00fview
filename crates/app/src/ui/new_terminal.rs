@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use gpui::{App, Div, MouseButton, Pixels, Point, Window, div, prelude::*, rgb};
-use pr00fview_core::domain::agent::AiFeature;
+use pr00fview_core::domain::agent::{Agent, AiFeature};
 
 use super::ai::{self, Starter};
 use super::settings::zpx;
@@ -28,12 +28,18 @@ fn offered(starter: Starter) -> bool {
     OFF.with_borrow(|off| !off.lines().any(|id| id == starter.id()))
 }
 
-/// The program that has to be on the machine for `starter` to open.
-fn program(starter: Starter) -> &'static str {
-    match starter {
-        Starter::Terminal(agent) => agent.command(),
-        Starter::Integrated => "opencode",
-    }
+/// The Pi adapter invokes a separate Pi installation. Claude and Codex adapters
+/// can supply their own CLI.
+fn available(installed: fn(&str) -> bool) -> Vec<Starter> {
+    Starter::all()
+        .filter(|s| match s {
+            Starter::Terminal(agent) => installed(agent.command()),
+            Starter::Integrated(agent) => {
+                installed(agent.acp_program())
+                    && (*agent != Agent::Pi || installed(agent.command()))
+            }
+        })
+        .collect()
 }
 
 /// Which «+» was pressed.
@@ -72,11 +78,9 @@ impl ReviewView {
         }
         // Looked for at each press, as one may have been installed or removed since.
         let installed = self.services.installed;
-        let job = cx.background_executor().spawn(async move {
-            Starter::all()
-                .filter(|s| installed(program(*s)))
-                .collect::<Vec<_>>()
-        });
+        let job = cx
+            .background_executor()
+            .spawn(async move { available(installed) });
         cx.spawn_in(window, async move |this, cx| {
             let found = job.await;
             this.update_in(cx, |v, window, cx| {
@@ -131,9 +135,12 @@ impl ReviewView {
             let id = starter.map_or("plain", Starter::id);
             let name = starter.map_or("Terminal", Starter::name);
             menu_entry(id, name, true)
+                .flex_none()
                 .on_click(cx.listener(move |v, _, w, cx| v.choose_new(starter, w, cx)))
         });
         let panel = menu_panel("new-terminal-menu")
+            .max_h(self.nav.look.window.height * 0.8)
+            .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_, window: &mut Window, _: &mut App| {
                 window.prevent_default()
             })
@@ -178,11 +185,9 @@ impl ReviewView {
             return;
         }
         let installed = self.services.installed;
-        let job = cx.background_executor().spawn(async move {
-            Starter::all()
-                .filter(|s| installed(program(*s)))
-                .collect::<Vec<_>>()
-        });
+        let job = cx
+            .background_executor()
+            .spawn(async move { available(installed) });
         cx.spawn(async move |this, cx| {
             let found = job.await;
             this.update(cx, |v, cx| {

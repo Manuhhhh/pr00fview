@@ -175,3 +175,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): "reemplaza los iconos".
 - 2026-12-26 (user, verbatim): the request quoted in S53.
 - 2026-12-26 (user, verbatim): the request quoted in S54.
+- 2026-12-26, follow-up to S8 and S18. User request, verbatim, "Quiero agregar el soporte integrado de claude antigravity codex y pi". The integrated profiles now include all four alongside OpenCode. The [setup guide](../../README.md#integrated-agents) lists the required local programs. The service accepts a named profile and an optional initial prompt for Only AI. Existing OpenCode sessions still use their original identifier. Tested with fake ACP programs and headless windows. Signed-in sessions with the four new agents and Windows remain unverified. The resource monitor and Claude Code’s separate `/ide` bridge remain outside this change.

@@ -52,6 +52,7 @@ pub(super) struct Client {
     launching: HashSet<u64>,
     /// The connected service holds integrated agents.
     acp: bool,
+    acp_profiles: bool,
 }
 
 /// Starts the service apart, so closing the window or its terminal spares it.
@@ -111,6 +112,7 @@ impl Client {
             generation: 0,
             launching: HashSet::new(),
             acp: false,
+            acp_profiles: false,
         }
     }
 
@@ -200,6 +202,7 @@ impl Client {
             other => return Err(Unavailable::Incompatible(other.unwrap_or_default())),
         }
         self.acp = welcome["acp"] == true;
+        self.acp_profiles = welcome["acp_profiles"] == true;
         stream.set_read_timeout(None).map_err(failed)?;
         Ok(stream)
     }
@@ -279,14 +282,19 @@ impl Client {
             }
             Command::Show(tab) => self.shown = *tab,
             Command::Resize { columns, rows } => self.size = Some((*columns, *rows)),
-            Command::Launch { tab, .. } | Command::Agent(AgentCommand::Start { tab, .. }) => {
+            Command::Launch { tab, .. }
+            | Command::Agent(
+                AgentCommand::Start { tab, .. } | AgentCommand::StartProfile { tab, .. },
+            ) => {
                 let tab = *tab;
                 if matches!(self.connection, Connection::Idle | Connection::Unavailable) {
                     self.connect();
                 }
                 if matches!(command, Command::Agent(_))
                     && matches!(self.connection, Connection::Up { .. })
-                    && !self.acp
+                    && (!self.acp
+                        || (matches!(command, Command::Agent(AgentCommand::StartProfile { .. }))
+                            && !self.acp_profiles))
                 {
                     self.push(Update::Failed(Fault::NoIntegratedAgents));
                     self.push(Update::State(tab, TabState::Interrupted));

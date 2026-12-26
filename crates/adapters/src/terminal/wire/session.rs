@@ -1,6 +1,7 @@
 //! Integrated agents on the wire.
 
 use pr00fview_core::{
+    domain::agent::Agent,
     domain::session::{Ask, Choice, Conversation, Entry, Phase, ToolState},
     ports::terminal::AgentCommand,
 };
@@ -10,6 +11,19 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
     Some(match action {
         AgentCommand::Start { tab, cwd } => {
             json!({"do": "agent", "act": "start", "tab": tab, "cwd": cwd.to_str()?})
+        }
+        AgentCommand::StartProfile {
+            tab,
+            cwd,
+            agent,
+            first,
+        } => {
+            let mut value = json!({"do":"agent", "act":"start-profile", "tab":tab,
+                                   "cwd":cwd.to_str()?, "profile":agent.command()});
+            if let Some(text) = first {
+                value["first"] = text.as_str().into();
+            }
+            value
         }
         AgentCommand::Prompt { tab, text } => {
             json!({"do": "agent", "act": "prompt", "tab": tab, "text": text})
@@ -27,6 +41,15 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
         "start" => AgentCommand::Start {
             tab,
             cwd: value["cwd"].as_str()?.into(),
+        },
+        "start-profile" => AgentCommand::StartProfile {
+            tab,
+            cwd: value["cwd"].as_str()?.into(),
+            agent: Agent::from_command(value["profile"].as_str()?)?,
+            first: match value.get("first") {
+                None => None,
+                Some(text) => Some(text.as_str()?.into()),
+            },
         },
         "prompt" => AgentCommand::Prompt {
             tab,
@@ -156,6 +179,18 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integrated_profiles_round_trip_and_unknown_programs_are_refused() {
+        let mut action = json!({"act":"start-profile", "tab":3, "cwd":"/w", "do":"agent"});
+        for profile in ["claude", "codex", "agy", "pi"] {
+            action["profile"] = profile.into();
+            let decoded = decode_action(&action).expect("known integrated agent");
+            assert_eq!(encode_action(&decoded), Some(action.clone()));
+        }
+        action["profile"] = "/w/untrusted".into();
+        assert_eq!(decode_action(&action), None);
+    }
 
     #[test]
     fn actions_and_a_whole_conversation_read_back() {

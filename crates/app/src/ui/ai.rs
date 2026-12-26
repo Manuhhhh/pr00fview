@@ -24,8 +24,8 @@ pub(super) const DEFAULT_AGENT: &str = "default-agent";
 pub(super) enum Starter {
     /// Typed in the session's shell.
     Terminal(Agent),
-    /// OpenCode as data, with no terminal.
-    Integrated,
+    /// An ACP session with no terminal.
+    Integrated(Agent),
 }
 
 impl Starter {
@@ -33,21 +33,33 @@ impl Starter {
         Agent::ALL
             .into_iter()
             .map(Self::Terminal)
-            .chain([Self::Integrated])
+            .chain(Agent::ALL.into_iter().map(Self::Integrated))
     }
 
     /// How it is stored, also the id of its buttons.
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::Terminal(agent) => agent.command(),
-            Self::Integrated => "opencode-acp",
+            Self::Integrated(agent) => match agent {
+                Agent::OpenCode => "opencode-acp",
+                Agent::ClaudeCode => "claude-acp",
+                Agent::Antigravity => "agy-acp",
+                Agent::Codex => "codex-acp",
+                Agent::Pi => "pi-acp",
+            },
         }
     }
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Terminal(agent) => agent.name(),
-            Self::Integrated => tr("OpenCode (integrado)", "OpenCode (integrated)"),
+            Self::Integrated(agent) => match agent {
+                Agent::OpenCode => tr("OpenCode (integrado)", "OpenCode (integrated)"),
+                Agent::ClaudeCode => tr("Claude Code (integrado)", "Claude Code (integrated)"),
+                Agent::Antigravity => tr("Antigravity (integrado)", "Antigravity (integrated)"),
+                Agent::Codex => tr("Codex (integrado)", "Codex (integrated)"),
+                Agent::Pi => tr("Pi (integrado)", "Pi (integrated)"),
+            },
         }
     }
 }

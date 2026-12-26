@@ -28,7 +28,7 @@ use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::keymap::Command as Keys;
 use pr00fview_core::{
     domain::{
-        agent::{Activity, Presence, most_urgent, working},
+        agent::{Activity, Agent, Presence, most_urgent, working},
         keys::KeyPress,
         screen::Screen,
         terminal::{
@@ -424,11 +424,11 @@ impl ReviewView {
     /// Asks for the tab's shell, or its integrated agent, in the session's folder.
     pub(super) fn launch(&mut self, session: u64, tab: u64) {
         if let Some(cwd) = self.terminals.sessions.get(session).map(|s| s.cwd.clone()) {
-            self.launch_in(tab, cwd);
+            self.launch_in(tab, cwd, None);
         }
     }
 
-    fn launch_in(&mut self, tab: u64, cwd: PathBuf) {
+    fn launch_in(&mut self, tab: u64, cwd: PathBuf, first: Option<String>) {
         self.terminals.problem = None;
         // With AI agents off, no agent is started: the tab gets a shell.
         if !super::ai::enabled(AiFeature::Agents) {
@@ -436,9 +436,18 @@ impl ReviewView {
         }
         self.terminals.sessions.set_state(tab, TabState::Starting);
         self.terminals
-            .command(match self.terminals.sessions.is_integrated(tab) {
-                true => Command::Agent(AgentCommand::Start { tab, cwd }),
-                false => Command::Launch { tab, cwd },
+            .command(match self.terminals.sessions.integrated_agent(tab) {
+                // Older services understand this form for OpenCode only.
+                Some(Agent::OpenCode) if first.is_none() => {
+                    Command::Agent(AgentCommand::Start { tab, cwd })
+                }
+                Some(agent) => Command::Agent(AgentCommand::StartProfile {
+                    tab,
+                    cwd,
+                    agent,
+                    first,
+                }),
+                None => Command::Launch { tab, cwd },
             });
     }
 
@@ -480,25 +489,26 @@ impl ReviewView {
         starter: Option<Starter>,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let id = self.create_terminal(folder, starter, cx);
+        let id = self.create_terminal(folder, starter, None, cx);
         self.show_terminal(id, cx);
         self.reveal_terminal(cx);
         id
     }
 
     /// A new session with its shell, or its integrated agent, not yet on screen.
-    fn create_terminal(
+    pub(super) fn create_terminal(
         &mut self,
         folder: &Path,
         starter: Option<Starter>,
+        first: Option<String>,
         cx: &mut Context<Self>,
     ) -> u64 {
         let id = self.list_terminal(folder, cx);
         if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
-            if starter == Some(Starter::Integrated) {
-                self.terminals.sessions.set_integrated(tab);
+            if let Some(Starter::Integrated(agent)) = starter {
+                self.terminals.sessions.set_integrated_agent(tab, agent);
             }
-            self.launch(id, tab);
+            self.launch_in(tab, folder.to_owned(), first);
         }
         id
     }
@@ -765,8 +775,8 @@ impl ReviewView {
         if let Some(id) = self.terminals.selected
             && let Some(tab) = self.terminals.sessions.open_tab(id)
         {
-            if starter == Some(Starter::Integrated) {
-                self.terminals.sessions.set_integrated(tab);
+            if let Some(Starter::Integrated(agent)) = starter {
+                self.terminals.sessions.set_integrated_agent(tab, agent);
             }
             self.launch(id, tab);
             self.sync_terminals();

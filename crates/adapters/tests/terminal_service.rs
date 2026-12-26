@@ -2935,14 +2935,14 @@ fn a_message_between_any_agents_is_submitted() {
     it.worker_holds(&(pasted(3, "a program", &work, "across\nit[201~") + "\r"));
 }
 
-/// An `opencode` that speaks ACP without a model. It notes every line it receives in
+/// A local program that speaks ACP without a model. It notes every line it receives in
 /// `acp.log`, beside itself. The prompt says what its turn does: `ask` asks a permission and
 /// says the answer, `crash` ends it, anything else is answered.
 const FAKE_ACP: &str = r##"#!/usr/bin/env python3
 import json, os, signal, subprocess, sys, time
 folder = os.path.dirname(os.path.abspath(__file__))
 log = open(os.path.join(folder, "acp.log"), "a")
-log.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd(),
+log.write(json.dumps({"program": os.path.basename(__file__), "argv": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd(),
                       "terminal": os.environ.get("PR00FVIEW_TERMINAL")}) + "\n")
 log.flush()
 
@@ -3035,9 +3035,11 @@ impl Sandbox {
     fn with_fake_acp(mut self) -> Self {
         let bin = self.root.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        let agent = bin.join("opencode");
-        fs::write(&agent, FAKE_ACP).unwrap();
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        for program in ["opencode", "agy", "claude-agent-acp", "codex-acp", "pi-acp"] {
+            let agent = bin.join(program);
+            fs::write(&agent, FAKE_ACP).unwrap();
+            fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let mut path = bin.into_os_string();
         path.push(":/usr/bin:/bin");
         self.env.insert("PATH".into(), path);
@@ -3106,6 +3108,46 @@ fn said(conversation: &Conversation) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once() {
+    for (profile, program, args) in [
+        (Agent::ClaudeCode, "claude-agent-acp", vec![]),
+        (Agent::Codex, "codex-acp", vec![]),
+        (Agent::Antigravity, "agy", vec!["acp"]),
+        (Agent::Pi, "pi-acp", vec![]),
+        (Agent::OpenCode, "opencode", vec!["acp"]),
+    ] {
+        let sandbox = Sandbox::new().with_fake_acp();
+        let (_, host) = sandbox.window("c");
+        host.send(Command::Show(Some(1)));
+        agent(
+            &host,
+            AgentCommand::StartProfile {
+                tab: 1,
+                cwd: sandbox.work(),
+                agent: profile,
+                first: Some("hello".into()),
+            },
+        );
+        let mut seen = Seen::default();
+        seen.reaches(&host, "first turn", |c| {
+            c.phase == Phase::Ready && !said(c).is_empty()
+        });
+        seen.says(&host, 1, profile, Some(Activity::Done));
+        let log = sandbox.acp_log();
+        assert_eq!(log[0]["program"], program);
+        assert_eq!(log[0]["argv"], serde_json::json!(args));
+        assert_eq!(log[0]["cwd"], sandbox.work().to_str().unwrap());
+        assert!(log[0]["terminal"].is_null());
+        prompt(&host, "ask");
+        seen.reaches(&host, "permission", |c| !c.asks.is_empty());
+        seen.says(&host, 1, profile, Some(Activity::AwaitingReply));
+        assert_eq!(said(seen.conversation(1).unwrap()), ["done: hello"]);
+        agent(&host, AgentCommand::Cancel { tab: 1 });
+        seen.reaches(&host, "cancel", |c| c.phase == Phase::Ready);
+    }
 }
 
 #[test]
@@ -3344,6 +3386,29 @@ fn an_ended_agent_leaves_its_tab_to_the_shell_or_to_nothing() {
 
 #[test]
 fn a_service_from_before_integrated_agents_is_asked_for_none() {
+    unsupported_agent(
+        br#"{"welcome":2}"#,
+        AgentCommand::Start {
+            tab: 1,
+            cwd: "/w".into(),
+        },
+    );
+}
+
+#[test]
+fn integrated_profiles_are_never_sent_to_an_opencode_only_service() {
+    unsupported_agent(
+        br#"{"welcome":2,"acp":true}"#,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: "/w".into(),
+            agent: Agent::Codex,
+            first: Some("private".into()),
+        },
+    );
+}
+
+fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
     let sandbox = Sandbox::new();
     let folder = sandbox.socket().parent().unwrap().to_path_buf();
     fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
@@ -3358,7 +3423,6 @@ fn a_service_from_before_integrated_agents_is_asked_for_none() {
             Some(String::from_utf8_lossy(&body).into_owned())
         };
         read(&mut stream).unwrap();
-        let welcome = br#"{"welcome":2}"#;
         stream
             .write_all(&(welcome.len() as u32).to_le_bytes())
             .unwrap();
@@ -3366,13 +3430,7 @@ fn a_service_from_before_integrated_agents_is_asked_for_none() {
         std::iter::from_fn(|| read(&mut stream)).collect::<Vec<_>>()
     });
     let (_, host) = sandbox.window("c");
-    agent(
-        &host,
-        AgentCommand::Start {
-            tab: 1,
-            cwd: sandbox.work(),
-        },
-    );
+    agent(&host, action);
     let mut seen = Seen::default();
     seen.until(&host, "the refusal", |s| {
         s.state(1) == Some(TabState::Interrupted)

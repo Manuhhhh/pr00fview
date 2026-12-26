@@ -3,7 +3,7 @@
 
 use super::{Client, Name, Service, Work, ring};
 use crate::{
-    acp,
+    acp, platform,
     terminal::{agents::TERMINAL_VARIABLE, endpoint, wire},
 };
 use pr00fview_core::{
@@ -23,12 +23,24 @@ use std::{
     time::Instant,
 };
 
-/// The only agent spoken to so far; it speaks the protocol itself.
-const AGENT: Agent = Agent::OpenCode;
+/// Resolve the program in the service's PATH, never relative to the project.
+fn executable(env: &endpoint::Env, name: &str) -> std::io::Result<PathBuf> {
+    let path = env
+        .iter()
+        .find(|(key, _)| *key == "PATH" || (cfg!(windows) && key.eq_ignore_ascii_case("PATH")));
+    path.into_iter()
+        .flat_map(|(_, path)| std::env::split_paths(path))
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| platform::program_in(&dir, name))
+        .find(|file| platform::runs(file))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "not found on PATH"))
+}
 
 pub(super) struct Integrated {
     /// Tells its process apart from an earlier one of the same tab.
     serial: u64,
+    agent: Agent,
+    first: Option<String>,
     cwd: PathBuf,
     /// Dropped once over, which ends what the agent left running.
     session: Option<acp::Session>,
@@ -39,7 +51,7 @@ pub(super) struct Integrated {
 impl Integrated {
     fn presence(&self) -> Option<Presence> {
         (self.state == TabState::Live).then(|| Presence {
-            agent: AGENT,
+            agent: self.agent,
             activity: self.conversation.activity(),
         })
     }
@@ -61,7 +73,15 @@ pub(super) fn draw(client: &mut Client, tab: u64, held: &Integrated) {
 impl Service {
     pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
         match action {
-            AgentCommand::Start { tab, cwd } => self.start_agent(id, (list.into(), tab), &cwd),
+            AgentCommand::Start { tab, cwd } => {
+                self.start_agent(id, (list.into(), tab), &cwd, Agent::OpenCode, None)
+            }
+            AgentCommand::StartProfile {
+                tab,
+                cwd,
+                agent,
+                first,
+            } => self.start_agent(id, (list.into(), tab), &cwd, agent, first),
             AgentCommand::Prompt { tab, text } => {
                 self.act(&(list.into(), tab), |conversation, session| {
                     if conversation.prompt(&text) {
@@ -86,7 +106,14 @@ impl Service {
         }
     }
 
-    fn start_agent(&mut self, id: u64, name: Name, cwd: &Path) {
+    fn start_agent(
+        &mut self,
+        id: u64,
+        name: Name,
+        cwd: &Path,
+        agent: Agent,
+        first: Option<String>,
+    ) {
         // A tab holds one process.
         if let Some(held) = self.agents.get(&name)
             && held.state == TabState::Live
@@ -107,26 +134,35 @@ impl Service {
         let mut env = endpoint::shell_env(&self.env);
         // It is in no terminal, so it can neither report nor write to other agents.
         env.remove(std::ffi::OsStr::new(TERMINAL_VARIABLE));
-        let started = acp::start(
-            acp::Start {
-                program: AGENT.command().into(),
-                arguments: &["acp"],
-                env,
-                cwd,
-            },
-            move |happened| {
-                let _ = tells.send(Work::Agent(serial, happened));
-            },
-            move |code| {
-                let _ = ends.send(Work::AgentExited(serial, code));
-            },
-        );
+        let program = agent.acp_program();
+        let arguments: &[&str] = match agent {
+            Agent::OpenCode | Agent::Antigravity => &["acp"],
+            Agent::ClaudeCode | Agent::Codex | Agent::Pi => &[],
+        };
+        let started = executable(&env, program).and_then(|path| {
+            acp::start(
+                acp::Start {
+                    program: path.into(),
+                    arguments,
+                    env,
+                    cwd,
+                },
+                move |happened| {
+                    let _ = tells.send(Work::Agent(serial, happened));
+                },
+                move |code| {
+                    let _ = ends.send(Work::AgentExited(serial, code));
+                },
+            )
+        });
         match started {
             Ok(session) => {
                 self.agents.insert(
                     name.clone(),
                     Integrated {
                         serial,
+                        agent,
+                        first,
                         cwd: cwd.into(),
                         session: Some(session),
                         conversation: Conversation::default(),
@@ -137,7 +173,7 @@ impl Service {
                 self.changed(&name, None);
             }
             Err(error) => {
-                let why = format!("{} could not start: {error}", AGENT.command());
+                let why = format!("{program} could not start: {error}");
                 let tab = name.1;
                 self.send(id, &Update::Failed(Fault::AgentNotStarted { tab, why }));
             }
@@ -172,7 +208,15 @@ impl Service {
         };
         let before = held.presence();
         held.conversation.apply(happened);
+        if held.conversation.phase == Phase::Ready
+            && let Some(text) = held.first.take()
+            && let Some(session) = &held.session
+            && held.conversation.prompt(&text)
+        {
+            session.prompt(&text);
+        }
         if held.conversation.phase == Phase::Over {
+            held.first = None;
             held.session = None;
         }
         self.changed(&name, before);

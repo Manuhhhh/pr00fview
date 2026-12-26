@@ -2,7 +2,7 @@
 //! Calls never block; the answers arrive through [`TerminalHost::poll`].
 
 use crate::domain::{
-    agent::Presence,
+    agent::{Agent, Presence},
     commands::{Declaration, Limit},
     keys::KeyPress,
     screen::Screen,
@@ -96,10 +96,18 @@ pub enum MouseAction {
 /// What the user does with the integrated agent of a tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentCommand {
-    /// Start the agent in `cwd`. A user action only, like starting a shell.
+    /// Start OpenCode (also supported by older services) in `cwd`. A user action only, like starting a shell.
     Start {
         tab: u64,
         cwd: PathBuf,
+    },
+    /// Start the chosen agent. Only an explicit send from the greeting includes
+    /// a first prompt. It belongs to this launch and is never persisted.
+    StartProfile {
+        tab: u64,
+        cwd: PathBuf,
+        agent: Agent,
+        first: Option<String>,
     },
     Prompt {
         tab: u64,
@@ -220,7 +228,7 @@ pub enum Fault {
     /// The folder of the session no longer exists.
     MissingFolder(PathBuf),
     PasteTooLarge,
-    /// The running service is from before integrated agents.
+    /// The running service cannot start the requested integrated agent.
     NoIntegratedAgents,
     /// The integrated agent of `tab` could not be run at all.
     AgentNotStarted {

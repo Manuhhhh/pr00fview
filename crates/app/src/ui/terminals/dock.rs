@@ -83,7 +83,7 @@ impl ReviewView {
             None => {
                 created = true;
                 let starter = super::super::ai::default_agent();
-                self.create_terminal(&self.new_session_folder(), starter, cx)
+                self.create_terminal(&self.new_session_folder(), starter, None, cx)
             }
         };
         self.terminals.selected = Some(id);
@@ -218,7 +218,7 @@ impl ReviewView {
                         (id, self.terminals.sessions.get(id)?.active_tab().id)
                     }
                 };
-                self.launch_in(tab, folder.to_path_buf());
+                self.launch_in(tab, folder.to_path_buf(), None);
                 let line = command.to_owned();
                 (
                     id,

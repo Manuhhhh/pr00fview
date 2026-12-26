@@ -72,6 +72,13 @@ impl ReviewView {
         conversation: Arc<Conversation>,
         cx: &mut Context<Self>,
     ) {
+        if conversation
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Prompt(_)))
+        {
+            self.chat_prompt_taken(tab, cx);
+        }
         if self.terminals.streaming != Some(tab) {
             return;
         }
@@ -195,7 +202,7 @@ impl ReviewView {
             .collect();
         let phase = conversation.map(|c| c.phase);
         let status = match phase {
-            None | Some(Phase::Starting) => tr("Abriendo OpenCode…", "Starting OpenCode…"),
+            None | Some(Phase::Starting) => tr("Iniciando…", "Starting…"),
             Some(Phase::Ready) => tr("Enter envía.", "Enter sends."),
             Some(Phase::Working) => tr("Trabajando…", "Working…"),
             Some(Phase::Over) => tr("La sesión terminó.", "The session is over."),
@@ -260,14 +267,20 @@ impl ReviewView {
                 row()
                     .flex_none()
                     .gap(zpx(8.))
+                    .children(
+                        self.terminals
+                            .sessions
+                            .integrated_agent(tab)
+                            .map(|a| note(a.name(), ink::white())),
+                    )
                     .child(note(status, ink::muted()))
                     .child(div().flex_1())
                     .children(button),
             )
             .child(note(
                 tr(
-                    "OpenCode pregunta solo lo que su configuración manda; puede actuar sin preguntar.",
-                    "OpenCode asks only what its configuration says to; it may act without asking.",
+                    "El agente puede actuar sin pedir permiso. Revisa su configuración.",
+                    "The agent may act without asking. Check its permission settings.",
                 ),
                 ink::muted(),
             ))

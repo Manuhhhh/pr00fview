@@ -431,9 +431,9 @@ The **Sessions** button of the side bar (between Projects and Settings, at the f
 
 **Settings → General → Sessions in the side bar** chooses between that panel (**Panel**, the default), the **Sessions** list under the other panels of the side bar (**List**, without the panel's button), or **Both**. The list has the **+** and the worktrees button. Without it, **+** is in the panel, the menu and `Ctrl+Shift+T`, and worktrees are under the worktree name of the top bar, **Manage worktrees…**; renaming a session opens the panel. The choice does not change the terminal under the code.
 
-**Settings → AI → Default agent** picks Codex, Claude Code, OpenCode, Antigravity, Pi or [OpenCode (integrated)](#integrated-opencode) to start in every new session: the one from **+** or the menu, the one the panel under the code makes when there is none, and the one opened for a worktree that had no session. A terminal agent is typed as its command in the session's first shell, so it must be installed; the integrated one takes the place of that shell. Further tabs are plain shells. The new worktree form comes with it already chosen, and you can change it there. **None**, the default, leaves only the shell, as does **No AI**. It does not apply to workers opened by another agent, to the sessions that run commands, or to stored sessions. The choice is read only from your configuration folder (`pr00fview/default-agent`), never from a repository.
+**Settings → AI → Default agent** picks Codex, Claude Code, OpenCode, Antigravity or Pi in terminal or [integrated mode](#integrated-agents) to start in every new session: the one from **+** or the menu, the one the panel under the code makes when there is none, and the one opened for a worktree that had no session. A terminal agent is typed as its command in the session's first shell, so it must be installed; an integrated agent takes the place of that shell. Further tabs are plain shells. The new worktree form comes with it already chosen, and you can change it there. **None**, the default, leaves only the shell, as does **No AI**. It does not apply to workers opened by another agent, to the sessions that run commands, or to stored sessions. The choice is read only from your configuration folder (`pr00fview/default-agent`), never from a repository.
 
-The **+** that opens a session or one more terminal tab drops a menu: a plain **Terminal**, or one of the agents installed on your `PATH` (Codex, Claude Code, OpenCode, Antigravity, Pi as programs typed in the shell, and [OpenCode (integrated)](#integrated-opencode)). **Settings → AI → Agents on the + button**, or the question about who works with you on the [first run](#first-run), leaves some of them out; all are offered until you do. An agent that is not installed is never listed. With none to offer, or with AI off, the **+** opens the terminal at once, as before. The menu entry, the keyboard shortcut and **New terminal** in the menu bar do not show the menu: they keep using the default agent. The choice is read only from your configuration folder (`pr00fview/menu-agents-off`).
+The **+** that opens a session or one more terminal tab drops a menu: a plain **Terminal**, or one of the agents installed on your `PATH` in terminal or [integrated mode](#integrated-agents). **Settings → AI → Agents on the + button**, or the question about who works with you on the [first run](#first-run), leaves some of them out; all are offered until you do. An agent that is not installed is never listed. With none to offer, or with AI off, the **+** opens the terminal at once, as before. The menu entry, the keyboard shortcut and **New terminal** in the menu bar do not show the menu: they keep using the default agent. The choice is read only from your configuration folder (`pr00fview/menu-agents-off`).
 
 Dragging the top border of the footer up opens a terminal panel under the code; dragging it
 down closes the panel, which ends no process. Each tab of the bar over the code has a panel
@@ -513,19 +513,32 @@ Each terminal can hold several tabs, each with its own process: `+` above the sc
 
 The list (names, folders, tabs, identifiers and last known states) is stored in `pr00fview/terminals.json` under your configuration folder; input, screen contents, commands and environment variables are not. Reopening Pr00fview shows the list and returns to the terminal you were on if it still runs. If the connection drops, the list says **Reconnecting** and typing is discarded. A terminal whose process is gone, after a reboot or a service restart, is closed; no command is run again. A shell that fails to start shows **Interrupted** with the reason. One Pr00fview window manages the list at a time.
 
-### Integrated OpenCode
+<a id="integrated-opencode"></a>
+### Integrated agents
 
-A session tab can hold OpenCode as data instead of a terminal, over the [Agent Client Protocol](https://agentclientprotocol.com): a box for the prompt (**Enter** sends, **Shift+Enter** breaks the line), its messages and tool calls, the permissions it asks as buttons and **Stop** to end the turn. Open one with **OpenCode (integrated)** in the menu of **+**, choose it in the new worktree form, or make it the default agent. It runs the `opencode` installed on your `PATH`, as `opencode acp`, with your sign-in and configuration; Pr00fview reads no token and offers it no file or terminal access.
+Choose **+ → <agent> (integrated)** for a chat in a session tab. **Enter** sends, **Shift+Enter** adds a line and **Stop** cancels the turn. Messages, tool calls and permission requests appear in the tab. You can also choose the agent in the new worktree form, in **Only AI** or under **Settings → AI → Default agent**. The terminal version remains a separate choice.
 
-- **OpenCode decides what to ask.** It asks only what its own permission configuration says to, and a configuration that allows writing lets it change files with no button shown. Set its permissions to `ask` in OpenCode if you want to be asked. Pr00fview never answers for you.
+Pr00fview starts a local [Agent Client Protocol](https://agentclientprotocol.com) program in the session folder. Install the programs you trust separately and put them on the terminal service's `PATH`. The **+** menu looks for installed programs each time it opens. If only the terminal version appears, check the adapter and **Settings → AI → Agents on the + button**.
+
+| Agent | Command launched | Setup |
+| --- | --- | --- |
+| Claude Code | `claude-agent-acp` | [Claude Agent adapter](https://github.com/agentclientprotocol/claude-agent-acp), standalone or `@agentclientprotocol/claude-agent-acp` |
+| Codex | `codex-acp` | [Codex adapter](https://github.com/agentclientprotocol/codex-acp), package `@agentclientprotocol/codex-acp` |
+| Antigravity | `agy acp` | [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) with ACP support |
+| Pi | `pi-acp` | Both `pi` and the [community adapter](https://github.com/svkozak/pi-acp) `pi-acp` |
+| OpenCode | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp) |
+
+Sign in and configure permissions outside Pr00fview. The Claude and Codex adapters may supply their own CLI. Check which account and billing method your adapter uses. Pr00fview downloads nothing, handles no login and grants no ACP file or terminal capabilities. Agents and adapters run with your user permissions and can use their own tools.
+
+- **The agent decides when to ask.** It may change files without asking. Pr00fview displays the permission requests it receives and never approves them for you. Check your setup before starting a session, particularly with Pi, which has no built-in permission prompt.
 - **A permission shows all of what it asks**, the command first, then its whole input, diffs, title and locations, with invisible or direction-changing characters spelled out. One that cannot be shown whole (over 32 KiB, or holding a picture, a sound or a terminal) is marked and can only be rejected.
 - **Closing the tab, or the agent ending, ends what it started**: its process group is asked to end and killed two seconds later (on Windows, only the agent itself).
 - What it says, "tests passed" included, is not proof evidence. Git is still the source of the changes you review.
 - The terminal service owns the process, so the session goes on with the window closed. Closing its tab ends it. A conversation is kept in memory only: it is lost when the session or the service ends, and only the latest messages of a long one are kept.
-- An agent tab has no shell, so it cannot report to an orchestrator, receive messages from other agents or take notes. History, diffs, cost and other agents are not built yet.
-- **If OpenCode cannot be run**, for example because it is not installed, the tab gets a shell and the reason is shown. So does a stored agent tab started again with AI agents off.
+- An agent tab has no shell, so it cannot report to an orchestrator, receive messages from other agents or take notes. The chat does not provide saved history, per-turn diffs or cost.
+- **If the selected program cannot be started**, for example because it is not installed, the tab gets a shell and the reason is shown. So does a stored agent tab started again with AI agents off.
 - An agent that closes its output or sends a line over 32 MiB is ended, and the conversation says why. Long names it sends are cut, and permissions beyond 16 waiting at once are refused.
-- A terminal service started by an earlier version has no integrated agents; close every window and terminal, then open Pr00fview again.
+- A service from an earlier version may support only OpenCode. If a profile is unsupported or you changed the service's `PATH`, finish your work, close every window and terminal and reopen Pr00fview. Existing OpenCode tabs keep their profile.
 
 ### Coding agents
 
@@ -746,9 +759,9 @@ Choosing a level sets every switch under **Settings → AI**; with **No AI** onl
 
 A side bar has **New task**, the projects (the open one and recent ones, with **+** to open a folder), a search and the list of sessions; declared **Commands** to approve, updates and **Settings** are at its foot. There is no explorer, editor, menu bar or footer, and their shortcuts do nothing.
 
-With no session chosen, the main area greets and offers a box to describe a task, with the project and the agent (Claude Code, Codex, OpenCode or Pi; the default agent when it is one of them). **Enter** or **Send** opens a session in that folder and starts the agent on your text; **Shift+Enter** adds a line. Antigravity is not offered here: start it from a session's terminal. A chosen session fills the main area, with the [Diff and Tasks panel](#terminals) beside it.
+With no session chosen, the main area greets and offers a box to describe a task, with the project and the agent (any [integrated agent](#integrated-agents), or Claude Code, Codex, OpenCode or Pi in a terminal). **Enter** or **Send** opens a session in that folder and starts the agent on your text; **Shift+Enter** adds a line. For Antigravity, choose its integrated profile. A chosen session fills the main area, with the [Diff and Tasks panel](#terminals) beside it.
 
-Your text is never part of the line typed in the shell: it is kept in a private file under `$XDG_STATE_HOME/pr00fview/tasks`, and the line reads it with `"$(cat '…')"`, which needs a POSIX shell or fish 3.4 or later. On Windows the agent is asked to read that file instead.
+Integrated agents receive your first message directly over ACP once the session is ready. Restarting a tab does not resend it. For a terminal agent, your text is kept in a private file under `$XDG_STATE_HOME/pr00fview/tasks`, and the line reads it with `"$(cat '…')"`, which needs a POSIX shell or fish 3.4 or later. On Windows the agent is asked to read that file instead.
 
 **Ctrl+click** on a path an agent wrote opens the file to be read, at its line, over the session; **Escape**, **Ctrl+W** or its × returns.
 

@@ -2563,6 +2563,41 @@ fn an_integrated_default_opens_no_shell_and_takes_no_keys() {
 }
 
 #[test]
+fn integrated_defaults_keep_the_agent_when_restarted_without_a_shell() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        for (id, agent) in [
+            ("claude-acp", Agent::ClaudeCode),
+            ("codex-acp", Agent::Codex),
+            ("agy-acp", Agent::Antigravity),
+            ("pi-acp", Agent::Pi),
+        ] {
+            crate::ui::ai::set_default_agent(id);
+            let session = v.add_terminal(cx);
+            let tab = v.terminals.sessions.get(session).unwrap().active_tab().id;
+            assert_eq!(
+                v.terminals.saved.sessions.integrated_agent(tab),
+                Some(agent)
+            );
+            assert!(v.tab_mark(tab).hint.starts_with(agent.name()));
+            crate::ui::ai::set_default_agent("");
+            v.launch(session, tab);
+            let asked = host.asked();
+            assert!(
+                !asked
+                    .iter()
+                    .any(|c| matches!(c, Command::Launch { .. } | Command::Paste(_)))
+            );
+            assert_eq!(asked.iter().filter(|c| matches!(c,
+                Command::Agent(AgentCommand::StartProfile {tab: t, agent: a, first: None, ..})
+                if *t == tab && *a == agent
+            )).count(), 2);
+        }
+    });
+}
+
+#[test]
 fn an_integrated_tab_falls_back_to_a_shell_when_it_cannot_or_may_not_have_its_agent() {
     with_view(|v, cx| {
         let host = FakeHost::default();
@@ -2688,7 +2723,7 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                     v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
                     let id = v.add_terminal(cx);
                     v.open_terminal(id, w, cx);
-                    v.open_tab_with(Some(Starter::Integrated), w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::OpenCode)), w, cx);
                     v.terminals.current_tab().unwrap().id
                 })
                 .unwrap();
@@ -2932,6 +2967,42 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
                     assert!(v.chat_in_settings());
                     v.open_terminal(id, window, cx);
                     assert!(!v.chat_in_settings() && v.terminals.shown);
+
+                    // The integrated default receives the request over ACP, never in a shell.
+                    v.chat_home(window, cx);
+                    crate::ui::ai::set_default_agent("agy-acp");
+                    v.chat
+                        .composer
+                        .update(cx, |input, cx| input.type_text("hello", cx));
+                    host.asked();
+                    v.chat_send(window, cx);
+                    let tab = v.terminals.current_tab().unwrap().id;
+                    let asked = host.asked();
+                    assert!(
+                        asked.iter().any(|c| matches!(c,
+                            Command::Agent(AgentCommand::StartProfile {
+                                tab: t, agent: Agent::Antigravity, first: Some(text), ..
+                            }) if *t == tab && text == "hello"
+                        )),
+                        "{asked:?}"
+                    );
+                    assert!(
+                        !asked
+                            .iter()
+                            .any(|c| matches!(c, Command::Launch { .. } | Command::Paste(_)))
+                    );
+                    assert_eq!(*PROMPTS.lock().unwrap(), [written]);
+                    assert_eq!(v.chat.composer.read(cx).text(), "hello");
+                    host.answer([Update::Conversation(
+                        tab,
+                        Arc::new(Conversation {
+                            entries: vec![Entry::Prompt("hello".into())],
+                            ..Conversation::default()
+                        }),
+                    )]);
+                    v.poll_terminals(cx);
+                    assert!(v.chat.composer.read(cx).text().is_empty());
+                    crate::ui::ai::set_default_agent("");
                     crate::ui::welcome::set_stored(None, None);
                 })
                 .unwrap();
@@ -3176,7 +3247,7 @@ fn the_plus_offers_what_is_installed_and_enabled() {
         let view = cx.new(|cx| {
             let mut view = test_view(services, Path::new("plus-menu"), vec![], cx);
             Arc::get_mut(&mut view.services).unwrap().installed =
-                |program| ["codex", "claude", "opencode"].contains(&program);
+                |program| ["codex", "claude", "opencode", "codex-acp", "pi-acp"].contains(&program);
             view
         });
         let shown = view.clone();
@@ -3202,12 +3273,17 @@ fn the_plus_offers_what_is_installed_and_enabled() {
             press(Plus::Session, cx).await;
             window
                 .update(cx, |v, window, cx| {
-                    // Pi and Antigravity are not installed; Codex was turned off.
+                    // Terminal Codex was turned off. Pi has the adapter alone.
                     let claude = Starter::Terminal(Agent::ClaudeCode);
                     let opencode = Starter::Terminal(Agent::OpenCode);
                     assert_eq!(
                         v.new_menu_entries(),
-                        Some(vec![claude, opencode, Starter::Integrated])
+                        Some(vec![
+                            claude,
+                            opencode,
+                            Starter::Integrated(Agent::Codex),
+                            Starter::Integrated(Agent::OpenCode)
+                        ])
                     );
                     assert!(v.terminals.sessions.all().is_empty());
                     host.asked();

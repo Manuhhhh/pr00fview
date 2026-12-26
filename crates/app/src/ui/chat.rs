@@ -1,6 +1,7 @@
 //! The Only AI level as its own interface: sessions at the side and, in the main area, the
 //! chosen session or a box that starts one. No explorer, editor or review chrome leads here:
 //! a path an agent wrote opens to be read, and closing it returns.
+use super::ai::Starter;
 use super::editor::{Editor, TextChanged};
 use super::settings::zpx;
 use super::style::*;
@@ -11,7 +12,9 @@ use gpui::{
     AppContext, Div, Entity, Focusable, FontWeight, KeystrokeEvent, Stateful, Window, div,
     prelude::*, rgb,
 };
-use pr00fview_core::domain::agent::{Agent, Experience, first_prompt, first_prompt_line};
+use pr00fview_core::domain::agent::{
+    Agent, AiFeature, Experience, first_prompt, first_prompt_line,
+};
 use pr00fview_core::ports::terminal::{Command, Link};
 use std::path::PathBuf;
 
@@ -31,7 +34,9 @@ pub(super) struct Chat {
     /// Where the next session starts; `None` follows the open project.
     pub(super) project: Option<PathBuf>,
     /// The agent of the next session; `None` follows the default one.
-    pub(super) agent: Option<Agent>,
+    pub(super) agent: Option<Starter>,
+    /// Keep the draft until the new ACP session has taken it.
+    submitted: Option<(u64, String)>,
     /// The prompt is being kept: nothing else is sent meanwhile.
     sending: bool,
     reading: Option<Reading>,
@@ -46,6 +51,7 @@ impl Chat {
             composer,
             project: None,
             agent: None,
+            submitted: None,
             sending: false,
             reading: None,
         }
@@ -53,8 +59,8 @@ impl Chat {
 }
 
 /// The agents that take a first prompt when started.
-fn takers() -> impl Iterator<Item = Agent> {
-    Agent::ALL.into_iter().filter(|a| *a != Agent::Antigravity)
+fn takers() -> impl Iterator<Item = Starter> {
+    Starter::all().filter(|s| *s != Starter::Terminal(Agent::Antigravity))
 }
 
 impl ReviewView {
@@ -89,14 +95,22 @@ impl ReviewView {
         chosen.unwrap_or_else(|| self.new_session_folder())
     }
 
-    fn chat_agent(&self) -> Agent {
-        // An integrated default has no first prompt to type, so it does not count here.
-        let chosen = self.chat.agent.or_else(|| match ai::default_agent() {
-            Some(ai::Starter::Terminal(agent)) => Some(agent),
-            _ => None,
-        });
-        let taken = chosen.filter(|agent| takers().any(|a| a == *agent));
-        taken.unwrap_or(Agent::ClaudeCode)
+    fn chat_agent(&self) -> Starter {
+        self.chat
+            .agent
+            .or_else(ai::default_agent)
+            .filter(|agent| takers().any(|a| a == *agent))
+            .unwrap_or(Starter::Terminal(Agent::ClaudeCode))
+    }
+
+    pub(super) fn chat_prompt_taken(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if let Some((_, text)) = self.chat.submitted.take_if(|(id, _)| *id == tab) {
+            self.chat.composer.update(cx, |input, cx| {
+                if input.text() == text {
+                    input.clear_query(cx);
+                }
+            });
+        }
     }
 
     /// Opens a session with the chosen agent on what is written in the box.
@@ -116,7 +130,20 @@ impl ReviewView {
         if !self.chat_connected(cx) {
             return;
         }
-        let (agent, folder) = (self.chat_agent(), self.chat_project());
+        let (starter, folder) = (self.chat_agent(), self.chat_project());
+        let Starter::Terminal(agent) = starter else {
+            if !ai::enabled(AiFeature::Agents) {
+                return;
+            }
+            self.nav.settings = false;
+            let text = prompt.trim().to_owned();
+            let id = self.create_terminal(&folder, Some(starter), Some(text), cx);
+            if let Some(session) = self.terminals.sessions.get(id) {
+                self.chat.submitted = Some((session.active_tab().id, written));
+            }
+            self.open_terminal(id, window, cx);
+            return;
+        };
         let save = self.services.save_prompt;
         let there = folder.clone();
         let kept = cx

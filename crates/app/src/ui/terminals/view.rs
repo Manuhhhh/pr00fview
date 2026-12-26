@@ -51,8 +51,8 @@ fn fault(why: &Fault) -> String {
         )
         .into(),
         Fault::NoIntegratedAgents => tr(
-            "El servicio de terminales en marcha es anterior a los agentes integrados. Cierra todas las ventanas y terminales, y vuelve a abrir Pr00fview.",
-            "The running terminal service is older than integrated agents. Close every window and terminal, then open Pr00fview again.",
+            "El servicio de terminales en marcha no admite este agente integrado. Cierra todas las ventanas y terminales, y vuelve a abrir Pr00fview.",
+            "The running terminal service does not support this integrated agent. Close every window and terminal, then open Pr00fview again.",
         )
         .into(),
         Fault::AgentNotStarted { why, .. } | Fault::Service(why) => why.clone(),
@@ -410,13 +410,13 @@ impl ReviewView {
 
     pub(in crate::ui) fn tab_mark(&self, tab: u64) -> TabMark {
         let mut agent = self.terminals.agent(tab);
-        // An integrated agent is OpenCode, also before it says anything.
+        // The selected agent is known even before it reports its presence.
         if agent.is_none()
-            && self.terminals.sessions.is_integrated(tab)
+            && let Some(profile) = self.terminals.sessions.integrated_agent(tab)
             && crate::ui::ai::enabled(AiFeature::Agents)
         {
             agent = Some(Presence {
-                agent: Agent::OpenCode,
+                agent: profile,
                 activity: None,
             });
         }

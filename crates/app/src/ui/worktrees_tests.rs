@@ -7,7 +7,7 @@ use pr00fview_core::domain::agent::Agent;
 use pr00fview_core::{
     domain::terminal::{Sessions, TabState},
     ports::{
-        terminal::{Command, Link, SavedList, TerminalHost, Update},
+        terminal::{AgentCommand, Command, Link, SavedList, TerminalHost, Update},
         worktree::Worktrees as Port,
     },
 };
@@ -261,6 +261,36 @@ fn a_worktree_opens_with_its_terminal_its_files_and_its_agent() {
                     |c: &Command| matches!(c, Command::Launch { cwd, .. } if cwd.ends_with("fix"));
                 assert_eq!(sent.iter().filter(|c| launched(c)).count(), 1);
                 assert!(sent.contains(&Command::Paste("claude".into())));
+            }),
+        ],
+    );
+}
+
+#[test]
+fn a_worktree_starts_its_integrated_agent_in_the_created_folder() {
+    let host = Host::default();
+    let asked = host.clone();
+    run(
+        Arc::new(Repo::default()),
+        host,
+        vec![
+            name("fix"),
+            step(|v, w, cx| {
+                v.worktrees.open.as_mut().unwrap().agent = Some(Starter::Integrated(Agent::Pi));
+                v.create_worktree(w, cx);
+            }),
+            step(move |v, _, _| {
+                let tab = v.terminals.current_tab().unwrap().id;
+                let sent = asked.0.lock().unwrap();
+                assert!(
+                    sent.iter().any(|c| matches!(c,
+                        Command::Agent(AgentCommand::StartProfile {
+                            agent: Agent::Pi, cwd, tab: t, first: None,
+                        }) if *t == tab && cwd == Path::new("/w/web-worktrees/fix")
+                    )),
+                    "{sent:?}"
+                );
+                assert!(!sent.iter().any(|c| matches!(c, Command::Paste(_))));
             }),
         ],
     );

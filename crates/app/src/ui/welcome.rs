@@ -1443,8 +1443,8 @@ mod tests {
                     (agent.is_some(), v.terminals.session_working(session))
                 };
                 assert_eq!(said(v), (true, 1));
-                // None, each agent and the integrated OpenCode.
-                assert_eq!(offered_agents().len(), Agent::ALL.len() + 2);
+                // None, each terminal agent and each integrated agent.
+                assert_eq!(offered_agents().len(), Agent::ALL.len() * 2 + 1);
 
                 v.choose_experience(Experience::NoAi, cx);
                 assert_eq!(experience(), Experience::NoAi);

@@ -1,6 +1,6 @@
 # Coding agent integrations
 
-Research, with its [first slice](#first-slice) now built (see [the README](../README.md#integrated-opencode)). Question: what would native support for Claude Code, Codex, Pi, Antigravity (`agy`) and OpenCode give Pr00fview over running them in a terminal, and how should it be built? Checked on 2026-12-25; these tools change weekly, so check again before building.
+Research and implementation notes. See [Integrated agents](../README.md#integrated-agents) for setup. Question: what would native support for Claude Code, Codex, Pi, Antigravity (`agy`) and OpenCode give Pr00fview over running them in a terminal, and how should it be built? Checked on 2026-12-25; these tools change weekly, so check again before building.
 
 ## How to read the claims
 
@@ -97,7 +97,7 @@ The rule that keeps Pr00fview out of trouble: **run the binary the user installe
 
 The crate turns on `preserve_order` in `serde_json` (**L**, its manifest). The `pr00fview` binary already had it on through `gpui` (**L**, `flint tree`), so adding the crate changes nothing it writes; `verify-core` tested on its own now keeps insertion order too, and its tests pass.
 
-Adapters for Claude Code, Codex and Pi are npm packages: they need Node, are one more thing to pin, and run code with the user's permissions. Pr00fview should not download them by itself.
+The Claude Code, Codex and Pi adapters are available as npm packages. Some also ship standalone executables. They run with the user's permissions. Pr00fview should not download them by itself.
 
 ## Alternatives
 
@@ -136,11 +136,15 @@ Tests run against a fake ACP agent. Pr00fview advertises no file system or termi
 
 **Built** on 2026-12-26. One real session with OpenCode 2.6.7 and the author's configuration, in a disposable repository, **wrote the file without asking**: no `session/request_permission` arrived (**L**). The buttons therefore appear only with a configuration that asks, and the README and the session view say so. That path was exercised only against a fake agent.
 
-Next, in order: diffs and usage, then Claude Code through its adapter once the subscription question is answered, then `agy` once installed.
+## Integrated profiles
+
+The same ACP v1 client now supports all five agents. The service advertises `acp_profiles` and accepts a fixed profile name in `start-profile`. It chooses the executable and arguments itself. The legacy `start` action and stored `integrated: true` both mean OpenCode. Other tabs store the profile by its terminal command. An old service never receives a new profile or its first prompt.
+
+Only AI can include the first prompt in a launch. The service sends it once after session creation, even if the user switches tabs. The saved list holds no prompt. Separate fake programs exercise the launch commands, working directory, conversation, permission requests and cancellation. No adapter is bundled. Claude Code over ACP is separate from the proposed Claude `/ide` bridge.
 
 ## Not verified
 
-- Any behavior that needs a signed-in agent: no session was started.
+- Signed-in behavior beyond the OpenCode trial above.
 - Everything about `agy` on this machine.
 - The adapters: none was installed or run.
 - Whether two clients can share a Codex thread or an OpenCode session.

@@ -3,6 +3,7 @@
 
 use crate::preferences::write_atomic;
 use pr00fview_core::{
+    domain::agent::Agent,
     domain::terminal::{Session, Sessions, Tab, TabState},
     ports::terminal::SavedList,
 };
@@ -149,8 +150,11 @@ fn encode(list_id: &str, list: &SavedList) -> Vec<u8> {
                         value["name"] = name.into();
                     }
                     // Only integrated agents have it; a window from before ignores it.
-                    if list.sessions.is_integrated(tab.id) {
-                        value["integrated"] = true.into();
+                    if let Some(agent) = list.sessions.integrated_agent(tab.id) {
+                        value["integrated"] = match agent {
+                            Agent::OpenCode => true.into(),
+                            _ => agent.command().into(),
+                        };
                     }
                     value
                 })
@@ -236,10 +240,13 @@ fn decode(bytes: &[u8]) -> Option<(String, SavedList)> {
         if let (Some(id), Some(name)) = (tab["id"].as_u64(), tab["name"].as_str()) {
             sessions.rename_tab(id, name);
         }
-        if let Some(id) = tab["id"].as_u64()
-            && tab["integrated"] == true
-        {
-            sessions.set_integrated(id);
+        match &tab["integrated"] {
+            Value::Bool(true) => sessions.set_integrated(tab["id"].as_u64()?),
+            Value::String(name) => {
+                sessions.set_integrated_agent(tab["id"].as_u64()?, Agent::from_command(name)?)
+            }
+            Value::Null | Value::Bool(false) => {}
+            _ => return None,
         }
     }
     for session in value["sessions"].as_array()? {
@@ -275,6 +282,10 @@ mod tests {
         list.sessions.rename(id, "Review API");
         list.sessions.rename_tab(second, "build");
         list.sessions.set_integrated(second);
+        for agent in Agent::ALL {
+            let tab = list.sessions.open_tab(id).unwrap();
+            list.sessions.set_integrated_agent(tab, agent);
+        }
         list.visible = Some(id);
         store.save(&list).unwrap();
         let list_id = store.list_id.clone();

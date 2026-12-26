@@ -1,5 +1,6 @@
 //! The list of terminals: names, folders, tabs, states, filtering and selection. Pure rules.
 
+use super::agent::Agent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -187,7 +188,7 @@ pub struct Sessions {
     /// The orchestrators whose workers are collapsed. Not stored: panel state.
     folded: BTreeSet<u64>,
     /// The tabs that hold an integrated agent instead of a shell.
-    integrated: BTreeSet<u64>,
+    integrated: BTreeMap<u64, Agent>,
 }
 
 impl Sessions {
@@ -204,7 +205,7 @@ impl Sessions {
             last_id,
             last_tab,
             folded: BTreeSet::new(),
-            integrated: BTreeSet::new(),
+            integrated: BTreeMap::new(),
         }
     }
 
@@ -221,13 +222,21 @@ impl Sessions {
     }
 
     pub fn is_integrated(&self, tab: u64) -> bool {
-        self.integrated.contains(&tab)
+        self.integrated.contains_key(&tab)
     }
 
-    /// Notes that a tab holds an integrated agent. Ids are never reused, so it stays true.
+    pub fn integrated_agent(&self, tab: u64) -> Option<Agent> {
+        self.integrated.get(&tab).copied()
+    }
+
+    /// Original integrated tabs always used OpenCode.
     pub fn set_integrated(&mut self, tab: u64) {
+        self.set_integrated_agent(tab, Agent::OpenCode);
+    }
+
+    pub fn set_integrated_agent(&mut self, tab: u64, agent: Agent) {
         if self.tab(tab).is_some() {
-            self.integrated.insert(tab);
+            self.integrated.insert(tab, agent);
         }
     }
 
