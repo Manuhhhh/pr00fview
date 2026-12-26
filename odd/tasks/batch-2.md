@@ -61,7 +61,7 @@ Wave B:
 - T6 (S6, S7, S13) done, in develop
 
 Wave C:
-- T7 (S8) pending
+- T7 (S8) worker. running on feat/integrated-agent: first slice (OpenCode over ACP); resource monitor and the S18 integrated choice after it
 
 ## Log
 
@@ -90,3 +90,4 @@ Wave C:
 - 2026-12-25 (user, verbatim): "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo".
 - 2026-12-26 (user, verbatim, with a screenshot): "me figuraba esto en el chat", then "Si" to submitting orchestrator messages to its own workers.
 - 2026-12-26: T10 and T18 approved in native review and verified, no blockers. Left: a new agent in a worker tab still counts as the worker; the sender of send is not verified; held messages are invisible and lost with the service; an older CLI says a submitted message was left; log cap only while running; task add fails without git. Four product decisions of T10 pending (hung first run, recreated worktree approval, killed service runs, dismissals in memory). Not merged into develop: another agent has uncommitted work in the main checkout.
+- 2026-12-26 (user, verbatim): "lanzá T7".
