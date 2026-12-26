@@ -405,7 +405,7 @@ Folders that hold no file are listed unless they are hidden, `target`, `node_mod
 Opening a file whose language server or built-in linter is missing and can be installed asks, at the bottom right,
 whether to install it, showing the command first.
 
-The left of the footer names the language servers of the workspace (**LSP: …**), and whether one is starting or failed; with none it shows nothing.
+The left of the footer names the language servers of the workspace (**LSP: …**), and whether one is starting or failed; with none it shows nothing. When more than one installed language server that is on handles the open file, pressing that entry lists them, to keep one or **All** (the default). The choice is remembered for files with the same suffix. A server left out is stopped, its findings disappear and it is not started for those files; its permission and its extension stay as they are.
 
 A language server extension that is on underlines what it reports, red for errors and amber for
 warnings, while the file is the text it was sent. A test or property that ran shows its

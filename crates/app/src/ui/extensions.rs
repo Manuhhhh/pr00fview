@@ -1714,6 +1714,8 @@ impl ReviewView {
                     v.ext.missing = missing;
                     v.ext.allowed = allowed;
                     v.start_headers(cx);
+                    // A chosen server that turned out missing leaves the file to the others.
+                    v.lsp_start_wanted(cx);
                     cx.notify();
                 }
             })
