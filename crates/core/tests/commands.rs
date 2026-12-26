@@ -1,5 +1,5 @@
 //! The command queue: nothing runs unapproved, and a limit only warns.
-use pr00fview_core::domain::commands::{Kind, Limit, Outcome, Queue, Rejected};
+use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome, Queue, Rejected};
 use std::{path::Path, time::Duration};
 
 fn secs(n: u64) -> Duration {
@@ -180,4 +180,95 @@ fn a_run_of_the_old_text_measures_nothing_for_the_new_one_even_once_approved() {
     queue.finish(id, Outcome::Passed(secs(100)));
     let now = queue.declaration(id).unwrap();
     assert_eq!((now.longest, now.last), (None, None));
+}
+
+/// Format and default-ignorable characters: none of them can be seen in the list.
+const UNSEEN: [char; 21] = [
+    '\u{ad}',
+    '\u{34f}',
+    '\u{600}',
+    '\u{61c}',
+    '\u{115f}',
+    '\u{1160}',
+    '\u{17b4}',
+    '\u{180e}',
+    '\u{200b}',
+    '\u{2066}',
+    '\u{206a}',
+    '\u{3164}',
+    '\u{fe0f}',
+    '\u{feff}',
+    '\u{ffa0}',
+    '\u{fff9}',
+    '\u{1d173}',
+    '\u{e0000}',
+    '\u{e0041}',
+    '\u{e007f}',
+    '\u{e0fff}',
+];
+
+#[test]
+fn text_that_cannot_be_seen_is_not_declared() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    for unseen in UNSEEN {
+        let text = format!("ls{unseen}x");
+        let folder = format!("/{text}");
+        for (folder, label, command) in [
+            (w, "test", text.as_str()),
+            (w, text.as_str(), "ls"),
+            (Path::new(&folder), "test", "ls"),
+        ] {
+            let declared = queue.declare(folder, label, command, false);
+            assert_eq!(declared, Err(Rejected::Invalid), "{unseen:?}");
+        }
+    }
+    assert!(queue.declarations().is_empty());
+}
+
+#[test]
+fn a_stored_line_passes_the_same_check_as_a_declared_one() {
+    let mut queue = Queue::default();
+    let id = approved(&mut queue, "test", "make test");
+    let good = queue.declaration(id).unwrap().clone();
+    let bad = |change: fn(&mut Declaration)| {
+        let mut declared = good.clone();
+        change(&mut declared);
+        declared
+    };
+    let stored = Queue::stored(vec![
+        bad(|d| d.command = "make\u{e0041}".into()),
+        bad(|d| d.label = "te\u{ad}st".into()),
+        bad(|d| d.folder = "/w\u{3164}".into()),
+        bad(|d| d.folder = "w".into()),
+        good.clone(),
+    ]);
+    assert_eq!(stored.declarations(), [good]);
+}
+
+#[test]
+fn a_running_line_and_its_limit_stay_with_the_run_while_the_new_one_waits() {
+    let limit = Limit::default();
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let id = approved(&mut queue, "test", "sleep 5");
+    queue.request(w, "test", None).unwrap();
+    queue.start();
+    queue.finish(id, Outcome::Passed(secs(100)));
+    queue.request(w, "test", None).unwrap();
+    queue.start();
+    assert_eq!(queue.replaced(id), None);
+    queue.declare(w, "test", "echo NEW", true).unwrap();
+    queue.declare(w, "test", "echo NEWER", true).unwrap();
+    let runs = queue.replaced(id).unwrap();
+    assert_eq!((runs.command.as_str(), runs.overrides), ("sleep 5", false));
+    assert!(runs.approved);
+    let next = queue.declaration(id).unwrap();
+    assert_eq!(next.command, "echo NEWER");
+    assert!(!next.approved);
+    assert_eq!(queue.limit(id, limit), Some(secs(120)));
+    assert!(queue.overdue(id, secs(121), limit));
+    queue.finish(id, Outcome::Passed(secs(200)));
+    assert_eq!(queue.replaced(id), None);
+    assert_eq!(queue.limit(id, limit), None);
 }

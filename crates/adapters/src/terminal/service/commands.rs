@@ -85,8 +85,10 @@ impl Commands {
         !self.processes.is_empty()
     }
 
+    /// The command `id` as it is queued or running, or else as it is declared.
     fn entry(&self, id: u64) -> Option<CommandEntry> {
-        let declaration = self.queue.declaration(id)?.clone();
+        let replaced = self.queue.replaced(id);
+        let declaration = replaced.or_else(|| self.queue.declaration(id))?.clone();
         let process = self.processes.get(&id);
         let run = self.queue.run(id).map(|run| Progress {
             running: run.running,
@@ -103,9 +105,21 @@ impl Commands {
         })
     }
 
+    /// One entry per command; two while a run of a replaced line goes on: that one, then the
+    /// line that waits for approval.
     fn entries(&self) -> Vec<CommandEntry> {
-        let declared = self.queue.declarations().iter();
-        declared.filter_map(|d| self.entry(d.id)).collect()
+        let mut entries = Vec::new();
+        for declared in self.queue.declarations() {
+            entries.extend(self.entry(declared.id));
+            if self.queue.replaced(declared.id).is_some() {
+                entries.push(CommandEntry {
+                    declaration: declared.clone(),
+                    run: None,
+                    log: None,
+                });
+            }
+        }
+        entries
     }
 }
 
@@ -401,10 +415,10 @@ impl Service {
             let Some(run) = self.commands.entry(id).and_then(|e| e.run) else {
                 continue;
             };
-            let longest = self
-                .commands
-                .queue
-                .declaration(id)
+            let queue = &self.commands.queue;
+            let longest = queue
+                .replaced(id)
+                .or_else(|| queue.declaration(id))
                 .and_then(|d| d.longest)
                 .map_or_else(String::new, span);
             let cpu = run.cpu.map_or_else(|| "an unknown".into(), span);

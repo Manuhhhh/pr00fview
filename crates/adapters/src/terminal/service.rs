@@ -370,7 +370,8 @@ impl Service {
         let shown = client.shown.map(|tab| (list.clone(), tab));
         let window = client.window;
         match command {
-            // Only a window approves, and no program but a window says it is one.
+            // Only a client that said it is a window approves. Nothing checks that it is one:
+            // any program of the user can say so, so this is not a sandbox.
             Command::Commands(action) if window => self.command_action(action),
             Command::Commands(_) => {}
             Command::Connect => {

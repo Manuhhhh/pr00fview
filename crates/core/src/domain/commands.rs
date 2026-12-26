@@ -47,14 +47,33 @@ fn normal(label: &str) -> String {
     }
 }
 
+/// Whether `c` draws nothing or changes how the text around it is drawn: controls, the line
+/// and paragraph separators, and Unicode's format (`Cf`) and default-ignorable characters.
+/// Listed here because the core has no dependencies.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// Text that is shown as it runs: one line, with nothing that hides or reorders.
 fn plain(text: &str, most: usize) -> bool {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    !text.trim().is_empty() && text.chars().count() <= most && !text.contains(hidden)
+    !text.trim().is_empty() && text.chars().count() <= most && !text.contains(unseen)
+}
+
+/// Whether all of a declaration can be shown as it would run.
+fn showable(folder: &Path, label: &str, command: &str) -> bool {
+    folder.is_absolute()
+        && folder.to_str().is_some_and(|f| plain(f, 4096))
+        && plain(label, MAX_LABEL)
+        && plain(command, MAX_COMMAND)
 }
 
 /// How a finished run ended, and how long it took.
@@ -100,8 +119,9 @@ pub struct Run {
     pub running: bool,
     /// It passed its limit, and whoever judges it was told.
     pub overdue: bool,
-    /// The declaration changed while it ran: what it measures is not of what is declared.
-    pub stale: bool,
+    /// The declaration as it was when this run started, once it changed: what is running,
+    /// and what its limit comes from. What it measures is not of what is now declared.
+    pub replaced: Option<Box<Declaration>>,
 }
 
 /// Why it was not done.
@@ -173,8 +193,10 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// What was declared before, as it was stored.
-    pub fn stored(declarations: Vec<Declaration>) -> Self {
+    /// What was declared before, as it was stored. A line that could not be declared now is
+    /// left out: it cannot be shown to be approved.
+    pub fn stored(mut declarations: Vec<Declaration>) -> Self {
+        declarations.retain(|d| showable(&d.folder, &d.label, &d.command));
         Self {
             declarations,
             runs: Vec::new(),
@@ -191,6 +213,11 @@ impl Queue {
 
     pub fn run(&self, id: u64) -> Option<&Run> {
         self.runs.iter().find(|r| r.id == id)
+    }
+
+    /// What the run of `id` is running, when that is no longer what is declared.
+    pub fn replaced(&self, id: u64) -> Option<&Declaration> {
+        self.run(id)?.replaced.as_deref()
     }
 
     pub fn running(&self) -> impl Iterator<Item = &Run> {
@@ -213,27 +240,23 @@ impl Queue {
         command: &str,
         overrides: bool,
     ) -> Result<u64, Rejected> {
-        let shown = folder.to_str().is_some_and(|f| plain(f, 4096));
-        if !folder.is_absolute()
-            || !shown
-            || !plain(label, MAX_LABEL)
-            || !plain(command, MAX_COMMAND)
-        {
+        if !showable(folder, label, command) {
             return Err(Rejected::Invalid);
         }
         if let Some(at) = self.position(folder, label) {
             let declared = &mut self.declarations[at];
             let id = declared.id;
             if declared.command != command || declared.overrides != overrides {
+                self.runs.retain(|r| r.id != id || r.running);
+                for run in self.runs.iter_mut().filter(|r| r.id == id) {
+                    run.replaced
+                        .get_or_insert_with(|| Box::new(declared.clone()));
+                }
                 declared.command = command.into();
                 declared.overrides = overrides;
                 declared.approved = false;
                 declared.longest = None;
                 declared.last = None;
-                self.runs.retain(|r| r.id != id || r.running);
-                for run in self.runs.iter_mut().filter(|r| r.id == id) {
-                    run.stale = true;
-                }
             }
             return Ok(id);
         }
@@ -288,7 +311,7 @@ impl Queue {
             by,
             running: false,
             overdue: false,
-            stale: false,
+            replaced: None,
         });
         Ok(id)
     }
@@ -322,7 +345,7 @@ impl Queue {
 
     /// The end of a run. Its times stay only if the command did not change meanwhile.
     pub fn finish(&mut self, id: u64, outcome: Outcome) {
-        let stale = self.run(id).is_some_and(|r| r.stale);
+        let stale = self.replaced(id).is_some();
         self.runs.retain(|r| r.id != id);
         let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) else {
             return;
@@ -361,7 +384,8 @@ impl Queue {
         if self.kind(id) == Kind::Run {
             return None;
         }
-        Some(limit.after(self.declaration(id)?.longest?))
+        let running = self.replaced(id).or_else(|| self.declaration(id))?;
+        Some(limit.after(running.longest?))
     }
 
     /// Whether `id`, running for `elapsed`, has just passed its limit. Said once; it does not

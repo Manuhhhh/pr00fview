@@ -226,7 +226,13 @@ impl ReviewView {
             small("approve", tr("Aprobar", "Approve"))
                 .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)))
         });
-        let run = (on && declared.approved && entry.run.is_none()).then(|| {
+        // While a replaced line still runs, the new one can be approved and nothing else.
+        let busy = self
+            .terminals
+            .commands
+            .iter()
+            .any(|e| e.declaration.id == id && e.run.is_some());
+        let run = (on && declared.approved && !busy).then(|| {
             let (folder, label) = (declared.folder.clone(), declared.label.clone());
             small("run", tr("Ejecutar", "Run")).on_click(
                 cx.listener(move |v, _, _, cx| v.run_declared(folder.clone(), label.clone(), cx)),
@@ -237,7 +243,7 @@ impl ReviewView {
                 cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Stop(id), cx)),
             )
         });
-        let remove = entry.run.is_none().then(|| {
+        let remove = (!busy).then(|| {
             small("remove", tr("Quitar", "Remove")).on_click(
                 cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Remove(id), cx)),
             )
