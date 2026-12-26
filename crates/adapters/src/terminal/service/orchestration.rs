@@ -218,7 +218,7 @@ impl Service {
             // Turned back before it was written, there is nothing to say.
             terminal.planning_owed = match terminal.planning_owed.take() {
                 Some(_) => None,
-                None => Some(text).filter(|_| busy),
+                None => busy.then_some(text),
             };
             terminal.planning = if on { terminal.instance } else { None };
         }
