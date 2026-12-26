@@ -332,6 +332,19 @@ impl Terminals {
             .next()
     }
 
+    /// The tabs of the top bar, each with its session: those of the selected terminal, of
+    /// its orchestrator and of its workers.
+    pub(super) fn bar_tabs(&self) -> Vec<(u64, u64)> {
+        let family = self.selected.map(|id| self.sessions.family(id));
+        let sessions = family
+            .iter()
+            .flatten()
+            .filter_map(|&id| self.sessions.get(id));
+        sessions
+            .flat_map(|s| s.tabs.iter().map(|t| (s.id, t.id)))
+            .collect()
+    }
+
     /// The user is looking at `tab`, so there is nothing to call them for.
     pub(super) fn on_screen(&self, tab: u64) -> bool {
         self.window_active && self.visible() && self.current_tab().is_some_and(|t| t.id == tab)
@@ -392,6 +405,10 @@ impl ReviewView {
         self.terminals.problem = None;
         self.terminals.sessions.set_state(tab, TabState::Starting);
         self.terminals.command(Command::Launch { tab, cwd });
+    }
+
+    pub(super) fn bar_tabs(&self) -> Vec<(u64, u64)> {
+        self.terminals.bar_tabs()
     }
 
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
@@ -566,8 +583,8 @@ impl ReviewView {
     }
 
     pub(super) fn rename_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.terminals.selected;
-        if let Some(session) = selected.and_then(|id| self.terminals.sessions.get(id)) {
+        let owner = self.terminals.session_of(tab);
+        if let Some(session) = owner.and_then(|id| self.terminals.sessions.get(id)) {
             let name = session.tab_name(tab).unwrap_or_default().to_string();
             self.edit_name(Renaming::Tab(tab), &name, window, cx);
         }
@@ -642,16 +659,30 @@ impl ReviewView {
     }
 
     pub(super) fn select_tab(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.terminals.selected {
-            self.terminals.sessions.select_tab(id, tab);
-            let tabs = self.terminals.sessions.get(id).map(|s| &s.tabs);
-            if let Some(place) = tabs.and_then(|t| t.iter().position(|t| t.id == tab)) {
-                self.windows.tabs_scroll.scroll_to_item(place);
-            }
-            self.sync_terminals();
+        if self.terminals.selected.is_some() {
+            self.select_tab_of(tab, cx);
             window.focus(&self.terminals.focus, cx);
-            cx.notify();
         }
+    }
+
+    /// Shows a tab of the bar. One of another session of the family selects that session,
+    /// so the header, the panels and the diff follow its folder.
+    pub(super) fn select_tab_of(&mut self, tab: u64, cx: &mut Context<Self>) {
+        let Some(id) = self.terminals.session_of(tab) else {
+            return;
+        };
+        let changed = self.terminals.selected != Some(id);
+        self.terminals.sessions.select_tab(id, tab);
+        self.terminals.selected = Some(id);
+        if changed && self.terminals.shown {
+            self.show_terminal(id, cx);
+            self.reveal_terminal(cx);
+        }
+        if let Some(place) = self.bar_tabs().iter().position(|&(_, t)| t == tab) {
+            self.windows.tabs_scroll.scroll_to_item(place);
+        }
+        self.sync_terminals();
+        cx.notify();
     }
 
     /// What a chord does to the tabs of the selected terminal. False without one.
@@ -669,24 +700,28 @@ impl ReviewView {
             return false;
         };
         let active = session.active_tab().id;
-        let current = session
-            .tabs
-            .iter()
-            .position(|t| t.id == active)
-            .unwrap_or(0);
-        let Some(place) = windows::target_place(chord, current, session.tabs.len()) else {
+        let bar = self.bar_tabs();
+        let current = bar.iter().position(|&(_, t)| t == active).unwrap_or(0);
+        let Some(place) = windows::target_place(chord, current, bar.len()) else {
             return true;
         };
         match chord {
             Chord::Pick(_) | Chord::Step(_) => {
-                let tab = session.tabs[place].id;
+                let tab = bar[place].1;
                 if !self.terminals.shown {
                     self.open_terminal(id, window, cx);
                 }
                 self.select_tab(tab, window, cx);
             }
             Chord::Swap(_) | Chord::Move(_) => {
-                if self.terminals.sessions.swap_tab(id, active, place) {
+                // A tab keeps its session: it only trades places with the others of it.
+                let (owner, other) = bar[place];
+                let own = |s: &Session| s.tabs.iter().position(|t| t.id == other);
+                let inside = self.terminals.sessions.get(id).and_then(own);
+                if owner == id
+                    && let Some(inside) = inside
+                    && self.terminals.sessions.swap_tab(id, active, inside)
+                {
                     self.windows.tabs_scroll.scroll_to_item(place);
                     self.sync_terminals();
                     cx.notify();
@@ -721,12 +756,9 @@ impl ReviewView {
         if self.pinned(&WindowRef::Tab(tab)) {
             return;
         }
-        let Some(id) = self.terminals.selected else {
+        let Some(id) = self.terminals.session_of(tab) else {
             return;
         };
-        if self.terminals.sessions.tab(tab).is_none() {
-            return;
-        }
         let Some(tabs) = self.terminals.sessions.get(id).map(|s| s.tabs.len()) else {
             return;
         };
@@ -777,7 +809,8 @@ impl ReviewView {
             .into_iter()
             .filter(|t| !self.pinned(&WindowRef::Tab(*t)))
             .collect();
-        if let Some(id) = self.terminals.selected
+        let owner = busy.first().and_then(|&t| self.terminals.session_of(t));
+        if let Some(id) = owner
             && !busy.is_empty()
             && !self.cannot_end()
         {

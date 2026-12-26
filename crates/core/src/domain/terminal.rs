@@ -526,6 +526,19 @@ impl Sessions {
             .collect()
     }
 
+    /// The top orchestrator of `id`, or `id` itself, then all its workers as the lists
+    /// show them. Empty for an unknown session.
+    pub fn family(&self, id: u64) -> Vec<u64> {
+        if self.get(id).is_none() {
+            return Vec::new();
+        }
+        let root = self.above(id).last().copied().unwrap_or(id);
+        let mut ids = vec![root];
+        ids.extend(self.workers(root));
+        let rows: Vec<_> = ids.iter().map(|&i| (i, self.orchestrator(i))).collect();
+        nest(&rows).into_iter().map(|row| row.0).collect()
+    }
+
     /// The tree of `ids`, listed as [`Self::rows`] does, without the workers of a collapsed
     /// one among them. `keep` stays in reach, with those above it.
     pub fn shown_under(&self, ids: &[u64], keep: Option<u64>) -> Vec<(u64, Vec<bool>)> {

@@ -239,3 +239,14 @@ fn only_the_terminal_that_was_spawned_is_a_worker() {
     assert!(!sessions.is_worker(tab(other)));
     assert!(!sessions.is_worker(999));
 }
+
+#[test]
+fn a_session_family_is_its_orchestrator_then_the_workers_as_a_tree() {
+    let (sessions, [main, other, one, two, deep]) = orchestrated();
+    // The same family, whichever of its members is asked about.
+    for member in [main, one, deep] {
+        assert_eq!(sessions.family(member), [main, one, deep, two]);
+    }
+    assert_eq!(sessions.family(other), [other]);
+    assert!(sessions.family(99).is_empty());
+}

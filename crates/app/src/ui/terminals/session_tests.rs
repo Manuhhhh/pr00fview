@@ -1776,3 +1776,179 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
         crate::ui::ai::set_stored("");
     });
 }
+
+/// The two stored workspaces, the second one a worker of the first, which is on screen.
+fn with_one_worker(
+    v: &mut ReviewView,
+    cx: &mut Context<ReviewView>,
+) -> (FakeHost, [(u64, u64); 2]) {
+    let (host, ids) = connected(v, cx);
+    v.terminals.sessions.set_spawner(ids[1].0, ids[0].1);
+    v.show_terminal(ids[0].0, cx);
+    host.asked();
+    (host, ids)
+}
+
+#[test]
+fn alt_and_a_number_show_a_workers_terminal_from_its_orchestrator() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, window, cx| {
+                    let (host, [(main, first), (worker, second)]) = with_one_worker(v, cx);
+                    let mut press = |v: &mut ReviewView, keys: &'static str| {
+                        let stroke = gpui::Keystroke::parse(keys).expect("keystroke");
+                        assert!(v.window_keystroke(&stroke, window, cx), "{keys}");
+                    };
+                    let shown = |v: &ReviewView| {
+                        let tab = v.terminals.current_tab().expect("tab").id;
+                        (v.terminals.selected, tab)
+                    };
+
+                    press(v, "alt-2");
+                    assert_eq!(shown(v), (Some(worker), second));
+                    assert!(host.asked().contains(&Command::Show(Some(second))));
+                    // The bar stays the same from a worker, so the numbers do not move.
+                    press(v, "alt-1");
+                    assert_eq!(shown(v), (Some(main), first));
+                    press(v, "alt-left");
+                    assert_eq!(shown(v), (Some(worker), second));
+                    // A tab never moves into another session.
+                    press(v, "alt-shift-1");
+                    assert_eq!(tabs_of(v, main), [first]);
+                    assert_eq!(tabs_of(v, worker), [second]);
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn each_entry_of_a_bar_with_workers_names_its_branch_or_worker() {
+    with_view(|v, cx| {
+        let (_, [(main, first), (worker, second)]) = connected(v, cx);
+        v.show_terminal(main, cx);
+        v.selector.trees = vec![pr00fview_core::ports::worktree::Worktree {
+            folder: "/w/api".into(),
+            branch: Some("refs/heads/develop".into()),
+            ..Default::default()
+        }];
+        // Alone, a session is named as before.
+        assert_eq!(v.bar_tabs(), [(main, first)]);
+        assert_eq!(v.bar_label(main, first), "Terminal");
+
+        v.terminals.sessions.set_spawner(worker, first);
+        v.terminals.sessions.rename(worker, "feat/x");
+        assert_eq!(v.bar_tabs(), [(main, first), (worker, second)]);
+        assert_eq!(v.bar_label(main, first), "develop");
+        assert_eq!(v.bar_label(worker, second), "feat/x");
+
+        let third = v.terminals.sessions.open_tab(worker).unwrap();
+        v.terminals.sessions.rename_tab(third, "tests");
+        assert_eq!(v.bar_label(worker, second), "feat/x · 1");
+        assert_eq!(v.bar_label(worker, third), "feat/x · tests");
+    });
+}
+
+#[test]
+fn closing_a_workers_terminal_from_the_bar_asks_as_its_row_does() {
+    with_view(|v, cx| {
+        let (host, [(main, first), (worker, second)]) = with_one_worker(v, cx);
+
+        v.close_tab(second, cx);
+
+        assert_eq!(v.terminals.closing, Some(worker));
+        assert!(v.terminals.closing_tabs.is_empty());
+        assert!(v.terminals.sessions.tab(second).is_some());
+        assert_eq!(host.asked(), []);
+        v.answer_close(CloseAnswer::Cancel, cx);
+
+        // «Close others» stays within the session of the tab it was asked on.
+        v.close_others(WindowRef::Tab(first), cx);
+        assert!(v.terminals.sessions.get(worker).is_some());
+        assert_eq!(v.terminals.selected, Some(main));
+        assert_eq!(v.terminals.closing, None);
+    });
+}
+
+/// A repository whose every folder lists one file.
+struct Listed;
+
+impl pr00fview_core::ports::navigation::Navigation for Listed {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec!["src/lib.rs".into()])
+    }
+    fn search(
+        &self,
+        _: &Path,
+        _: &[PathBuf],
+        _: &str,
+    ) -> Vec<pr00fview_core::ports::navigation::Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<pr00fview_core::ports::navigation::Change>> {
+        Ok(vec![])
+    }
+    fn diff(&self, _: &Path, _: &pr00fview_core::ports::navigation::Change) -> io::Result<String> {
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn the_explorer_lists_the_files_of_a_workers_worktree() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.navigation = Arc::new(Listed);
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let (_, [(main, first), (worker, second)]) = connected(v, cx);
+            v.terminals.sessions.set_spawner(worker, first);
+            let tree = |folder: &str| pr00fview_core::ports::worktree::Worktree {
+                folder: folder.into(),
+                ..Default::default()
+            };
+            v.root = Some("/w/api".into());
+            v.selector.trees = vec![tree("/w/api"), tree("/w/web")];
+            v.selector.here = Some(0);
+            v.nav.panel = Some(Panel::Files);
+            v.show_terminal(main, cx);
+            assert_eq!(v.nav.other_listing(), None);
+            v.select_tab_of(second, cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(std::time::Duration::from_millis(200)).await;
+            view.read_with(cx, |v, _| {
+                let (folder, files) = v.nav.other_listing().expect("listing");
+                assert_eq!(folder, Path::new("/w/web"));
+                assert_eq!(files, [PathBuf::from("src/lib.rs")]);
+            });
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}
