@@ -24,6 +24,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S16.** "corregi el error de que no te llegan los reportes, quiero que cuando terminan de trabajar siempre envien un reporte": every worker that finishes leaves a report that reaches its orchestrator; one that ends without running `report` still produces a notice saying so.
 - **S17.** "Quiero que ahora una session tenga todas las ventanas de terminales unificadas, o sea, que las puedas ver arriba y te permita ver el worktree y el diff con un simple alt + num". Assumption: the top bar of a session holds its own terminals and those of its workers; Alt+number (today's terminal pick) shows one, and the explorer, the Git panel and the diff follow its worktree.
 - **S18.** "quiero que se pueda configurar un agente por defecto al crear una sesion para que se abra primero, puede ser de terminal como claude codex, pi, etc.. o integrado del IDE cuando tengan soporte": a setting picks the default agent; a new session opens it first. Terminal agents now; IDE-integrated ones once T7 supports them.
+- **S19.** "Quiero que el orquestador pueda eliminar los worktrees que ya no tienen uso": an `--agents` command lets the orchestrator remove unused worktrees. Assumption: unused means merged, clean and with no open terminal; anything else is refused with the reason, nothing is forced, and branches are kept.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -46,6 +47,7 @@ Wave A (independent):
 - T12 (S15, S16) worker. running on fix/report-delivery
 - T13 (S17) worker. pending; after T12 is integrated
 - T14 (S18) worker. pending; after T12 is integrated; the integrated choice after T7
+- T15 (S19) worker. pending; after T12 is integrated
 
 Wave B:
 - T4 (S4) pending
@@ -73,3 +75,4 @@ Wave C:
 - 2026-12-25: T6 verified: blockers B1 (invisible characters reach the approval list) and B2 (a redeclare during a run shows the unapproved line as running), fix on fix/command-approval. Advisories for T10: no log size cap (1.9 GB in 1 s), a hung first run blocks every queue, the store is not revalidated on load, protocol folders not canonical, a recreated worktree keeps approval, a killed service leaves the run unowned. Trade-off for the user: any same-user process can approve over the socket; README and a service comment claim otherwise.
 - 2026-12-25 (user, verbatim, with a screenshot marking the terminal tab bar and the session list): "Quiero que ahora una session tenga todas las ventanas de terminales unificadas, o sea, que las puedas ver arriba y te permita ver el worktree y el diff con un simple alt + num".
 - 2026-12-25 (user, verbatim): "quiero que se pueda configurar un agente por defecto al crear una sesion para que se abra primero, puede ser de terminal como claude codex, pi, etc.. o integrado del IDE cuando tengan soporte".
+- 2026-12-25 (user, verbatim): "Quiero que el orquestador pueda eliminar los worktrees que ya no tienen uso".
