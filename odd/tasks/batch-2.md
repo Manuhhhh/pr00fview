@@ -33,7 +33,7 @@ Decisions (2026-12-25, user):
 - S8: ACP with the official `agent-client-protocol` crate, OpenCode first; check that `preserve_order` in `serde_json` changes no stored file, digest or test. One short real OpenCode session in a disposable repository is authorized.
 - Delivery: push `develop` and reinstall pr00fview at the end of each wave.
 - Older unstarted plans stay out of this batch.
-- **S21.** "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo": the diffs of the worktrees of a session's other terminals are kept preloaded in memory, so switching shows them without computing again. Assumption: what is shown from memory is refreshed in the background when the worktree changes, and memory is bounded.
+- **S21.** "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo": the diffs of the worktrees of a session's other terminals are kept preloaded in memory, so switching shows them without computing again. Assumption: what is shown from memory is refreshed in the background when the worktree changes, and memory is bounded. Amended: "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo": a diff kept from before is shown at once while the new one is computed; the view is never left empty or loading.
 
 ## Tasks
 
@@ -85,3 +85,4 @@ Wave C:
 - 2026-12-25: T13 and T15 approved in native review; T15 verified, no blockers. Advisories for T10: a running or queued declared command does not keep its worktree from removal; terminals are asked once, before the Git checks; a branch name wins over a folder name; the explorer of another terminal lists its launch folder, not the worktree root; dragging a tab on a family bar has no test; a fixed 200 ms wait in the explorer test.
 - 2026-12-25 (user, verbatim): "continuia". T10 and T14 spawned together; T10 also takes the two advisories of the final T16 review (a timing-dependent test of the quiet time; no captured real screens as fixtures).
 - 2026-12-25 (user, verbatim): "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo".
+- 2026-12-25 (user, verbatim): "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo".
