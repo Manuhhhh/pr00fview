@@ -679,7 +679,9 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 
 ## First run
 
-A user with nothing stored yet sees **Let's personalize your experience** before anything else: theme (palette), background, a preset made of those, the IDE you come from and how much AI. Each choice applies and is saved as you press it; **Start** or **Escape** closes the screen, and closing the window without either brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **Layout** under **General** and **AI level** under **AI**.
+A user with nothing stored yet sees **Let's personalize your experience** before anything else, on a dark screen that asks one thing at a time: theme, a preset, the background, the IDE you come from and how much AI. Each option is a small drawing of the window as it would look with it, and a larger one above shows what you have chosen so far. The last step shows the space you built, with each choice leading back to its step.
+
+Each choice applies and is saved as you press it. **Next** and **Back** (or **Enter** and **Backspace**) move between steps, the arrow keys choose, and **Start**, **Skip** or **Escape** closes the screen; closing the window without any of them brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **Layout** under **General** and **AI level** under **AI**. With **Reduce motion** on, steps change without transitions.
 
 `pr00fview --welcome [<workspace>]` opens it again whenever you want. A layout chosen in **Settings** applies at once.
 

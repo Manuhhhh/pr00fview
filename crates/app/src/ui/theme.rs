@@ -386,6 +386,50 @@ fn resolve(
     (roles, variables, base)
 }
 
+/// The colors a small drawing of the window is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swatch {
+    pub page: u32,
+    pub panel: u32,
+    pub line: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub syntax: [u32; 9],
+    pub terminal: u32,
+    pub terminal_text: u32,
+}
+
+impl Swatch {
+    fn new(roles: &[u32], look: &Appearance) -> Self {
+        Self {
+            page: look.editor.background,
+            panel: roles[Role::panel as usize],
+            line: roles[Role::line as usize],
+            text: look.editor.text,
+            muted: roles[Role::muted as usize],
+            syntax: look.editor.syntax,
+            terminal: look.terminal.background,
+            terminal_text: look.terminal.text,
+        }
+    }
+
+    /// The window as it is drawn now, hand-chosen colors included.
+    pub fn current() -> Self {
+        ROLE_COLORS.with_borrow(|roles| Self::new(roles, &self::current()))
+    }
+
+    /// The window as the palette `name` would draw it, without choosing it.
+    pub fn of(name: Option<&str>, strong: bool) -> Self {
+        let colors = PALETTES.with_borrow(|p| {
+            let all = p.installed.iter().chain(&p.custom);
+            let found = all.into_iter().find(|p| Some(p.name.as_str()) == name);
+            found.map(|p| p.colors.clone()).unwrap_or_default()
+        });
+        let (roles, _, look) = resolve(&colors, strong);
+        Self::new(&roles, &look)
+    }
+}
+
 /// Applies one color of a palette: `ui.<role>`, `ui.variable1` to `ui.variable8`, or a key of
 /// [`Appearance::color_keys`]. False when the key or the color means nothing.
 fn recolor(
