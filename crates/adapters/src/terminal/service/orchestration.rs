@@ -119,6 +119,9 @@ pub(super) struct Message {
     to: Name,
     /// The process it was written to: a later one of the same tab gets nothing.
     serial: u64,
+    /// The process of the agent it was written to: without it, a shell would run the text,
+    /// and another agent, even of its kind, was not written to.
+    instance: pty::Front,
     text: String,
 }
 
@@ -388,7 +391,7 @@ impl Service {
                 return;
             }
             let line = self.reports[index].line();
-            if self.submit(&name, &line) {
+            if self.submit(&name, &line, None) {
                 self.reports[index].told = true;
             }
         }
@@ -401,12 +404,15 @@ impl Service {
             .any(|s| s.list == name.0 && s.tab == Some(name.1) && s.spawner == from && !s.left)
     }
 
-    /// Keeps `text` for the worker of `name` and submits it as soon as it can take it.
+    /// Keeps `text` for the agent of `name` and submits it as soon as it can take it.
     pub(super) fn hold(&mut self, name: Name, mut text: String) -> Result<agents::Told, Refusal> {
-        let terminal = self
+        // It is written to the agent that is there now.
+        self.probe(&name);
+        let (terminal, instance) = self
             .terminals
             .get(&name)
-            .filter(|t| t.state == TabState::Live && t.presence.is_some())
+            .filter(|t| t.state == TabState::Live)
+            .and_then(|t| Some((t, t.instance?)))
             .ok_or(Refusal::NoAgent)?;
         // Without it each line break is Enter.
         if !terminal.emulator.bracketed_paste() {
@@ -420,6 +426,7 @@ impl Service {
         self.messages.push(Message {
             to: name.clone(),
             serial,
+            instance,
             text,
         });
         self.submit_messages();
@@ -431,22 +438,19 @@ impl Service {
         })
     }
 
-    /// Submits what waits for workers, each under the rule of the reports: see [`Self::submit`].
+    /// Submits what waits for agents, each under the rule of the reports: see [`Self::submit`].
     /// What was for one that left or was closed is dropped.
     pub(super) fn submit_messages(&mut self) {
-        let (spawned, terminals) = (&self.spawned, &self.terminals);
+        let terminals = &self.terminals;
         self.messages.retain(|m| {
-            spawned
-                .iter()
-                .any(|s| s.list == m.to.0 && s.tab == Some(m.to.1) && !s.left)
-                && terminals
-                    .get(&m.to)
-                    .is_some_and(|t| t.serial == m.serial && t.state == TabState::Live)
+            terminals.get(&m.to).is_some_and(|t| {
+                t.serial == m.serial && t.state == TabState::Live && t.instance == Some(m.instance)
+            })
         });
         let mut index = 0;
         while let Some(message) = self.messages.get(index) {
             let (to, text) = (message.to.clone(), message.text.clone());
-            if !self.submit(&to, &text) {
+            if !self.submit(&to, &text, Some(message.instance)) {
                 index += 1;
                 continue;
             }
@@ -457,8 +461,8 @@ impl Service {
         }
     }
 
-    /// Submits `line` to an agent that can take it.
-    pub(super) fn submit(&mut self, name: &Name, line: &str) -> bool {
+    /// Submits `line` to an agent that can take it: only to the process of `only`, if given.
+    pub(super) fn submit(&mut self, name: &Name, line: &str, only: Option<pty::Front>) -> bool {
         if !self.idle(name) {
             return false;
         }
@@ -470,6 +474,9 @@ impl Service {
         let Some(terminal) = self.terminals.get_mut(name) else {
             return false;
         };
+        if only.is_some_and(|only| terminal.instance != Some(only)) {
+            return false;
+        }
         let mut bytes = encode_paste(line, true);
         bytes.push(b'\r');
         if terminal.input.try_send(bytes).is_err() {

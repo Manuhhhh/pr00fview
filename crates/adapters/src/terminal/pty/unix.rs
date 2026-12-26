@@ -100,9 +100,10 @@ fn edits_line(master: &Master) -> bool {
     modes.c_lflag & libc::ICANON == 0
 }
 
-/// The agent running in front, if there is one.
-pub fn agent(_: &Master, shell: &Leader, front: Front) -> Option<Agent> {
-    agent_process(shell, front).map(|(_, agent)| agent)
+/// The agent running in front, if there is one, and its process, which tells it apart from a
+/// later one of its kind.
+pub fn agent(_: &Master, shell: &Leader, front: Front) -> Option<(Front, Agent)> {
+    agent_process(shell, front)
 }
 
 fn agent_process(shell: &Leader, front: Front) -> Option<(libc::pid_t, Agent)> {

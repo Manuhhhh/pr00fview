@@ -957,7 +957,7 @@ fn listening_agent(folder: &Path, name: &str) {
 }
 
 #[test]
-fn an_agent_sees_the_others_and_leaves_them_a_message_without_sending_it() {
+fn an_agent_sees_the_others_and_sends_them_a_message() {
     let sandbox = Sandbox::new();
     let work = sandbox.work();
     for name in ["claude", "codex", "opencode", "pi"] {
@@ -1027,28 +1027,18 @@ fn an_agent_sees_the_others_and_leaves_them_a_message_without_sending_it() {
         other => panic!("{other:?}"),
     };
     assert_eq!(refused(1, "me"), Refusal::Yourself);
-    // It may be asking for a permission.
-    assert_eq!(refused(3, "yes"), Refusal::AwaitingReply);
+    // It may be asking for a permission: the message waits.
+    assert_eq!(agents::tell(&env, 3, "yes").unwrap(), agents::Told::Held);
     // Every line would be sent by itself.
     assert_eq!(refused(4, "a\nb"), Refusal::NotReady);
     assert_eq!(refused(5, "rm x"), Refusal::NoAgent);
     assert_eq!(refused(9, "hi"), Refusal::NoAgent);
     assert_eq!(refused(2, &"x".repeat(16 * 1024 + 1)), Refusal::TooLong);
 
-    let told = agents::tell(&env, 2, "are you editing\na.rs?\x1b[201~\r\x03").unwrap();
-    assert_eq!(told, agents::Told::Left);
-    let got = work.join("codex.got");
-    let expected = format!(
-        "\x1b[200~[Message from Claude Code in terminal 1, {}. \
-         To reply: pr00fview --agents send 1 \"<text>\"]\n\
-         are you editing\na.rs?[201~\x1b[201~",
-        work.display()
-    );
-    until("the message", || {
-        fs::read_to_string(&got).is_ok_and(|t| t.len() >= expected.len())
-    });
-    assert_eq!(fs::read_to_string(&got).unwrap(), expected);
-    for quiet in ["opencode", "pi"] {
+    // Its screen shows no empty prompt: the message waits.
+    let told = agents::tell(&env, 2, "are you editing a.rs?").unwrap();
+    assert_eq!(told, agents::Told::Held);
+    for quiet in ["codex", "opencode", "pi"] {
         assert_eq!(fs::read(work.join(format!("{quiet}.got"))).unwrap(), b"");
     }
 
@@ -1154,6 +1144,48 @@ fn notes_without_a_service_are_not_left_and_none_is_started_for_them() {
 }
 
 /// Stands for an agent that keeps the prompt it was started with in `<folder>/got`.
+#[test]
+fn a_held_message_is_not_given_to_the_next_agent_of_the_same_kind() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.work();
+    let path = work.join("opencode");
+    // Working, it stays until told to leave; done, it takes what is typed.
+    fs::write(
+        &path,
+        "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\n\
+         printf '\\033]7501;state=%s\\033\\\\' \"$1\"\n\
+         [ \"$1\" = done ] && cat >got\n\
+         while [ ! -e quit ]; do sleep 0.02; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &work);
+    run(
+        &host,
+        "printf %s \"$PR00FVIEW_TERMINAL\" > me; echo said-$((1+1))",
+    );
+    seen.shows(&host, "said-2");
+    let mut env = sandbox.env.clone();
+    let me = fs::read_to_string(work.join("me")).unwrap();
+    env.insert(TERMINAL_VARIABLE.into(), me.into());
+    open(&host, &mut seen, 2, &work);
+    run(&host, "./opencode working; ./opencode done");
+    seen.says(&host, 2, Agent::OpenCode, Some(Activity::Working));
+
+    let told = agents::tell(&env, 2, "for the first one").unwrap();
+    assert_eq!(told, agents::Told::Held);
+    fs::write(work.join("quit"), "").unwrap();
+    seen.says(&host, 2, Agent::OpenCode, Some(Activity::Done));
+    // Longer than a prompt has to be quiet before anything is submitted to it.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(fs::read_to_string(work.join("got")).unwrap(), "");
+    for tab in 1..=2 {
+        host.send(Command::Close { tab });
+    }
+}
+
 fn prompted_agent(folder: &Path, name: &str) {
     let path = folder.join(name);
     fs::write(&path, "#!/bin/sh\nprintf %s \"$1\" >got\nsleep 30\n").unwrap();
@@ -2868,19 +2900,26 @@ fn a_message_to_its_own_worker_is_submitted_once_that_one_can_take_it() {
 }
 
 #[test]
-fn a_message_between_others_is_left_in_the_prompt() {
+fn a_message_between_any_agents_is_submitted() {
     let mut sandbox = Sandbox::new();
     let work = sandbox.work();
     let mut it = Orchestrator::with_worker(&mut sandbox, "", LISTENING_WORKER);
     it.seen.says(&it.host, 2, Agent::ClaudeCode, None);
     it.worker_writes(&empty(Agent::ClaudeCode));
     it.worker_says("done", Activity::Done);
-    it.says("done", Activity::Done);
+    it.says("working", Activity::Working);
 
-    // From a worker, even to who spawned it.
+    // From a worker to who spawned it, once that one can take it.
     let told = agents::tell(&it.worker, 1, "up").unwrap();
-    assert_eq!(told, agents::Told::Left);
-    it.holds(&pasted(2, "Claude Code", &it.folder, "up"));
+    assert_eq!(told, agents::Told::Held);
+    it.holds("");
+    it.says("done", Activity::Done);
+    // Pr00fview's own line goes first: the worker ended its turn without a report.
+    let notice = silent(&it.folder);
+    it.holds(&notice);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    it.holds(&(notice + &pasted(2, "Claude Code", &it.folder, "up") + "\r"));
 
     // From a terminal that did not spawn it.
     open(&it.host, &mut it.seen, 3, &work);
@@ -2888,9 +2927,9 @@ fn a_message_between_others_is_left_in_the_prompt() {
     let me = it.boss[std::ffi::OsStr::new(TERMINAL_VARIABLE)].clone();
     let list = me.to_str().unwrap().split_once(':').unwrap().1;
     other.insert(TERMINAL_VARIABLE.into(), format!("3:{list}").into());
-    let told = agents::tell(&other, 2, "across").unwrap();
-    assert_eq!(told, agents::Told::Left);
-    it.worker_holds(&pasted(3, "a program", &work, "across"));
+    // What could end the paste or act as a key is taken out.
+    agents::tell(&other, 2, "across\nit\x1b[201~\r\x03").unwrap();
+    it.worker_holds(&(pasted(3, "a program", &work, "across\nit[201~") + "\r"));
 }
 
 /// An `opencode` that speaks ACP without a model. It notes every line it receives in
