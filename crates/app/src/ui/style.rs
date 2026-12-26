@@ -16,6 +16,7 @@ use gpui::{
     anchored, canvas, deferred, div, ease_in_out, img, point, prelude::*, relative, rgb, rgba, svg,
 };
 use pr00fview_core::domain::{
+    agent::Agent,
     highlight::LineSpans,
     icons::{Art, IconKind, IconSet, Icons},
     standing::{FunctionState, Standing},
@@ -610,6 +611,16 @@ pub enum Icon {
     AgentOpenCode,
     AgentAntigravity,
     AgentPi,
+}
+
+pub fn agent_icon(agent: Agent) -> Icon {
+    match agent {
+        Agent::Codex => Icon::AgentCodex,
+        Agent::ClaudeCode => Icon::AgentClaudeCode,
+        Agent::OpenCode => Icon::AgentOpenCode,
+        Agent::Antigravity => Icon::AgentAntigravity,
+        Agent::Pi => Icon::AgentPi,
+    }
 }
 
 pub fn icon(icon: Icon, color: u32) -> impl IntoElement {

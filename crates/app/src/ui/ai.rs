@@ -1,9 +1,8 @@
 //! Settings of what agents may do through Pr00fview. The window only stores the choices:
 //! the service and `pr00fview --agents` are what obey them.
 use super::editor::{Editor, TextChanged};
-use super::preferences_view::{segment, segments};
 use super::settings::zpx;
-use super::style::{row, switch};
+use super::style::{agent_icon, icon, row, switch};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{Div, Entity, Focusable, div, prelude::*, rgb};
@@ -34,6 +33,19 @@ impl Starter {
             .into_iter()
             .map(Self::Terminal)
             .chain(Agent::ALL.into_iter().map(Self::Integrated))
+    }
+
+    fn agent(self) -> Agent {
+        match self {
+            Self::Terminal(agent) | Self::Integrated(agent) => agent,
+        }
+    }
+
+    fn toggle_mode(self) -> Self {
+        match self {
+            Self::Terminal(agent) => Self::Integrated(agent),
+            Self::Integrated(agent) => Self::Terminal(agent),
+        }
     }
 
     /// How it is stored, also the id of its buttons.
@@ -118,21 +130,68 @@ impl ReviewView {
         )
     }
 
-    /// The buttons that choose the agent a new session starts, or none.
+    /// One choice per agent. Changing the agent keeps the mode, and clicking
+    /// the selected agent again restores an ordinary shell.
     pub(super) fn default_agent_choice(&self, cx: &mut Context<Self>) -> Div {
         let chosen = default_agent();
-        let agents = std::iter::once(None).chain(Starter::all().map(Some));
-        let segments = segments(
-            agents
-                .map(|agent| {
-                    let id = agent.map_or("default-shell", Starter::id);
-                    let name = agent.map_or(tr("Ninguno", "None"), Starter::name);
-                    segment(id, name, chosen == agent)
-                        .on_click(cx.listener(move |v, _, _, cx| v.choose_default_agent(agent, cx)))
-                })
-                .collect(),
-        );
-        div().flex().child(segments.flex_wrap())
+        let integrated = matches!(chosen, Some(Starter::Integrated(_)));
+        let agents = Agent::ALL.into_iter().map(|agent| {
+            let selected = chosen.map(Starter::agent) == Some(agent);
+            let color = if selected { ink::white() } else { ink::text() };
+            row()
+                .id(agent.command())
+                .flex_none()
+                .max_w_full()
+                .gap(zpx(7.))
+                .px(zpx(10.))
+                .py(zpx(6.))
+                .rounded(zpx(5.))
+                .border_1()
+                .border_color(rgb(if selected { ink::blue() } else { ink::border() }))
+                .text_color(rgb(color))
+                .cursor_pointer()
+                .when(selected, |el| el.bg(rgb(ink::active())))
+                .when(!selected, |el| el.hover(|s| s.bg(rgb(ink::selected()))))
+                .child(icon(agent_icon(agent), color))
+                .child(div().min_w_0().child(agent.name()))
+                .on_click(cx.listener(move |v, _, _, cx| v.pick_default_agent(agent, cx)))
+        });
+        let mode = switch("default-agent-integrated".into(), integrated)
+            .when_some(chosen, |el, starter| {
+                el.on_click(cx.listener(move |v, _, _, cx| {
+                    v.choose_default_agent(Some(starter.toggle_mode()), cx)
+                }))
+            })
+            .when(chosen.is_none(), |el| {
+                el.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
+            });
+        row()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap(zpx(6.))
+            .children(agents)
+            .child(
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .mt(zpx(6.))
+                    .gap(zpx(8.))
+                    .child(mode)
+                    .child(div().min_w_0().flex_1().child(tr(
+                        "Usar el modo integrado (recomendado)",
+                        "Use integrated mode (recommended)",
+                    ))),
+            )
+    }
+
+    fn pick_default_agent(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        let next = match default_agent() {
+            Some(current) if current.agent() == agent => None,
+            Some(Starter::Integrated(_)) => Some(Starter::Integrated(agent)),
+            _ => Some(Starter::Terminal(agent)),
+        };
+        self.choose_default_agent(next, cx);
     }
 
     fn choose_default_agent(&mut self, agent: Option<Starter>, cx: &mut Context<Self>) {
@@ -298,5 +357,77 @@ impl ReviewView {
         body.when_some(shown.error.clone(), |body, error| {
             body.child(div().text_color(rgb(ink::red())).child(error))
         })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::ui::editor_regressions::plain_view;
+    use gpui::{AppContext, Bounds, Pixels, Render, Window, px};
+    use std::{path::Path, rc::Rc};
+
+    struct Narrow {
+        view: Entity<ReviewView>,
+        seen: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Narrow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.seen.clone();
+            let picker = self.view.update(cx, |v, cx| v.default_agent_choice(cx));
+            div().flex().flex_col().w(px(310.)).child(
+                picker.on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds),
+            )
+        }
+    }
+
+    #[test]
+    fn the_default_agent_picker_preserves_mode_and_can_return_to_a_shell() {
+        gpui_platform::headless().run(|cx| {
+            let view = cx.new(|cx| plain_view(Path::new("agents"), "", cx));
+            view.update(cx, |v, cx| {
+                set_default_agent("codex");
+                let codex = default_agent().unwrap();
+                v.choose_default_agent(Some(codex.toggle_mode()), cx);
+                assert_eq!(default_agent().unwrap().id(), "codex-acp");
+                v.pick_default_agent(Agent::ClaudeCode, cx);
+                assert_eq!(default_agent().unwrap().id(), "claude-acp");
+                v.choose_default_agent(default_agent().map(Starter::toggle_mode), cx);
+                assert_eq!(default_agent().unwrap().id(), "claude");
+                v.pick_default_agent(Agent::ClaudeCode, cx);
+                assert_eq!(default_agent(), None);
+                v.pick_default_agent(Agent::Pi, cx);
+                assert_eq!(default_agent(), Some(Starter::Terminal(Agent::Pi)));
+            });
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn the_default_agent_picker_wraps_inside_a_narrow_card() {
+        let seen = Rc::<RefCell<Vec<_>>>::default();
+        let drawn = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let view = cx.new(|cx| plain_view(Path::new("agents"), "", cx));
+            set_default_agent("codex");
+            crate::ui::settings::set_zoom(125);
+            let open = cx.open_window(Default::default(), move |_, cx| {
+                cx.new(|_| Narrow { view, seen: drawn })
+            });
+            cx.spawn(async move |cx| {
+                open.await.expect("window");
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let bounds = seen.borrow();
+        assert!(bounds.iter().all(|b| b.right() <= px(310.)), "{bounds:?}");
+        assert_eq!(
+            bounds.len(),
+            Agent::ALL.len() + 1,
+            "one button per agent and one switch row"
+        );
+        assert!(bounds.last().unwrap().top() >= bounds[Agent::ALL.len() - 1].bottom());
     }
 }

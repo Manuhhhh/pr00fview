@@ -10,7 +10,7 @@ use crate::ui::windows::{self, WindowRef};
 use gpui::{
     Animation, AnimationExt, PathBuilder, Pixels, Point, canvas, ease_in_out, point, px, relative,
 };
-use pr00fview_core::domain::agent::{Agent, AiFeature};
+use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::{
     domain::terminal::Tab,
     ports::terminal::{Fault, Unavailable},
@@ -123,13 +123,7 @@ impl TabMark {
             };
         };
         Self {
-            icon: match agent {
-                Agent::Codex => Icon::AgentCodex,
-                Agent::ClaudeCode => Icon::AgentClaudeCode,
-                Agent::OpenCode => Icon::AgentOpenCode,
-                Agent::Antigravity => Icon::AgentAntigravity,
-                Agent::Pi => Icon::AgentPi,
-            },
+            icon: agent_icon(agent),
             color: match activity {
                 Some(Activity::Working) => ink::amber(),
                 other => activity_color(other),

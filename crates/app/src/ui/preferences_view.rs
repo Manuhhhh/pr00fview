@@ -227,8 +227,8 @@ impl Setting {
                 "Panels appear at once, without sliding or spinning.",
             ),
             Self::DefaultAgent => tr(
-                "Una sesión nueva lo abre primero. Ninguno deja solo la terminal.",
-                "A new session opens it first. None leaves the shell alone.",
+                "Elegí qué agente inicia cada sesión. Volvé a elegirlo para abrir solo la terminal.",
+                "Choose an agent for new sessions. Select it again to open just the shell.",
             ),
             Self::MenuAgents => tr(
                 "Los instalados que ofrece el + al abrir una terminal.",
@@ -297,7 +297,7 @@ impl Setting {
                 "ia ai agente agent terminal menu menú plus codex claude opencode antigravity pi"
             }
             Self::DefaultAgent => {
-                "ia ai agente agent sesion sesión session default codex claude opencode antigravity pi"
+                "ia ai agente agent sesion sesión session default integrado integrated acp codex claude opencode antigravity pi"
             }
             Self::AiSpawn => "ia ai agente agent worker subagente orquestador spawn",
             Self::AiClose => {
