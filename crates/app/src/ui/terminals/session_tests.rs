@@ -3251,7 +3251,7 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
 }
 
 #[test]
-fn the_plus_offers_what_is_installed_and_enabled() {
+fn the_plus_uses_the_default_mode_for_sessions_and_tabs() {
     let done = std::rc::Rc::new(std::cell::Cell::new(false));
     let ran = done.clone();
     gpui_platform::headless().run(move |cx| {
@@ -3263,8 +3263,17 @@ fn the_plus_offers_what_is_installed_and_enabled() {
         );
         let view = cx.new(|cx| {
             let mut view = test_view(services, Path::new("plus-menu"), vec![], cx);
-            Arc::get_mut(&mut view.services).unwrap().installed =
-                |program| ["codex", "claude", "opencode", "codex-acp", "pi-acp"].contains(&program);
+            Arc::get_mut(&mut view.services).unwrap().installed = |program| {
+                [
+                    "codex",
+                    "claude",
+                    "opencode",
+                    "codex-acp",
+                    "claude-agent-acp",
+                    "pi-acp",
+                ]
+                .contains(&program)
+            };
             view
         });
         let shown = view.clone();
@@ -3283,22 +3292,20 @@ fn the_plus_offers_what_is_installed_and_enabled() {
             };
             window
                 .update(cx, |v, _, cx| {
-                    crate::ui::new_terminal::set_off("codex\n");
+                    crate::ui::ai::set_default_agent("codex-acp");
                     v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
                 })
                 .unwrap();
             press(Plus::Session, cx).await;
             window
                 .update(cx, |v, window, cx| {
-                    // Terminal Codex was turned off. Pi has the adapter alone.
-                    let claude = Starter::Terminal(Agent::ClaudeCode);
-                    let opencode = Starter::Terminal(Agent::OpenCode);
+                    // The mode applies to all choices. Pi has the adapter alone.
+                    let claude = Starter::Integrated(Agent::ClaudeCode);
                     assert_eq!(
                         v.new_menu_entries(),
                         Some(vec![
-                            claude,
-                            opencode,
                             Starter::Integrated(Agent::Codex),
+                            claude,
                             Starter::Integrated(Agent::OpenCode)
                         ])
                     );
@@ -3307,16 +3314,52 @@ fn the_plus_offers_what_is_installed_and_enabled() {
                     v.choose_new(Some(claude), window, cx);
                     assert_eq!(v.new_menu_entries(), None);
                     assert_eq!(v.terminals.sessions.len(), 1);
-                    assert!(host.asked().contains(&Command::Paste("claude".to_string())));
+                    let asked = host.asked();
+                    assert!(asked.iter().any(|c| matches!(
+                        c,
+                        Command::Agent(AgentCommand::StartProfile {
+                            agent: Agent::ClaudeCode,
+                            ..
+                        })
+                    )));
+                    assert!(
+                        !asked
+                            .iter()
+                            .any(|c| matches!(c, Command::Paste(_) | Command::Launch { .. }))
+                    );
                 })
                 .unwrap();
-            // A plain terminal, and in another tab of the same session.
             press(Plus::Tab, cx).await;
             window
                 .update(cx, |v, window, cx| {
+                    let codex = Starter::Integrated(Agent::Codex);
+                    assert!(v.new_menu_entries().unwrap().contains(&codex));
+                    v.choose_new(Some(codex), window, cx);
+                    assert!(host.asked().iter().any(|c| matches!(
+                        c,
+                        Command::Agent(AgentCommand::StartProfile {
+                            agent: Agent::Codex,
+                            ..
+                        })
+                    )));
+                    crate::ui::ai::set_default_agent("claude");
+                })
+                .unwrap();
+            // Switching back to terminal mode still allows a plain tab.
+            press(Plus::Tab, cx).await;
+            window
+                .update(cx, |v, window, cx| {
+                    assert_eq!(
+                        v.new_menu_entries(),
+                        Some(vec![
+                            Starter::Terminal(Agent::Codex),
+                            Starter::Terminal(Agent::ClaudeCode),
+                            Starter::Terminal(Agent::OpenCode),
+                        ])
+                    );
                     v.choose_new(None, window, cx);
                     assert_eq!(v.terminals.sessions.len(), 1);
-                    assert_eq!(v.terminals.sessions.all()[0].tabs.len(), 2);
+                    assert_eq!(v.terminals.sessions.all()[0].tabs.len(), 3);
                     assert!(!host.asked().iter().any(|c| matches!(c, Command::Paste(_))));
                     // With AI off no agent is offered: the terminal opens at once.
                     crate::ui::ai::set_stored("agents=off");
@@ -3324,7 +3367,7 @@ fn the_plus_offers_what_is_installed_and_enabled() {
                     assert_eq!(v.new_menu_entries(), None);
                     assert_eq!(v.terminals.sessions.len(), 2);
                     crate::ui::ai::set_stored("");
-                    crate::ui::new_terminal::set_off("");
+                    crate::ui::ai::set_default_agent("");
                 })
                 .unwrap();
             ran.set(true);

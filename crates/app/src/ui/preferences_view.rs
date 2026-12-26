@@ -78,7 +78,6 @@ pub(super) enum Setting {
     ReducedMotion,
     Experience,
     DefaultAgent,
-    MenuAgents,
     AiSpawn,
     AiClose,
     AiNotify,
@@ -91,7 +90,7 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 23] = [
         Self::Language,
         Self::Layout,
         Self::SessionsView,
@@ -106,7 +105,6 @@ impl Setting {
         Self::ReducedMotion,
         Self::Experience,
         Self::DefaultAgent,
-        Self::MenuAgents,
         Self::AiSpawn,
         Self::AiClose,
         Self::AiNotify,
@@ -130,7 +128,6 @@ impl Setting {
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
             Self::Experience
             | Self::DefaultAgent
-            | Self::MenuAgents
             | Self::AiSpawn
             | Self::AiClose
             | Self::AiNotify
@@ -159,7 +156,6 @@ impl Setting {
             Self::HighContrast => tr("Alto contraste", "High contrast"),
             Self::ReducedMotion => tr("Reducir movimiento", "Reduce motion"),
             Self::DefaultAgent => tr("Agente por defecto", "Default agent"),
-            Self::MenuAgents => tr("Agentes del botón +", "Agents on the + button"),
             Self::AiSpawn => tr("Abrir subagentes", "Open workers"),
             Self::AiClose => tr("Cerrar subagentes", "Close workers"),
             Self::AiNotify => tr("Avisar los informes", "Tell of reports"),
@@ -227,12 +223,8 @@ impl Setting {
                 "Panels appear at once, without sliding or spinning.",
             ),
             Self::DefaultAgent => tr(
-                "Elegí qué agente inicia cada sesión. Volvé a elegirlo para abrir solo la terminal.",
-                "Choose an agent for new sessions. Select it again to open just the shell.",
-            ),
-            Self::MenuAgents => tr(
-                "Los instalados que ofrece el + al abrir una terminal.",
-                "The installed ones the + offers when it opens a terminal.",
+                "El modo también se aplica a los agentes del botón +. Volvé a elegir el agente para abrir solo la terminal.",
+                "The mode also applies to agents on the + button. Select the agent again to open just the shell.",
             ),
             Self::AiSpawn => tr(
                 "Un agente puede abrir otros en su propio worktree (--agents spawn).",
@@ -293,11 +285,8 @@ impl Setting {
             Self::Zoom => "zoom escala scale grande big letra vista",
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
-            Self::MenuAgents => {
-                "ia ai agente agent terminal menu menú plus codex claude opencode antigravity pi"
-            }
             Self::DefaultAgent => {
-                "ia ai agente agent sesion sesión session default integrado integrated acp codex claude opencode antigravity pi"
+                "ia ai agente agent sesion sesión session default terminal menú menu plus integrado integrated acp codex claude opencode antigravity pi"
             }
             Self::AiSpawn => "ia ai agente agent worker subagente orquestador spawn",
             Self::AiClose => {
@@ -632,7 +621,6 @@ impl ReviewView {
         match setting {
             Setting::Fonts => card.child(self.font_settings(cx)),
             Setting::DefaultAgent => card.child(self.default_agent_choice(cx)),
-            Setting::MenuAgents => card.child(self.menu_agents_choice(cx)),
             Setting::Layout => card.child(self.arrangement_choice(cx)),
             Setting::Experience => card.child(self.experience_choice(cx)),
             Setting::Palette => card.child(self.palette_settings(cx)),
@@ -796,6 +784,7 @@ mod tests {
     #[test]
     fn the_search_finds_a_setting_by_name_or_by_another_word_for_it() {
         assert_eq!(found_settings("zoom"), [Setting::Zoom]);
+        assert_eq!(found_settings("plus"), [Setting::DefaultAgent]);
         assert_eq!(found_settings("FONT"), [Setting::Fonts]);
         assert!(found_settings("dark").contains(&Setting::Palette));
         assert!(found_settings("qwerty").is_empty());
