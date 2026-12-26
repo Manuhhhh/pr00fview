@@ -48,8 +48,8 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [x] T11 S11 inline (task 37) commit 2e99f23
 - [x] T12 S12 inline (task 39) commit 1f4e411 and its fix
 - [x] T13 S13 inline (task 40) commit 1f4e411 and its fix
-- [ ] T14 S19, B5 mode, B6 inline
-- [ ] T15 S18 inline
+- [x] T14 S19, B5 mode only, B6 inline (task 41) commit 0771967
+- [x] T15 S18 inline (task 42) commit 5a272bb; also C1 in tabs (Shift+Enter did nothing)
 - [ ] T16 S14-S16 first batch: A2, A1, C1-C3, B1, B4
 - [ ] T17 rest of S14-S17
 
@@ -69,3 +69,4 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - L9 (2026-12-26): round 2 request with requirements A1-F2 (S14-S17) and S18.
 - L10 (2026-12-26): "puse accept edits y sigue preguntando"
 - L11 (2026-12-26): S19 verbatim. Claude Code 2.1.357 accepts `set_permission_mode` without a restart (probed, no prompt sent).
+- 2026-12-26: T14 and T15: verify-core terminal_service 85 passed, pr00fview 598 passed, lint clean, screenshots in headless sway (one line, four lines, YOLO). Risk: item 2 (permissions); no independent verifier or review run: pending. Reinstalled.
