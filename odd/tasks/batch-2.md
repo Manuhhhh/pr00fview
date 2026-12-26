@@ -51,6 +51,7 @@ Decisions (2026-12-25, user):
 - **S36.** "Agrega un modo yolo que aprueba todo". Assumption: "todo" is every declared command. Off by default, turned on only in the window (no `--agents` command or agent can do it), and visibly marked while on. It does not change other trust questions (language servers, repository hooks, extensions).
 - **S37.** "Tiene que mejorar demasiado visualmente el panel de lets personalize your experience, quiero que sea fachero y  estetico, podes agregar animaciones, que este todo oscuro y te salgan las primeras opciones, quiero que se vean como bocetos o ilustraciones simplificadas de como se veria cada opcion, la idea es que al elegir puedas ver en vivo lo que elegir y pasar a los siguiente". So: one choice per step, on a dark screen; each option is a simplified drawing of how it would look; choosing shows the result live; then the next step. Then "Tiene que transmitir una sensacion de un espacio propio a medida y bien cuidado". And "Agrega mas temas de colores tambien": more color themes to choose from, there and in Settings.
 - **S38.** "quiero que salga un circulo en diff tasks o commmands cuando algo cambia en alguno de esos paneles." Assumption: a dot on the button of a view that is not on screen, when what it shows changes; opening the view removes it.
+- **S39.** "Y que arriba se note claramente quien es el orquestador , en el titulo de la ventana y con coloresy quienes los workers" (screenshot: the tab bar of a session). So: the tabs of the bar and the window title tell the orchestrator from its workers, with color and not only color.
 
 ## Tasks
 
@@ -83,6 +84,8 @@ Wave A (independent):
 - T29 (S37) worker. running on feat/welcome-steps
 - T30 (S29, S33) worker. running on feat/lighter-task-polling: cost and marks found by the verification of T25
 - T31 (S38) worker. waits for T30, which changes the same polling
+- T32 (S39) worker. waits for a free worker
+- T33 (user, directly to a worker: every agent message is submitted by itself) on feat/auto-send: to review
 
 Wave B:
 - T4 (S4) done, in develop
@@ -136,3 +139,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): "Agrega mas temas de colores tambien".
 - 2026-12-26 (user, verbatim): the request with the screenshot quoted in S30.
 - 2026-12-26 (user, verbatim): the request quoted in S38.
+- 2026-12-26 (user, verbatim): the request quoted in S39.
