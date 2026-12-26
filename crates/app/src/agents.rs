@@ -339,7 +339,19 @@ fn worker_folder(target: &str) -> io::Result<PathBuf> {
 
 /// The folder commands are declared for and run in: where it is called from.
 fn command_folder() -> io::Result<PathBuf> {
-    std::env::current_dir()?.canonicalize()
+    Ok(plain(std::env::current_dir()?.canonicalize()?))
+}
+
+/// Without the `\\?\` prefix Windows gives a resolved path, which `cmd` cannot run in.
+fn plain(folder: PathBuf) -> PathBuf {
+    let Some(rest) = folder.to_str().and_then(|f| f.strip_prefix(r"\\?\")) else {
+        return folder;
+    };
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None if rest.get(1..2) == Some(":") => rest.into(),
+        None => folder,
+    }
 }
 
 pub fn command_set(label: &str, line: &str, overrides: bool) -> i32 {
@@ -1095,5 +1107,22 @@ mod brief_tests {
             "{told}"
         );
         assert!(told.contains("--agents command stop 3"), "{told}");
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_windows_folder_is_one_cmd_can_run_in() {
+        for (resolved, usable) in [
+            (r"\\?\C:\work\app", r"C:\work\app"),
+            (r"\\?\UNC\host\share\app", r"\\host\share\app"),
+            (r"\\?\Volume{1}\app", r"\\?\Volume{1}\app"),
+            ("/home/me/app", "/home/me/app"),
+        ] {
+            assert_eq!(plain(resolved.into()), PathBuf::from(usable), "{resolved}");
+        }
     }
 }
