@@ -23,7 +23,8 @@ use std::{
 use verify_core::{
     task_list,
     terminal::agents::{
-        self, Agents, Closed, Commands, Error, News, Refusal, Refused, WorkerState, WorkerStatus,
+        self, Agents, Closed, Commands, Error, News, Refusal, Refused, Told, WorkerState,
+        WorkerStatus,
     },
 };
 
@@ -45,11 +46,18 @@ pub fn list() -> i32 {
 pub fn tell(to: u64, text: &str) -> i32 {
     let env = std::env::vars_os().collect();
     match agents::tell(&env, to, text) {
-        Ok(()) => {
-            println!(
-                "Left in the prompt of terminal {to}. The user decides whether to send it; \
-                 do not wait for an answer."
-            );
+        Ok(told) => {
+            match told {
+                Told::Left => println!(
+                    "Left in the prompt of terminal {to}. The user decides whether to send it; \
+                     do not wait for an answer."
+                ),
+                Told::Submitted => println!("Submitted to your worker in terminal {to}."),
+                Told::Held => println!(
+                    "Held for your worker in terminal {to}: it is submitted by itself once its \
+                     turn is over and its prompt is empty. Do not send it again."
+                ),
+            }
             0
         }
         Err(e) => fail(&e),
