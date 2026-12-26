@@ -132,6 +132,10 @@ struct Terminal {
     /// Something but Enter was typed at a question. It may have been typed after the answer,
     /// with the agent yet to report it, so until the next Enter it may be in the prompt.
     answering: bool,
+    /// What was last typed ends in `\`, so an Enter only breaks the line.
+    escaped: bool,
+    /// An `@` was typed, so an Enter may only have picked a completion.
+    mention: bool,
 }
 
 impl Terminal {
@@ -144,6 +148,12 @@ impl Terminal {
         if !asked && !empty {
             self.draft = Some(draft);
         }
+    }
+
+    /// Notes what was typed, for what a later Enter may do with it.
+    fn typed_text(&mut self, text: &str) {
+        self.escaped = text.ends_with('\\');
+        self.mention |= text.contains('@');
     }
 
     /// Where the shell waits for a command, once what was typed had time to start.
@@ -636,6 +646,8 @@ impl Service {
             since: Instant::now(),
             printed: Instant::now(),
             answering: false,
+            escaped: false,
+            mention: false,
         })
     }
 
@@ -658,8 +670,12 @@ impl Service {
                 activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
             let ended = matches!(activity, Some(Activity::Done | Activity::Error))
                 && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
-            if moved && (began || ended) && terminal.draft == Some(Draft::Submitted) {
+            if moved
+                && (began || ended && !terminal.mention)
+                && terminal.draft == Some(Draft::Submitted)
+            {
                 terminal.draft = None;
+                terminal.mention = false;
             }
             // A question may be what took that Enter, pressed before the agent said it was
             // asking: the draft may still be in the prompt, so no end of turn releases it.
@@ -795,7 +811,13 @@ impl Service {
         // With a modifier, Enter only breaks the line.
         let plain = !(press.shift || press.alt || press.control);
         let draft = match press.key.as_str() {
-            "enter" if plain => Some(Draft::Submitted),
+            "enter" if plain => {
+                let escaped = name.as_ref().and_then(|n| self.terminals.get(n));
+                Some(match escaped.is_some_and(|t| t.escaped) {
+                    true => Draft::Unsent,
+                    false => Draft::Submitted,
+                })
+            }
             // These move or erase: they leave nothing in a prompt that was empty.
             "left" | "home" | "end" | "pageup" | "pagedown" | "down" | "backspace" | "delete" => {
                 None
@@ -806,6 +828,11 @@ impl Service {
         };
         if let Some(draft) = draft {
             self.wrote(name.as_ref(), draft);
+            let text = press.text.as_deref().unwrap_or(&press.key);
+            let text = if press.key == "enter" { "" } else { text };
+            if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
+                terminal.typed_text(text);
+            }
         }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
     }
@@ -816,6 +843,9 @@ impl Service {
             return;
         }
         self.wrote(name.as_ref(), Draft::Unsent);
+        if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
+            terminal.typed_text(text);
+        }
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
         });

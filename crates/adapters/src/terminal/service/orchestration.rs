@@ -449,8 +449,10 @@ impl Service {
         {
             return;
         }
-        // One that reports nothing may be at a question nobody was told of.
-        let submit = activity.is_some() && terminal.draft.is_none() && !terminal.answering;
+        // Enter only once a turn is over: during one a question may be on screen untold, and
+        // one that reports nothing may be at a question at any time.
+        let over = matches!(activity, Some(Activity::Done | Activity::Error));
+        let submit = over && terminal.draft.is_none() && !terminal.answering;
         let mut bytes = encode_paste(&lines.join("\n"), true);
         if submit {
             bytes.push(b'\r');

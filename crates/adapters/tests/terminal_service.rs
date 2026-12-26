@@ -1701,6 +1701,21 @@ fn an_enter_followed_by_a_question_without_a_turn_is_not_released() {
 }
 
 #[test]
+fn an_enter_that_may_have_sent_nothing_is_not_released_when_the_turn_ends() {
+    // A line continuation, and a completion picked from a mention.
+    for (typed, got) in [("\\", "\\\r"), ("@", "@\r")] {
+        let mut sandbox = Sandbox::new();
+        let mut it = Orchestrator::new(&mut sandbox);
+        it.says("working", Activity::Working);
+        press(&it.host, typed, false);
+        press(&it.host, "enter", false);
+        agents::report(&it.worker, "done").unwrap();
+        it.says("done", Activity::Done);
+        it.holds(got);
+    }
+}
+
+#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
@@ -1854,14 +1869,14 @@ fn a_held_report_is_shown_and_delivered_on_the_users_click() {
     got = format!("{got}\r{}", pasted(&it));
     it.holds(&got);
 
-    // With nothing in the prompt it is submitted, also during a turn.
+    // During a turn a question may be on screen untold, so no Enter is pressed.
     press(&it.host, "enter", false);
     it.says("done", Activity::Done);
     it.says("working", Activity::Working);
     agents::report(&it.worker, "third").unwrap();
     held(&mut it, 1);
     click(&it);
-    got = format!("{got}\r{}", it.told());
+    got = format!("{got}\r{}", pasted(&it));
     it.holds(&got);
 }
 
