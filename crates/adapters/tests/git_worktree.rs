@@ -695,3 +695,48 @@ fn in_a_submodule_the_folder_is_beside_it_and_not_among_the_files_of_git() {
         assert!(same(&Project.list(from).unwrap()[0].folder, &inside));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn only_what_is_whole_and_untracked_is_discarded() {
+    use std::{os::unix::fs::PermissionsExt, os::unix::fs::symlink};
+    let (_dir, root) = repository();
+    symlink("a", root.join(".flint-local")).unwrap();
+    commit(&root, "link");
+    let tree = create(&root, "w").folder;
+    let link = tree.join(".flint-local");
+    fs::remove_file(&link).unwrap();
+    symlink("b", &link).unwrap();
+    assert!(matches!(
+        not_removed(&root, &tree),
+        RemoveError::Modified(_)
+    ));
+    // Staged as deleted and still there: Git lists it as tracked and as untracked.
+    git(&tree, &["rm", "-q", "--cached", ".flint-local"]);
+    assert!(matches!(
+        not_removed(&root, &tree),
+        RemoveError::Modified(_)
+    ));
+    assert!(link.is_symlink());
+    git(&tree, &["reset", "-q", "--hard"]);
+
+    fs::create_dir_all(tree.join(".atl/bare/objects")).unwrap();
+    fs::write(tree.join(".atl/bare/HEAD"), "x").unwrap();
+    assert!(matches!(
+        not_removed(&root, &tree),
+        RemoveError::Modified(_)
+    ));
+    assert!(tree.join(".atl/bare/HEAD").exists());
+    fs::remove_dir_all(tree.join(".atl/bare/objects")).unwrap();
+
+    let stuck = tree.join(".codegraph/stuck");
+    fs::create_dir_all(&stuck).unwrap();
+    fs::write(stuck.join("x"), "x").unwrap();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+    let said = format!("{:?}", not_removed(&root, &tree));
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        said.contains("already discarded") && said.contains(".atl/"),
+        "{said}"
+    );
+}

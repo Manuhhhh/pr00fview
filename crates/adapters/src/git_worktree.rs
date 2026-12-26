@@ -169,6 +169,11 @@ fn walk(
     hasher: &mut DefaultHasher,
     repositories: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
+    // A bare repository has no `.git` to tell it by.
+    let head = folder.join("HEAD").symlink_metadata().is_ok();
+    if head && folder.join("objects").is_dir() && !folder.ends_with(".git") {
+        repositories.push(folder.to_owned());
+    }
     let mut entries = std::fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -240,8 +245,8 @@ fn run_hook(plan: &Plan) -> Option<String> {
     Some(format!("post-checkout: {}", said.trim()))
 }
 
-/// Changed and ignored files of a worktree, each sorted.
-fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+/// Changed and ignored files of a worktree, each sorted, and the changed ones Git tracks.
+fn contents(folder: &Path) -> io::Result<[Vec<PathBuf>; 3]> {
     let out = raw(git(folder).args([
         "status",
         "--porcelain",
@@ -252,8 +257,12 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         "--ignore-submodules=dirty",
     ]))?;
     let (mut changed, mut ignored) = (Vec::new(), Vec::new());
+    let mut tracked = Vec::new();
     for record in records(&out).filter(|r| r.len() > 3) {
         let path = path_of(&record[3..]);
+        if !matches!(&record[..2], b"??" | b"!!") {
+            tracked.push(path.clone());
+        }
         match &record[..2] {
             b"!!" => ignored.push(path),
             _ => changed.push(path),
@@ -279,7 +288,7 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     changed.sort();
     changed.dedup();
     ignored.sort();
-    Ok((changed, ignored))
+    Ok([changed, ignored, tracked])
 }
 
 /// Files Git was told to take as unchanged, whatever they hold, that are there.
@@ -350,11 +359,11 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
     if unfinished(folder).map_err(failed)? {
         return Err(RemoveError::Unfinished);
     }
-    let (listed, ignored) = contents(folder).map_err(failed)?;
+    let [listed, ignored, tracked] = contents(folder).map_err(failed)?;
     let (mut changed, mut leftovers) = (Vec::new(), Vec::new());
     for path in listed {
-        // Only what Git does not track is listed as one of these.
-        match leftover(folder, &path).map_err(failed)? {
+        // What Git tracks or has staged is never one.
+        match !tracked.contains(&path) && leftover(folder, &path).map_err(failed)? {
             true => leftovers.push(path),
             false => changed.push(path),
         }
@@ -522,10 +531,13 @@ impl Worktrees for Project {
         if now.branch.is_none() && !now.commits.is_empty() {
             return Err(RemoveError::Unreachable(now.commits));
         }
-        for entry in &now.leftovers {
+        for (done, entry) in now.leftovers.iter().enumerate() {
             // Without the `/` of a folder, which would follow a link put there meanwhile.
             let path: PathBuf = folder.join(entry).components().collect();
-            discard(&path).map_err(|e| RemoveError::Git(e.to_string()))?;
+            discard(&path).map_err(|e| {
+                let (name, gone) = (entry.display(), &now.leftovers[..done]);
+                RemoveError::Git(format!("{name}: {e}; already discarded: {gone:?}"))
+            })?;
         }
         let mut cmd = quiet(root, false);
         // Git looks once more, and it would take the user's word to hide untracked files.
