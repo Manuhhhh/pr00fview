@@ -426,6 +426,28 @@ fn file_card(
         .child(format!("{name} {action}").trim().to_owned())
 }
 
+/// A message that was sent, as what the user wrote and the lines Pr00fview said in it.
+fn notices(message: &str) -> (String, Vec<&str>) {
+    let ours = |line: &str| line.trim_start().starts_with(SYSTEM);
+    let (said, rest): (Vec<&str>, Vec<&str>) = message.lines().partition(|line| ours(line));
+    if said.is_empty() {
+        return (message.to_owned(), said);
+    }
+    let mut written = rest.join("\n");
+    while written.contains("\n\n\n") {
+        written = written.replace("\n\n\n", "\n\n");
+    }
+    let said = said.into_iter().map(str::trim).collect();
+    (written.trim_matches('\n').to_owned(), said)
+}
+
+/// What the lines Pr00fview writes to an agent start with.
+const SYSTEM: &str = "[Pr00fview]";
+
+fn system_label() -> &'static str {
+    tr("Pr00fview · aviso del sistema", "Pr00fview · system notice")
+}
+
 /// Entries shown together: a run of tools takes one line.
 fn groups(entries: &[Entry]) -> impl Iterator<Item = &[Entry]> {
     entries.chunk_by(|a, b| matches!(a, Entry::Tool { .. }) && matches!(b, Entry::Tool { .. }))
@@ -1611,7 +1633,13 @@ impl ReviewView {
     fn said(&self, at: usize, place: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
         match &group[0] {
             Entry::Prompt(text) => {
-                let (body, files) = prompt::split(text);
+                let (written, system) = notices(text);
+                let system: Vec<_> = system
+                    .iter()
+                    .enumerate()
+                    .map(|(n, line)| self.system_notice(at, place * 100 + n, line, cx))
+                    .collect();
+                let (body, files) = prompt::split(&written);
                 let body = (!body.is_empty()).then(|| {
                     div()
                         .min_w_0()
@@ -1633,14 +1661,22 @@ impl ReviewView {
                     .iter()
                     .enumerate()
                     .map(|(file, one)| file_card(("agent-sent-file", place * 100 + file), one, ""));
+                let sent = (body.is_some() || !files.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(zpx(6.))
+                        .children(body)
+                        .child(row().gap(zpx(6.)).flex_wrap().justify_end().children(cards))
+                });
                 div()
                     .flex()
                     .flex_col()
-                    .items_end()
                     .gap(zpx(6.))
                     .py(zpx(8.))
-                    .children(body)
-                    .child(row().gap(zpx(6.)).flex_wrap().justify_end().children(cards))
+                    .children(sent)
+                    .children(system)
                     .into_any_element()
             }
             Entry::Message { text, .. } => div()
@@ -1722,6 +1758,49 @@ impl ReviewView {
         }
     }
 
+    /// A line Pr00fview wrote to the agent: folded, and nothing like what the user says.
+    fn system_notice(
+        &self,
+        at: usize,
+        number: usize,
+        line: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = format!("notice:{number}");
+        let open = self.terminals.talks.open.contains(&key);
+        let text = line.strip_prefix(SYSTEM).unwrap_or(line).trim().to_owned();
+        let mark = if open { Icon::Down } else { Icon::Next };
+        let header = row()
+            .min_w_0()
+            .gap(zpx(6.))
+            .child(icon(mark, ink::muted()))
+            .child(div().flex_none().child(system_label()))
+            .when(!open, |el| {
+                el.child(div().flex_1().min_w_0().truncate().child(text.clone()))
+            });
+        div()
+            .id(("agent-system-notice", number))
+            .min_w_0()
+            .px(zpx(10.))
+            .py(zpx(4.))
+            .border_l_2()
+            .border_color(rgb(ink::blue()))
+            .text_size(zpx(12.))
+            .text_color(rgb(ink::muted()))
+            .cursor_pointer()
+            .hover(|s| s.text_color(rgb(ink::white())))
+            .child(header)
+            .when(open, |el| el.child(div().pt(zpx(4.)).child(text)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                let open = &mut v.terminals.talks.open;
+                if !open.remove(&key) {
+                    open.insert(key.clone());
+                }
+                v.terminals.talks.scroll.scroll_to_item(at);
+                cx.notify();
+            }))
+    }
+
     /// The prompts not sent yet, shown apart from what was.
     fn queue(&self, tab: u64, cx: &mut Context<Self>) -> Option<Div> {
         let c = self.chat_talk().map(|talk| talk.1)?;
@@ -1765,7 +1844,8 @@ impl ReviewView {
                 })),
             );
         let rows = c.queued.iter().enumerate().map(|(at, text)| {
-            let (body, files) = prompt::split(text);
+            let (written, system) = notices(text);
+            let (body, files) = prompt::split(&written);
             let files = files.len();
             row()
                 .justify_end()
@@ -1782,6 +1862,9 @@ impl ReviewView {
                         .border_color(rgb(ink::border()))
                         .text_color(rgb(ink::muted()))
                         .child(div().line_clamp(3).child(body.to_owned()))
+                        .when(!system.is_empty(), |el| {
+                            el.child(note(system_label(), ink::muted()))
+                        })
                         .when(files > 0, |el| {
                             el.child(note(
                                 localize!("Adjuntos: {files}", "Attachments: {files}"),
@@ -2143,6 +2226,26 @@ fn extension(format: ImageFormat) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pr00fview_messages_are_told_apart_from_what_the_user_wrote() {
+        let report = "[Pr00fview] The worker in /w reported.";
+        let plan = "[Pr00fview] Parallel planning is off.";
+        assert_eq!(super::notices(report), (String::new(), vec![report]));
+        assert_eq!(
+            super::notices(&format!("fix it\n\n{plan}")),
+            ("fix it".into(), vec![plan])
+        );
+        // A report queued before what the user wrote, and their files.
+        let message = format!("{report}\n\nlook\n\nAttached files:\n- /a\n\n{plan}");
+        assert_eq!(
+            super::notices(&message),
+            ("look\n\nAttached files:\n- /a".into(), vec![report, plan])
+        );
+        // Only a line that starts with the name is one.
+        let typed = "why [Pr00fview] says that?\n\n\n  indented";
+        assert_eq!(super::notices(typed), (typed.into(), vec![]));
+    }
+
     #[test]
     fn elapsed_time_reads_in_seconds_and_then_minutes() {
         assert_eq!(super::elapsed(12), "12s");
