@@ -114,7 +114,6 @@ pub fn encode_command(command: &Command) -> Option<Value> {
             "at": point(*at), "alt": alt, "control": control,
         }),
         Command::Copy => json!({"do": "copy"}),
-        Command::Deliver { tab } => json!({"do": "deliver", "tab": tab}),
         Command::Commands(action) => commands::encode_action(action)?,
         Command::Notes { id, tab, text } => {
             json!({"do": "notes", "id": id, "tab": tab, "text": text})
@@ -149,7 +148,6 @@ pub fn decode_command(value: &Value) -> Option<Command> {
             cwd: value["cwd"].as_str()?.into(),
         },
         "close" => Command::Close { tab: tab()? },
-        "deliver" => Command::Deliver { tab: tab()? },
         "show" => Command::Show(tab()),
         "resize" => Command::Resize {
             columns: number(&value["columns"])?,
@@ -319,7 +317,6 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             "is": "spawn", "folder": folder.to_string_lossy(), "name": name, "spawner": spawner,
         }),
         Update::Dismiss(tab) => json!({"is": "dismiss", "tab": tab}),
-        Update::Held(tab, count) => json!({"is": "held", "tab": tab, "count": count}),
         Update::Snapshot(records) => {
             let records: Vec<Value> = records
                 .iter()
@@ -384,7 +381,6 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             spawner: number(&value["spawner"]),
         },
         "dismiss" => Update::Dismiss(number(&value["tab"])?),
-        "held" => Update::Held(number(&value["tab"])?, number(&value["count"])?),
         "commands" => Update::Commands(
             commands::decode_entries(&value["entries"]),
             commands::decode_limit(value),

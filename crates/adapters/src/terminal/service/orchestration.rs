@@ -357,8 +357,8 @@ impl Service {
     }
 
     /// Tells who spawned a worker that a report waits, by submitting a fixed line in its
-    /// prompt: nothing a worker wrote is in it. Only once its turn is over and nothing the user
-    /// may not have sent is there, because Enter would send it or answer a question.
+    /// prompt: nothing a worker wrote is in it. Only once its turn is over and its prompt is
+    /// empty, because Enter would send what is there or answer a question.
     pub(super) fn tell_reports(&mut self) {
         for index in 0..self.reports.len() {
             let report = &self.reports[index];
@@ -380,98 +380,6 @@ impl Service {
         }
     }
 
-    /// How many reports wait, untold, for each terminal.
-    fn held(&self) -> HashMap<Name, usize> {
-        let mut held = HashMap::new();
-        for report in self.reports.iter().filter(|r| !r.told) {
-            *held.entry((report.list.clone(), report.to)).or_default() += 1;
-        }
-        held
-    }
-
-    /// Tells the windows when what waits for a terminal changes.
-    pub(super) fn tell_held(&mut self) {
-        let held = self.held();
-        if held == self.held {
-            return;
-        }
-        let before = std::mem::replace(&mut self.held, held);
-        let mut changed: Vec<(Name, usize)> = before
-            .keys()
-            .filter(|name| !self.held.contains_key(name))
-            .map(|name| (name.clone(), 0))
-            .collect();
-        let new = self.held.iter();
-        changed.extend(
-            new.filter(|(name, count)| before.get(name) != Some(count))
-                .map(|(name, count)| (name.clone(), *count)),
-        );
-        for (name, count) in changed {
-            self.announce(&name.0, &Update::Held(name.1, count));
-        }
-    }
-
-    /// What waits, for a window that just connected.
-    pub(super) fn send_held(&mut self, id: u64, list: &str) {
-        let held: Vec<(u64, usize)> = self
-            .held
-            .iter()
-            .filter(|(name, _)| name.0 == list)
-            .map(|(name, count)| (name.1, *count))
-            .collect();
-        for (tab, count) in held {
-            self.send(id, &Update::Held(tab, count));
-        }
-    }
-
-    /// The user's click on what is held for `name`. It is submitted where nothing may be in
-    /// the prompt; otherwise left there unsent, for the user to see it and send it. At a
-    /// question nothing is typed.
-    pub(super) fn deliver_held(&mut self, name: &Name) {
-        // What the last look saw may be over.
-        self.probe(name);
-        let waits = |r: &Report| !r.told && r.list == name.0 && r.to == name.1;
-        let lines: Vec<String> = self
-            .reports
-            .iter()
-            .filter(|r| waits(r))
-            .map(Report::line)
-            .collect();
-        let Some(terminal) = self.terminals.get_mut(name) else {
-            return;
-        };
-        let activity = terminal.presence.and_then(|p| p.activity);
-        if lines.is_empty()
-            || terminal.state != TabState::Live
-            || terminal.presence.is_none()
-            || activity == Some(Activity::AwaitingReply)
-            || !terminal.emulator.bracketed_paste()
-        {
-            return;
-        }
-        // Enter only once a turn is over: during one a question may be on screen untold, and
-        // one that reports nothing may be at a question at any time.
-        let over = matches!(activity, Some(Activity::Done | Activity::Error));
-        let submit = over && terminal.draft.is_none() && !terminal.answering;
-        let mut bytes = encode_paste(&lines.join("\n"), true);
-        if submit {
-            bytes.push(b'\r');
-        }
-        if terminal.input.try_send(bytes).is_err() {
-            return;
-        }
-        terminal.draft = Some(match submit {
-            true => Draft::Submitted,
-            false => Draft::Unsent,
-        });
-        if terminal.emulator.follow_input() {
-            self.redraw(name);
-        }
-        for report in &mut self.reports {
-            report.told |= waits(report);
-        }
-    }
-
     /// Submits `line`, which holds nothing a program wrote, to an agent that can take it.
     pub(super) fn submit(&mut self, name: &Name, line: &str) -> bool {
         if !self.idle(name) {
@@ -490,8 +398,9 @@ impl Service {
         if terminal.input.try_send(bytes).is_err() {
             return false;
         }
-        // Until its next turn starts, another line would land on this one.
+        // Until the agent shows it or its turn starts, another line would land on this one.
         terminal.draft = Some(Draft::Submitted);
+        terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
         }
@@ -503,9 +412,8 @@ impl Service {
         self.terminals.get(name).is_some_and(|t| {
             t.state == TabState::Live
                 && t.presence.and_then(|p| p.activity) == Some(Activity::Done)
-                && t.draft.is_none()
-                && !t.answering
                 && t.emulator.bracketed_paste()
+                && t.prompt_free()
         })
     }
 

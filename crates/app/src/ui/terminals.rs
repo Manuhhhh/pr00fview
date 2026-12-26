@@ -203,8 +203,6 @@ pub(super) struct Terminals {
     pub(super) agents: HashMap<u64, Presence>,
     /// The folder of each tab whose shell waits for a command.
     pub(super) free: HashMap<u64, PathBuf>,
-    /// The reports of its workers that wait to be told to the agent of a tab.
-    pub(super) held: HashMap<u64, usize>,
     /// The tab the service was last told is on screen.
     streaming: Option<u64>,
     pub(in crate::ui) saved: SavedList,
@@ -263,7 +261,6 @@ impl Terminals {
             screen: None,
             agents: HashMap::new(),
             free: HashMap::new(),
-            held: HashMap::new(),
             streaming: None,
             saved: SavedList::default(),
             restore: None,
