@@ -13,7 +13,7 @@ use std::{
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Div, ElementId, FontStyle, FontWeight,
     HighlightStyle, Image, ImageFormat, PathBuilder, Pixels, Point, SharedString, Stateful, Window,
-    anchored, canvas, deferred, div, ease_in_out, img, point, prelude::*, relative, rgb, rgba,
+    anchored, canvas, deferred, div, ease_in_out, img, point, prelude::*, relative, rgb, rgba, svg,
 };
 use pr00fview_core::domain::{
     highlight::LineSpans,
@@ -617,7 +617,16 @@ pub fn icon(icon: Icon, color: u32) -> impl IntoElement {
 }
 
 /// `scale` times the usual 16 px.
-pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
+pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> AnyElement {
+    if let Some(mark) = vendor_mark(icon) {
+        // A mark fills its square: smaller than the 16 px grid, to weigh as the strokes do.
+        return svg()
+            .data(mark)
+            .size(zpx(14. * scale))
+            .flex_none()
+            .text_color(rgb(color))
+            .into_any_element();
+    }
     // Each stroke uses a 16 px grid. The logo pairs two facing pages.
     let lines: &'static [&'static [(i8, i8)]] = match icon {
         Icon::Settings => &[
@@ -835,39 +844,11 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
                 (11, 3),
             ],
         ],
-        // The agents' marks are Pr00fview's own drawings, not the vendors' logos.
-        Icon::AgentCodex => &[
-            &[(8, 1), (14, 5), (14, 11), (8, 15), (2, 11), (2, 5), (8, 1)],
-            &[(5, 8), (11, 8)],
-        ],
-        Icon::AgentClaudeCode => &[
-            &[
-                (13, 4),
-                (10, 2),
-                (6, 2),
-                (3, 5),
-                (3, 11),
-                (6, 14),
-                (10, 14),
-                (13, 12),
-            ],
-            &[(8, 7), (10, 7), (10, 9), (8, 9), (8, 7)],
-        ],
-        Icon::AgentOpenCode => &[
-            &[(5, 4), (1, 8), (5, 12)],
-            &[(11, 4), (15, 8), (11, 12)],
-            &[(9, 3), (7, 13)],
-        ],
-        Icon::AgentAntigravity => &[
-            &[(8, 11), (8, 2)],
-            &[(4, 6), (8, 2), (12, 6)],
-            &[(3, 14), (13, 14)],
-        ],
-        Icon::AgentPi => &[
-            &[(2, 4), (14, 4)],
-            &[(6, 4), (5, 13)],
-            &[(10, 4), (10, 11), (12, 13), (13, 12)],
-        ],
+        Icon::AgentCodex
+        | Icon::AgentClaudeCode
+        | Icon::AgentOpenCode
+        | Icon::AgentAntigravity
+        | Icon::AgentPi => &[],
         Icon::Terminal => &[
             &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
             &[(4, 6), (6, 8), (4, 10)],
@@ -891,7 +872,24 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> impl IntoElement {
         ],
     };
     let filled = matches!(icon, Icon::Logo);
-    strokes(lines, filled, color, scale)
+    strokes(lines, filled, color, scale).into_any_element()
+}
+
+/// The vendor's own mark that `icon` stands for, as the SVG in `assets/agents`.
+fn vendor_mark(icon: Icon) -> Option<&'static [u8]> {
+    macro_rules! mark {
+        ($file:literal) => {
+            include_bytes!(concat!("../../../../assets/agents/", $file, ".svg"))
+        };
+    }
+    match icon {
+        Icon::AgentCodex => Some(mark!("codex")),
+        Icon::AgentClaudeCode => Some(mark!("claude-code")),
+        Icon::AgentOpenCode => Some(mark!("opencode")),
+        Icon::AgentAntigravity => Some(mark!("antigravity")),
+        Icon::AgentPi => Some(mark!("pi")),
+        _ => None,
+    }
 }
 
 /// The icon an extension draws for its panel.
@@ -1188,6 +1186,25 @@ pub fn text_highlights(text: &str, lines: &[LineSpans]) -> Highlights {
 mod tests {
     use super::*;
     use pr00fview_core::domain::highlight::Span;
+
+    #[test]
+    fn each_agent_is_drawn_with_a_mark_of_its_own_and_a_shell_is_not() {
+        let renderer = gpui::SvgRenderer::new(Arc::new(()));
+        let mut seen = Vec::new();
+        for icon in [
+            Icon::AgentCodex,
+            Icon::AgentClaudeCode,
+            Icon::AgentOpenCode,
+            Icon::AgentAntigravity,
+            Icon::AgentPi,
+        ] {
+            let mark = vendor_mark(icon).unwrap_or_else(|| panic!("{icon:?} has no mark"));
+            assert!(renderer.parse_svg(mark).is_ok(), "{icon:?}");
+            assert!(!seen.contains(&mark), "{icon:?}");
+            seen.push(mark);
+        }
+        assert!(vendor_mark(Icon::Terminal).is_none());
+    }
 
     fn span(start: usize, end: usize, color: Option<u32>, bold: bool, italic: bool) -> Span {
         Span {
