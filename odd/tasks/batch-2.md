@@ -45,7 +45,7 @@ Wave A (independent):
 - T8 (S9) worker. done, reviewed
 - T9 (S10) worker. done, 23a90ae; rail icon per session moved to T11
 
-- T10 (S11) worker. running on fix/advisories
+- T10 (S11) done on integrate/batch-2; waits for develop
 - T11 (S10 rail, S12, S14) inline. done, 00c4e90
 - T12 (S15, S16) done, in develop (5dd904f); live check after the service restart
 - T13 (S17) worker. done, released in 0.12.0
@@ -53,7 +53,7 @@ Wave A (independent):
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
 - T17 (S21) done, in develop
-- T18 (S22) worker. running on feat/send-to-workers
+- T18 (S22) done on integrate/batch-2; waits for develop
 
 Wave B:
 - T4 (S4) done, in develop
@@ -89,3 +89,4 @@ Wave C:
 - 2026-12-25 (user, verbatim): "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo".
 - 2026-12-25 (user, verbatim): "Podes mostrar uno viejo y que mientras se recalcule el nuevo, pero que siempre se vea algo".
 - 2026-12-26 (user, verbatim, with a screenshot): "me figuraba esto en el chat", then "Si" to submitting orchestrator messages to its own workers.
+- 2026-12-26: T10 and T18 approved in native review and verified, no blockers. Left: a new agent in a worker tab still counts as the worker; the sender of send is not verified; held messages are invisible and lost with the service; an older CLI says a submitted message was left; log cap only while running; task add fails without git. Four product decisions of T10 pending (hung first run, recreated worktree approval, killed service runs, dismissals in memory). Not merged into develop: another agent has uncommitted work in the main checkout.
