@@ -1,0 +1,380 @@
+//! A conversation with a coding agent spoken to as data: what was sent, what it said, the
+//! tools it used and what it asks. None of it is proof evidence. Pure rules.
+
+use crate::domain::agent::{Activity, clean};
+
+/// Entries kept; older ones are dropped.
+const MAX_ENTRIES: usize = 300;
+/// Text kept in all entries together, so one conversation always fits in one message.
+const MAX_TEXT: usize = 1024 * 1024;
+/// Text kept in one title or option name.
+const MAX_LABEL: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// What the user sent.
+    Prompt(String),
+    /// What the agent answered. Chunks of one message are joined.
+    Message {
+        id: String,
+        text: String,
+    },
+    Tool {
+        id: String,
+        title: String,
+        state: ToolState,
+    },
+    /// The turn or the session did not end normally; holds why, in the agent's words.
+    Notice(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    /// It lets the agent do what it asked, as the agent declared it.
+    pub allows: bool,
+}
+
+/// A permission the agent waits for. Only the user answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub id: u64,
+    pub title: String,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// The process started and no session is open yet.
+    #[default]
+    Starting,
+    /// A prompt can be sent.
+    Ready,
+    Working,
+    /// The session is over; no prompt can be sent.
+    Over,
+}
+
+/// What the agent's side reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Happened {
+    Ready,
+    Said {
+        message: String,
+        text: String,
+    },
+    Tool {
+        id: String,
+        title: Option<String>,
+        state: Option<ToolState>,
+    },
+    Asked(Ask),
+    /// The turn is over; `why` when it did not end normally.
+    Stopped {
+        why: Option<String>,
+    },
+    /// The session cannot go on.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversation {
+    pub entries: Vec<Entry>,
+    pub phase: Phase,
+    /// Waiting for the user, oldest first.
+    pub asks: Vec<Ask>,
+    /// A turn has ended.
+    pub ran: bool,
+    pub failed: bool,
+}
+
+/// At most `limit` bytes, cut between characters.
+fn cut(text: &mut String, limit: usize) {
+    if text.len() > limit {
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+}
+
+fn label(text: &str) -> String {
+    let mut label = clean(text).replace(['\n', '\t'], " ");
+    cut(&mut label, MAX_LABEL);
+    label
+}
+
+impl Entry {
+    fn len(&self) -> usize {
+        match self {
+            Self::Prompt(text) | Self::Notice(text) | Self::Message { text, .. } => text.len(),
+            Self::Tool { title, .. } => title.len(),
+        }
+    }
+}
+
+impl Conversation {
+    /// Takes the user's prompt; false when none can be sent now.
+    pub fn prompt(&mut self, text: &str) -> bool {
+        if self.phase != Phase::Ready || text.trim().is_empty() {
+            return false;
+        }
+        self.phase = Phase::Working;
+        self.push(Entry::Prompt(text.into()));
+        true
+    }
+
+    /// Takes the user's answer to the permission `ask`; false unless it is still waiting and
+    /// `choice` is one of its own.
+    pub fn answer(&mut self, ask: u64, choice: &str) -> bool {
+        let found = self
+            .asks
+            .iter()
+            .position(|a| a.id == ask && a.choices.iter().any(|c| c.id == choice));
+        found.map(|at| self.asks.remove(at)).is_some()
+    }
+
+    /// The user stops the turn: what it asked is no longer to be answered.
+    pub fn cancel(&mut self) -> bool {
+        if self.phase != Phase::Working {
+            return false;
+        }
+        self.asks.clear();
+        true
+    }
+
+    pub fn apply(&mut self, happened: Happened) {
+        if self.phase == Phase::Over {
+            return;
+        }
+        match happened {
+            Happened::Ready => self.phase = Phase::Ready,
+            Happened::Said { message, text } => match self.entries.last_mut() {
+                Some(Entry::Message { id, text: said }) if *id == message => {
+                    said.push_str(&clean(&text));
+                    self.trim();
+                }
+                _ => self.push(Entry::Message {
+                    id: message,
+                    text: clean(&text),
+                }),
+            },
+            Happened::Tool { id, title, state } => {
+                let known = self.entries.iter_mut().rev().find_map(|entry| match entry {
+                    Entry::Tool {
+                        id: own,
+                        title,
+                        state,
+                    } if *own == id => Some((title, state)),
+                    _ => None,
+                });
+                match known {
+                    Some((old, was)) => {
+                        if let Some(title) = title {
+                            *old = label(&title);
+                        }
+                        if let Some(state) = state {
+                            *was = state;
+                        }
+                    }
+                    None => self.push(Entry::Tool {
+                        title: label(title.as_deref().unwrap_or(&id)),
+                        state: state.unwrap_or(ToolState::Pending),
+                        id,
+                    }),
+                }
+            }
+            Happened::Asked(mut ask) => {
+                ask.title = label(&ask.title);
+                for choice in &mut ask.choices {
+                    choice.name = label(&choice.name);
+                }
+                self.asks.push(ask);
+            }
+            Happened::Stopped { why } => {
+                self.phase = Phase::Ready;
+                self.asks.clear();
+                self.ran = true;
+                self.failed = false;
+                if let Some(why) = why {
+                    self.push(Entry::Notice(clean(&why)));
+                }
+            }
+            Happened::Failed(why) => {
+                self.phase = Phase::Over;
+                self.asks.clear();
+                self.failed = true;
+                self.push(Entry::Notice(clean(&why)));
+            }
+        }
+    }
+
+    /// What the activity marks show.
+    pub fn activity(&self) -> Option<Activity> {
+        if !self.asks.is_empty() {
+            Some(Activity::AwaitingReply)
+        } else if self.failed {
+            Some(Activity::Error)
+        } else if self.phase == Phase::Working {
+            Some(Activity::Working)
+        } else {
+            self.ran.then_some(Activity::Done)
+        }
+    }
+
+    fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let extra = self.entries.len().saturating_sub(MAX_ENTRIES);
+        self.entries.drain(..extra);
+        let mut total: usize = self.entries.iter().map(Entry::len).sum();
+        while total > MAX_TEXT && self.entries.len() > 1 {
+            total -= self.entries.remove(0).len();
+        }
+        if total > MAX_TEXT
+            && let Some(
+                Entry::Prompt(text) | Entry::Notice(text) | Entry::Message { text, .. },
+            ) = self.entries.first_mut()
+        {
+            cut(text, MAX_TEXT);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready() -> Conversation {
+        let mut conversation = Conversation::default();
+        conversation.apply(Happened::Ready);
+        conversation
+    }
+
+    fn said(message: &str, text: &str) -> Happened {
+        Happened::Said {
+            message: message.into(),
+            text: text.into(),
+        }
+    }
+
+    fn ask() -> Ask {
+        Ask {
+            id: 7,
+            title: "write\nnotes".into(),
+            choices: vec![Choice {
+                id: "once".into(),
+                name: "Allow once".into(),
+                allows: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_turn_takes_one_prompt_and_joins_the_chunks_of_a_message() {
+        let mut conversation = Conversation::default();
+        assert!(!conversation.prompt("too early"));
+        conversation.apply(Happened::Ready);
+        assert_eq!(conversation.activity(), None);
+        assert!(!conversation.prompt("  "));
+        assert!(conversation.prompt("hello"));
+        assert!(!conversation.prompt("again"));
+        assert_eq!(conversation.activity(), Some(Activity::Working));
+        conversation.apply(said("m", "Do"));
+        conversation.apply(said("m", "ne\x1b"));
+        conversation.apply(said("n", "Next"));
+        conversation.apply(Happened::Stopped { why: None });
+        assert_eq!(conversation.activity(), Some(Activity::Done));
+        assert_eq!(
+            conversation.entries,
+            [
+                Entry::Prompt("hello".into()),
+                Entry::Message {
+                    id: "m".into(),
+                    text: "Done".into()
+                },
+                Entry::Message {
+                    id: "n".into(),
+                    text: "Next".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_call_keeps_what_an_update_does_not_say() {
+        let mut conversation = ready();
+        for (title, state) in [
+            (Some("write"), None),
+            (None, Some(ToolState::Running)),
+            (None, Some(ToolState::Done)),
+        ] {
+            conversation.apply(Happened::Tool {
+                id: "t".into(),
+                title: title.map(Into::into),
+                state,
+            });
+        }
+        assert_eq!(
+            conversation.entries,
+            [Entry::Tool {
+                id: "t".into(),
+                title: "write".into(),
+                state: ToolState::Done
+            }]
+        );
+    }
+
+    #[test]
+    fn only_an_offered_choice_answers_a_waiting_permission() {
+        let mut conversation = ready();
+        conversation.prompt("go");
+        conversation.apply(Happened::Asked(ask()));
+        assert_eq!(conversation.activity(), Some(Activity::AwaitingReply));
+        assert_eq!(conversation.asks[0].title, "write notes");
+        assert!(!conversation.answer(7, "always"));
+        assert!(!conversation.answer(8, "once"));
+        assert!(conversation.answer(7, "once"));
+        assert!(!conversation.answer(7, "once"));
+        conversation.apply(Happened::Asked(ask()));
+        assert!(conversation.cancel());
+        assert!(conversation.asks.is_empty());
+    }
+
+    #[test]
+    fn a_failed_session_takes_nothing_more() {
+        let mut conversation = ready();
+        conversation.apply(Happened::Failed("gone".into()));
+        assert_eq!(conversation.activity(), Some(Activity::Error));
+        conversation.apply(Happened::Ready);
+        assert!(!conversation.prompt("hello"));
+        assert!(!conversation.cancel());
+        assert_eq!(conversation.entries, [Entry::Notice("gone".into())]);
+    }
+
+    #[test]
+    fn a_long_conversation_drops_its_oldest_entries() {
+        let mut conversation = ready();
+        for n in 0..MAX_ENTRIES + 5 {
+            conversation.apply(said(&n.to_string(), "x"));
+        }
+        assert_eq!(conversation.entries.len(), MAX_ENTRIES);
+        conversation.apply(said("big", &"é".repeat(MAX_TEXT)));
+        let held: usize = conversation.entries.iter().map(Entry::len).sum();
+        assert_eq!(conversation.entries.len(), 1);
+        assert!(held <= MAX_TEXT);
+    }
+}

@@ -32,6 +32,7 @@ pub mod pointed;
 pub mod recent;
 pub mod remote;
 pub mod screen;
+pub mod session;
 pub mod standing;
 pub mod statement;
 pub mod surface;
