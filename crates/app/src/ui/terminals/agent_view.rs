@@ -370,6 +370,12 @@ impl ReviewView {
             })
     }
 
+    pub(in crate::ui) fn prompt_newline(&mut self, cx: &mut Context<Self>) {
+        if let Some((.., input)) = self.chat_talk() {
+            input.update(cx, |input, cx| input.type_text("\n", cx));
+        }
+    }
+
     /// Sends what was written, if the agent can take it now.
     pub(in crate::ui) fn send_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.integrated_tab() else {
@@ -970,13 +976,17 @@ impl ReviewView {
         let focus = input.focus_handle(cx);
         let text = input.read(cx).text().to_owned();
         let claude_tab = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
-        let lines = text.split('\n').count().clamp(2, 10) as f32;
+        let lines = text.split('\n').count().clamp(1, 10) as f32;
+        // One line is as tall as the buttons, so both sit centered; with more, the buttons
+        // stay as far from the bottom as from the side.
+        let (side, line) = (26., 20.);
+        let inset = (side - line) / 2.;
         let round = |id: &'static str, mark: Icon, color: u32| {
             row()
                 .id(id)
                 .flex_none()
                 .justify_center()
-                .size(zpx(26.))
+                .size(zpx(side))
                 .rounded(zpx(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::selected())))
@@ -1050,8 +1060,7 @@ impl ReviewView {
                     .flex()
                     .items_end()
                     .gap(zpx(8.))
-                    .px(zpx(12.))
-                    .py(zpx(8.))
+                    .p(zpx(8.))
                     .border_1()
                     .border_color(rgb(ink::border()))
                     .rounded(zpx(12.))
@@ -1067,14 +1076,15 @@ impl ReviewView {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .h(zpx(lines * 20.))
-                            .line_height(zpx(20.))
+                            .h(zpx(lines * line + 2. * inset))
+                            .py(zpx(inset))
+                            .line_height(zpx(line))
                             .overflow_hidden()
                             .when(text.is_empty(), |el| {
                                 el.child(
                                     div()
                                         .absolute()
-                                        .top_0()
+                                        .top(zpx(inset))
                                         .left(zpx(4.))
                                         .text_color(rgb(ink::muted()))
                                         .child(match claude_tab {

@@ -111,6 +111,10 @@ fn enter_sends_the_prompt_of_an_agent_and_other_keys_write_in_it() {
         route_terminal_key(Prompt, "enter", false),
         TerminalKey::Submit
     );
+    assert_eq!(
+        route_terminal_key(Prompt, "shift-enter", true),
+        TerminalKey::Newline
+    );
     for (key, modified) in [("enter", true), ("a", false), ("escape", false)] {
         assert_eq!(route_terminal_key(Prompt, key, modified), TerminalKey::Type);
     }

@@ -64,6 +64,8 @@ pub(super) enum TerminalKey {
     Type,
     /// Send what is in the prompt.
     Submit,
+    /// One more line in the prompt.
+    Newline,
     /// Not the terminals' key.
     Pass,
 }
@@ -73,6 +75,7 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
         (KeyTarget::Elsewhere, _) => TerminalKey::Pass,
         (KeyTarget::Terminal, _) => TerminalKey::Send,
         (KeyTarget::Prompt, "enter") if !modified => TerminalKey::Submit,
+        (KeyTarget::Prompt, "shift-enter") => TerminalKey::Newline,
         (KeyTarget::Prompt, _) => TerminalKey::Type,
         (_, "escape") if !modified => TerminalKey::Cancel,
         (KeyTarget::Filter, "enter") if !modified => TerminalKey::Open,
@@ -1129,8 +1132,15 @@ impl ReviewView {
             KeyTarget::Elsewhere if self.prompting(window, cx) => KeyTarget::Prompt,
             target => target,
         };
-        match route_terminal_key(target, &key.key, key.modifiers.modified()) {
+        let held = &key.modifiers;
+        let only_shift = held.shift && !held.control && !held.alt && !held.platform;
+        let pressed = match only_shift && key.key == "enter" {
+            true => "shift-enter",
+            false => &key.key,
+        };
+        match route_terminal_key(target, pressed, held.modified()) {
             TerminalKey::Submit => self.send_prompt(cx),
+            TerminalKey::Newline => self.prompt_newline(cx),
             TerminalKey::Pass => return None,
             TerminalKey::Type => return Some(false),
             TerminalKey::Send => {
