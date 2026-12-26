@@ -25,6 +25,7 @@ Verbatim requests and assumptions are in `odd/tasks/agent-orchestration.md`, sec
 - **S17.** "Quiero que ahora una session tenga todas las ventanas de terminales unificadas, o sea, que las puedas ver arriba y te permita ver el worktree y el diff con un simple alt + num". Assumption: the top bar of a session holds its own terminals and those of its workers; Alt+number (today's terminal pick) shows one, and the explorer, the Git panel and the diff follow its worktree.
 - **S18.** "quiero que se pueda configurar un agente por defecto al crear una sesion para que se abra primero, puede ser de terminal como claude codex, pi, etc.. o integrado del IDE cuando tengan soporte": a setting picks the default agent; a new session opens it first. Terminal agents now; IDE-integrated ones once T7 supports them.
 - **S19.** "Quiero que el orquestador pueda eliminar los worktrees que ya no tienen uso": an `--agents` command lets the orchestrator remove unused worktrees. Assumption: unused means merged, clean and with no open terminal; anything else is refused with the reason, nothing is forced, and branches are kept.
+- **S20.** "elimina esto. Se deben enviar solos" (screenshot: "2 reports held" with a Deliver button on the orchestrator row, state Done): reports are submitted by themselves; the held line and the button are removed. Constraint kept: never press Enter over text the user typed and did not send.
 
 Decisions (2026-12-25, user):
 - S6: the hung warning has a 30 s floor, configurable.
@@ -45,9 +46,10 @@ Wave A (independent):
 - T10 (S11) pending; with wave B
 - T11 (S10 rail, S12, S14) inline. done, 00c4e90
 - T12 (S15, S16) done, in develop (5dd904f); live check after the service restart
-- T13 (S17) worker. running on feat/session-terminals
+- T13 (S17) worker. done on feat/session-terminals, in review
 - T14 (S18) worker. pending; after T12 is integrated; the integrated choice after T7
-- T15 (S19) worker. running on feat/remove-worktrees
+- T15 (S19) worker. done on feat/remove-worktrees, in review
+- T16 (S20) worker. running on fix/report-auto-send
 
 Wave B:
 - T4 (S4) done, in develop
@@ -76,3 +78,4 @@ Wave C:
 - 2026-12-25 (user, verbatim, with a screenshot marking the terminal tab bar and the session list): "Quiero que ahora una session tenga todas las ventanas de terminales unificadas, o sea, que las puedas ver arriba y te permita ver el worktree y el diff con un simple alt + num".
 - 2026-12-25 (user, verbatim): "quiero que se pueda configurar un agente por defecto al crear una sesion para que se abra primero, puede ser de terminal como claude codex, pi, etc.. o integrado del IDE cuando tengan soporte".
 - 2026-12-25 (user, verbatim): "Quiero que el orquestador pueda eliminar los worktrees que ya no tienen uso".
+- 2026-12-25 (user, verbatim, with a screenshot): "elimina esto. Se deben enviar solos".

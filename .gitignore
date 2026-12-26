@@ -2,3 +2,5 @@ target/
 /.flint-local/
 /.impeccable/
 /dist/
+/.flint-local
+.atl/
