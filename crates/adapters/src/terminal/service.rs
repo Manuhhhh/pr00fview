@@ -9,7 +9,7 @@ use super::{
     endpoint::{self, Env, Listener, Stream},
     pty, wire,
 };
-use crate::{preferences, sound::LocalSounds};
+use crate::{acp, preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Chime, Presence, Records, Role, chime, clean, letter},
@@ -1099,6 +1099,7 @@ impl Service {
             || !self.processes.is_empty()
             || self.commands.running()
             || self.agent_running()
+            || acp::ending()
     }
 
     fn next_wake(&self, grace: Duration) -> Duration {
@@ -1117,7 +1118,8 @@ impl Service {
             .min();
         let idle = (!self.busy()).then(|| self.idle_since + grace);
         let probe = self.watched().next().map(|_| self.probed + PROBE);
-        let command = self.commands.running().then(|| now + commands::LOOK);
+        // Nothing tells when the last group of an agent is gone, so it is looked at.
+        let command = (self.commands.running() || acp::ending()).then(|| now + commands::LOOK);
         [kill, frame, sync, idle, probe, command]
             .into_iter()
             .flatten()

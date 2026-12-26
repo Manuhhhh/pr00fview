@@ -50,7 +50,7 @@ fn normal(label: &str) -> String {
 /// Whether `c` draws nothing or changes how the text around it is drawn: controls, the line
 /// and paragraph separators, and Unicode's format (`Cf`) and default-ignorable characters.
 /// Listed here because the core has no dependencies.
-fn unseen(c: char) -> bool {
+pub(crate) fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'

@@ -2827,12 +2827,16 @@ fn a_message_between_others_is_left_in_the_prompt() {
 /// `acp.log`, beside itself. The prompt says what its turn does: `ask` asks a permission and
 /// says the answer, `crash` ends it, anything else is answered.
 const FAKE_ACP: &str = r##"#!/usr/bin/env python3
-import json, os, sys
+import json, os, signal, subprocess, sys, time
 folder = os.path.dirname(os.path.abspath(__file__))
 log = open(os.path.join(folder, "acp.log"), "a")
 log.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd(),
                       "terminal": os.environ.get("PR00FVIEW_TERMINAL")}) + "\n")
 log.flush()
+
+def note(entry):
+    log.write(json.dumps(entry) + "\n")
+    log.flush()
 
 def send(message):
     message["jsonrpc"] = "2.0"
@@ -2867,6 +2871,14 @@ while True:
         if task == "crash":
             sys.stderr.write("boom in the turn\n")
             sys.exit(3)
+        if task in ("orphan", "stubborn"):
+            ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN);" if task == "stubborn" else ""
+            child = subprocess.Popen([sys.executable, "-c", "import signal,time;" + ignore + "time.sleep(60)"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+            note({"child": child.pid})
+            if task == "orphan":
+                sys.exit(1)
         reason = "end_turn"
         update({"sessionUpdate": "tool_call", "toolCallId": "t" + str(turn), "title": "write",
                 "status": "pending"})
@@ -3082,6 +3094,26 @@ fn an_agent_that_ends_says_why_and_takes_no_more() {
         })
         .collect();
     assert!(notices.concat().contains("boom in the turn"), "{notices:?}");
+}
+
+#[test]
+fn what_an_agent_started_ends_with_it_or_with_its_tab() {
+    for task in ["orphan", "stubborn"] {
+        let sandbox = Sandbox::new().with_fake_acp();
+        let (host, _seen) = started(&sandbox);
+        prompt(&host, task);
+        let child = || sandbox.acp_log().iter().find_map(|m| m["child"].as_i64());
+        until("the child", || child().is_some());
+        let child = i32::try_from(child().unwrap()).unwrap();
+        if task == "stubborn" {
+            host.send(Command::Close { tab: 1 });
+        }
+        until("the child to end", || !alive(child));
+        // The service leaves only once nothing of the agent is left.
+        host.send(Command::Close { tab: 1 });
+        drop(host);
+        until("the service to leave", || sandbox.services().is_empty());
+    }
 }
 
 #[test]

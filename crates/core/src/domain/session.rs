@@ -1,7 +1,10 @@
 //! A conversation with a coding agent spoken to as data: what was sent, what it said, the
 //! tools it used and what it asks. None of it is proof evidence. Pure rules.
 
-use crate::domain::agent::{Activity, clean};
+use crate::domain::{
+    agent::{Activity, clean},
+    commands::unseen,
+};
 
 /// Entries kept; older ones are dropped.
 const MAX_ENTRIES: usize = 300;
@@ -9,6 +12,9 @@ const MAX_ENTRIES: usize = 300;
 const MAX_TEXT: usize = 1024 * 1024;
 /// Text kept in one title or option name.
 const MAX_LABEL: usize = 200;
+/// Text kept of what a permission asks to do, which is read whole before it is allowed.
+const MAX_ASK: usize = 32 * 1024;
+const CUT: &str = "\n[cut: too long to be shown whole, so it cannot be allowed]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolState {
@@ -111,6 +117,13 @@ fn label(text: &str) -> String {
     label
 }
 
+/// What is asked, as written, without what hides or reorders it.
+fn readable(text: &str) -> String {
+    let mut text = clean(&text.replace(['\u{2028}', '\u{2029}'], "\n"));
+    text.retain(|c| matches!(c, '\n' | '\t') || !unseen(c));
+    text
+}
+
 impl Entry {
     fn len(&self) -> usize {
         match self {
@@ -192,7 +205,12 @@ impl Conversation {
                 }
             }
             Happened::Asked(mut ask) => {
-                ask.title = label(&ask.title);
+                ask.title = readable(&ask.title);
+                if ask.title.len() > MAX_ASK {
+                    cut(&mut ask.title, MAX_ASK);
+                    ask.title.push_str(CUT);
+                    ask.choices.retain(|choice| !choice.allows);
+                }
                 for choice in &mut ask.choices {
                     choice.name = label(&choice.name);
                 }
@@ -270,7 +288,7 @@ mod tests {
     fn ask() -> Ask {
         Ask {
             id: 7,
-            title: "write\nnotes".into(),
+            title: "write\n\u{202e}notes".into(),
             choices: vec![Choice {
                 id: "once".into(),
                 name: "Allow once".into(),
@@ -340,7 +358,7 @@ mod tests {
         conversation.prompt("go");
         conversation.apply(Happened::Asked(ask()));
         assert_eq!(conversation.activity(), Some(Activity::AwaitingReply));
-        assert_eq!(conversation.asks[0].title, "write notes");
+        assert_eq!(conversation.asks[0].title, "write\nnotes");
         assert!(!conversation.answer(7, "always"));
         assert!(!conversation.answer(8, "once"));
         assert!(conversation.answer(7, "once"));
@@ -348,6 +366,29 @@ mod tests {
         conversation.apply(Happened::Asked(ask()));
         assert!(conversation.cancel());
         assert!(conversation.asks.is_empty());
+    }
+
+    #[test]
+    fn what_is_asked_is_kept_whole_or_cannot_be_allowed() {
+        let mut conversation = ready();
+        for length in [1000, MAX_ASK + 1] {
+            let mut asked = ask();
+            asked.title = "a".repeat(length);
+            asked.choices.push(Choice {
+                id: "no".into(),
+                name: "Reject".into(),
+                allows: false,
+            });
+            conversation.apply(Happened::Asked(asked));
+        }
+        assert_eq!(conversation.asks[0].title, "a".repeat(1000));
+        assert!(conversation.asks[1].title.ends_with(CUT));
+        let allows: Vec<bool> = conversation.asks[1]
+            .choices
+            .iter()
+            .map(|c| c.allows)
+            .collect();
+        assert_eq!(allows, [false]);
     }
 
     #[test]

@@ -173,7 +173,14 @@ impl ReviewView {
                 tr("El agente pide permiso:", "The agent asks permission:"),
                 ink::amber(),
             ))
-            .child(div().min_w_0().child(ask.title.clone()))
+            .child(
+                div()
+                    .id(("agent-ask", id as usize))
+                    .min_w_0()
+                    .max_h(zpx(240.))
+                    .overflow_y_scroll()
+                    .child(ask.title.clone()),
+            )
             .child(row().flex_wrap().gap(zpx(8.)).children(choices))
     }
 
