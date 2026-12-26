@@ -220,6 +220,12 @@ impl Queue {
         self.run(id)?.replaced.as_deref()
     }
 
+    /// Where each queued or running command runs.
+    pub fn busy_folders(&self) -> impl Iterator<Item = &Path> {
+        let declared = self.runs.iter().filter_map(|r| self.declaration(r.id));
+        declared.map(|d| d.folder.as_path())
+    }
+
     pub fn running(&self) -> impl Iterator<Item = &Run> {
         self.runs.iter().filter(|r| r.running)
     }

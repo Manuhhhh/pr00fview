@@ -85,6 +85,11 @@ impl Commands {
         !self.processes.is_empty()
     }
 
+    /// The folders in use by a command.
+    pub(super) fn folders(&self) -> impl Iterator<Item = std::path::PathBuf> {
+        self.queue.busy_folders().map(Path::to_path_buf)
+    }
+
     /// The command `id` as it is queued or running, or else as it is declared.
     fn entry(&self, id: u64) -> Option<CommandEntry> {
         let replaced = self.queue.replaced(id);
