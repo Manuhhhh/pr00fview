@@ -756,7 +756,7 @@ impl ReviewView {
         self.open_tab_with(None, window, cx);
     }
 
-    fn open_tab_with(
+    pub(super) fn open_tab_with(
         &mut self,
         starter: Option<Starter>,
         window: &mut Window,

@@ -10,7 +10,6 @@ use crate::ui::windows::{self, WindowRef};
 use gpui::{
     Animation, AnimationExt, PathBuilder, Pixels, Point, canvas, ease_in_out, point, px, relative,
 };
-use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::{
     domain::terminal::Tab,
     ports::terminal::{Fault, Unavailable},
@@ -529,11 +528,7 @@ impl ReviewView {
                             v.press_plus(Plus::Tab, e.position(), w, cx)
                         }),
                     ),
-                ))
-                .children(crate::ui::ai::enabled(AiFeature::Agents).then(|| {
-                    small_button("new-agent-tab", "+ OpenCode".into(), true)
-                        .on_click(cx.listener(|v, _, w, cx| v.open_agent_tab(w, cx)))
-                })),
+                )),
         )
     }
 
