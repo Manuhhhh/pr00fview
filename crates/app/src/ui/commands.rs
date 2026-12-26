@@ -240,10 +240,24 @@ impl ReviewView {
         } else {
             let yolo = level == Level::AllowAll && super::ai::enabled(AiFeature::Commands);
             if self.terminals.yolo != yolo {
+                // Chosen in Settings or on first run, no terminal may have connected yet.
+                if self.terminals.link != pr00fview_core::ports::terminal::Link::Connected {
+                    self.terminals.command(Command::Connect);
+                }
                 self.ask_commands(CommandAction::Yolo(yolo), cx);
             }
         }
         cx.notify();
+    }
+
+    /// The levels to choose from, the one in force marked. For Settings and the first run.
+    pub(super) fn level_choice(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = self.permission_level();
+        let mut choice = div().flex().flex_wrap();
+        for level in Level::ALL {
+            choice = choice.child(self.level_row(level, level == chosen, cx));
+        }
+        choice
     }
 
     /// With declared commands off, yolo ends and nothing that waits gets to start.

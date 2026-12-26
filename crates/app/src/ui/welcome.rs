@@ -907,6 +907,20 @@ impl ReviewView {
             .child(match ready {
                 true => self.welcome_summary(cx),
                 false => self.welcome_cards(current, cx),
+            })
+            // Only with AI is there an agent to give permissions to.
+            .when(current == Step::Ai && experience().ai(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(div().text_color(rgb(QUIET)).child(tr(
+                            "Permisos de los comandos de los agentes",
+                            "Permissions for the agents' commands",
+                        )))
+                        .child(self.level_choice(cx).justify_center()),
+                )
             });
 
         let dots = row()
