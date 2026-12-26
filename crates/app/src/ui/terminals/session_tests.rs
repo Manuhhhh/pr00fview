@@ -3763,6 +3763,14 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
                     .unwrap();
             };
             draw(cx);
+            let later = Conversation {
+                queued: vec![],
+                ..(*conversation).clone()
+            };
+            let next = Conversation {
+                since: 1,
+                ..later.clone()
+            };
             answers.answer([Update::Conversation(tab, conversation)]);
             draw(cx);
             cx.background_executor()
@@ -3778,9 +3786,24 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
                     // Editing takes it back into the box, after what is there.
                     input.update(cx, |input, cx| input.type_text("draft", cx));
                     v.chat_unqueue(tab, 0, true, cx);
+                    // Not before the queue lets go of it: it could be on its way.
+                    assert_eq!(input.read(cx).text(), "draft");
+                })
+                .unwrap();
+            answers.answer([Update::Conversation(tab, Arc::new(later))]);
+            draw(cx);
+            window
+                .update(cx, |v, _, cx| {
+                    let input = v.terminals.talks.prompts[&tab].clone();
                     assert_eq!(input.read(cx).text(), "draft\nfirst");
                     assert!(v.menu_key("escape", cx));
                 })
+                .unwrap();
+            // The next turn starts: the first Escape was not about it.
+            answers.answer([Update::Conversation(tab, Arc::new(next))]);
+            draw(cx);
+            window
+                .update(cx, |v, _, cx| assert!(v.menu_key("escape", cx)))
                 .unwrap();
             assert_eq!(
                 told(),

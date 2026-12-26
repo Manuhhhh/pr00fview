@@ -229,10 +229,17 @@ impl Conversation {
         true
     }
 
+    /// Whether the queue has room for `text`, by count and by size. Asked before writing
+    /// to the queue: what is already written is never dropped.
+    pub fn fits(&self, text: &str) -> bool {
+        let held: usize = self.queued.iter().map(String::len).sum();
+        self.queued.len() < MAX_QUEUED && held + text.len() <= MAX_TEXT
+    }
+
     /// Keeps a prompt for when the turn is over; false when it is not one to keep.
     pub fn queue(&mut self, text: &str) -> bool {
         let busy = matches!(self.phase, Phase::Working | Phase::Starting);
-        let kept = busy && !text.trim().is_empty() && self.queued.len() < MAX_QUEUED;
+        let kept = busy && !text.trim().is_empty();
         if kept {
             self.queued.push(text.into());
         }
@@ -408,7 +415,6 @@ impl Conversation {
             Happened::Failed(why) => {
                 self.phase = Phase::Over;
                 self.asks.clear();
-                self.queued.clear();
                 self.failed = true;
                 self.push(Entry::Notice(clean(&why)));
             }
@@ -764,13 +770,17 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_is_bounded_and_ends_with_the_session() {
+    fn the_queue_says_when_it_is_full_and_outlives_a_failed_agent() {
         let mut conversation = Conversation::default();
         conversation.apply(Happened::Ready);
         conversation.prompt("go");
-        let taken = (0..100).filter(|n| conversation.queue(&n.to_string()));
-        assert_eq!(taken.count(), MAX_QUEUED);
+        assert!(!conversation.fits(&"x".repeat(MAX_TEXT + 1)));
+        for n in 0..MAX_QUEUED {
+            assert!(conversation.fits("more"));
+            assert!(conversation.queue(&n.to_string()));
+        }
+        assert!(!conversation.fits("more"));
         conversation.apply(Happened::Failed("gone".into()));
-        assert!(conversation.queued.is_empty());
+        assert_eq!(conversation.queued.len(), MAX_QUEUED);
     }
 }

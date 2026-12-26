@@ -55,6 +55,11 @@ pub(super) struct Integrated {
 impl Integrated {
     /// Sends `text` as a prompt, when one can be taken. What is owed goes with it, out of
     /// the conversation; not with a command of the agent, which must stand alone.
+    /// Whether a message from another agent would be kept, now or in the queue.
+    pub(super) fn takes(&self, text: &str) -> bool {
+        self.ready() || self.conversation.fits(text)
+    }
+
     fn say(&mut self, text: &str) -> bool {
         let Some(session) = &self.session else {
             return false;

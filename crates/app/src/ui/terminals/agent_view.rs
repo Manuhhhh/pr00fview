@@ -11,7 +11,7 @@ use pr00fview_core::domain::markdown::Block;
 use pr00fview_core::{
     domain::{
         agent::Agent,
-        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage, MAX_QUEUED, YOLO},
+        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage, YOLO},
     },
     ports::terminal::AgentCommand,
 };
@@ -59,6 +59,7 @@ pub(in crate::ui) struct Talks {
     pub(in crate::ui) marked: super::chat_select::Marked,
     /// The tab whose turn Escape was pressed once on, and when.
     armed: Option<(u64, Instant)>,
+    editing: Option<Editing>,
     /// The view is redrawn for the time a turn has been under way.
     ticking: bool,
 }
@@ -268,6 +269,33 @@ fn working(c: &Conversation, armed: bool) -> Div {
         }))
 }
 
+/// A queued prompt being taken back to the box.
+struct Editing {
+    tab: u64,
+    text: String,
+    /// How often it was queued and had been sent when it was asked back.
+    queued: usize,
+    sent: usize,
+}
+
+impl Editing {
+    fn new(tab: u64, c: &Conversation, text: String) -> Self {
+        let (queued, sent) = Self::count(c, &text);
+        Self {
+            tab,
+            text,
+            queued,
+            sent,
+        }
+    }
+
+    fn count(c: &Conversation, text: &str) -> (usize, usize) {
+        let queued = c.queued.iter().filter(|q| *q == text).count();
+        let is = |e: &&Entry| matches!(e, Entry::Prompt(sent) if sent == text);
+        (queued, c.entries.iter().filter(is).count())
+    }
+}
+
 /// Entries shown together: a run of tools takes one line.
 fn groups(entries: &[Entry]) -> impl Iterator<Item = &[Entry]> {
     entries.chunk_by(|a, b| matches!(a, Entry::Tool { .. }) && matches!(b, Entry::Tool { .. }))
@@ -370,11 +398,43 @@ impl ReviewView {
                 .detach();
             input
         });
+        self.take_back(tab, &conversation, cx);
+        let talks = &mut self.terminals.talks;
+        let (other, turned) = talks.shown.as_ref().map_or((false, false), |(on, c)| {
+            let other = *on != tab || conversation.entries.len() < c.entries.len();
+            (other, other || c.since != conversation.since)
+        });
+        if other {
+            talks.marked.clear();
+        }
+        // An Escape pressed for a turn says nothing about the next one.
+        if turned || conversation.phase != Phase::Working {
+            talks.armed = None;
+        }
         let working = conversation.phase == Phase::Working;
         self.terminals.talks.shown = Some((tab, conversation));
         self.read_messages(cx);
         if working {
             self.tick_chat(cx);
+        }
+    }
+
+    /// Writes in the box the queued prompt being edited, once the queue no longer holds it.
+    fn take_back(&mut self, tab: u64, now: &Conversation, cx: &mut Context<Self>) {
+        let Some(editing) = self.terminals.talks.editing.take_if(|e| e.tab == tab) else {
+            return;
+        };
+        let (queued, sent) = Editing::count(now, &editing.text);
+        if queued >= editing.queued {
+            self.terminals.talks.editing = Some(editing);
+        } else if sent > editing.sent {
+            let late = tr("El mensaje ya se había enviado", "The message was already sent");
+            self.notice = Some(late.into());
+        } else if let Some(input) = self.terminals.talks.prompts.get(&tab) {
+            input.update(cx, |input, cx| {
+                let joint = if input.text().is_empty() { "" } else { "\n" };
+                input.type_text(&format!("{joint}{}", editing.text), cx);
+            });
         }
     }
 
@@ -387,11 +447,15 @@ impl ReviewView {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let goes_on = this.update(cx, |v, cx| {
+                    // Nobody watches it once another tab or view is in front.
+                    let seen = (v.terminals.shown || v.terminals.docked)
+                        .then(|| v.integrated_tab())
+                        .flatten();
                     let talks = &mut v.terminals.talks;
                     let working = talks
                         .shown
                         .as_ref()
-                        .is_some_and(|(_, c)| c.phase == Phase::Working);
+                        .is_some_and(|(on, c)| Some(*on) == seen && c.phase == Phase::Working);
                     talks.ticking = working;
                     cx.notify();
                     working
@@ -412,7 +476,7 @@ impl ReviewView {
         edit: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some((shown, c, input)) = self.chat_talk() else {
+        let Some((shown, c, _)) = self.chat_talk() else {
             return;
         };
         let Some(text) = c.queued.get(at).cloned() else {
@@ -421,11 +485,9 @@ impl ReviewView {
         if shown != tab || self.terminals.link != Link::Connected {
             return;
         }
+        // Written again only once it is known not to have been sent meanwhile.
         if edit {
-            input.update(cx, |input, cx| {
-                let joint = if input.text().is_empty() { "" } else { "\n" };
-                input.type_text(&format!("{joint}{text}"), cx);
-            });
+            self.terminals.talks.editing = Some(Editing::new(tab, &c, text.clone()));
         }
         let back = AgentCommand::Unqueue { tab, at, text };
         self.terminals.command(Command::Agent(back));
@@ -567,7 +629,7 @@ impl ReviewView {
         }
         // What would not fit in the queue stays in the box.
         let shown = self.terminals.talks.shown.as_ref();
-        if shown.is_some_and(|(_, c)| c.queued.len() >= MAX_QUEUED) {
+        if shown.is_some_and(|(_, c)| c.phase == Phase::Working && !c.fits(&text)) {
             self.notice = Some(tr("La cola está llena", "The queue is full").into());
             cx.notify();
             return;

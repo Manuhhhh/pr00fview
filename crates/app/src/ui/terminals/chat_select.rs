@@ -18,6 +18,12 @@ pub(in crate::ui) struct Marked {
 }
 
 impl Marked {
+    /// Forgets the selection, which is of the conversation that was on screen.
+    pub(super) fn clear(&mut self) {
+        self.ends = None;
+        self.dragging = false;
+    }
+
     /// Forgets what was painted, before painting again.
     pub(super) fn repaint(&self) {
         self.painted.borrow_mut().clear();
@@ -104,6 +110,7 @@ impl ReviewView {
         let text = StyledText::new(content.clone()).with_highlights(styles);
         let (pressed, dragged) = (text.layout().clone(), text.layout().clone());
         let (down, moved, up) = (view.clone(), view.clone(), view.clone());
+        let out = view.clone();
         div()
             .w_full()
             .min_w_0()
@@ -131,6 +138,10 @@ impl ReviewView {
             })
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 up.update(cx, |v, _| v.terminals.talks.marked.dragging = false);
+            })
+            // A release away from any text ends the drag too.
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                out.update(cx, |v, _| v.terminals.talks.marked.dragging = false);
             })
             .child(wrap(text))
     }

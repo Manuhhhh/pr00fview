@@ -666,7 +666,10 @@ impl Service {
             .ok_or(Refusal::UnknownSender)?;
         let message = letter(agent, from, cwd.as_deref(), text);
         let to = (list.to_owned(), to);
-        if self.agents.get(&to).is_some_and(|held| held.live()) {
+        if let Some(held) = self.agents.get(&to).filter(|held| held.live()) {
+            if !held.takes(&message) {
+                return Err(Refusal::NotReady);
+            }
             return Ok(match self.say_or_keep(&to, &message) {
                 true => agents::Told::Submitted,
                 false => agents::Told::Held,
