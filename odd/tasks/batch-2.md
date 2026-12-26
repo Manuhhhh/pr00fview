@@ -48,7 +48,7 @@ Wave A (independent):
 - T11 (S10 rail, S12, S14) inline. done, 00c4e90
 - T12 (S15, S16) done, in develop (5dd904f); live check after the service restart
 - T13 (S17) worker. done, released in 0.12.0
-- T14 (S18) worker. running on feat/default-agent; the integrated choice after T7
+- T14 (S18) done, in develop; the integrated choice after T7
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
 - T17 (S21) worker. running on feat/preload-diffs
