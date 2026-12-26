@@ -65,6 +65,7 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [x] T23 S14 A3 A4 A5 inline (task 46)
 - [x] T24 S15 B2 B5 B7 B8 inline (task 47)
 - [x] T25 S17 C4 C5 E1 F1 F2 inline (task 48)
+- [x] T26 S17 D1-D3 inline (task 48)
 
 ## Log
 
@@ -96,3 +97,4 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - 2026-12-26 T23 S14 A3 A4 A5 done (inline, task 46). Protocol verified on 2.1.357 with a haiku probe: subagents run past the result and Claude then opens a turn by itself, which the adapter dropped (and denied its permissions); limits come in rate_limit_info.unifiedWindows, so none was shown before. Claude only: other agents report no subagents or limits, and nothing is shown for them. Screenshot with a fake claude. Risk: item 3 (additive wire fields since, took, subagents, resets).
 - 2026-12-26 T24 S15 B2 B5 B7 B8 done (inline, task 47). Verified on Claude Code 2.1.357 with a haiku probe: background_tasks moves the running command, set_model and apply_flag_settings change the same turn, AskUserQuestion takes answers in updatedInput (multi joined by commas, free text too). Claude only; OpenCode, Codex and Pi ignore them and Ctrl+B says why. Enter allows a permission only after an arrow. B3 pause stays unsupported by the protocol. Risk: item 2 (answering asks) and 3 (additive wire commands).
 - 2026-12-26 T25 C4 C5 E1 F1 F2 (inline, task 48). Probe on Claude Code 2.1.357: "/compact" sent as a user message compacts and reports status compacting and compact_boundary with tokens. Auto compaction off is unsupported here: apply_flag_settings autoCompactEnabled left get_context_usage unchanged, so no switch is offered. Screenshots: compacting, mark, queued message, effort slider. Not seen on screen: agent selector search (unit test only), outside click and drag on the slider (headless sway sends no pointer).
+- 2026-12-26 T26 D1-D3 (inline). D1 partial: pulldown-cmark math events read as Unicode (no typesetting, no new crate), also in Markdown previews; screenshot checked. D2 and D3 cover message text, code blocks and own prompts, not tool rows; reuse core pointed() and the terminal resolver. Unit tests only for D2 and D3: headless sway sends no pointer.

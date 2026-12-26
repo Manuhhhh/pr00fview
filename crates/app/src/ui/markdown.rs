@@ -442,6 +442,7 @@ impl Painter<'_> {
                                 self.key(*place),
                                 text.clone().into(),
                                 Vec::new(),
+                                Vec::new(),
                                 |text| text.into_any_element(),
                             )
                             .into_any_element(),
@@ -590,6 +591,7 @@ impl Painter<'_> {
         if !links.is_empty() {
             self.texts.set(id + 1);
         }
+        let targets: Vec<_> = ranges.iter().cloned().zip(links.iter().cloned()).collect();
         let follow = self.follow.clone();
         let name = SharedString::from(format!("markdown-{}-{id}", self.at));
         let linked = move |text: StyledText| {
@@ -602,17 +604,17 @@ impl Painter<'_> {
                 .into_any_element()
         };
         let content = SharedString::from(prose.text.clone());
-        let drawn = match &self.select {
-            Some((view, place)) => {
-                self.view
-                    .selectable(view, self.key(*place), content, styles, linked)
-            }
+        match &self.select {
+            Some((view, place)) => self
+                .view
+                .selectable(view, self.key(*place), content, styles, targets, linked)
+                .into_any_element(),
             None => div()
                 .w_full()
                 .min_w_0()
-                .child(linked(StyledText::new(content).with_highlights(styles))),
-        };
-        drawn.into_any_element()
+                .child(linked(StyledText::new(content).with_highlights(styles)))
+                .into_any_element(),
+        }
     }
 }
 

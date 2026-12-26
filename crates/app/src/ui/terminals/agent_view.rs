@@ -57,6 +57,7 @@ pub(in crate::ui) struct Talks {
     menu_scroll: ScrollHandle,
     /// What is selected in the conversation.
     pub(in crate::ui) marked: super::chat_select::Marked,
+    pub(in crate::ui) preview: Option<super::chat_select::Preview>,
     /// The tab whose turn Escape was pressed once on, and when.
     armed: Option<(u64, Instant)>,
     /// By tab: the queued prompt on its way back to the box.
@@ -481,6 +482,7 @@ impl ReviewView {
         });
         if other {
             talks.marked.clear();
+            talks.preview = None;
         }
         // An Escape pressed for a turn says nothing about the next one.
         if turned || conversation.phase != Phase::Working {
@@ -1337,6 +1339,7 @@ impl ReviewView {
                             (place, 0),
                             text.clone().into(),
                             Vec::new(),
+                            Vec::new(),
                             |text| text.into_any_element(),
                         )),
                 )
@@ -1772,6 +1775,7 @@ impl ReviewView {
             })
             .children(asks)
             .children(composer)
+            .children(self.chat_preview())
     }
 }
 

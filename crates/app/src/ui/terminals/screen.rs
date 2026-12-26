@@ -356,10 +356,26 @@ impl ReviewView {
             return false;
         };
         let cells = screen.row_cells(usize::from(at.row));
-        match pointed(&cells, usize::from(at.column)) {
-            Some(Pointed::Url(url)) if open => cx.open_url(&url),
-            Some(Pointed::Path { path, line }) => {
-                let Some(path) = existing(&path, self.printed_from().as_deref()) else {
+        let Some(found) = pointed(&cells, usize::from(at.column)) else {
+            return false;
+        };
+        let folder = self.printed_from();
+        self.follow_pointed(found, folder.as_deref(), open, cx)
+    }
+
+    /// Opens what was pointed at, or with `open` off shows where a path is. False when there
+    /// is nothing to do, such as for a path that is not there.
+    pub(super) fn follow_pointed(
+        &mut self,
+        found: Pointed,
+        folder: Option<&std::path::Path>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match found {
+            Pointed::Url(url) if open => cx.open_url(&url),
+            Pointed::Path { path, line } => {
+                let Some(path) = existing(&path, folder) else {
                     return false;
                 };
                 if !open {

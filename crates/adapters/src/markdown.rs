@@ -7,11 +7,14 @@ use std::ops::Range;
 /// cannot exhaust the stack of whoever walks the blocks.
 const MAX_DEPTH: usize = 12;
 
+mod math;
+
 pub fn parse(text: &str) -> Vec<Block> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     Reader(Parser::new_ext(text, options)).blocks(0).0
 }
@@ -225,6 +228,14 @@ impl Inline {
         match event {
             Event::Text(text) => self.push(&text, false),
             Event::Code(text) => self.push(&text, true),
+            Event::InlineMath(tex) => self.push(&math::unicode(&tex), false),
+            // A formula of its own takes its own line.
+            Event::DisplayMath(tex) => {
+                if !self.prose.text.is_empty() {
+                    self.push("\n", false);
+                }
+                self.push(&math::unicode(tex.trim()), false);
+            }
             Event::SoftBreak => self.push(" ", false),
             Event::HardBreak => self.push("\n", false),
             Event::InlineHtml(tag) if tag.to_ascii_lowercase().starts_with("<br") => {

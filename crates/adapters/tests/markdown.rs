@@ -157,3 +157,18 @@ fn deep_nesting_is_joined_instead_of_exhausting_the_stack() {
         assert_eq!(blocks.last(), Some(&plain("after")));
     }
 }
+
+#[test]
+fn formulas_read_as_unicode_and_prices_stay_as_written() {
+    let text = |source: &str| match &parse(source)[..] {
+        [Block::Paragraph(prose)] => prose.text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(r"Sum $\sum_{i=0}^{n} i^2 \leq \alpha$ holds"),
+        "Sum ∑ᵢ₌₀ⁿ i² ≤ α holds"
+    );
+    assert_eq!(text(r"$$\frac{a+1}{2} \in \mathbb{R}$$"), "(a+1)/2 ∈ ℝ");
+    assert_eq!(text(r"$\sqrt{x} \unknown$"), r"√x \unknown");
+    assert_eq!(text("It costs $5 and $10."), "It costs $5 and $10.");
+}

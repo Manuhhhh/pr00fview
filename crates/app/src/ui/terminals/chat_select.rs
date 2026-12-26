@@ -1,8 +1,10 @@
 //! Selecting what the integrated chat shows, across its paragraphs and messages.
 
+use super::links::existing;
 use super::*;
-use gpui::{AnyElement, HighlightStyle, MouseButton, StyledText, combine_highlights};
-use gpui::{Entity, SharedString};
+use gpui::{AnyElement, HighlightStyle, MouseButton, StyledText, combine_highlights, img};
+use gpui::{Entity, Pixels, Point, SharedString, Stateful};
+use pr00fview_core::domain::pointed::{Pointed, pointed};
 use std::{cell::RefCell, collections::BTreeMap, ops::Range};
 
 /// A byte of the text painted `nth` in the entry at `place`.
@@ -73,6 +75,33 @@ impl Marked {
     }
 }
 
+/// The image under the pointer: its path, and where the pointer met it.
+pub(in crate::ui) struct Preview {
+    key: (usize, usize),
+    said: String,
+    at: Point<Pixels>,
+    /// Where it is, once the disk has said it is there.
+    file: Option<PathBuf>,
+}
+
+/// The path or address at the byte `at` of a text.
+fn pointed_in(text: &str, at: usize) -> Option<Pointed> {
+    let at = text.floor_char_boundary(at.min(text.len()));
+    let cells: Vec<char> = text.chars().collect();
+    pointed(&cells, text[..at].chars().count())
+}
+
+/// The path of an image at the byte `at` of a text.
+fn image_at(text: &str, at: usize) -> Option<String> {
+    let Some(Pointed::Path { path, .. }) = pointed_in(text, at) else {
+        return None;
+    };
+    let suffix = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]
+        .contains(&suffix.as_str())
+        .then_some(path)
+}
+
 /// The word around the byte `at`, which a double press takes.
 fn word(text: &str, at: usize) -> Range<usize> {
     let part = |c: char| c.is_alphanumeric() || c == '_';
@@ -94,8 +123,9 @@ impl ReviewView {
         key: (usize, usize),
         content: SharedString,
         styles: Vec<(Range<usize>, HighlightStyle)>,
+        links: Vec<(Range<usize>, String)>,
         wrap: impl FnOnce(StyledText) -> AnyElement,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let marked = &self.terminals.talks.marked;
         marked.painted.borrow_mut().insert(key, content.clone());
         let styles = match marked.within(key, &content) {
@@ -111,14 +141,29 @@ impl ReviewView {
         let text = StyledText::new(content.clone()).with_highlights(styles);
         let (pressed, dragged) = (text.layout().clone(), text.layout().clone());
         let (down, moved, up) = (view.clone(), view.clone(), view.clone());
-        let out = view.clone();
+        let dragging = view.clone();
+        let (out, left) = (view.clone(), view.clone());
+        let (hovered, shown) = (text.layout().clone(), content.clone());
         div()
+            .id(("chat-text", (key.0 << 20) | key.1))
             .w_full()
             .min_w_0()
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |e, window, cx| {
                 // The keys stay with the box of the prompt, which also copies this.
                 window.prevent_default();
+                let open = e.modifiers.control || e.modifiers.platform;
+                if (open || e.modifiers.alt)
+                    && let Ok(at) = pressed.index_for_position(e.position)
+                {
+                    let link = links.iter().find(|l| l.0.contains(&at));
+                    let link = link.map(|l| l.1.as_str());
+                    let followed =
+                        down.update(cx, |v, cx| v.follow_chat_text(&content, at, link, open, cx));
+                    if followed {
+                        return;
+                    }
+                }
                 let at = pressed.index_for_position(e.position);
                 let at = at.unwrap_or_else(|nearest| nearest);
                 let taken = (e.click_count > 1).then(|| word(&content, at));
@@ -128,10 +173,15 @@ impl ReviewView {
                 });
             })
             .on_mouse_move(move |e, _, cx| {
+                if e.pressed_button.is_none() {
+                    let at = hovered.index_for_position(e.position).ok();
+                    let image = at.and_then(|at| image_at(&shown, at));
+                    moved.update(cx, |v, cx| v.hover_image(key, image, e.position, cx));
+                }
                 if e.pressed_button == Some(MouseButton::Left) {
                     let at = dragged.index_for_position(e.position);
                     let at = at.unwrap_or_else(|nearest| nearest);
-                    moved.update(cx, |v, cx| {
+                    dragging.update(cx, |v, cx| {
                         v.terminals.talks.marked.drag(key, at);
                         cx.notify();
                     });
@@ -144,7 +194,107 @@ impl ReviewView {
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
                 out.update(cx, |v, _| v.terminals.talks.marked.dragging = false);
             })
+            .on_hover(move |over, _, cx| {
+                if !over {
+                    left.update(cx, |v, cx| v.hover_image(key, None, Default::default(), cx));
+                }
+            })
             .child(wrap(text))
+    }
+
+    /// The folder the chat on screen works in, which its relative paths start from.
+    fn chat_folder(&self) -> Option<PathBuf> {
+        let tab = self.terminals.current_tab()?;
+        let mut all = self.terminals.sessions.all().iter();
+        let session = all.find(|s| s.tabs.iter().any(|t| t.id == tab.id))?;
+        Some(session.cwd.clone())
+    }
+
+    /// Ctrl+press opens the path or address under the pointer and Alt+press shows where a
+    /// path is. False when there is none, so the press goes on as usual.
+    fn follow_chat_text(
+        &mut self,
+        content: &str,
+        at: usize,
+        link: Option<&str>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pointed = match link {
+            Some(link) => pointed_in(link, 0),
+            None => pointed_in(content, at),
+        };
+        match pointed {
+            // A web link opens by itself.
+            Some(Pointed::Url(_)) if link.is_some() => false,
+            Some(pointed) => {
+                let folder = self.chat_folder();
+                self.follow_pointed(pointed, folder.as_deref(), open, cx)
+            }
+            None => false,
+        }
+    }
+
+    /// Shows the image whose path the pointer is over, or stops showing it.
+    fn hover_image(
+        &mut self,
+        key: (usize, usize),
+        path: Option<String>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = &mut self.terminals.talks.preview;
+        let Some(said) = path else {
+            if preview.as_ref().is_some_and(|p| p.key == key) {
+                *preview = None;
+                cx.notify();
+            }
+            return;
+        };
+        if preview.as_ref().is_some_and(|p| p.said == said) {
+            return;
+        }
+        *preview = Some(Preview {
+            key,
+            said: said.clone(),
+            at,
+            file: None,
+        });
+        cx.notify();
+        let folder = self.chat_folder();
+        let looked = said.clone();
+        // Asking the disk can take long, on a slow mount for one.
+        let job = cx
+            .background_executor()
+            .spawn(async move { existing(&looked, folder.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let file = job.await;
+            this.update(cx, |v, cx| {
+                if let Some(preview) = &mut v.terminals.talks.preview
+                    && preview.said == said
+                {
+                    preview.file = file.filter(|f| f.is_file());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The image the pointer is over, beside it.
+    pub(super) fn chat_preview(&self) -> Option<impl IntoElement + use<>> {
+        let preview = self.terminals.talks.preview.as_ref()?;
+        let file = preview.file.clone()?;
+        let panel = div()
+            .p(zpx(4.))
+            .border_1()
+            .border_color(rgb(ink::border()))
+            .rounded(zpx(8.))
+            .bg(rgb(ink::panel()))
+            .child(img(file).max_w(zpx(320.)).max_h(zpx(240.)));
+        let beside = preview.at + gpui::point(zpx(14.), zpx(18.));
+        Some(context_menu(beside, panel))
     }
 
     /// Copies what is selected in the conversation on screen; false when nothing is.
@@ -185,6 +335,17 @@ mod tests {
         marked.press((1, 1), 3, None);
         marked.drag((0, 0), 6);
         assert_eq!(marked.text().as_deref(), Some("one\nthen this\nand"));
+    }
+
+    #[test]
+    fn a_path_is_found_where_the_pointer_is_in_any_text() {
+        let text = "Año: see src/main.rs:3 and shots/a.PNG.";
+        let at = text.find("main").unwrap();
+        assert!(matches!(pointed_in(text, at),
+            Some(Pointed::Path { path, line: Some(3) }) if path == "src/main.rs"));
+        assert_eq!(image_at(text, at), None);
+        let shot = text.find("shots").unwrap();
+        assert_eq!(image_at(text, shot).as_deref(), Some("shots/a.PNG"));
     }
 
     #[test]
