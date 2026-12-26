@@ -33,6 +33,7 @@ Decisions (2026-12-25, user):
 - S8: ACP with the official `agent-client-protocol` crate, OpenCode first; check that `preserve_order` in `serde_json` changes no stored file, digest or test. One short real OpenCode session in a disposable repository is authorized.
 - Delivery: push `develop` and reinstall pr00fview at the end of each wave.
 - Older unstarted plans stay out of this batch.
+- **S21.** "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo": the diffs of the worktrees of a session's other terminals are kept preloaded in memory, so switching shows them without computing again. Assumption: what is shown from memory is refreshed in the background when the worktree changes, and memory is bounded.
 
 ## Tasks
 
@@ -50,6 +51,7 @@ Wave A (independent):
 - T14 (S18) worker. running on feat/default-agent; the integrated choice after T7
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
+- T17 (S21) worker. running on feat/preload-diffs
 
 Wave B:
 - T4 (S4) done, in develop
@@ -82,3 +84,4 @@ Wave C:
 - 2026-12-25: T13 and T15 approved in native review; T15 verified, no blockers. Advisories for T10: a running or queued declared command does not keep its worktree from removal; terminals are asked once, before the Git checks; a branch name wins over a folder name; the explorer of another terminal lists its launch folder, not the worktree root; dragging a tab on a family bar has no test; a fixed 200 ms wait in the explorer test.
 - 2026-12-25: T13 and T15 approved in native review; T15 verified, no blockers. Advisories for T10: a running or queued declared command does not keep its worktree from removal; terminals are asked once, before the Git checks; a branch name wins over a folder name; the explorer of another terminal lists its launch folder, not the worktree root; dragging a tab on a family bar has no test; a fixed 200 ms wait in the explorer test.
 - 2026-12-25 (user, verbatim): "continuia". T10 and T14 spawned together; T10 also takes the two advisories of the final T16 review (a timing-dependent test of the quiet time; no captured real screens as fixtures).
+- 2026-12-25 (user, verbatim): "Quiero que el diff de las otras terminales de la sesion quede precargado en ram asi no toma tiempo volver a calcularlo".
