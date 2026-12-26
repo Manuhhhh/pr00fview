@@ -9,6 +9,7 @@ mod aligned;
 mod appearance;
 mod backdrop;
 mod catalog;
+mod chat;
 mod checks_side;
 mod commands;
 mod dotenv;
@@ -138,6 +139,8 @@ pub struct Services {
     pub save_preference: fn(&str, &str) -> io::Result<()>,
     /// What the user wrote for every worker. Blocking.
     pub worker_instructions: fn() -> io::Result<Option<String>>,
+    /// Keeps a first prompt in a private file and gives its path. Blocking.
+    pub save_prompt: fn(&str) -> io::Result<PathBuf>,
     /// The task list of a project, by its main folder. Blocking.
     pub tasks: fn(&Path) -> io::Result<pr00fview_core::domain::task_list::TaskList>,
     /// The stored AI choices, after changing one.
@@ -712,6 +715,7 @@ struct ReviewView {
     persisting: bool,
     readings: Readings,
     nav: Navigator,
+    chat: chat::Chat,
     terminals: terminals::Terminals,
     find: find::Find,
     selector: workspaces::Selector,
@@ -2485,7 +2489,8 @@ impl ReviewView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming() {
+        // Of the review's keys, only those of a dialog act there.
+        if self.renaming() || self.only_ai() && self.discard.is_none() {
             return;
         }
         if self.discard.is_none()
@@ -2932,8 +2937,11 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
+            let chat = self.only_ai().then(|| self.chat_focus(cx));
             window.focus(
-                if self.terminals.shown {
+                if let Some(chat) = &chat {
+                    chat
+                } else if self.terminals.shown {
                     &self.terminals.focus
                 } else if self.nav.explorer.keep {
                     &self.nav.explorer.focus
@@ -3025,58 +3033,63 @@ impl Render for ReviewView {
                     }
                 }),
             )
-            .child(self.toolbar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(self.rail(widths.side <= 0., cx))
-                    .when(wide && (widths.side > 0. || self.side.sliding), |el| {
-                        el.child(self.sliding_side(side_width, cx))
-                    })
+            .map(|el| {
+                if self.only_ai() {
+                    return el.child(self.chat_view(window, cx));
+                }
+                el.child(self.toolbar(cx))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
                             .flex_1()
-                            .min_w_0()
                             .min_h_0()
-                            .children({
-                                let aside = (!self.terminals.shown
-                                    && !self.settings_shown()
-                                    && !self.code_covered())
-                                .then(|| self.file_actions(cx))
-                                .flatten();
-                                self.file_bar(aside, cx)
+                            .relative()
+                            .child(self.rail(widths.side <= 0., cx))
+                            .when(wide && (widths.side > 0. || self.side.sliding), |el| {
+                                el.child(self.sliding_side(side_width, cx))
                             })
-                            .children(self.terminal_bar(cx))
-                            .child(if self.terminals.shown {
-                                let available = f32::from(width) - layout_left(widths.side);
-                                self.terminal_view(available, window, cx)
-                            } else if self.settings_shown() {
+                            .child(
                                 div()
                                     .flex()
+                                    .flex_col()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(self.settings_view(cx))
-                            } else if self.git_view_shown() {
-                                self.git_diff(cx)
-                            } else if self.surface_shown() {
-                                self.surface_view(cx)
-                            } else {
-                                self.code_and_checks(stacked, widths.lean, cx)
-                            })
-                            .children(self.surface_below(window, cx))
-                            .children(self.terminal_dock(window, cx)),
+                                    .children({
+                                        let aside = (!self.terminals.shown
+                                            && !self.settings_shown()
+                                            && !self.code_covered())
+                                        .then(|| self.file_actions(cx))
+                                        .flatten();
+                                        self.file_bar(aside, cx)
+                                    })
+                                    .children(self.terminal_bar(cx))
+                                    .child(if self.terminals.shown {
+                                        let available = f32::from(width) - layout_left(widths.side);
+                                        self.terminal_view(available, window, cx)
+                                    } else if self.settings_shown() {
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .child(self.settings_view(cx))
+                                    } else if self.git_view_shown() {
+                                        self.git_diff(cx)
+                                    } else if self.surface_shown() {
+                                        self.surface_view(cx)
+                                    } else {
+                                        self.code_and_checks(stacked, widths.lean, cx)
+                                    })
+                                    .children(self.surface_below(window, cx))
+                                    .children(self.terminal_dock(window, cx)),
+                            )
+                            .when(widths.side > 0. && width < zpx(620.), |el| {
+                                el.child(self.narrow_sidebar(widths.side, cx))
+                            }),
                     )
-                    .when(widths.side > 0. && width < zpx(620.), |el| {
-                        el.child(self.narrow_sidebar(widths.side, cx))
-                    }),
-            )
-            .child(self.footer(width >= zpx(720.), &verdicts, cx))
+                    .child(self.footer(width >= zpx(720.), &verdicts, cx))
+            })
             .children(self.file_menu(cx))
             .children(self.notes_menu(cx))
             .children(self.explorer_menu(cx))
@@ -3259,6 +3272,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         editing: Default::default(),
                         execution: Default::default(),
                         nav: Navigator::new(cx),
+                        chat: chat::Chat::new(cx),
                         terminals: terminals::Terminals::new(cx),
                         notes: notes::Notes::new(cx),
                         worktrees: Default::default(),

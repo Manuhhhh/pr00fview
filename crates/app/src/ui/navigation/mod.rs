@@ -1085,6 +1085,14 @@ impl ReviewView {
             cx.stop_propagation();
             return;
         }
+        // Settings keeps its own keys; the rest of this interface has no menus or review.
+        if self.only_ai() && !self.chat_in_settings() {
+            if self.chat_key(event, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.menu_keystroke(event, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
@@ -1114,7 +1122,10 @@ impl ReviewView {
         }
         // The picker lies over everything, the terminals included.
         if self.nav.quick.is_none() {
-            if self.root.is_some() && keys::pressed(Command::GoToFile, &event.keystroke) {
+            if self.root.is_some()
+                && !self.only_ai()
+                && keys::pressed(Command::GoToFile, &event.keystroke)
+            {
                 self.show_picker(window, cx);
                 window.prevent_default();
                 cx.stop_propagation();

@@ -84,7 +84,10 @@ impl ReviewView {
         }
         self.nav.settings = false;
         self.drop_git_view(cx);
-        self.leave_terminal(cx);
+        // The Only AI level reads a file over the session.
+        if !self.only_ai() {
+            self.leave_terminal(cx);
+        }
         self.refocus = true;
         self.show_file(first, cx);
     }

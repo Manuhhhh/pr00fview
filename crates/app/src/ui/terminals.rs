@@ -384,7 +384,7 @@ impl Terminals {
 
 impl ReviewView {
     /// A new session starts in the open project, or in the home folder without one.
-    fn new_session_folder(&self) -> PathBuf {
+    pub(in crate::ui) fn new_session_folder(&self) -> PathBuf {
         self.root
             .clone()
             .or_else(home)
@@ -467,6 +467,7 @@ impl ReviewView {
         if self.terminals.sessions.get(id).is_none() {
             return;
         }
+        self.chat_leave_file();
         self.terminals.selected = Some(id);
         self.terminals.shown = true;
         self.terminals.restore = None;

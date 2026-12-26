@@ -445,6 +445,9 @@ impl ReviewView {
     }
 
     pub(super) fn show_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.only_ai() {
+            return self.chat_read(path, None, cx);
+        }
         // A Rust target keeps its place in the review; any other file opens as a text.
         if let Some(index) = self.targets.iter().position(|t| t.rust == path) {
             self.drop_git_view(cx);
@@ -471,6 +474,9 @@ impl ReviewView {
         line: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        if self.only_ai() {
+            return self.chat_read(path, line, cx);
+        }
         if line.is_none() {
             self.show_file(path, cx);
             return;
@@ -653,6 +659,7 @@ impl ReviewView {
         // Over the terminal, Ctrl+W is the terminal tab's.
         if keys::pressed(Command::CloseWindow, stroke)
             && !self.terminals.shown
+            && (!self.only_ai() || self.chat_in_settings())
             && let Some(window) = self.active_window()
         {
             self.close_file(window, cx);
@@ -670,6 +677,7 @@ impl ReviewView {
         };
         match bar {
             Bar::Terminals => self.tab_chord(chord, window, cx),
+            Bar::Files if self.only_ai() => false,
             Bar::Files => {
                 let arrow = matches!(chord, Chord::Step(_) | Chord::Move(_))
                     && matches!(&*stroke.key, "left" | "right" | "up" | "down");

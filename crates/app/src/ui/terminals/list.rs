@@ -462,6 +462,93 @@ impl ReviewView {
             )
     }
 
+    /// The sessions of the Only AI side bar: a search and their rows.
+    pub(in crate::ui) fn chat_sessions(&self, cx: &mut Context<Self>) -> Div {
+        let terminals = &self.terminals;
+        let query = terminals.query(cx).to_string();
+        let workers = self.worker_summaries();
+        let rows: Vec<_> = terminals
+            .sessions
+            .shown_rows(&query, terminals.selected)
+            .into_iter()
+            .map(|(session, guides)| self.terminal_row(session, false, &guides, &workers, cx))
+            .collect();
+        let focus = terminals.filter.focus_handle(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                row()
+                    .flex_none()
+                    .px(zpx(16.))
+                    .h(zpx(28.))
+                    .text_size(zpx(11.))
+                    .text_color(rgb(ink::muted()))
+                    .child(div().flex_1().child(tr("Sesiones", "Sessions")))
+                    .child(
+                        row()
+                            .id("chat-worktrees")
+                            .size(zpx(22.))
+                            .justify_center()
+                            .rounded(zpx(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(ink::hover_strong())))
+                            .tooltip(|_, cx| {
+                                let hint = tr(
+                                    "Worktrees: una rama por agente",
+                                    "Worktrees: a branch per agent",
+                                );
+                                cx.new(|_| Hint(hint)).into()
+                            })
+                            .on_click(cx.listener(|v, _, w, cx| v.open_worktrees(w, cx)))
+                            .child(icon(Icon::Git, ink::muted())),
+                    ),
+            )
+            .children(self.terminal_service_notice())
+            .child(
+                row()
+                    .id("chat-search")
+                    .flex_none()
+                    .mx(zpx(8.))
+                    .mb(zpx(6.))
+                    .px(zpx(8.))
+                    .h(zpx(28.))
+                    .gap(zpx(8.))
+                    .bg(rgb(ink::page()))
+                    .rounded(zpx(6.))
+                    .cursor_text()
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+                    .child(icon(Icon::Search, ink::muted()))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(terminals.filter.clone())
+                            .when(query.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .text_color(rgb(ink::muted()))
+                                        .child(tr("Buscar", "Search")),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("chat-session-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&terminals.scroll)
+                    .children(rows),
+            )
+    }
+
     /// What a row says when nothing else does.
     fn shell_state(&self, session: &Session, working: bool) -> &'static str {
         let free = &self.terminals.free;
