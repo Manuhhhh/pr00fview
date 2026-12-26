@@ -62,12 +62,24 @@ pub struct Choice {
     pub lasting: bool,
 }
 
+/// A question of the agent, with the answers it offers. Any other text answers it too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    /// Each with what the agent says about it.
+    pub options: Vec<(String, String)>,
+    /// Several answers may be given.
+    pub many: bool,
+}
+
 /// A permission the agent waits for. Only the user answers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
     pub id: u64,
     pub title: String,
     pub choices: Vec<Choice>,
+    /// What it asks, when it is a question and not a permission.
+    pub questions: Vec<Question>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,6 +153,7 @@ pub struct Subagent {
     /// What it does now, as last said; empty when not said.
     pub doing: String,
     pub since: u64,
+    pub command: bool,
 }
 
 /// What the agent's side reports.
@@ -162,6 +175,8 @@ pub enum Happened {
         id: String,
         title: Option<String>,
         doing: Option<String>,
+        /// A command left running, not a subagent.
+        command: bool,
     },
     SubagentEnded(String),
     /// The agent began a turn by itself, as when a subagent ends.
@@ -324,6 +339,15 @@ impl Conversation {
         found.map(|at| self.asks.remove(at)).is_some()
     }
 
+    /// Takes the user's answers to the question `ask`; false unless it is still waiting and
+    /// there is one for each thing it asked.
+    pub fn reply(&mut self, ask: u64, answers: &[String]) -> bool {
+        let found = self.asks.iter().position(|a| {
+            a.id == ask && !a.questions.is_empty() && a.questions.len() == answers.len()
+        });
+        found.map(|at| self.asks.remove(at)).is_some()
+    }
+
     /// Takes every permission that may be given without the user, with the choice that
     /// allows it. A question and the approval of a plan are the user's to decide.
     pub fn grant(&mut self) -> Vec<(u64, String)> {
@@ -459,12 +483,24 @@ impl Conversation {
                     choice.id.len() <= MAX_LABEL && (whole || !choice.allows)
                 });
                 ask.choices.truncate(MAX_CHOICES);
+                ask.questions.truncate(MAX_CHOICES);
+                for question in &mut ask.questions {
+                    question.text = readable(&question.text);
+                    cut(&mut question.text, MAX_ASK);
+                    question.options.truncate(MAX_CHOICES);
+                    for (name, about) in &mut question.options {
+                        *name = label(name);
+                        *about = label(about);
+                        cut(about, MAX_ABOUT);
+                    }
+                }
                 self.asks.push(ask);
             }
             Happened::Subagent {
                 mut id,
                 title,
                 doing,
+                command,
             } => {
                 cut(&mut id, MAX_LABEL);
                 if let Some(known) = self.subagents.iter_mut().find(|s| s.id == id) {
@@ -479,6 +515,7 @@ impl Conversation {
                         title: label(&title),
                         doing: String::new(),
                         since: 0,
+                        command,
                     });
                 }
             }
@@ -575,12 +612,14 @@ mod tests {
             id: "a".into(),
             title: Some("look".into()),
             doing: None,
+            command: false,
         });
         conversation.apply(Happened::Stopped { why: None });
         conversation.apply(Happened::Subagent {
             id: "a".into(),
             title: None,
             doing: Some("reading".into()),
+            command: false,
         });
         assert_eq!(conversation.subagents[0].title, "look");
         assert_eq!(conversation.subagents[0].doing, "reading");
@@ -643,6 +682,7 @@ mod tests {
     fn ask() -> Ask {
         Ask {
             id: 7,
+            questions: Vec::new(),
             title: "write\n\u{202e}notes".into(),
             choices: vec![Choice {
                 id: "once".into(),
@@ -877,6 +917,7 @@ mod tests {
         ] {
             conversation.apply(Happened::Asked(Ask {
                 id,
+                questions: Vec::new(),
                 choices,
                 ..ask()
             }));

@@ -102,6 +102,7 @@ impl Pi {
         self.pending.insert(self.next_ask, id.into());
         out.push(Action::Tell(Happened::Asked(Ask {
             id: self.next_ask,
+            questions: Vec::new(),
             title: format!("{title}\n{message}"),
             choices: vec![
                 Choice {
@@ -241,7 +242,7 @@ impl Protocol for Pi {
                 ));
             }
             Input::Cancel => {}
-            Input::Mode(_) => {}
+            Input::Mode(_) | Input::Reply(..) | Input::Tune(..) | Input::Background => {}
             Input::Frame(frame) => self.event(&frame, &mut out)?,
         }
         Ok(out)

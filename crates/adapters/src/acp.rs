@@ -57,6 +57,9 @@ enum Order {
     Answer(u64, String),
     Cancel,
     Mode(String),
+    Reply(u64, Vec<String>),
+    Tune(Option<String>, Option<String>),
+    Background,
 }
 
 pub struct Session {
@@ -129,6 +132,19 @@ impl AgentSession for Session {
 
     fn mode(&self, mode: &str) {
         let _ = self.orders.try_send(Order::Mode(mode.into()));
+    }
+
+    fn reply(&self, ask: u64, answers: &[String]) {
+        let _ = self.orders.try_send(Order::Reply(ask, answers.to_vec()));
+    }
+
+    fn tune(&self, model: Option<&str>, effort: Option<&str>) {
+        let of = |value: Option<&str>| value.map(String::from);
+        let _ = self.orders.try_send(Order::Tune(of(model), of(effort)));
+    }
+
+    fn background(&self) {
+        let _ = self.orders.try_send(Order::Background);
     }
 
     fn cancel(&self) {
@@ -484,6 +500,8 @@ async fn talk(
                     }
                     // This protocol has no modes: what is granted is granted by Pr00fview.
                     Order::Mode(_) => {}
+                    // Nor questions, a choice of model mid turn or commands left running.
+                    Order::Reply(..) | Order::Tune(..) | Order::Background => {}
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
                         cancel_asks(&waiting)?;
@@ -623,7 +641,13 @@ fn read_ask(id: u64, request: &Value) -> Ask {
         })
         .filter(|choice| whole || !choice.allows)
         .collect();
-    Ask { id, title, choices }
+    let questions = Vec::new();
+    Ask {
+        id,
+        title,
+        choices,
+        questions,
+    }
 }
 
 /// Why a turn did not end normally.

@@ -11,7 +11,7 @@ use pr00fview_core::domain::markdown::Block;
 use pr00fview_core::{
     domain::{
         agent::Agent,
-        session::{Ask, Conversation, Entry, Options, Past, Phase, ToolState, Usage, YOLO},
+        session::{Conversation, Entry, Options, Past, Phase, ToolState, Usage, YOLO},
     },
     ports::terminal::AgentCommand,
 };
@@ -61,6 +61,7 @@ pub(in crate::ui) struct Talks {
     armed: Option<(u64, Instant)>,
     /// By tab: the queued prompt on its way back to the box.
     editing: HashMap<u64, Editing>,
+    pub(super) asking: super::chat_asks::Asking,
     /// The view is redrawn for the time a turn has been under way.
     ticking: bool,
 }
@@ -252,6 +253,13 @@ fn left(resets: u64, now: u64) -> Option<String> {
     })
 }
 
+/// Whether a command runs that could be left to go on by itself.
+fn runs_command(c: &Conversation) -> bool {
+    c.entries.iter().any(|entry| {
+        matches!(entry, Entry::Tool { title, state: ToolState::Running, .. } if title.starts_with("Bash"))
+    })
+}
+
 /// The subagents at work, which may go on after the turn.
 fn subagents(c: &Conversation) -> Div {
     let now = seconds();
@@ -275,7 +283,10 @@ fn subagents(c: &Conversation) -> Div {
                     div()
                         .flex_none()
                         .text_color(rgb(ink::amber()))
-                        .child(tr("Subagente", "Subagent")),
+                        .child(match s.command {
+                            true => tr("En segundo plano", "Background"),
+                            false => tr("Subagente", "Subagent"),
+                        }),
                 )
                 .child(
                     div()
@@ -288,7 +299,7 @@ fn subagents(c: &Conversation) -> Div {
 }
 
 /// The sign of a turn under way: what it does now, and for how long.
-fn working(c: &Conversation, armed: bool) -> Div {
+fn working(c: &Conversation, armed: bool, leaves: bool) -> Div {
     let doing = match c.entries.last() {
         Some(Entry::Tool {
             state: ToolState::Running,
@@ -316,6 +327,10 @@ fn working(c: &Conversation, armed: bool) -> Div {
         .child(row().gap(zpx(3.)).children(dots))
         .child(note(doing, ink::muted()))
         .children(time.map(|time| note(time, ink::muted())))
+        .children((leaves && runs_command(c)).then(|| {
+            let how = tr("Ctrl+B: segundo plano", "Ctrl+B: run in background");
+            note(how, ink::muted())
+        }))
         .children(armed.then(|| {
             let again = tr("Esc otra vez para cancelar", "Press Esc again to cancel");
             note(again, ink::amber())
@@ -1011,8 +1026,27 @@ impl ReviewView {
                 }
                 return true;
             }
-            // The same conversation goes on with them.
-            Act::Options(options) => (options, c.session.clone()),
+            // Changed where it runs, like the mode.
+            Act::Options(options) => {
+                if self.terminals.link == Link::Connected {
+                    let changed = |new: Option<String>, old: &Option<String>| {
+                        new.filter(|new| Some(new) != old.as_ref())
+                    };
+                    let tune = AgentCommand::Tune {
+                        tab,
+                        model: changed(options.model, &c.options.model),
+                        effort: changed(options.effort, &c.options.effort),
+                    };
+                    self.terminals.command(Command::Agent(tune));
+                    if typed {
+                        input.update(cx, |input, cx| input.reset("", cx));
+                    }
+                    self.terminals.talks.menu = None;
+                    self.terminals.talks.chosen = Default::default();
+                    cx.notify();
+                }
+                return true;
+            }
         };
         if c.phase == Phase::Working || self.terminals.link != Link::Connected {
             self.notice = Some(
@@ -1042,6 +1076,28 @@ impl ReviewView {
         true
     }
 
+    /// Leaves the command that runs going on by itself; false when the key is not for that.
+    pub(in crate::ui) fn chat_background(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((tab, c, _)) = self.chat_talk() else {
+            return false;
+        };
+        if c.phase != Phase::Working || self.terminals.link != Link::Connected {
+            return false;
+        }
+        if self.terminals.sessions.integrated_agent(tab) != Some(Agent::ClaudeCode) {
+            let why = tr(
+                "Este agente no puede pasar un comando a segundo plano",
+                "This agent cannot move a command to the background",
+            );
+            self.notice = Some(why.into());
+        } else if runs_command(&c) {
+            let leave = AgentCommand::Background { tab };
+            self.terminals.command(Command::Agent(leave));
+        }
+        cx.notify();
+        true
+    }
+
     /// The keys a shown list takes before the box does.
     pub(in crate::ui) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let rows = self.chat_rows(cx).len();
@@ -1050,6 +1106,9 @@ impl ReviewView {
         };
         let draft = input.read(cx).text().to_owned();
         let open = self.chat_opened(tab, &draft).is_some();
+        if rows == 0 && !open && self.ask_key(key, cx) {
+            return true;
+        }
         if rows == 0 && !open {
             return key == "escape" && self.escape_turn(cx);
         }
@@ -1157,53 +1216,6 @@ impl ReviewView {
             .hover(|s| s.bg(rgb(ink::selected())))
             .child(label)
             .on_click(cx.listener(move |v, _, _, cx| v.chat_menu(menu, cx)))
-    }
-
-    fn permission(&self, tab: u64, ask: &Ask, cx: &mut Context<Self>) -> Div {
-        let id = ask.id;
-        let choices = ask.choices.iter().enumerate().map(|(place, choice)| {
-            let choice_id = choice.id.clone();
-            let color = if choice.allows {
-                ink::amber()
-            } else {
-                ink::blue()
-            };
-            small_button(
-                ("agent-choice", id as usize * 16 + place),
-                choice.name.clone(),
-                true,
-            )
-            .text_color(rgb(color))
-            .on_click(cx.listener(move |v, _, _, _| {
-                v.terminals.command(Command::Agent(AgentCommand::Answer {
-                    tab,
-                    ask: id,
-                    choice: choice_id.clone(),
-                }));
-            }))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(zpx(4.))
-            .p(zpx(8.))
-            .border_1()
-            .border_color(rgb(ink::amber()))
-            .rounded(zpx(4.))
-            .child(note(
-                tr("El agente pide permiso:", "The agent asks permission:"),
-                ink::amber(),
-            ))
-            .child(
-                div()
-                    .id(("agent-ask", id as usize))
-                    .min_w_0()
-                    .max_h(zpx(240.))
-                    .overflow_y_scroll()
-                    .child(ask.title.clone()),
-            )
-            .child(row().flex_wrap().gap(zpx(8.)).children(choices))
     }
 
     fn said(&self, at: usize, place: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
@@ -1575,7 +1587,8 @@ impl ReviewView {
             .map(|c| {
                 let armed = self.terminals.talks.armed;
                 let armed = armed.is_some_and(|(on, at)| on == tab && at.elapsed() < AGAIN);
-                column(working(c, armed))
+                let claude = self.terminals.sessions.integrated_agent(tab);
+                column(working(c, armed, claude == Some(Agent::ClaudeCode)))
             });
         let aside = conversation
             .filter(|c| !c.subagents.is_empty())
@@ -1583,7 +1596,8 @@ impl ReviewView {
         let asks: Vec<Div> = conversation
             .iter()
             .flat_map(|c| &c.asks)
-            .map(|ask| column(self.permission(tab, ask, cx)))
+            .enumerate()
+            .map(|(at, ask)| column(self.ask_card(tab, ask, at == 0, cx)))
             .collect();
         let phase = conversation.map(|c| c.phase);
         let composer = input.map(|input| {

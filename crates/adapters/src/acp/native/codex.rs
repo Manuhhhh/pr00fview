@@ -93,7 +93,9 @@ impl Protocol for Codex {
                 .into_iter()
                 .collect()),
             // No modes here: what is granted is granted by Pr00fview.
-            Input::Mode(_) => Ok(Vec::new()),
+            Input::Mode(_) | Input::Reply(..) | Input::Tune(..) | Input::Background => {
+                Ok(Vec::new())
+            }
             Input::Frame(v) => self.frame(v),
         }
     }
@@ -268,6 +270,7 @@ impl Turn {
         self.approvals.insert(id, request);
         Action::Tell(Happened::Asked(Ask {
             id,
+            questions: Vec::new(),
             title,
             choices: vec![
                 Choice {

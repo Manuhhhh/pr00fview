@@ -131,6 +131,22 @@ pub enum AgentCommand {
         tab: u64,
         mode: String,
     },
+    /// The user's answers to a question of the agent, one for each thing it asked.
+    Reply {
+        tab: u64,
+        ask: u64,
+        answers: Vec<String>,
+    },
+    /// Another model or effort for the conversation, also during a turn.
+    Tune {
+        tab: u64,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    /// Let the command that runs go on in the background.
+    Background {
+        tab: u64,
+    },
     /// Stop the turn; the session goes on.
     Cancel {
         tab: u64,

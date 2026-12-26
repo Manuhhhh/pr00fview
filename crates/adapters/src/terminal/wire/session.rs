@@ -3,7 +3,8 @@
 use pr00fview_core::{
     domain::agent::Agent,
     domain::session::{
-        Ask, Choice, Conversation, Entry, Model, Options, Phase, Slash, Subagent, ToolState, Usage,
+        Ask, Choice, Conversation, Entry, Model, Options, Phase, Question, Slash, Subagent,
+        ToolState, Usage,
     },
     ports::terminal::AgentCommand,
 };
@@ -35,6 +36,15 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
         }
         AgentCommand::Mode { tab, mode } => {
             json!({"do": "agent", "act": "mode", "tab": tab, "mode": mode})
+        }
+        AgentCommand::Reply { tab, ask, answers } => {
+            json!({"do": "agent", "act": "reply", "tab": tab, "ask": ask, "answers": answers})
+        }
+        AgentCommand::Tune { tab, model, effort } => {
+            json!({"do": "agent", "act": "tune", "tab": tab, "model": model, "effort": effort})
+        }
+        AgentCommand::Background { tab } => {
+            json!({"do": "agent", "act": "background", "tab": tab})
         }
         AgentCommand::Cancel { tab } => json!({"do": "agent", "act": "cancel", "tab": tab}),
         AgentCommand::Unqueue { tab, at, text } => {
@@ -74,6 +84,21 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
             ask: value["ask"].as_u64()?,
             choice: value["choice"].as_str()?.into(),
         },
+        "reply" => AgentCommand::Reply {
+            tab,
+            ask: value["ask"].as_u64()?,
+            answers: value["answers"]
+                .as_array()?
+                .iter()
+                .map(|a| a.as_str().map(String::from))
+                .collect::<Option<_>>()?,
+        },
+        "tune" => AgentCommand::Tune {
+            tab,
+            model: value["model"].as_str().map(String::from),
+            effort: value["effort"].as_str().map(String::from),
+        },
+        "background" => AgentCommand::Background { tab },
         "cancel" => AgentCommand::Cancel { tab },
         "unqueue" => AgentCommand::Unqueue {
             tab,
@@ -176,7 +201,12 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
                 .iter()
                 .map(|c| json!([c.id, c.name, c.allows, c.lasting]))
                 .collect();
-            json!({"id": ask.id, "title": ask.title, "choices": choices})
+            let questions: Vec<Value> = ask
+                .questions
+                .iter()
+                .map(|q| json!([q.text, q.options, q.many]))
+                .collect();
+            json!({"id": ask.id, "title": ask.title, "choices": choices, "questions": questions})
         })
         .collect();
     json!({
@@ -189,7 +219,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "commands": conversation.commands.iter().map(|c| json!([c.name, c.about])).collect::<Vec<_>>(),
         "models": conversation.models.iter().map(|m| json!([m.id, m.name, m.efforts])).collect::<Vec<_>>(),
         "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly, u.five_hour_resets, u.weekly_resets])),
-        "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since])).collect::<Vec<_>>(),
+        "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since, s.command])).collect::<Vec<_>>(),
         "options": encode_options(&conversation.options),
         "queued": conversation.queued,
         "since": conversation.since,
@@ -200,6 +230,15 @@ fn read_ask(value: &Value) -> Option<Ask> {
     Some(Ask {
         id: value["id"].as_u64()?,
         title: value["title"].as_str()?.into(),
+        questions: read_list(&value["questions"], |q| {
+            Some(Question {
+                text: q[0].as_str()?.into(),
+                options: read_list(&q[1], |o| {
+                    Some((o[0].as_str()?.into(), o[1].as_str()?.into()))
+                }),
+                many: q[2].as_bool()?,
+            })
+        }),
         choices: value["choices"]
             .as_array()?
             .iter()
@@ -270,6 +309,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
                 title: s[1].as_str()?.into(),
                 doing: s[2].as_str()?.into(),
                 since: s[3].as_u64()?,
+                command: s[4].as_bool().unwrap_or(false),
             })
         }),
     })
@@ -308,6 +348,17 @@ mod tests {
                 choice: "once".into(),
             },
             AgentCommand::Cancel { tab: 1 },
+            AgentCommand::Reply {
+                tab: 1,
+                ask: 2,
+                answers: vec!["a".into()],
+            },
+            AgentCommand::Tune {
+                tab: 1,
+                model: Some("sonnet".into()),
+                effort: None,
+            },
+            AgentCommand::Background { tab: 1 },
             AgentCommand::Unqueue {
                 tab: 1,
                 at: 0,
@@ -338,6 +389,7 @@ mod tests {
                 title: "look".into(),
                 doing: "read".into(),
                 since: 2,
+                command: true,
             }],
             session: Some("one".into()),
             commands: vec![Slash {
@@ -388,6 +440,11 @@ mod tests {
                     name: "Reject".into(),
                     allows: false,
                     lasting: false,
+                }],
+                questions: vec![Question {
+                    text: "q".into(),
+                    options: vec![("a".into(), "b".into())],
+                    many: true,
                 }],
             }],
         };

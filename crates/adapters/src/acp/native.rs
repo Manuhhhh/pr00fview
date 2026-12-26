@@ -19,6 +19,9 @@ pub(super) enum Input {
     Answer(u64, String),
     Cancel,
     Mode(String),
+    Reply(u64, Vec<String>),
+    Tune(Option<String>, Option<String>),
+    Background,
     Frame(Value),
 }
 
@@ -79,6 +82,9 @@ pub(super) async fn talk(
                 Ok(Order::Answer(id, choice)) => Some(Input::Answer(id, choice)),
                 Ok(Order::Cancel) => Some(Input::Cancel),
                 Ok(Order::Mode(mode)) => Some(Input::Mode(mode)),
+                Ok(Order::Reply(id, answers)) => Some(Input::Reply(id, answers)),
+                Ok(Order::Tune(model, effort)) => Some(Input::Tune(model, effort)),
+                Ok(Order::Background) => Some(Input::Background),
                 Err(_) => None,
             })
         };

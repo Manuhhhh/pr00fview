@@ -2717,6 +2717,7 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
     };
     let ask = Ask {
         id: 1,
+        questions: Vec::new(),
         title: "write /w/notes".into(),
         choices: vec![Choice {
             id: "once".into(),
@@ -2809,6 +2810,13 @@ fn the_commands_of_claude_start_over_continue_and_change_the_model() {
             Command::Agent(AgentCommand::Prompt { text, .. }) => {
                 Some((Options::default(), Some(format!("sent {text}"))))
             }
+            Command::Agent(AgentCommand::Tune { model, .. }) => Some((
+                Options {
+                    model,
+                    ..Options::default()
+                },
+                Some("tuned".into()),
+            )),
             _ => None,
         });
         found.collect::<Vec<_>>()
@@ -2894,7 +2902,8 @@ fn the_commands_of_claude_start_over_continue_and_change_the_model() {
                 restarts(),
                 [
                     (Options::default(), None),
-                    (sonnet, Some("now".into())),
+                    // The model changes where the conversation runs.
+                    (sonnet, Some("tuned".into())),
                     (Options::default(), Some("sent /review".into())),
                     (Options::default(), Some("sent /review".into())),
                     (
@@ -3819,6 +3828,104 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
                 .update(cx, |v, _, cx| assert!(v.menu_key("escape", cx)))
                 .unwrap();
             assert_eq!(told().last().map(String::as_str), Some("cancel"));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn a_question_is_answered_with_the_keys_and_a_command_is_left_running() {
+    use pr00fview_core::domain::session::{Ask, Choice, Question};
+    let option = |name: &str| (name.to_owned(), String::new());
+    let question = |many| Question {
+        text: "Which?".into(),
+        options: vec![option("red"), option("blue")],
+        many,
+    };
+    let conversation = Conversation {
+        phase: Phase::Working,
+        entries: vec![Entry::Tool {
+            id: "t".into(),
+            title: "Bash · sleep 9".into(),
+            state: ToolState::Running,
+            since: 0,
+            took: None,
+        }],
+        asks: vec![Ask {
+            id: 4,
+            title: "AskUserQuestion".into(),
+            choices: vec![],
+            questions: vec![question(false), question(true)],
+        }],
+        ..Conversation::default()
+    };
+    let permission = Conversation {
+        asks: vec![Ask {
+            id: 5,
+            title: "Bash".into(),
+            choices: vec![Choice {
+                id: "allow".into(),
+                name: "Allow once".into(),
+                allows: true,
+                lasting: false,
+            }],
+            questions: vec![],
+        }],
+        ..conversation.clone()
+    };
+    let host = FakeHost::default();
+    let asked = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::ClaudeCode)), w, cx);
+                    let tab = v.terminals.current_tab().unwrap().id;
+                    host.answer([
+                        Update::Link(Link::Connected),
+                        Update::State(tab, TabState::Live),
+                        Update::Conversation(tab, Arc::new(conversation)),
+                    ]);
+                    v.poll_terminals(cx);
+                    assert!(v.chat_background(cx));
+                    for key in ["down", "enter", "space", "down", "space", "enter"] {
+                        assert!(v.menu_key(key, cx), "{key}");
+                    }
+                    // A permission is allowed only once an arrow chose it.
+                    host.answer([Update::Conversation(tab, Arc::new(permission))]);
+                    v.poll_terminals(cx);
+                    assert!(!v.menu_key("enter", cx));
+                    assert!(v.menu_key("down", cx) && v.menu_key("enter", cx));
+                })
+                .unwrap();
+            let told = asked.asked();
+            assert!(
+                told.iter()
+                    .any(|c| matches!(c, Command::Agent(AgentCommand::Background { .. })))
+            );
+            assert!(told.iter().any(|c| matches!(
+                c,
+                Command::Agent(AgentCommand::Reply { answers, .. })
+                    if answers == &["blue", "red, blue"]
+            )));
+            assert!(
+                told.iter()
+                    .any(|c| matches!(c, Command::Agent(AgentCommand::Answer { ask: 5, .. })))
+            );
             cx.update(|cx| cx.quit());
         })
         .detach();

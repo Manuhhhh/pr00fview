@@ -9,6 +9,12 @@ pub trait AgentSession: Send {
     /// Changes how permissions are asked, within the turn under way. An agent with no such
     /// thing ignores it.
     fn mode(&self, mode: &str);
+    /// The user's answers to the question `ask`, one for each thing it asked.
+    fn reply(&self, ask: u64, answers: &[String]);
+    /// Another model or effort, within the turn under way. Nothing where not supported.
+    fn tune(&self, model: Option<&str>, effort: Option<&str>);
+    /// Leaves the command that runs going on by itself. Nothing where not supported.
+    fn background(&self);
     /// Stops the turn; a permission still waiting is answered as cancelled.
     fn cancel(&self);
 }

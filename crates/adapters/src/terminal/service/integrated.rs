@@ -157,6 +157,25 @@ impl Service {
                     }
                 });
             }
+            AgentCommand::Reply { tab, ask, answers } => {
+                self.act(&(list.into(), tab), |conversation, session| {
+                    if conversation.reply(ask, &answers) {
+                        session.reply(ask, &answers);
+                    }
+                });
+            }
+            AgentCommand::Tune { tab, model, effort } => {
+                self.act(&(list.into(), tab), |conversation, session| {
+                    session.tune(model.as_deref(), effort.as_deref());
+                    // Kept for when it is started again.
+                    let options = &mut conversation.options;
+                    options.model = model.or(options.model.take());
+                    options.effort = effort.or(options.effort.take());
+                });
+            }
+            AgentCommand::Background { tab } => {
+                self.act(&(list.into(), tab), |_, session| session.background());
+            }
             AgentCommand::Restart {
                 tab,
                 options,

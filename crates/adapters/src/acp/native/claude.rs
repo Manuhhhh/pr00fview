@@ -2,7 +2,7 @@
 //! conversation. Only a user answer may allow an outstanding tool request.
 use super::{Action, Input, Protocol};
 use pr00fview_core::domain::session::{
-    Ask, Choice, Happened, MAX_ASKS, Model, Options, Slash, ToolState, Usage, YOLO,
+    Ask, Choice, Happened, MAX_ASKS, Model, Options, Question, Slash, ToolState, Usage, YOLO,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +57,8 @@ pub(super) struct Claude {
     usage: Usage,
     /// Subagents that may still ask for a permission after the turn ended.
     subagents: HashSet<String>,
+    /// What each command that runs was said to do, in case it is left running.
+    commands: HashMap<String, String>,
 }
 
 /// The commands and models the initialization answers.
@@ -103,6 +105,24 @@ fn called(name: &str, input: &Value) -> String {
     .iter()
     .find_map(|key| input[key].as_str());
     on.map_or_else(|| name.into(), |on| format!("{name} · {on}"))
+}
+
+/// What `AskUserQuestion` asks, as it came.
+fn questions(input: &Value) -> Vec<Question> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let asked = input["questions"].as_array().into_iter().flatten();
+    asked
+        .map(|question| Question {
+            text: text(&question["question"]),
+            options: question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| (text(&o["label"]), text(&o["description"])))
+                .collect(),
+            many: question["multiSelect"] == true,
+        })
+        .collect()
 }
 
 fn control(id: &str, subtype: &str) -> Action {
@@ -155,6 +175,10 @@ impl Claude {
         Ok(Action::Tell(Happened::Asked(Ask {
             id: self.next,
             title,
+            questions: match name {
+                "AskUserQuestion" => questions(input),
+                _ => Vec::new(),
+            },
             choices: vec![
                 Choice {
                     id: "allow".into(),
@@ -220,13 +244,31 @@ impl Claude {
                     id,
                     title: text("description"),
                     doing: None,
+                    command: false,
                 }));
+            }
+            Some("task_started") => {
+                self.commands
+                    .insert(id, text("description").unwrap_or_default());
+            }
+            // Left running: followed like a subagent until it ends.
+            Some("task_updated") if frame["patch"]["is_backgrounded"] == true => {
+                if let Some(title) = self.commands.remove(&id) {
+                    self.subagents.insert(id.clone());
+                    out.push(Action::Tell(Happened::Subagent {
+                        id,
+                        title: Some(title),
+                        doing: None,
+                        command: true,
+                    }));
+                }
             }
             Some("task_progress") if self.subagents.contains(&id) => {
                 out.push(Action::Tell(Happened::Subagent {
                     id,
                     title: None,
                     doing: text("description"),
+                    command: false,
                 }));
             }
             Some("task_notification") if self.subagents.remove(&id) => {
@@ -310,6 +352,12 @@ impl Claude {
                 // A mode it refuses does not end the conversation.
                 if response["request_id"] == "mode" && response["subtype"] != "success" {
                     out.push(Action::Tell(Happened::ModeEnded));
+                    return Ok(());
+                }
+                let aside = ["model", "effort", "background"];
+                if response["subtype"] != "success"
+                    && aside.iter().any(|id| response["request_id"] == *id)
+                {
                     return Ok(());
                 }
                 if response["subtype"] != "success" {
@@ -468,6 +516,34 @@ impl Protocol for Claude {
                     }
                 }
             }
+            Input::Reply(ask, answers) => {
+                if let Some((id, mut input)) = self.pending.remove(&ask) {
+                    // Keyed by each question as the agent wrote it.
+                    let asked = questions(&input);
+                    let answered = asked.into_iter().zip(answers);
+                    let answered: serde_json::Map<_, _> = answered
+                        .map(|(question, answer)| (question.text, Value::String(answer)))
+                        .collect();
+                    input["answers"] = Value::Object(answered);
+                    out.push(permission(&id, Some(input)));
+                }
+            }
+            Input::Tune(model, effort) => {
+                if let Some(model) = model {
+                    out.push(Action::Send(json!({
+                        "type":"control_request", "request_id":"model",
+                        "request":{"subtype":"set_model","model":model}
+                    })));
+                }
+                if let Some(effort) = effort {
+                    out.push(Action::Send(json!({
+                        "type":"control_request", "request_id":"effort",
+                        "request":{"subtype":"apply_flag_settings",
+                            "settings":{"effortLevel":effort}}
+                    })));
+                }
+            }
+            Input::Background => out.push(control("background", "background_tasks")),
             Input::Frame(frame) => self.frame(frame, &mut out)?,
         }
         Ok(out)
@@ -709,5 +785,47 @@ mod tests {
             matches!(limits.as_slice(), [Action::Tell(Happened::Usage(u))]
             if u.five_hour == Some(50) && u.five_hour_resets == 9 && u.weekly.is_none())
         );
+    }
+
+    #[test]
+    fn a_question_is_answered_and_a_turn_is_changed_where_it_runs() {
+        let mut session = turn();
+        let asked = session
+            .handle(Input::Frame(
+                json!({"type":"control_request","request_id":"r",
+                "request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{
+                    "questions":[{"question":"Color?","multiSelect":false,
+                        "options":[{"label":"Red","description":"r"}]}]}}}),
+            ))
+            .unwrap();
+        let [Action::Tell(Happened::Asked(ask))] = asked.as_slice() else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(ask.questions[0].options, [("Red".into(), "r".into())]);
+        let replied = session
+            .handle(Input::Reply(ask.id, vec!["Blue".into()]))
+            .unwrap();
+        let input = &sent(&replied[0])["response"]["response"]["updatedInput"];
+        assert_eq!(input["answers"]["Color?"], "Blue");
+        let tuned = session
+            .handle(Input::Tune(Some("sonnet".into()), Some("low".into())))
+            .unwrap();
+        assert_eq!(sent(&tuned[0])["request"]["model"], "sonnet");
+        assert_eq!(sent(&tuned[1])["request"]["settings"]["effortLevel"], "low");
+        let left = session.handle(Input::Background).unwrap();
+        assert_eq!(sent(&left[0])["request"]["subtype"], "background_tasks");
+        let mut told = |frame| session.handle(Input::Frame(frame)).unwrap();
+        told(
+            json!({"type":"system","subtype":"task_started","task_id":"b",
+            "task_type":"local_bash","description":"sleep"}),
+        );
+        let aside = told(
+            json!({"type":"system","subtype":"task_updated","task_id":"b",
+            "patch":{"is_backgrounded":true}}),
+        );
+        assert!(matches!(
+            aside.as_slice(),
+            [Action::Tell(Happened::Subagent { command: true, .. })]
+        ));
     }
 }
