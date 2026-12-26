@@ -51,7 +51,7 @@ Wave A (independent):
 - T14 (S18) done, in develop; the integrated choice after T7
 - T15 (S19) worker. done, released in 0.12.0
 - T16 (S20) done, released in 0.12.0
-- T17 (S21) worker. running on feat/preload-diffs
+- T17 (S21) done, in develop
 
 Wave B:
 - T4 (S4) done, in develop
