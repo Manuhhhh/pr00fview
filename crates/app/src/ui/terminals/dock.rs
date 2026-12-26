@@ -310,8 +310,8 @@ impl ReviewView {
         self.request_execution(Category::Tests, &file, cx);
     }
 
-    /// Verify, run, check, test, lint and terminal: each only where something installed
-    /// can do it.
+    /// Verify, the file's own actions and the declared commands: each only where it can be
+    /// done. Run, check, tests, lint and build are over the code.
     pub(in crate::ui) fn footer_actions(&self, cx: &mut Context<Self>) -> Div {
         let button = footer_button;
         // Offered where the project can be checked, whichever file is open: the check
@@ -340,7 +340,7 @@ impl ReviewView {
             }))
             .children(self.env_button(cx))
             .children(self.markdown_button(cx))
-            .children(self.action_buttons(cx))
+            .children(self.commands_button(cx))
     }
 }
 
@@ -360,6 +360,28 @@ impl ReviewView {
             .child(icon(Icon::Terminal, ink::muted()))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_dock(w, cx)))
     }
+}
+
+/// A square button that shows its name on hover.
+pub(in crate::ui) fn tool_button(
+    id: &'static str,
+    mark: Icon,
+    label: &'static str,
+    color: u32,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(zpx(26.))
+        .justify_center()
+        .rounded(zpx(4.))
+        .border_1()
+        .border_color(rgb(ink::line()))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::selected())))
+        .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
+        .child(icon(mark, color))
 }
 
 pub(in crate::ui) fn footer_button(

@@ -70,6 +70,59 @@ fn banner(text: String, color: u32) -> Div {
         .child(div().min_w_0().text_color(rgb(color)).child(text))
 }
 
+/// What the badge of a role adds to the least width of its tab.
+const ROLE_ROOM: f32 = 70.;
+
+/// What a tab of a bar with workers is to the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Role {
+    Orchestrator,
+    Worker,
+}
+
+impl Role {
+    pub(in crate::ui) fn name(self) -> &'static str {
+        match self {
+            Self::Orchestrator => tr("Orquestador", "Orchestrator"),
+            Self::Worker => "Worker",
+        }
+    }
+
+    /// The mark and word of its badge: they tell the two apart without the color.
+    pub(in crate::ui) fn badge(self) -> &'static str {
+        match self {
+            Self::Orchestrator => tr("★ Orq", "★ Orch"),
+            Self::Worker => "↳ Worker",
+        }
+    }
+
+    fn mark(self) -> &'static str {
+        match self {
+            Self::Orchestrator => "★",
+            Self::Worker => "↳",
+        }
+    }
+
+    pub(in crate::ui) fn color(self) -> u32 {
+        match self {
+            Self::Orchestrator => ink::amber(),
+            Self::Worker => ink::blue(),
+        }
+    }
+}
+
+fn role_badge(role: Role, text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(zpx(5.))
+        .rounded(zpx(4.))
+        .border_1()
+        .border_color(rgb(role.color()))
+        .text_size(zpx(11.))
+        .text_color(rgb(role.color()))
+        .child(text)
+}
+
 /// The agent of a tab and what it is doing, cut short where they do not fit.
 fn agent_label(agent: Presence) -> Div {
     row()
@@ -280,6 +333,55 @@ impl ReviewView {
         }
     }
 
+    /// What `session` is among those of its bar; `None` when it is alone there.
+    pub(in crate::ui) fn bar_role(&self, session: u64) -> Option<Role> {
+        let sessions = &self.terminals.sessions;
+        if sessions.family(session).len() < 2 {
+            return None;
+        }
+        Some(match sessions.orchestrator(session) {
+            Some(_) => Role::Worker,
+            None => Role::Orchestrator,
+        })
+    }
+
+    /// The role and name of the selected terminal, when its bar has both roles.
+    fn role_line(&self) -> Option<(Role, String)> {
+        let session = self.terminals.selected?;
+        let role = self.bar_role(session)?;
+        let found = self.terminals.sessions.get(session)?;
+        let branch = match role {
+            Role::Orchestrator => self.branch_of(&found.cwd),
+            Role::Worker => None,
+        };
+        let place = branch.unwrap_or_else(|| found.name.clone());
+        Some((role, format!("{}: {place}", role.name())))
+    }
+
+    /// The title of the window of the system.
+    pub(in crate::ui) fn window_title(&self) -> String {
+        match self.role_line() {
+            Some((_, line)) => format!("Pr00fview — {line}"),
+            None => "Pr00fview".into(),
+        }
+    }
+
+    /// The same in the menu bar, for desktops that draw no title over the window.
+    pub(in crate::ui) fn role_heading(&self) -> Option<Div> {
+        let (role, line) = self.role_line()?;
+        Some(
+            div()
+                .flex_none()
+                .px(zpx(8.))
+                .rounded(zpx(4.))
+                .border_1()
+                .border_color(rgb(role.color()))
+                .text_size(zpx(12.))
+                .text_color(rgb(role.color()))
+                .child(format!("{} {line}", role.mark())),
+        )
+    }
+
     /// The tabs of the selected terminal and of its workers, shown over the code and over
     /// the terminal.
     pub(in crate::ui) fn terminal_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -296,6 +398,7 @@ impl ReviewView {
                 name: self.bar_label(owner, id),
                 grabbed: Default::default(),
             };
+            let role = self.bar_role(owner);
             strip = strip.child(
                 windows::window_tab(
                     ("terminal-tab", id as usize),
@@ -303,8 +406,13 @@ impl ReviewView {
                     self.terminals.shown && id == active,
                 )
                 .flex_initial()
+                .when_some(role, |el, role| {
+                    el.border_t_2().border_color(rgb(role.color()))
+                })
                 .w(zpx(windows::TAB_WINDOW))
-                .min_w(zpx(windows::MIN_WINDOW))
+                .min_w(zpx(
+                    windows::MIN_WINDOW + if role.is_some() { ROLE_ROOM } else { 0. }
+                ))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
@@ -341,6 +449,7 @@ impl ReviewView {
                         v.rename_tab(id, w, cx);
                     }
                 }))
+                .children(role.map(|role| role_badge(role, role.badge())))
                 .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
                     // A click places the cursor; it must not reach the tab.
                     div()
@@ -737,10 +846,12 @@ mod tests {
                 activity: Some(Activity::AwaitingReply),
             };
             let button = || div().flex_none().size(px(22.));
+            let role = Role::Orchestrator;
             row()
-                .w(px(windows::MIN_WINDOW))
+                .w(px(windows::MIN_WINDOW + ROLE_ROOM))
                 .gap(px(8.))
                 .child(div().flex_none().w(px(7.)))
+                .child(role_badge(role, role.badge()))
                 .child(agent_label(agent))
                 .child(button())
                 .child(button())
@@ -762,6 +873,6 @@ mod tests {
         });
         let seen = seen.borrow();
         let end = seen.last().expect("buttons").right();
-        assert!(end <= px(windows::MIN_WINDOW), "{seen:?}");
+        assert!(end <= px(windows::MIN_WINDOW + ROLE_ROOM), "{seen:?}");
     }
 }

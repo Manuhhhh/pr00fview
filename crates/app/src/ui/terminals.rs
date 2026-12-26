@@ -2,7 +2,9 @@
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
 mod agent_view;
 mod dock;
-pub(in crate::ui) use dock::{Typed, footer_button, quoted};
+pub(in crate::ui) use dock::{Typed, footer_button, quoted, tool_button};
+#[cfg(test)]
+pub(in crate::ui) use view::Role;
 mod energy;
 mod grid;
 mod host;

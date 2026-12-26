@@ -9,7 +9,7 @@ use super::commands::{Mark, mark_view};
 use super::extensions::{FLINT, Programs};
 use super::settings::zpx;
 use super::style::*;
-use super::terminals::{footer_button, quoted};
+use super::terminals::{quoted, tool_button};
 use super::theme::ink;
 use super::{Context, ReviewView, tr};
 use gpui::{
@@ -345,6 +345,8 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Build, Run, Check, Tests and Lint, as far as each can be done: the square buttons of
+    /// the bar of open files.
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
         let lintable = self.editor.as_ref().is_some_and(|d| self.lintable(&d.path));
@@ -392,7 +394,7 @@ impl ReviewView {
                 ink::amber(),
             ),
         ];
-        let mut buttons: Vec<Div> = kinds
+        kinds
             .into_iter()
             .filter_map(|(kind, of_extensions, id, mark, label, color)| {
                 let typed = offered
@@ -429,7 +431,7 @@ impl ReviewView {
                     v.terminals.actions_menu = (!open).then_some(kind);
                     cx.notify();
                 };
-                let caret = || div().text_color(rgb(ink::muted())).child("▴");
+                let caret = || div().text_color(rgb(ink::muted())).child("▾");
                 let split = direct.is_some() && listed;
                 // What this kind of work is doing now, or how it just ended.
                 let busy = match kind {
@@ -439,16 +441,23 @@ impl ReviewView {
                 };
                 let state = busy.then_some(Mark::Running);
                 let state = state.or_else(|| self.footer_mark(kind));
-                let button = footer_button(id, mark, label, color)
+                let button = tool_button(id, mark, label, color)
                     .when_some(state, |el, state| {
                         let turning = SharedString::from(format!("{id}-mark"));
-                        el.border_color(rgb(state.color()))
-                            .child(mark_view(state, turning))
+                        // Over the corner, so the button stays square.
+                        el.border_color(rgb(state.color())).child(
+                            mark_view(state, turning)
+                                .absolute()
+                                .right_0()
+                                .bottom_0()
+                                .text_size(zpx(9.))
+                                .line_height(zpx(10.))
+                                .bg(rgb(ink::panel())),
+                        )
                     })
                     .when(open && !split, |el| {
                         el.track_scroll(&self.terminals.actions_button)
                     })
-                    .when(direct.is_none(), |el| el.child(caret()))
                     .on_click(cx.listener(move |v, _, w, cx| match &direct {
                         Some(way) => v.take_way(way.clone(), w, cx),
                         None => toggle(v, cx),
@@ -468,9 +477,7 @@ impl ReviewView {
                 let buttons = row().child(button).children(more);
                 Some(div().relative().flex_none().child(buttons).children(menu))
             })
-            .collect();
-        buttons.extend(self.commands_button(cx));
-        buttons
+            .collect()
     }
 
     /// The list above a button, each command written out.
@@ -538,16 +545,13 @@ impl ReviewView {
                     cx.notify();
                 }
             }));
-        div()
-            .absolute()
-            .bottom(relative(1.))
-            .left_0()
-            .child(deferred(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .snap_to_window()
-                    .child(panel),
-            ))
+        // Under the button, towards the left: it sits at the right end of the top bar.
+        div().absolute().top(relative(1.)).right_0().child(deferred(
+            anchored()
+                .anchor(Anchor::TopRight)
+                .snap_to_window()
+                .child(panel),
+        ))
     }
 }
 

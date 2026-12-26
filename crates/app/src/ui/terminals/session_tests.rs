@@ -2971,3 +2971,62 @@ fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
     });
     assert!(done.get());
 }
+
+#[test]
+fn a_bar_with_workers_tells_the_orchestrator_from_them() {
+    use crate::ui::terminals::Role;
+    with_view(|v, cx| {
+        let (_, [(main, first), (worker, _)]) = connected(v, cx);
+        v.show_terminal(main, cx);
+        // Alone, there is nobody to tell apart.
+        assert_eq!(v.bar_role(main), None);
+        assert_eq!(v.window_title(), "Pr00fview");
+
+        v.terminals.sessions.set_spawner(worker, first);
+        v.terminals.sessions.rename(worker, "feat/x");
+        assert_eq!(v.bar_role(main), Some(Role::Orchestrator));
+        assert_eq!(v.bar_role(worker), Some(Role::Worker));
+        // Each says so with a word of its own, not only a color.
+        assert_ne!(Role::Orchestrator.badge(), Role::Worker.badge());
+        assert_ne!(Role::Orchestrator.color(), Role::Worker.color());
+
+        let title = v.window_title();
+        let orchestrator = format!("Pr00fview — {}: ", Role::Orchestrator.name());
+        assert!(title.starts_with(&orchestrator), "{title}");
+        v.show_terminal(worker, cx);
+        assert_eq!(v.window_title(), "Pr00fview — Worker: feat/x");
+    });
+}
+
+#[test]
+fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        assert!(v.file_bar(None, cx).is_none());
+        let entry = |label: &str, id| CommandEntry {
+            declaration: Declaration {
+                id,
+                folder: "terminals".into(),
+                label: label.into(),
+                command: format!("make {label}"),
+                overrides: false,
+                approved: true,
+                longest: None,
+                last: None,
+            },
+            run: None,
+            log: None,
+        };
+        // A custom command stays in the footer's list.
+        host.answer([Update::Commands(vec![entry("deploy", 1)], Limit::default())]);
+        v.poll_terminals(cx);
+        assert_eq!(v.action_buttons(cx).len(), 0);
+        assert!(v.file_bar(None, cx).is_none());
+
+        let both = vec![entry("deploy", 1), entry("test", 2)];
+        host.answer([Update::Commands(both, Limit::default())]);
+        v.poll_terminals(cx);
+        assert_eq!(v.action_buttons(cx).len(), 1);
+        assert!(v.file_bar(None, cx).is_some());
+    });
+}

@@ -979,7 +979,8 @@ impl ReviewView {
 
     /// The bar of open files, with what concerns the one on screen at its right.
     pub(super) fn file_bar(&self, aside: Option<Div>, cx: &mut Context<Self>) -> Option<Div> {
-        if self.windows.files.is_empty() {
+        let tools = self.action_buttons(cx);
+        if self.windows.files.is_empty() && tools.is_empty() {
             return None;
         }
         let active = self.active_window();
@@ -994,7 +995,9 @@ impl ReviewView {
             all.dedup();
             all
         };
-        let mut tabs = strip("file-windows", &self.windows.files_scroll);
+        let mut tabs = strip("file-windows", &self.windows.files_scroll)
+            .h(zpx(35.))
+            .min_w(zpx(MIN_WINDOW));
         for (place, window) in self.windows.files.iter().enumerate() {
             if *window == WindowRef::Settings {
                 tabs = tabs.child(self.settings_window_tab(place, active.as_ref(), cx));
@@ -1095,12 +1098,24 @@ impl ReviewView {
         Some(
             row()
                 .flex_none()
-                .h(zpx(36.))
+                // In a narrow window the buttons go under the files instead of hiding them.
+                .flex_wrap()
+                .min_h(zpx(36.))
                 .bg(rgb(ink::panel()))
                 .border_b_1()
                 .border_color(rgb(ink::line()))
                 .child(tabs)
-                .children(aside.map(|aside| aside.flex_none().px(zpx(10.)))),
+                .children(aside.map(|aside| aside.flex_none().px(zpx(10.))))
+                .when(!tools.is_empty(), |el| {
+                    el.child(
+                        row()
+                            .flex_none()
+                            .ml_auto()
+                            .gap(zpx(4.))
+                            .px(zpx(6.))
+                            .children(tools),
+                    )
+                }),
         )
     }
 }
