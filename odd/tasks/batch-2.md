@@ -61,6 +61,9 @@ Decisions (2026-12-25, user):
 - **S46.** "y que el IDE recuerde cuantas terminales hay abiertas y cuantas con trabajo activo cada que lanza una tarea o recibe un reporte". Assumption: "recuerde" means remind the orchestrator, in the spawn output and the report notice.
 - **S47.** "tambien quiero que en estas ventanas se reduzca la cantidad de informaicon para que se pueda leer el titulo. Quiero un icono de un le agente que se usa a a la izq y terminal para las terminales, (icono de opencode, claude codex, antigravity, pi). el estado debe reflejarse en el color del icono, working = amarillo, done = verde. y listo, el resto del espacio debe ser para el titulo de la ventana, el pin y la cruz para cerrar".
 - **S48.** "me gusta mucho, pero quiero que esten agrupados arriba los oscuroos y abajo los claros y mostra 5 y 5 de cada. sumado a eso. Antes de siquiera arrancar, que salga una pantalla negra, un welcome animado con degradados o algo asi y un texto de lets personalize your experience, despues se achica y se mueve arriba y aparece la ui de la personalizacion". Assumption: two rows, five dark on top (Pr00fview, Ocean, Blood, Ember, Moss) and five light below, adding three light themes; the other dark themes stay in Settings.
+- **S49.** "run a la derecha del todo, build a su izquierda, tests a la izquierda, check a la izquierda, lint a la izquierda, esas prioridades".
+- **S50.** "Hace que cuando creas worktrees o eliminas te recuerde los worktrees que existen para que los borres." So the output of `--agents spawn` and `worktree remove` lists the existing worktrees and which can be removed.
+- **S51.** "que se use una funcion propia de pr00fview para remover los worktrees con mas seguridad, solo para asegurar que un rm -rf mal redactado no borre nada importante".
 
 ## Tasks
 
@@ -87,18 +90,20 @@ Wave A (independent):
 - T23 (S27) done, in develop
 - T24 (S28) done, in develop
 - T25 (S29, S31, S33, S34) done, in develop
-- T26 (S30) worker. running on feat/only-ai-interface
-- T27 (S32, S36, S40) worker. running on feat/agents-use-commands
-- T28 (S35) and T32 (S39) worker. running on feat/top-bars
+- T26 (S30) done, in develop
+- T27 (S32, S36, S40) done, in develop
+- T28 (S35) and T32 (S39) done, in develop
 - T29 (S37) done, in develop
 - T30 (S29, S33) done, in develop
-- T33 (user, directly to a worker: every agent message is submitted by itself) on feat/auto-send: to review
+- T33 done, in develop
 - T35 (S41, S42) inline. done, in develop
-- T36 (S43) and T31 (S38) worker. running on feat/task-click-and-dots
-- T37 (S44) and T39 (S46) worker. waits for T27, which changes the same messages
-- T38 (S45) worker. running on feat/new-terminal-menu
-- T40 (S47) worker. waits for feat/top-bars, which edits the same headers
-- T41 (S48) worker. running on feat/welcome-intro
+- T36 (S43) and T31 (S38) done, in develop
+- T37 (S44), T39 (S46) and S50 worker. running on feat/agent-reminders
+- T38 (S45) done, in develop
+- T40 (S47) worker. running on feat/compact-headers
+- T41 (S48) done, in develop
+- T42 (S49) done inline
+- T43 (S51) worker. running on feat/safe-worktree-remove
 
 Wave B:
 - T4 (S4) done, in develop
@@ -159,3 +164,5 @@ Wave C:
 - 2026-12-26 (user, verbatim): the requests quoted in S43 to S46.
 - 2026-12-26 (user, verbatim): the request quoted in S47.
 - 2026-12-26 (user, verbatim): the request quoted in S48.
+- 2026-12-26 (user, verbatim): the requests quoted in S49 and S50.
+- 2026-12-26 (user, verbatim): the request quoted in S51.
