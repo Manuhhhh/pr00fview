@@ -80,7 +80,8 @@ fn built_in_themes_are_always_offered_and_an_installed_name_replaces_one() {
     let (palettes, problems) = all(None);
     assert!(problems.is_empty(), "{problems:?}");
     let built_in = [
-        "Blood", "Ember", "Espresso", "Glacier", "Linen", "Moss", "Ocean", "Paper", "Plum",
+        "Blood", "Dawn", "Ember", "Espresso", "Glacier", "Linen", "Moss", "Ocean", "Paper", "Plum",
+        "Sage", "Sky",
     ];
     assert_eq!(names(&palettes), built_in);
 
@@ -98,4 +99,47 @@ fn built_in_themes_are_always_offered_and_an_installed_name_replaces_one() {
         ocean.colors,
         [("ui.page".to_string(), "111111".to_string())]
     );
+}
+
+#[test]
+fn the_built_in_light_themes_are_readable_and_distinct() {
+    let luminance = |color: &str| {
+        let value = u32::from_str_radix(color, 16).unwrap();
+        let channel = |shift: u32| {
+            let c = ((value >> shift) & 0xff) as f64 / 255.;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    };
+    let (palettes, _) = all(None);
+    let mut pages = Vec::new();
+    for name in ["Linen", "Paper", "Dawn", "Sky", "Sage"] {
+        let palette = palettes.iter().find(|p| p.name == name).unwrap();
+        let color = |key: &str| {
+            let found = palette.colors.iter().find(|c| c.0 == key);
+            found
+                .unwrap_or_else(|| panic!("{name}: no {key}"))
+                .1
+                .as_str()
+        };
+        let page = luminance(color("ui.page"));
+        assert!(page > 0.8, "{name} is not light");
+        pages.push(color("ui.page"));
+        let ansi = (1..=15).map(|n| format!("terminal.ansi{n}"));
+        let text = palette.colors.iter().map(|c| c.0.clone());
+        let text = text.filter(|key| key.starts_with("editor.syntax."));
+        let interface = ["text", "muted", "green", "amber", "red", "blue", "slate"];
+        let interface = interface.iter().map(|role| format!("ui.{role}"));
+        for key in ansi.chain(text).chain(interface) {
+            let ratio = (page + 0.05) / (luminance(color(&key)) + 0.05);
+            assert!(ratio >= 4.5, "{name}: {key} has contrast {ratio:.2}");
+        }
+    }
+    pages.sort_unstable();
+    pages.dedup();
+    assert_eq!(pages.len(), 5);
 }

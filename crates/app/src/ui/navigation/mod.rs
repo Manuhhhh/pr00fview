@@ -1040,6 +1040,10 @@ impl ReviewView {
         // The zoom is the window's: its keys reach no editor, program or dialog.
         let typed = &event.keystroke;
         if let Some(zoom) = settings::zoom_key(&typed.key, &typed.modifiers) {
+            // A key like any other to the first-run intro.
+            if self.welcome_open() {
+                self.end_intro(cx);
+            }
             self.apply_zoom(zoom, cx);
             window.prevent_default();
             cx.stop_propagation();

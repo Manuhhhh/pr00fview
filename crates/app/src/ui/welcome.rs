@@ -9,7 +9,8 @@ use super::theme::{self, Face, Swatch, ink};
 use super::{Context, ReviewView, ai, localize, tr};
 use gpui::{
     Animation, AnimationExt, AnyElement, Div, FontWeight, ObjectFit, RenderImage, SharedString,
-    Stateful, StyledImage, Window, div, ease_out_quint, img, prelude::*, relative, rgb,
+    Stateful, StyledImage, TextRun, Window, div, ease_in_out, ease_out_quint, img,
+    linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba,
 };
 use pr00fview_core::domain::agent::{AiFeature, Experience, WELCOME_PREFERENCE};
 use pr00fview_core::ports::picture::{BUILT_IN, BUILT_IN_PREFIX};
@@ -34,6 +35,25 @@ const EDGE_HOVER: u32 = 0x606060;
 const BODY: u32 = 0xd4d4d4;
 const BRIGHT: u32 = 0xf6f6f6;
 const QUIET: u32 = 0x999999;
+
+/// The theme step's two rows; the other themes are chosen in Settings.
+const DARK_THEMES: [&str; 5] = [DESIGNED, "Ocean", "Blood", "Ember", "Moss"];
+const LIGHT_THEMES: [&str; 5] = ["Linen", "Paper", "Dawn", "Sky", "Sage"];
+/// The designed theme, which is no palette.
+const DESIGNED: &str = "Pr00fview";
+
+/// How long the intro takes: the welcome, then its title moving into place.
+const INTRO_TIME: Duration = Duration::from_millis(3200);
+
+/// The welcome played before the first step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Intro {
+    #[default]
+    Due,
+    /// Numbered, so the timer of an intro that was ended never ends a later one.
+    Playing(u64),
+    Over,
+}
 
 /// One question of the first-run screen, and at the end the space that was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +199,8 @@ thread_local! {
     static ASK: Cell<bool> = const { Cell::new(false) };
     /// The place in `Step::ALL` of the first-run screen.
     static STEP: Cell<usize> = const { Cell::new(0) };
+    static INTRO: Cell<Intro> = const { Cell::new(Intro::Due) };
+    static INTROS: Cell<u64> = const { Cell::new(0) };
     /// The included images, read while the first-run screen is open to draw its cards.
     static PICTURES: RefCell<Vec<(String, Option<Arc<RenderImage>>)>> =
         const { RefCell::new(Vec::new()) };
@@ -202,6 +224,31 @@ pub fn ask_how_to_personalize() {
 
 fn step() -> Step {
     Step::ALL[STEP.get()]
+}
+
+fn intro_showing() -> bool {
+    INTRO.get() != Intro::Over
+}
+
+/// The themes of each row: the ones offered that are there, and the current one.
+fn theme_rows() -> [Vec<String>; 2] {
+    let (installed, chosen) = theme::palettes();
+    let there = |name: &&str| *name == DESIGNED || installed.iter().any(|n| n == name);
+    let mut rows = [DARK_THEMES, LIGHT_THEMES]
+        .map(|row| row.into_iter().filter(there).map(str::to_owned).collect());
+    let shown = |rows: &[Vec<String>; 2], name: &String| rows.iter().flatten().any(|n| n == name);
+    if let Some(name) = chosen.filter(|n| installed.contains(n) && !shown(&rows, n)) {
+        let page = Swatch::of(Some(&name), false).page;
+        let brightness: u32 = page.to_be_bytes().map(u32::from).iter().sum();
+        rows[usize::from(brightness > 382)].push(name);
+    }
+    rows
+}
+
+/// The palette of the choice `at` of the theme step; none for the designed theme.
+fn palette_at(at: usize) -> Option<String> {
+    let name = theme_rows().into_iter().flatten().nth(at)?;
+    (name != DESIGNED).then_some(name)
 }
 
 fn picture(face: Face, at: usize) -> String {
@@ -361,6 +408,7 @@ impl ReviewView {
     /// Closes the first-run screen for good, keeping what was chosen on it.
     pub(super) fn finish_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nav.welcome = false;
+        INTRO.set(Intro::Due);
         self.persist(WELCOME_PREFERENCE, DONE.into(), cx);
         window.focus(&self.focus, cx);
         self.arrange(false, window, cx);
@@ -372,8 +420,18 @@ impl ReviewView {
         }
     }
 
+    /// Skips what is left of the intro.
+    pub(super) fn end_intro(&mut self, cx: &mut Context<Self>) {
+        INTRO.set(Intro::Over);
+        cx.notify();
+    }
+
     /// The keys of the first-run screen: nothing behind it gets any.
     pub(super) fn welcome_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if intro_showing() {
+            self.end_intro(cx);
+            return;
+        }
         let at = STEP.get();
         match key {
             "escape" => self.finish_welcome(window, cx),
@@ -402,8 +460,9 @@ impl ReviewView {
     /// The choices of a step, each with its name and a line about it.
     fn welcome_options(&self, step: Step) -> Vec<(String, &'static str)> {
         match step {
-            Step::Theme => std::iter::once("Pr00fview".to_string())
-                .chain(theme::palettes().0)
+            Step::Theme => theme_rows()
+                .into_iter()
+                .flatten()
                 .map(|name| (name, ""))
                 .collect(),
             Step::Preset => vec![
@@ -458,13 +517,10 @@ impl ReviewView {
                 .map(|at| at + 1),
         };
         match step {
-            Step::Theme => match theme::palettes().1 {
-                None => Some(0),
-                Some(chosen) => {
-                    let names = theme::palettes().0;
-                    names.iter().position(|n| *n == chosen).map(|at| at + 1)
-                }
-            },
+            Step::Theme => {
+                let chosen = theme::palettes().1.unwrap_or_else(|| DESIGNED.into());
+                theme_rows().iter().flatten().position(|n| *n == chosen)
+            }
             Step::Preset if theme::high_contrast() => Some(2),
             Step::Preset => scenery.filter(|at| *at < 2),
             Step::Background => scenery,
@@ -485,12 +541,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         match step {
-            Step::Theme => {
-                let name = at
-                    .checked_sub(1)
-                    .and_then(|at| theme::palettes().0.into_iter().nth(at));
-                self.choose_palette(name, cx);
-            }
+            Step::Theme => self.choose_palette(palette_at(at), cx),
             Step::Preset => {
                 let preset = [Preset::Plain, Preset::Scenery, Preset::Contrast][at];
                 self.apply_preset(preset, cx);
@@ -616,10 +667,7 @@ impl ReviewView {
         }
         match step {
             Step::Theme => {
-                let name = at
-                    .checked_sub(1)
-                    .and_then(|at| theme::palettes().0.into_iter().nth(at));
-                scene.colors = Swatch::of(name.as_deref(), theme::high_contrast());
+                scene.colors = Swatch::of(palette_at(at).as_deref(), theme::high_contrast());
             }
             Step::Preset => {
                 scene.colors = Swatch::of(theme::palettes().1.as_deref(), at == 2);
@@ -645,72 +693,89 @@ impl ReviewView {
     fn welcome_cards(&self, at_step: Step, cx: &mut Context<Self>) -> Div {
         let chosen = self.welcome_chosen(at_step);
         let base = self.welcome_scene();
-        let cards =
-            self.welcome_options(at_step)
-                .into_iter()
-                .enumerate()
-                .map(|(at, (name, about))| {
-                    let selected = chosen == Some(at);
-                    let scene = self.welcome_option_scene(at_step, at, &base);
-                    div()
-                        .id(("welcome-option", at))
-                        .flex_none()
-                        .w(zpx(216.))
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(zpx(8.))
-                        .p(zpx(8.))
-                        .border_2()
-                        .border_color(rgb(if selected { BRIGHT } else { EDGE }))
-                        .rounded(zpx(10.))
-                        .bg(rgb(if selected { CARD_HOVER } else { CARD }))
-                        .cursor_pointer()
-                        .when(!selected, |el| {
-                            el.hover(|s| s.border_color(rgb(EDGE_HOVER)).bg(rgb(CARD_HOVER)))
-                        })
-                        .child(drawing(&scene, 116., 1.))
-                        .child(
-                            row()
-                                .gap(zpx(6.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(BRIGHT))
-                                        .child(name),
-                                )
-                                .when(selected, |el| {
-                                    el.child(
-                                        div()
-                                            .flex_none()
-                                            .size(zpx(8.))
-                                            .rounded_full()
-                                            .bg(rgb(BRIGHT)),
-                                    )
-                                }),
-                        )
-                        .when(!about.is_empty(), |el| {
-                            el.child(
+        // The themes are two rows of five: smaller cards, that share the width.
+        let themes = at_step == Step::Theme;
+        let mut cards: Vec<_> = self
+            .welcome_options(at_step)
+            .into_iter()
+            .enumerate()
+            .map(|(at, (name, about))| {
+                let selected = chosen == Some(at);
+                let scene = self.welcome_option_scene(at_step, at, &base);
+                div()
+                    .id(("welcome-option", at))
+                    .map(|el| match themes {
+                        true => el
+                            .flex_grow(1.)
+                            .flex_basis(zpx(96.))
+                            .min_w_0()
+                            .max_w(zpx(164.))
+                            .p(zpx(5.)),
+                        false => el.flex_none().w(zpx(216.)).max_w_full().p(zpx(8.)),
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(8.))
+                    .border_2()
+                    .border_color(rgb(if selected { BRIGHT } else { EDGE }))
+                    .rounded(zpx(10.))
+                    .bg(rgb(if selected { CARD_HOVER } else { CARD }))
+                    .cursor_pointer()
+                    .when(!selected, |el| {
+                        el.hover(|s| s.border_color(rgb(EDGE_HOVER)).bg(rgb(CARD_HOVER)))
+                    })
+                    .child(match themes {
+                        true => drawing(&scene, 68., 0.65),
+                        false => drawing(&scene, 116., 1.),
+                    })
+                    .child(
+                        row()
+                            .gap(zpx(6.))
+                            .child(
                                 div()
-                                    .text_size(zpx(12.))
-                                    .line_height(zpx(18.))
-                                    .text_color(rgb(QUIET))
-                                    .child(about),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(BRIGHT))
+                                    .child(name),
                             )
-                        })
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            v.welcome_choose(at_step, at, window, cx)
-                        }))
-                });
-        row()
-            .flex_wrap()
-            .items_stretch()
-            .justify_center()
-            .gap(zpx(12.))
+                            .when(selected, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .size(zpx(8.))
+                                        .rounded_full()
+                                        .bg(rgb(BRIGHT)),
+                                )
+                            }),
+                    )
+                    .when(!about.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(zpx(12.))
+                                .line_height(zpx(18.))
+                                .text_color(rgb(QUIET))
+                                .child(about),
+                        )
+                    })
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.welcome_choose(at_step, at, window, cx)
+                    }))
+            })
+            .collect();
+        let line = || row().flex_wrap().items_stretch().justify_center().w_full();
+        if !themes {
+            return line().gap(zpx(12.)).children(cards);
+        }
+        let light = cards.split_off(theme_rows()[0].len());
+        div()
             .w_full()
-            .children(cards)
+            .flex()
+            .flex_col()
+            .gap(zpx(8.))
+            .child(line().gap(zpx(8.)).children(cards))
+            .child(line().gap(zpx(8.)).children(light))
     }
 
     /// What was chosen, each line leading back to its step.
@@ -768,6 +833,7 @@ impl ReviewView {
             return None;
         }
         self.welcome_pictures(cx);
+        let intro = self.welcome_intro(window, cx);
         let at = STEP.get();
         let current = step();
         let ready = current == Step::Ready;
@@ -778,10 +844,16 @@ impl ReviewView {
             .gap(zpx(12.))
             .px(zpx(20.))
             .py(zpx(14.))
-            .child(div().flex_1().min_w_0().text_color(rgb(QUIET)).child(tr(
-                "Personalicemos tu experiencia",
-                "Let's personalize your experience",
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(zpx(TITLE_LINE))
+                    .text_color(rgb(QUIET))
+                    // The intro's title is still on its way here.
+                    .when(intro.is_some(), |el| el.invisible())
+                    .child(title()),
+            )
             .when(!ready, |el| {
                 el.child(
                     button("welcome-skip", tr("Omitir", "Skip"), false)
@@ -794,6 +866,8 @@ impl ReviewView {
         let room = f32::from(window.viewport_size().height) / zf(1.);
         let tall = if ready {
             (room - 420.).clamp(150., 340.)
+        } else if current == Step::Theme {
+            (room - 560.).clamp(96., 220.)
         } else {
             (room - 470.).clamp(120., 244.)
         };
@@ -910,9 +984,138 @@ impl ReviewView {
                                 .child(fade(format!("welcome-page-{at}"), page, 0., 10.)),
                         ),
                 )
-                .child(footer),
+                .child(footer)
+                .children(intro),
         )
     }
+
+    /// The welcome over the first step: on black, its title over moving gradients, which
+    /// then shrinks into the header while the screen under it shows. It animates once, so
+    /// nothing keeps asking for frames; with reduced motion there is none.
+    fn welcome_intro(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if reduced_motion() {
+            INTRO.set(Intro::Over);
+        }
+        let play = match INTRO.get() {
+            Intro::Over => return None,
+            Intro::Playing(play) => play,
+            Intro::Due => {
+                let play = INTROS.get() + 1;
+                INTROS.set(play);
+                INTRO.set(Intro::Playing(play));
+                let timer = cx.background_executor().timer(INTRO_TIME);
+                cx.spawn(async move |this, cx| {
+                    timer.await;
+                    this.update(cx, |v, cx| {
+                        if INTRO.get() == Intro::Playing(play) {
+                            v.end_intro(cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                play
+            }
+        };
+
+        let style = window.text_style();
+        let text = SharedString::from(title());
+        let small = f32::from(style.font_size.to_pixels(window.rem_size()));
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(text.clone(), px(small), &[run], None);
+        let per_size = f32::from(line.width) / small;
+        let view = window.viewport_size();
+        let (width, height) = (f32::from(view.width), f32::from(view.height));
+        // As large as asked, or as the window lets it be in one line.
+        let large = (40. * zf(1.)).min((width - 48. * zf(1.)) / per_size);
+        // Where the header draws its title, which shares its row with the Skip button.
+        let left = 20. * zf(1.);
+        let top = (14. + (32. - TITLE_LINE) / 2.) * zf(1.) + 1.;
+        let end_line = TITLE_LINE * zf(1.);
+
+        let phase = |done: f32, from: f32, to: f32| ((done - from) / (to - from)).clamp(0., 1.);
+        let turn = Animation::new(INTRO_TIME);
+        let frames = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .with_animation(("welcome-intro-frames", play), turn, move |el, done| {
+                let moved = ease_in_out(phase(done, 0.68, 1.));
+                let shown = ease_out_quint()(phase(done, 0.14, 0.42));
+                let glow = phase(done, 0.04, 0.34) * (1. - moved);
+                let layer = || div().absolute().top_0().left_0().size_full();
+                let wash = |angle: f32, color: u32, reach: f32| {
+                    layer().opacity(glow).bg(linear_gradient(
+                        angle + 110. * done,
+                        linear_color_stop(rgba(color << 8 | 0x8c), 0.),
+                        linear_color_stop(rgba(color << 8), reach),
+                    ))
+                };
+                let size = large + (small - large) * moved;
+                let tall = large * 1.4 + (end_line - large * 1.4) * moved;
+                let from_left = (width - per_size * size) / 2.;
+                let from_top = (height - tall) / 2. + 14. * zf(1.) * (1. - shown);
+                let tone =
+                    |from: u32, to: u32| (from as f32 + (to as f32 - from as f32) * moved) as u32;
+                let gray = tone(BRIGHT & 0xff, QUIET & 0xff);
+                el.child(layer().opacity(1. - moved).bg(rgb(0x000000)))
+                    .child(wash(110., 0x5b3bd6, 0.7))
+                    .child(wash(290., 0x0f9d8f, 0.6))
+                    .child(wash(20., 0xc0417a, 0.4))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(from_left + (left - from_left) * moved))
+                            .top(px(from_top + (top - from_top) * moved))
+                            .whitespace_nowrap()
+                            .text_size(px(size))
+                            .line_height(px(tall))
+                            .opacity(shown)
+                            .text_color(rgb(gray * 0x010101))
+                            .child(text.clone()),
+                    )
+            });
+        Some(
+            div()
+                .id("welcome-intro")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .child(frames)
+                // Any press ends the intro; this one says so.
+                .child(div().absolute().top(zpx(14.)).right(zpx(20.)).child(button(
+                    "welcome-intro-skip",
+                    tr("Omitir", "Skip"),
+                    false,
+                )))
+                .on_any_mouse_down(cx.listener(|v, _, _, cx| {
+                    cx.stop_propagation();
+                    v.end_intro(cx);
+                })),
+        )
+    }
+}
+
+/// The height of the header's title line, where the intro's title lands.
+const TITLE_LINE: f32 = 24.;
+
+fn title() -> &'static str {
+    tr(
+        "Personalicemos tu experiencia",
+        "Let's personalize your experience",
+    )
 }
 
 /// `content` coming in from `from` opacity and `rise` pixels below, once per `id`; as it is
@@ -1292,6 +1495,7 @@ mod tests {
                     .update(cx, |v, window, cx| {
                         set_stored(None, None);
                         v.nav.welcome = true;
+                        v.end_intro(cx);
                         assert_eq!(step(), Step::Theme);
                         v.welcome_key("backspace", window, cx);
                         assert_eq!(step(), Step::Theme);
@@ -1339,6 +1543,9 @@ mod tests {
                         // Asked for again, it starts over, and Escape skips from any step.
                         v.nav.welcome = true;
                         assert_eq!(step(), Step::Theme);
+                        // The intro plays again, and takes the first key.
+                        v.welcome_key("escape", window, cx);
+                        assert!(v.welcome_open() && !intro_showing());
                         v.welcome_key("enter", window, cx);
                         v.welcome_key("escape", window, cx);
                         assert!(!v.welcome_open());
@@ -1413,5 +1620,67 @@ mod tests {
             .detach();
         });
         assert!(done.get());
+    }
+
+    #[test]
+    fn the_intro_takes_the_first_key_ends_on_its_own_and_reduced_motion_has_none() {
+        let done = std::rc::Rc::new(Cell::new(false));
+        let ran = done.clone();
+        gpui_platform::headless().run(move |cx| {
+            let view = cx.new(|cx| plain_view(Path::new("welcome-intro"), "", cx));
+            let shown = view.clone();
+            let open = cx.open_window(Default::default(), move |_, _| shown);
+            cx.spawn(async move |cx| {
+                let window = open.await.expect("window");
+                window
+                    .update(cx, |v, window, cx| {
+                        set_stored(None, None);
+                        v.nav.welcome = true;
+                        assert!(v.welcome_view(window, cx).is_some());
+                        assert!(intro_showing());
+                        // The key only ends the intro: it neither skips nor advances.
+                        v.welcome_key("escape", window, cx);
+                        assert!(!intro_showing() && v.welcome_open());
+                        assert_eq!(step(), Step::Theme);
+                        assert!(v.welcome_view(window, cx).is_some() && !intro_showing());
+
+                        v.finish_welcome(window, cx);
+                        v.nav.welcome = true;
+                        super::super::settings::set_reduced_motion(true);
+                        assert!(v.welcome_view(window, cx).is_some() && !intro_showing());
+                        super::super::settings::set_reduced_motion(false);
+
+                        v.finish_welcome(window, cx);
+                        v.nav.welcome = true;
+                        assert!(v.welcome_view(window, cx).is_some() && intro_showing());
+                    })
+                    .unwrap();
+                let wait = INTRO_TIME + Duration::from_millis(500);
+                cx.background_executor().timer(wait).await;
+                assert!(!intro_showing());
+                ran.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(done.get());
+    }
+
+    #[test]
+    fn the_theme_step_shows_five_dark_over_five_light_and_the_current_one() {
+        let dark = ["Pr00fview", "Ocean", "Blood", "Ember", "Moss"];
+        let light = ["Linen", "Paper", "Dawn", "Sky", "Sage"];
+        assert!(theme::set_palettes(verify_core::palettes::all(None).0).is_empty());
+        theme::choose_palette(None);
+        assert_eq!(theme_rows(), [dark.to_vec(), light.to_vec()]);
+        theme::choose_palette(Some("Sage"));
+        assert_eq!(theme_rows(), [dark.to_vec(), light.to_vec()]);
+        // A theme kept for Settings is shown while it is the current one.
+        theme::choose_palette(Some("Plum"));
+        assert_eq!(theme_rows()[0], [&dark[..], &["Plum"]].concat());
+        assert_eq!(theme_rows()[1], light);
+        theme::choose_palette(None);
+        theme::set_palettes(Vec::new());
+        assert_eq!(theme_rows(), [vec!["Pr00fview"], Vec::new()]);
     }
 }
