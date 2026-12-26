@@ -4,7 +4,7 @@
 use super::{Client, Name, Service, Work, ring};
 use crate::{
     acp, attachments, claude_sessions, platform,
-    terminal::{agents::TERMINAL_VARIABLE, endpoint, wire},
+    terminal::{agents, agents::TERMINAL_VARIABLE, endpoint, wire},
 };
 use pr00fview_core::{
     domain::{
@@ -18,6 +18,7 @@ use pr00fview_core::{
     },
 };
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
     time::Instant,
@@ -50,6 +51,8 @@ pub(super) struct Integrated {
     pub(super) planning: bool,
     /// What a change of planning says to the agent along with its next prompt.
     pub(super) owed: Option<&'static str>,
+    /// Prompts that came while it could take none, in the order they came.
+    queued: VecDeque<String>,
 }
 
 impl Integrated {
@@ -124,7 +127,7 @@ impl Service {
                 first,
             } => self.start_agent(id, (list.into(), tab), &cwd, agent, first, &[]),
             AgentCommand::Prompt { tab, text } => {
-                self.say(&(list.into(), tab), &text);
+                self.say_or_keep(&(list.into(), tab), &text);
             }
             AgentCommand::Answer { tab, ask, choice } => {
                 self.act(&(list.into(), tab), |conversation, session| {
@@ -162,11 +165,8 @@ impl Service {
         // A first prompt still to be given goes to the new one.
         let first = held.first.clone();
         let planning = held.planning;
-        // A conversation that starts over has to be told again; a change not told stands.
-        let owed = match &resume {
-            None => planning.then_some(super::orchestration::PLAN),
-            Some(_) => held.owed,
-        };
+        let queued = held.queued.clone();
+        let (session, owed) = (held.conversation.session.clone(), held.owed);
         // Looked for before anything ends: a conversation is not lost to an agent that
         // cannot start.
         let program = agent.command();
@@ -187,6 +187,11 @@ impl Service {
         let chosen = match claude {
             true => acp::native::claude::chosen(&options, resume.as_deref()),
             false => Vec::new(),
+        };
+        // Another conversation has to be told again; in the same one a change not told stands.
+        let owed = match resume.is_some() && resume == session {
+            true => owed,
+            false => planning.then_some(super::orchestration::PLAN),
         };
         let mut conversation = Conversation::default();
         if let Some(resume) = &resume {
@@ -209,8 +214,9 @@ impl Service {
         self.start_agent(id, name.clone(), &cwd, agent, first, &chosen);
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
-            (held.planning, held.owed) = (planning, owed);
+            (held.planning, held.owed, held.queued) = (planning, owed, queued);
             self.changed(&name, None);
+            self.announce(&name.0, &self.planning_tabs(&name.0));
         }
     }
 
@@ -284,9 +290,11 @@ impl Service {
                         state: TabState::Live,
                         planning: false,
                         owed: None,
+                        queued: VecDeque::new(),
                     },
                 );
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
+                self.announce(&name.0, &self.planning_tabs(&name.0));
                 self.changed(&name, None);
             }
             Err(error) => {
@@ -306,6 +314,32 @@ impl Service {
         let said = held.say(text);
         self.changed(name, before);
         said
+    }
+
+    /// Gives a prompt to the agent of `name` now, or once it can take it: what was written
+    /// is not lost to a turn that started meanwhile. False when it waits or nobody is there.
+    pub(super) fn say_or_keep(&mut self, name: &Name, text: &str) -> bool {
+        if self.say(name, text) {
+            return true;
+        }
+        if let Some(held) = self.agents.get_mut(name).filter(|held| held.live()) {
+            held.queued.push_back(text.to_owned());
+        }
+        false
+    }
+
+    /// The integrated agents of `list`, as other agents see them.
+    pub(super) fn integrated_peers(&self, list: &str) -> impl Iterator<Item = agents::Peer> {
+        self.agents
+            .iter()
+            .filter(move |(name, _)| name.0 == list)
+            .filter_map(|(name, held)| {
+                Some(agents::Peer {
+                    tab: name.1,
+                    presence: held.presence()?,
+                    folder: Some(held.cwd.clone()),
+                })
+            })
     }
 
     /// Lets `act` change a conversation and tell its agent.
@@ -337,12 +371,13 @@ impl Service {
         let before = held.presence();
         held.conversation.apply(happened);
         if held.conversation.phase == Phase::Ready
-            && let Some(text) = held.first.take()
+            && let Some(text) = held.first.take().or_else(|| held.queued.pop_front())
         {
             held.say(&text);
         }
         if held.conversation.phase == Phase::Over {
             held.first = None;
+            held.queued.clear();
             held.session = None;
         }
         self.changed(&name, before);
@@ -357,6 +392,7 @@ impl Service {
             held.state = TabState::Ended(code);
             held.session = None;
             self.announce(&name.0, &Update::State(name.1, TabState::Ended(code)));
+            self.announce(&name.0, &self.planning_tabs(&name.0));
             self.changed(&name, before);
         }
     }

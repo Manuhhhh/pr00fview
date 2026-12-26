@@ -34,6 +34,8 @@ pub(in crate::ui) struct Talks {
     read: HashMap<usize, (String, Rc<Vec<Block>>)>,
     /// The files to go with the next prompt of each tab.
     pub(super) attached: HashMap<u64, Vec<PathBuf>>,
+    /// Pasted images of each tab still being written.
+    saving: HashMap<u64, usize>,
     /// Messages are being read off the window's thread.
     reading: bool,
     /// The groups of tools shown whole, by the id of their first one.
@@ -386,6 +388,18 @@ impl ReviewView {
         if text.starts_with('/') && self.chat_choose(None, cx) {
             return;
         }
+        // A prompt does not leave without the image that was just pasted into it.
+        if self.terminals.talks.saving.contains_key(&tab) {
+            self.notice = Some(
+                tr(
+                    "La imagen todavía se está adjuntando",
+                    "The image is still being attached",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
         let files = self.terminals.talks.attached.get(&tab);
         let none = files.is_none_or(Vec::is_empty);
         if !ready || (text.is_empty() && none) || self.terminals.link != Link::Connected {
@@ -440,6 +454,7 @@ impl ReviewView {
         };
         let mut images = Vec::new();
         let mut files = Vec::new();
+        let mut text = false;
         for entry in cx
             .read_from_clipboard()
             .into_iter()
@@ -448,16 +463,19 @@ impl ReviewView {
             match entry {
                 ClipboardEntry::Image(image) => images.push(image),
                 ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().to_vec()),
-                ClipboardEntry::String(_) => {}
+                ClipboardEntry::String(string) => text |= !string.text().is_empty(),
             }
         }
         if images.is_empty() && files.is_empty() {
             return false;
         }
+        // The text of copied files is their paths; text beside an image is pasted too.
+        let alone = !files.is_empty() || !text;
         self.attach(tab, files, cx);
         if images.is_empty() {
             return true;
         }
+        *self.terminals.talks.saving.entry(tab).or_default() += 1;
         let save = self.services.save_attachment;
         let saved = cx.background_spawn(async move {
             images
@@ -467,20 +485,29 @@ impl ReviewView {
         });
         cx.spawn(async move |this, cx| {
             let saved = saved.await;
-            let _ = this.update(cx, |v, cx| match saved {
-                Ok(files) => v.attach(tab, files, cx),
-                Err(e) => {
-                    let why = tr(
-                        "No se pudo adjuntar la imagen",
-                        "The image was not attached",
-                    );
-                    v.notice = Some(format!("{why}: {e}"));
-                    cx.notify();
+            let _ = this.update(cx, |v, cx| {
+                let saving = &mut v.terminals.talks.saving;
+                if let Some(left) = saving.get_mut(&tab) {
+                    *left -= 1;
+                    if *left == 0 {
+                        saving.remove(&tab);
+                    }
+                }
+                match saved {
+                    Ok(files) => v.attach(tab, files, cx),
+                    Err(e) => {
+                        let why = tr(
+                            "No se pudo adjuntar la imagen",
+                            "The image was not attached",
+                        );
+                        v.notice = Some(format!("{why}: {e}"));
+                        cx.notify();
+                    }
                 }
             });
         })
         .detach();
-        true
+        alone
     }
 
     /// The files to go with the next prompt, each with a way to leave it out.

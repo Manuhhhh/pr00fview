@@ -529,7 +529,7 @@ Agent messages are shown as Markdown, and a run of tool calls takes one line tha
 | `/model`, `/effort` | Choose the model and effort it offers. Also buttons under the box. |
 | `/permissions` | **Ask**, **Accept edits** or **Plan**. None skips every permission. |
 
-Every integrated chat takes files with its next prompt: **+** picks them, and **Ctrl+V** attaches an image or files from the clipboard. Their paths are written under your message and the agent reads them from there. Pasted images are kept in `pr00fview/attachments` under your cache folder, which Claude Code may read; other agents may ask first.
+Every integrated chat takes files with its next prompt: **+** picks them, and **Ctrl+V** attaches an image or files from the clipboard. Their paths are written under your message and the agent reads them from there. Pasted images are kept in `pr00fview/attachments` under your cache folder until you delete them. Claude Code gets that folder as one of its working folders, for every project: it reads it without asking and, with **Accept edits**, may write there too. Other agents may ask first.
 
 Integrated agents can coordinate [workers](#agents-that-coordinate) and run declared commands as terminal agents do, asking the permissions their CLI asks. **Parallel planning** is a switch under their box; its instruction goes with your next prompt, out of sight, and a worker's report is sent to them as a prompt once they are idle.
 

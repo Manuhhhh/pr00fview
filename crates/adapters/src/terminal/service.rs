@@ -575,17 +575,19 @@ impl Service {
         }
         match question {
             agents::Question::List { from } => {
-                let mut reply =
-                    agents::encode_agents(names.iter().filter(|name| name.1 != from).filter_map(
-                        |name| {
-                            let terminal = self.terminals.get(name)?;
-                            Some(agents::Peer {
-                                tab: name.1,
-                                presence: terminal.presence?,
-                                folder: terminal.cwd(),
-                            })
-                        },
-                    ));
+                let terminals = names.iter().filter_map(|name| {
+                    let terminal = self.terminals.get(name)?;
+                    Some(agents::Peer {
+                        tab: name.1,
+                        presence: terminal.presence?,
+                        folder: terminal.cwd(),
+                    })
+                });
+                let integrated = self.integrated_peers(list);
+                let mut peers: Vec<agents::Peer> = terminals.chain(integrated).collect();
+                peers.retain(|peer| peer.tab != from);
+                peers.sort_by_key(|peer| peer.tab);
+                let mut reply = agents::encode_agents(peers.into_iter());
                 if self.planning_on(&(list.to_owned(), from)) {
                     reply["planning"] = true.into();
                 }
@@ -653,6 +655,12 @@ impl Service {
             .ok_or(Refusal::UnknownSender)?;
         let message = letter(agent, from, cwd.as_deref(), text);
         let to = (list.to_owned(), to);
+        if self.agents.get(&to).is_some_and(|held| held.live()) {
+            return Ok(match self.say_or_keep(&to, &message) {
+                true => agents::Told::Submitted,
+                false => agents::Told::Held,
+            });
+        }
         // Whose worker it is comes from what was recorded when it was spawned.
         let reports = self
             .terminals

@@ -37,8 +37,8 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 - [x] T9 S9 inline (task 36) commit 751f779
 - [x] T10 S10 inline, commit 30e4d01 (RED: test did not compile without poll_outside)
 - [x] T11 S11 inline (task 37) commit 2e99f23
-- [ ] T12 S12 inline
-- [ ] T13 S13 inline
+- [x] T12 S12 inline (task 39) commit 1f4e411 and its fix
+- [x] T13 S13 inline (task 40) commit 1f4e411 and its fix
 
 ## Log
 
@@ -52,3 +52,4 @@ Branch `feat/integrated-chat`; delivery `ask-on-risk`; tests with `./flint test 
 - 2026-12-26 verification: findings 1-11 fixed in ebe5b6d; suites of the three packages and lint passed.
 - L7 (2026-12-26): "[screenshot] el parallela planning sumalo al integrado cuando esta activo, solo dejalo en tasks cuando no lo esta"
 - L8 (2026-12-26): "Dale la capacidad, tambien agrega al chat integrado la posibilidad de adjuntar archivos o pegar imagenes con ctrl+v"
+- 2026-12-26 verification of 1f4e411: stuck switch, lost prompt, /resume instruction, tell to an integrated agent, text beside an image and Enter before the image was saved: fixed. The shared attachments folder is documented. /resume, Ctrl+V and early Enter have no test of their own. Visual check not done.

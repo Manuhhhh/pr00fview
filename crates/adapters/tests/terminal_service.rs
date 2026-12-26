@@ -3374,6 +3374,61 @@ fn an_integrated_agent_plans_in_parallel_spawns_a_worker_and_hears_its_report() 
 }
 
 #[test]
+fn an_integrated_agent_keeps_what_comes_while_it_works_and_drops_planning_when_it_ends() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    let terminal = sandbox.acp_log()[0]["terminal"].clone();
+    let (_, list) = terminal.as_str().unwrap().split_once(':').unwrap();
+    let mut env = sandbox.env.clone();
+    env.insert(TERMINAL_VARIABLE.into(), format!("7:{list}").into());
+    let work = sandbox.work();
+    open(&host, &mut seen, 7, &work);
+    host.send(Command::Show(Some(1)));
+
+    prompt(&host, "ask");
+    seen.reaches(&host, "the permission", |c| !c.asks.is_empty());
+    let ask = seen.conversation(1).unwrap().asks[0].id;
+    // Another agent sees it and writes to it; the user's window is a moment behind.
+    let peers = agents::list(&env).unwrap().others;
+    assert!(peers.iter().any(|peer| peer.tab == 1), "{peers:?}");
+    agents::tell(&env, 1, "from a peer").unwrap();
+    prompt(&host, "later");
+    agent(
+        &host,
+        AgentCommand::Answer {
+            tab: 1,
+            ask,
+            choice: "once".into(),
+        },
+    );
+    seen.reaches(&host, "both sent", |c| {
+        c.phase == Phase::Ready
+            && said(c).iter().any(|text| text.contains("from a peer"))
+            && said(c).contains(&"done: later")
+    });
+
+    host.send(Command::Planning { tab: 1, on: true });
+    seen.until(&host, "planning on", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::Planning(tabs) if tabs == &[1]))
+    });
+    // The first prompt takes the instruction with it.
+    prompt(&host, "told");
+    seen.reaches(&host, "it told", |c| {
+        c.phase == Phase::Ready && said(c).iter().any(|text| text.starts_with("done: told"))
+    });
+    prompt(&host, "crash");
+    seen.until(&host, "planning off with the agent", |s| {
+        let last = s.updates.iter().rev().find_map(|u| match u {
+            Update::Planning(tabs) => Some(tabs.clone()),
+            _ => None,
+        });
+        last == Some(Vec::new())
+    });
+}
+
+#[test]
 fn an_integrated_agent_takes_a_prompt_asks_the_user_and_outlives_its_window() {
     let sandbox = Sandbox::new().with_fake_acp();
     let (host, mut seen) = started(&sandbox);
