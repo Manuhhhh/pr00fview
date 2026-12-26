@@ -1,5 +1,8 @@
 use super::*;
-use crate::ui::{lsp::ServerInfo, windows::WindowRef};
+use crate::ui::{
+    lsp::{CHOICE, ServerInfo, set_stored},
+    windows::WindowRef,
+};
 use pr00fview_core::{
     domain::diagnostic::{Diagnostic, Severity},
     ports::lsp::{LanguageServer, LanguageSession, Location, Position, SyncError},
@@ -601,6 +604,81 @@ fn a_missing_server_is_offered_only_when_it_can_be_installed_and_not_declined() 
                 v.lsp.declined.insert("fake".into());
                 assert!(v.lsp_offer(cx).is_none());
             });
+            cx.quit();
+        });
+    });
+}
+
+fn two_servers(cx: &mut App) -> (Entity<ReviewView>, Arc<Log>, Arc<Log>) {
+    let (one, two) = (Arc::new(Log::default()), Arc::new(Log::default()));
+    let servers = vec![("one", one.clone()), ("two", two.clone())];
+    (fixture_of(cx, servers, true, "a.demo"), one, two)
+}
+
+fn findings(v: &ReviewView) -> usize {
+    v.lsp.document.as_ref().unwrap().findings.len()
+}
+
+#[test]
+fn a_server_left_out_is_stopped_and_all_brings_it_back() {
+    gpui_platform::headless().run(|cx| {
+        let (view, one, two) = two_servers(cx);
+        after(cx, 300, move |cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.lsp_choices(), ["one", "two"]);
+                assert_eq!(findings(v), 2);
+                v.lsp_choose(Some("two".into()), cx);
+                assert_eq!(findings(v), 1);
+                assert_eq!(v.lsp_status().as_deref(), Some("LSP: two"));
+                assert_eq!(v.unsaved[CHOICE], ".demo=two\n");
+            });
+            after(cx, 100, move |cx| {
+                assert_eq!((one.stops(), two.stops()), (1, 0));
+                open(&view, "b.demo", cx);
+                after(cx, 300, move |cx| {
+                    assert_eq!(one.starts(), 1, "it stays out of other files");
+                    view.update(cx, |v, cx| {
+                        v.lsp_choose(None, cx);
+                        assert_eq!(v.unsaved[CHOICE], "");
+                    });
+                    after(cx, 300, move |cx| {
+                        assert_eq!((one.starts(), two.starts()), (2, 1));
+                        assert_eq!(findings(view.read(cx)), 2);
+                        cx.quit();
+                    });
+                });
+            });
+        });
+    });
+}
+
+#[test]
+fn a_remembered_choice_never_starts_the_others_unless_it_is_gone() {
+    gpui_platform::headless().run(|cx| {
+        set_stored(".demo=two\n");
+        let (kept, one, two) = two_servers(cx);
+        set_stored(".demo=gone\n.other=one\n");
+        let (all, first, second) = two_servers(cx);
+        set_stored(".demo=two\n");
+        after(cx, 300, move |cx| {
+            assert_eq!((one.starts(), two.starts()), (0, 1));
+            set_stored(".demo=gone\n.other=one\n");
+            open(&all, "b.demo", cx);
+            after(cx, 300, move |_| {
+                assert_eq!((first.starts(), second.starts()), (1, 1));
+                drop((kept, all));
+            });
+            after(cx, 400, |cx| cx.quit());
+        });
+    });
+}
+
+#[test]
+fn a_single_server_leaves_nothing_to_choose() {
+    gpui_platform::headless().run(|cx| {
+        let view = fixture(cx, Arc::new(Log::default()), true, "a.demo");
+        after(cx, 100, move |cx| {
+            assert!(view.read(cx).lsp_choices().is_empty());
             cx.quit();
         });
     });

@@ -2,6 +2,7 @@
 //! opens and the project allows it. It gives diagnostics, hover and go to definition.
 //! A diagnostic is never verification evidence.
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
@@ -11,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{App, Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
+use gpui::{App, ClickEvent, Div, FontWeight, Pixels, Point, Stateful, div, prelude::*, rgb};
 use pr00fview_core::{
     domain::{completion, diagnostic::Diagnostic, files::claims, panel::Mode},
     ports::lsp::{LanguageSession, Location, Position, SyncError},
@@ -37,6 +38,37 @@ impl ServerInfo {
     fn handles(&self, file: &Path) -> bool {
         self.suffixes.iter().any(|s| claims(s, file))
     }
+}
+
+/// Name under which the server chosen for each file suffix is stored, one `suffix=id` a line.
+pub(super) const CHOICE: &str = "lsp-servers";
+
+thread_local! {
+    /// Read and written on the GPUI thread only.
+    static CHOSEN: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+pub(super) fn set_stored(stored: &str) {
+    CHOSEN.set(stored.into());
+}
+
+/// What a choice is remembered by: the extension of the file, or its name without one.
+fn suffix(file: &Path) -> String {
+    match (file.extension(), file.file_name()) {
+        (Some(extension), _) => format!(".{}", extension.to_string_lossy()),
+        (None, name) => name.map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+    }
+}
+
+/// The server chosen for `file`; none stands for all of them.
+fn chosen(file: &Path) -> Option<String> {
+    let suffix = suffix(file);
+    CHOSEN.with_borrow(|stored| {
+        stored
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find_map(|(of, id)| (of == suffix).then(|| id.to_owned()))
+    })
 }
 
 /// Typing has to pause this long before the text is sent.
@@ -90,6 +122,8 @@ pub(super) struct Lsp {
     pointed: Option<(usize, usize)>,
     pub(super) hover: Option<Hover>,
     polling: bool,
+    /// Where the list of servers to choose from is open.
+    menu: Option<Point<Pixels>>,
 }
 
 /// The word around `offset`, or the character there.
@@ -123,8 +157,27 @@ fn position(text: &str, offset: usize) -> Position {
 }
 
 impl ReviewView {
-    /// The ids of the installed servers for `file`, in order.
+    /// The ids of the servers that serve `file`, in order: the chosen one, or all of them
+    /// without a choice or when it is no longer installed and on.
     fn servers_for(&self, file: &Path) -> Vec<String> {
+        let mut all = self.handlers(file);
+        if let Some(id) = chosen(file)
+            && self.installed(file).contains(&id)
+        {
+            all.retain(|other| *other == id);
+        }
+        all
+    }
+
+    /// The servers for `file` that are on and not known to be missing.
+    fn installed(&self, file: &Path) -> Vec<String> {
+        let mut all = self.handlers(file);
+        all.retain(|id| !self.ext.missing.contains_key(id));
+        all
+    }
+
+    /// The ids of the servers for `file` that are on, in order.
+    fn handlers(&self, file: &Path) -> Vec<String> {
         self.services
             .external
             .servers
@@ -186,11 +239,121 @@ impl ReviewView {
             });
         }
         self.lsp_sync(cx);
+        self.lsp_start_wanted(cx);
+    }
+
+    /// Starts the servers of the open file that are not running.
+    pub(super) fn lsp_start_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.lsp.document.as_ref().map(|d| d.file.clone()) else {
+            return;
+        };
         for id in self.servers_for(&file) {
             if !self.lsp.slots.contains_key(&id) && !self.lsp.blocked.contains(&id) {
                 self.lsp_start(id, cx);
             }
         }
+    }
+
+    /// What can be chosen for the open file; nothing when a single server serves it.
+    pub(super) fn lsp_choices(&self) -> Vec<String> {
+        let Some((_, document)) = self.served() else {
+            return Vec::new();
+        };
+        let installed = self.installed(&document.file);
+        if installed.len() > 1 {
+            installed
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Serves the open file, and those with its suffix, with `id` alone, or with all.
+    pub(super) fn lsp_choose(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let choices = self.lsp_choices();
+        let Some(file) = self.lsp.document.as_ref().map(|d| d.file.clone()) else {
+            return;
+        };
+        if choices.is_empty() {
+            return;
+        }
+        let suffix = suffix(&file);
+        let stored = CHOSEN.with_borrow(|stored| {
+            let mut kept: String = stored
+                .lines()
+                .filter(|line| line.split_once('=').is_some_and(|(of, _)| of != suffix))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            if let Some(id) = &id {
+                kept.push_str(&format!("{suffix}={id}\n"));
+            }
+            kept
+        });
+        set_stored(&stored);
+        self.persist(CHOICE, stored, cx);
+        for other in choices {
+            if id.as_ref().is_some_and(|id| *id != other) {
+                self.stop_server(&other, cx);
+            }
+        }
+        self.lsp_open(cx);
+        cx.notify();
+    }
+
+    /// The footer entry, which opens the list when there is something to choose.
+    pub(super) fn lsp_entry(&self, status: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("lsp-status")
+            .min_w_0()
+            .flex_shrink(1.)
+            .truncate()
+            .child(status)
+            .when(!self.lsp_choices().is_empty(), |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.text_color(rgb(ink::white())))
+                    .on_click(cx.listener(|v, event: &ClickEvent, _, cx| {
+                        v.lsp.menu = Some(event.position());
+                        cx.notify();
+                    }))
+            })
+    }
+
+    /// The servers of the open file, to choose one or all.
+    pub(super) fn lsp_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let at = self.lsp.menu?;
+        let choices = self.lsp_choices();
+        let current = chosen(&self.served()?.1.file).filter(|id| choices.contains(id));
+        if choices.is_empty() {
+            return None;
+        }
+        let all = (None, tr("Todos", "All").to_owned());
+        let servers = choices
+            .into_iter()
+            .map(|id| (Some(id.clone()), self.server_name(&id).to_owned()));
+        let entries = std::iter::once(all)
+            .chain(servers)
+            .enumerate()
+            .map(|(at, (id, name))| {
+                let mark = if id == current { "✓ " } else { "   " };
+                menu_entry(("lsp-choice", at), format!("{mark}{name}"), true).on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        v.lsp.menu = None;
+                        v.lsp_choose(id.clone(), cx);
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        let panel = menu_panel("lsp-menu")
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.lsp.menu = None;
+                cx.notify();
+            }))
+            .children(entries);
+        Some(context_menu(at, panel))
+    }
+
+    fn server_name<'a>(&'a self, id: &'a str) -> &'a str {
+        let info = self.services.external.servers.iter().find(|s| s.id == id);
+        info.map_or(id, |s| s.name.as_str())
     }
 
     /// Stops the servers that were turned off and starts those of the open file.
@@ -483,8 +646,7 @@ impl ReviewView {
             .slots
             .iter()
             .map(|(id, slot)| {
-                let info = self.services.external.servers.iter().find(|s| &s.id == id);
-                let name = info.map_or(id.as_str(), |s| s.name.as_str());
+                let name = self.server_name(id);
                 let note = match slot {
                     Slot::Starting { .. } => tr(" (iniciando…)", " (starting…)"),
                     Slot::Running(session) if session.problem().is_none() => "",
@@ -494,7 +656,15 @@ impl ReviewView {
             })
             .collect();
         states.sort();
-        let states: Vec<String> = states.into_iter().map(|(_, state)| state).collect();
+        let mut states: Vec<String> = states.into_iter().map(|(_, state)| state).collect();
+        // A chosen server that is not allowed here would take the way back with it.
+        if states.is_empty()
+            && !self.lsp_choices().is_empty()
+            && let Some(id) = self.served().and_then(|(_, d)| chosen(&d.file))
+        {
+            let name = self.server_name(&id);
+            states.push(format!("{name}{}", tr(" (sin iniciar)", " (not running)")));
+        }
         (!states.is_empty()).then(|| format!("LSP: {}", states.join(", ")))
     }
 
@@ -577,6 +747,7 @@ impl ReviewView {
     /// Stops every server, off the UI thread: the workspace is being left.
     pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
         self.lsp_leave();
+        self.lsp.menu = None;
         self.lsp.blocked.clear();
         let ids: Vec<String> = self.lsp.slots.keys().cloned().collect();
         for id in ids {

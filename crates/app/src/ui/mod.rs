@@ -2763,8 +2763,7 @@ impl ReviewView {
             .text_color(rgb(ink::muted()))
             .text_size(zpx(12.))
             .when_some(self.lsp_status(), |el, status| {
-                el.child(div().min_w_0().flex_shrink(1.).truncate().child(status))
-                    .child(separator())
+                el.child(self.lsp_entry(status, cx)).child(separator())
             })
             .when(wide && count > 0 && contracts, |el| {
                 el.children(self.function_counts().map(|(state, n, label)| {
@@ -3083,6 +3082,7 @@ impl Render for ReviewView {
             .children(self.explorer_menu(cx))
             .children(self.item_menu(cx))
             .children(self.editor_menu(cx))
+            .children(self.lsp_menu(cx))
             .children(self.rename_field(cx))
             .children(self.window_menu(cx))
             .children(self.sound_modal(window, cx))
@@ -3153,6 +3153,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     if let Ok(chosen) = stored(sounds::SOUNDS) {
         sounds::set_stored(&chosen);
     }
+    lsp::set_stored(&stored(lsp::CHOICE).unwrap_or_default());
     if let Ok(chosen) = stored(keys::KEYS) {
         keys::set_stored(&chosen);
     }
