@@ -189,7 +189,6 @@ pub(super) struct Terminals {
     pub(super) actions_button: ScrollHandle,
     /// The declared commands, as the service last told them.
     pub(super) commands: Vec<pr00fview_core::ports::terminal::CommandEntry>,
-    pub(super) command_limit: pr00fview_core::domain::commands::Limit,
     /// The list of declared commands is open above its button.
     pub(super) commands_open: bool,
     /// The service takes every declared command as approved.
@@ -266,7 +265,6 @@ impl Terminals {
             actions_menu: None,
             actions_button: ScrollHandle::new(),
             commands: Vec::new(),
-            command_limit: Default::default(),
             commands_open: false,
             yolo: false,
             commands_button: ScrollHandle::new(),

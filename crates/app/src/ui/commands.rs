@@ -1,6 +1,6 @@
-//! The commands agents declared: the footer button that lists them with what each does, and
-//! the only place where one is approved. What is shown here is what an agent wrote, so each
-//! command is written out whole before the user says yes to it.
+//! The commands agents declared: the monitor that shows what they are doing, and the footer's
+//! Permissions button, the only place where one is approved. What is shown here is what an agent
+//! wrote, so each command is written out whole before the user says yes to it.
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,9 +12,10 @@ use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{
     Anchor, Div, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*, relative, rgb,
+    rgba,
 };
 use pr00fview_core::domain::agent::AiFeature;
-use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
+use pr00fview_core::domain::commands::{Declaration, Kind, Outcome};
 use pr00fview_core::ports::terminal::{Command, CommandAction, CommandEntry};
 
 /// How long the end of a run stays marked.
@@ -83,10 +84,6 @@ pub(super) fn mark_view(mark: Mark, id: impl Into<gpui::ElementId>) -> Div {
     }
 }
 
-/// One step of the margin and of the floor.
-const MARGIN_STEP: u32 = 10;
-const FLOOR_STEP: Duration = Duration::from_secs(30);
-
 fn took(duration: Duration) -> String {
     let seconds = duration.as_secs();
     match seconds / 60 {
@@ -119,11 +116,18 @@ fn state(entry: &CommandEntry) -> (String, u32) {
     }
     match entry.declaration.last {
         None => (tr("Aprobado", "Approved").into(), ink::muted()),
-        Some(Outcome::Passed(time)) => {
+        Some(outcome) => result(outcome),
+    }
+}
+
+/// How a run ended and how long it took, with its color.
+fn result(outcome: Outcome) -> (String, u32) {
+    match outcome {
+        Outcome::Passed(time) => {
             let time = took(time);
             (localize!("Pasó · {time}", "Passed · {time}"), ink::green())
         }
-        Some(Outcome::Failed(code, time)) => {
+        Outcome::Failed(code, time) => {
             let time = took(time);
             let code = code.map_or_else(String::new, |c| format!(" ({c})"));
             (
@@ -131,7 +135,7 @@ fn state(entry: &CommandEntry) -> (String, u32) {
                 ink::red(),
             )
         }
-        Some(Outcome::Stopped(time)) => {
+        Outcome::Stopped(time) => {
             let time = took(time);
             (
                 localize!("Detenido · {time}", "Stopped · {time}"),
@@ -141,7 +145,117 @@ fn state(entry: &CommandEntry) -> (String, u32) {
     }
 }
 
+/// Where the monitor lists a command: running, queued or with a result. One that never
+/// ran has nothing to watch.
+fn phase(entry: &CommandEntry) -> Option<usize> {
+    match entry.run {
+        Some(run) if run.running => Some(0),
+        Some(_) => Some(1),
+        None => entry.declaration.last.map(|_| 2),
+    }
+}
+
+/// What declared commands may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Level {
+    /// None is declared, approved or run.
+    Blocked,
+    /// Each new or changed line waits for a yes.
+    Ask,
+    /// Yolo mode: every one runs.
+    AllowAll,
+}
+
+impl Level {
+    const ALL: [Self; 3] = [Self::Blocked, Self::Ask, Self::AllowAll];
+
+    fn of(allowed: bool, yolo: bool) -> Self {
+        // With the feature off the service refuses every command, yolo or not.
+        match (allowed, yolo) {
+            (false, _) => Self::Blocked,
+            (true, false) => Self::Ask,
+            (true, true) => Self::AllowAll,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Blocked => tr("Bloqueado", "Blocked"),
+            Self::Ask => tr("Preguntar", "Ask"),
+            Self::AllowAll => tr("Permitir todo", "Allow all"),
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Self::Blocked => tr(
+                "Nada nuevo se declara, aprueba ni corre",
+                "Nothing new is declared, approved or run",
+            ),
+            Self::Ask => tr(
+                "Cada comando nuevo o modificado pide un sí",
+                "Each new or changed command needs a yes",
+            ),
+            Self::AllowAll => tr(
+                "Todo comando declarado corre sin preguntar",
+                "Every declared command runs without asking",
+            ),
+        }
+    }
+
+    fn color(self) -> u32 {
+        match self {
+            Self::Blocked => ink::muted(),
+            Self::Ask => ink::green(),
+            Self::AllowAll => ink::red(),
+        }
+    }
+}
+
 impl ReviewView {
+    fn permission_level(&self) -> Level {
+        Level::of(super::ai::enabled(AiFeature::Commands), self.terminals.yolo)
+    }
+
+    /// Blocked is the feature switched off, which the service obeys, and allowing all is yolo.
+    pub(super) fn choose_level(&mut self, level: Level, cx: &mut Context<Self>) {
+        let allowed = level != Level::Blocked;
+        // Another window may have chosen since this one last read them.
+        self.load_ai_choices();
+        // The stored choice first: the service reads it before it takes a yolo.
+        let switched = super::ai::enabled(AiFeature::Commands) != allowed;
+        if switched {
+            // Switching them off ends what waits, too.
+            self.toggle_feature(AiFeature::Commands, cx);
+        }
+        if !allowed {
+            if !switched {
+                self.end_commands(cx);
+            }
+        } else {
+            let yolo = level == Level::AllowAll && super::ai::enabled(AiFeature::Commands);
+            if self.terminals.yolo != yolo {
+                self.ask_commands(CommandAction::Yolo(yolo), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// With declared commands off, yolo ends and nothing that waits gets to start.
+    pub(super) fn end_commands(&mut self, cx: &mut Context<Self>) {
+        if self.terminals.yolo {
+            self.ask_commands(CommandAction::Yolo(false), cx);
+        }
+        let queued = self.terminals.commands.iter();
+        let queued: Vec<_> = queued
+            .filter(|e| e.run.is_some_and(|run| !run.running))
+            .map(|e| e.declaration.id)
+            .collect();
+        for id in queued {
+            self.ask_commands(CommandAction::Stop(id), cx);
+        }
+    }
+
     /// The approved command that the button of `kind` runs: the one of the open project.
     pub(super) fn declared_for(&self, kind: Kind) -> Option<&CommandEntry> {
         let root = self.root.as_ref()?;
@@ -185,12 +299,7 @@ impl ReviewView {
     }
 
     /// Takes what the service told, noting the runs that just ended.
-    pub(super) fn hear_commands(
-        &mut self,
-        entries: Vec<CommandEntry>,
-        limit: Limit,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn hear_commands(&mut self, entries: Vec<CommandEntry>, cx: &mut Context<Self>) {
         for entry in &entries {
             let id = entry.declaration.id;
             let before = self
@@ -232,7 +341,6 @@ impl ReviewView {
         }
         self.terminals.commands = entries;
         self.terminals.commands_heard = true;
-        self.terminals.command_limit = limit;
     }
 
     /// Running, else queued, else how the latest run of those `of` picks just ended.
@@ -264,7 +372,8 @@ impl ReviewView {
     /// What the Commands view shows, apart from the time passing; `None` before the service
     /// told.
     pub(super) fn commands_digest(&self) -> Option<(u64, u64)> {
-        let shown = self.terminals.commands.iter().map(|e| {
+        let listed = self.terminals.commands.iter();
+        let shown = listed.filter(|e| phase(e).is_some()).map(|e| {
             let declared = &e.declaration;
             let run = e.run.map(|run| (run.running, run.overdue));
             format!(
@@ -273,7 +382,6 @@ impl ReviewView {
                     declared.id,
                     &declared.label,
                     &declared.command,
-                    declared.approved,
                     run,
                     declared.last
                 )
@@ -301,22 +409,13 @@ impl ReviewView {
         }
     }
 
-    /// The declared commands beside the terminal: what runs and waits first, then what
-    /// needs a yes, then how the others last ended.
+    /// The monitor beside the terminal: what runs, what waits and how the others ended.
+    /// Approving stays in the footer's Permissions.
     pub(super) fn commands_beside(&self, cx: &mut Context<Self>) -> Div {
-        let on = super::ai::enabled(AiFeature::Commands);
-        let all = &self.terminals.commands;
-        let section = |e: &CommandEntry| match e.run {
-            Some(run) if run.running => 0,
-            Some(_) => 1,
-            None if on && !e.declaration.approved => 2,
-            None => 3,
-        };
         let titles = [
             tr("En ejecución", "Running"),
             tr("En cola", "Queued"),
-            tr("Por aprobar", "To approve"),
-            tr("Últimas corridas", "Last runs"),
+            tr("Resultados", "Results"),
         ];
         let mut list = div()
             .id("beside-commands")
@@ -326,11 +425,14 @@ impl ReviewView {
             .min_h_0()
             .overflow_y_scroll()
             .py(zpx(4.));
+        let mut empty = true;
         for (at, title) in titles.into_iter().enumerate() {
-            let found: Vec<_> = all.iter().filter(|e| section(e) == at).collect();
+            let all = self.terminals.commands.iter();
+            let found: Vec<_> = all.filter(|e| phase(e) == Some(at)).collect();
             if found.is_empty() {
                 continue;
             }
+            empty = false;
             list = list.child(
                 div()
                     .flex_none()
@@ -341,45 +443,98 @@ impl ReviewView {
                     .child(title),
             );
             for entry in found {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .mx(zpx(8.))
-                        .mt(zpx(6.))
-                        .rounded(zpx(6.))
-                        .border_1()
-                        .border_color(rgb(ink::line()))
-                        .child(self.command_row(entry, cx)),
-                );
+                list = list.child(self.run_card(entry, cx));
             }
         }
-        if all.is_empty() {
-            return div().flex_1().min_h_0().child(self.yolo_row(cx)).child(
+        if empty {
+            list = list.child(
                 div()
                     .p(zpx(12.))
                     .text_color(rgb(ink::muted()))
-                    .child(tr("Sin comandos declarados", "No declared commands")),
+                    .child(tr("Todavía no corrió nada", "Nothing has run yet")),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(list.child(self.yolo_row(cx)).child(self.limit_row(cx)))
+        div().flex().flex_col().flex_1().min_h_0().child(list)
     }
 
-    /// Shown once something was declared. With the feature off it stays only while something
-    /// runs, so that it can be stopped.
+    /// One command of the monitor, tinted with the color of how it is doing.
+    fn run_card(&self, entry: &CommandEntry, cx: &mut Context<Self>) -> Div {
+        let declared = &entry.declaration;
+        let id = declared.id;
+        let ended = declared.last.filter(|_| entry.run.is_none());
+        let (mark, (said, color)) = match ended {
+            Some(outcome) => (Some(Mark::ended(outcome)), result(outcome)),
+            None => (Mark::of(entry), state(entry)),
+        };
+        let muted = |text: String| {
+            div()
+                .text_size(zpx(11.))
+                .text_color(rgb(ink::muted()))
+                .child(text)
+        };
+        let elsewhere = (self.root.as_ref() != Some(&declared.folder))
+            .then(|| muted(declared.folder.display().to_string()).truncate());
+        // Where to read why it failed.
+        let log = entry
+            .log
+            .as_ref()
+            .filter(|_| matches!(ended, Some(Outcome::Failed(..))))
+            .map(|log| {
+                let log = log.display();
+                muted(localize!("Salida: {log}", "Output: {log}"))
+            });
+        let stop = entry.run.is_some().then(|| {
+            let name = SharedString::from(format!("watch-stop-{id}"));
+            small_button(name, tr("Detener", "Stop").into(), true).on_click(
+                cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Stop(id), cx)),
+            )
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(zpx(2.))
+            .mx(zpx(8.))
+            .mt(zpx(6.))
+            .px(zpx(10.))
+            .py(zpx(6.))
+            .rounded(zpx(6.))
+            .border_1()
+            .border_color(rgba((color << 8) | 0x66))
+            .bg(rgba((color << 8) | 0x14))
+            .child(
+                row()
+                    .gap(zpx(8.))
+                    .children(mark.map(|mark| {
+                        mark_view(mark, SharedString::from(format!("watch-mark-{id}")))
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(ink::white()))
+                            .child(declared.label.clone()),
+                    )
+                    .child(div().flex_none().text_color(rgb(color)).child(said))
+                    .children(stop),
+            )
+            // May be cut short: nothing is approved from here.
+            .child(muted(declared.command.clone()).truncate())
+            .children(elsewhere)
+            .children(log)
+    }
+
+    /// The footer's Permissions: the level in force, what runs and what waits for a yes.
+    /// With AI agents off it stays only while something runs, so that it can be stopped.
     pub(super) fn commands_button(&self, cx: &mut Context<Self>) -> Option<Div> {
         let entries = &self.terminals.commands;
-        let on = super::ai::enabled(AiFeature::Commands);
         let running = entries.iter().filter(|e| e.run.is_some()).count();
-        let yolo = self.terminals.yolo;
-        if !yolo && (entries.is_empty() || (!on && running == 0)) {
+        let level = self.permission_level();
+        if !super::ai::enabled(AiFeature::Agents) && running == 0 {
             return None;
         }
-        let waiting = entries.iter().filter(|e| on && !e.declaration.approved);
+        let waiting = entries.iter().filter(|e| !e.declaration.approved);
         let waiting = waiting.count();
         let hung = entries.iter().any(|e| e.run.is_some_and(|r| r.overdue));
         let open = self.terminals.commands_open;
@@ -387,13 +542,14 @@ impl ReviewView {
         let button = footer_button(
             "footer-commands",
             Icon::Server,
-            tr("Comandos", "Commands"),
+            tr("Permisos", "Permissions"),
             ink::muted(),
         )
         .when(open, |el| el.track_scroll(&self.terminals.commands_button))
+        .border_color(rgb(level.color()))
+        .child(note(level.name().into(), level.color()))
         .when_some(self.commands_mark(), |el, mark| {
-            el.border_color(rgb(mark.color()))
-                .child(mark_view(mark, "footer-commands-mark"))
+            el.child(mark_view(mark, "footer-commands-mark"))
         })
         .when(running > 0, |el| {
             let color = if hung { ink::amber() } else { ink::blue() };
@@ -402,13 +558,7 @@ impl ReviewView {
                 color,
             ))
         })
-        .when(yolo, |el| {
-            el.border_color(rgb(ink::red())).child(note(
-                tr("YOLO: todo aprobado", "YOLO: all approved").into(),
-                ink::red(),
-            ))
-        })
-        .when(waiting > 0 && !yolo, |el| {
+        .when(waiting > 0 && level == Level::Ask, |el| {
             el.child(note(
                 localize!("{waiting} por aprobar", "{waiting} to approve"),
                 ink::amber(),
@@ -417,6 +567,7 @@ impl ReviewView {
         .on_click(cx.listener(move |v, _, _, cx| {
             v.terminals.actions_menu = None;
             v.terminals.commands_open = !open;
+            v.load_ai_choices();
             cx.notify();
         }));
         let panel = open.then(|| self.commands_panel(cx));
@@ -424,40 +575,49 @@ impl ReviewView {
     }
 
     fn commands_panel(&self, cx: &mut Context<Self>) -> Div {
-        // Those with a button of their own first, then the rest under their own name.
-        let kind = |e: &&CommandEntry| Kind::of(&e.declaration.label);
-        let all = self.terminals.commands.iter();
-        let (custom, built_in): (Vec<_>, Vec<_>) = all.partition(|e| kind(e) == Kind::Custom);
+        let level = self.permission_level();
         let heading = |text: &'static str| {
             div()
                 .px(zpx(14.))
-                .pt(zpx(6.))
+                .pt(zpx(8.))
                 .text_color(rgb(ink::muted()))
                 .child(text)
         };
         let mut panel = menu_panel("footer-commands-list")
-            .w(zpx(460.))
+            .w(zpx(420.))
             .max_h(zpx(420.))
             .overflow_y_scroll();
-        for entry in built_in {
-            panel = panel.child(self.command_row(entry, cx));
+        // With AI agents off no level can be chosen: only what still runs is listed.
+        let levels = super::ai::enabled(AiFeature::Agents);
+        for each in Level::ALL.into_iter().filter(|_| levels) {
+            panel = panel.child(self.level_row(each, each == level, cx));
         }
-        if !custom.is_empty() {
-            panel = panel.child(heading(tr("Comandos", "Commands")));
-            for entry in custom {
+        let entries = &self.terminals.commands;
+        let waiting: Vec<_> = entries
+            .iter()
+            .filter(|e| level == Level::Ask && !e.declaration.approved)
+            .collect();
+        if !waiting.is_empty() {
+            panel = panel.child(heading(tr("Por aprobar", "To approve")));
+            for entry in waiting {
                 panel = panel.child(self.command_row(entry, cx));
             }
         }
-        let panel = panel
-            .child(self.yolo_row(cx))
-            .child(self.limit_row(cx))
-            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
-                // The button opens and closes by itself.
-                if !v.terminals.commands_button.bounds().contains(&e.position) {
-                    v.terminals.commands_open = false;
-                    cx.notify();
-                }
-            }));
+        // What a button of the bar just started is followed and stopped here.
+        let running: Vec<_> = entries.iter().filter(|e| e.run.is_some()).collect();
+        if !running.is_empty() {
+            panel = panel.child(heading(tr("En ejecución", "Running")));
+            for entry in running {
+                panel = panel.child(self.run_card(entry, cx));
+            }
+        }
+        let panel = panel.on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
+            // The button opens and closes by itself.
+            if !v.terminals.commands_button.bounds().contains(&e.position) {
+                v.terminals.commands_open = false;
+                cx.notify();
+            }
+        }));
         div()
             .absolute()
             .bottom(relative(1.))
@@ -470,11 +630,46 @@ impl ReviewView {
             ))
     }
 
+    fn level_row(&self, level: Level, chosen: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = level.color();
+        row()
+            .id(SharedString::from(format!("permission-{level:?}")))
+            .flex_none()
+            .gap(zpx(10.))
+            .mx(zpx(8.))
+            .mt(zpx(6.))
+            .px(zpx(10.))
+            .py(zpx(6.))
+            .rounded(zpx(6.))
+            .border_1()
+            .border_color(rgb(if chosen { color } else { ink::line() }))
+            .when(chosen, |el| el.bg(rgba((color << 8) | 0x1f)))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba((color << 8) | 0x14)))
+            .child(
+                div()
+                    .text_color(rgb(color))
+                    .child(if chosen { "●" } else { "○" }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_color(rgb(color)).child(level.name()))
+                    .child(
+                        div()
+                            .text_size(zpx(11.))
+                            .text_color(rgb(ink::muted()))
+                            .child(level.says()),
+                    ),
+            )
+            .on_click(cx.listener(move |v, _, _, cx| v.choose_level(level, cx)))
+    }
+
+    /// A declaration that waits for a yes.
     fn command_row(&self, entry: &CommandEntry, cx: &mut Context<Self>) -> Div {
         let declared = entry.declaration.clone();
         let id = declared.id;
-        let on = super::ai::enabled(AiFeature::Commands);
-        let (said, color) = state(entry);
         let small = |name: &str, label: &str| {
             small_button(
                 SharedString::from(format!("{name}-{id}")),
@@ -494,36 +689,13 @@ impl ReviewView {
                 "Replaces the extension's button",
             )
         });
-        let approve = (on && !declared.approved).then(|| {
-            let shown = declared.clone();
-            small("approve", tr("Aprobar", "Approve"))
-                .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)))
-        });
-        // While a replaced line still runs, the new one can be approved and nothing else.
-        let busy = self
-            .terminals
-            .commands
-            .iter()
-            .any(|e| e.declaration.id == id && e.run.is_some());
-        let run = (on && self.may_run(&declared) && !busy).then(|| {
-            let (folder, label) = (declared.folder.clone(), declared.label.clone());
-            small("run", tr("Ejecutar", "Run")).on_click(
-                cx.listener(move |v, _, _, cx| v.run_declared(folder.clone(), label.clone(), cx)),
-            )
-        });
-        let stop = entry.run.is_some().then(|| {
-            small("stop", tr("Detener", "Stop")).on_click(
-                cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Stop(id), cx)),
-            )
-        });
-        let remove = (!busy).then(|| {
+        let shown = declared.clone();
+        let approve = small("approve", tr("Aprobar", "Approve"))
+            .on_click(cx.listener(move |v, _, _, cx| v.approve_command(&shown, cx)));
+        let remove = entry.run.is_none().then(|| {
             small("remove", tr("Quitar", "Remove")).on_click(
                 cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Remove(id), cx)),
             )
-        });
-        let log = entry.log.as_ref().map(|log| {
-            let log = log.display();
-            muted(localize!("Salida: {log}", "Output: {log}"))
         });
         div()
             .flex()
@@ -532,17 +704,9 @@ impl ReviewView {
             .py(zpx(6.))
             .gap(zpx(2.))
             .child(
-                row()
-                    .gap(zpx(8.))
-                    .children(Mark::of(entry).map(|mark| {
-                        mark_view(mark, SharedString::from(format!("command-mark-{id}")))
-                    }))
-                    .child(
-                        div()
-                            .text_color(rgb(ink::white()))
-                            .child(declared.label.clone()),
-                    )
-                    .child(div().text_color(rgb(color)).child(said)),
+                div()
+                    .text_color(rgb(ink::white()))
+                    .child(declared.label.clone()),
             )
             // Never cut short: this is what a yes covers.
             .child(
@@ -552,99 +716,51 @@ impl ReviewView {
             )
             .child(muted(declared.folder.display().to_string()))
             .children(replaces.map(|text| muted(text.into())))
-            .children(log)
-            .child(
-                row()
-                    .gap(zpx(6.))
-                    .children(approve)
-                    .children(run)
-                    .children(stop)
-                    .children(remove),
-            )
+            .child(row().gap(zpx(6.)).child(approve).children(remove))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pr00fview_core::ports::terminal::Progress;
+
+    #[test]
+    fn the_level_is_blocked_asking_or_allowing_all() {
+        assert_eq!(Level::of(false, false), Level::Blocked);
+        assert_eq!(Level::of(true, false), Level::Ask);
+        assert_eq!(Level::of(true, true), Level::AllowAll);
+        assert_eq!(Level::of(false, true), Level::Blocked);
     }
 
-    /// The only switch of yolo mode, marked while it is on.
-    fn yolo_row(&self, cx: &mut Context<Self>) -> Div {
-        let on = self.terminals.yolo;
-        let (said, color, label) = match on {
-            true => (
-                tr(
-                    "Modo YOLO: todo comando declarado corre sin aprobación",
-                    "YOLO mode: every declared command runs without approval",
-                ),
-                ink::red(),
-                tr("Apagar", "Turn off"),
-            ),
-            false => (
-                tr("Modo YOLO: apagado", "YOLO mode: off"),
-                ink::muted(),
-                tr("Aprobar todo", "Approve everything"),
-            ),
+    #[test]
+    fn the_monitor_lists_what_runs_waits_or_ended_and_nothing_else() {
+        let entry = |approved, last, running: Option<bool>| CommandEntry {
+            declaration: Declaration {
+                id: 1,
+                folder: "w".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                approved,
+                longest: None,
+                last,
+            },
+            run: running.map(|running| Progress {
+                running,
+                elapsed: Duration::ZERO,
+                overdue: false,
+                cpu: None,
+            }),
+            log: None,
         };
-        let allowed = on || super::ai::enabled(AiFeature::Commands);
-        row()
-            .flex_none()
-            .gap(zpx(6.))
-            .px(zpx(14.))
-            .pt(zpx(8.))
-            .text_size(zpx(11.))
-            .text_color(rgb(color))
-            .child(div().flex_1().child(said))
-            .children(allowed.then(|| {
-                small_button("yolo", label.into(), true).on_click(
-                    cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Yolo(!on), cx)),
-                )
-            }))
-    }
-
-    /// The margin and the floor of the warning, to be changed here.
-    fn limit_row(&self, cx: &mut Context<Self>) -> Div {
-        let limit = self.terminals.command_limit;
-        let change = |id: &'static str, label: &'static str, to: Limit| {
-            small_button(id, label.into(), true).on_click(
-                cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Limit(to), cx)),
-            )
-        };
-        let margin = |margin: u32| Limit { margin, ..limit };
-        let floor = |floor: Duration| Limit { floor, ..limit };
-        let (percent, seconds) = (limit.margin, limit.floor.as_secs());
-        let line = |text: String, less, more| {
-            row()
-                .gap(zpx(6.))
-                .child(div().flex_1().child(text))
-                .child(less)
-                .child(more)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(4.))
-            .px(zpx(14.))
-            .pt(zpx(8.))
-            .pb(zpx(2.))
-            .text_size(zpx(11.))
-            .text_color(rgb(ink::muted()))
-            .child(tr(
-                "Avisa, sin cortar, cuando algo pasa su corrida exitosa más larga.",
-                "Warns, without stopping, once one passes its longest successful run.",
-            ))
-            .child(line(
-                localize!("Margen: {percent}%", "Margin: {percent}%"),
-                change(
-                    "margin-less",
-                    "−",
-                    margin(limit.margin.saturating_sub(MARGIN_STEP)),
-                ),
-                change("margin-more", "+", margin(limit.margin + MARGIN_STEP)),
-            ))
-            .child(line(
-                localize!("Mínimo: {seconds} s", "Floor: {seconds} s"),
-                change(
-                    "floor-less",
-                    "−",
-                    floor(limit.floor.saturating_sub(FLOOR_STEP)),
-                ),
-                change("floor-more", "+", floor(limit.floor + FLOOR_STEP)),
-            ))
+        let passed = Some(Outcome::Passed(Duration::ZERO));
+        assert_eq!(phase(&entry(true, None, Some(true))), Some(0));
+        assert_eq!(phase(&entry(true, passed, Some(false))), Some(1));
+        assert_eq!(phase(&entry(true, passed, None)), Some(2));
+        // A changed line keeps the result of its latest run.
+        assert_eq!(phase(&entry(false, passed, None)), Some(2));
+        assert_eq!(phase(&entry(true, None, None)), None);
+        assert_eq!(phase(&entry(false, None, None)), None);
     }
 }

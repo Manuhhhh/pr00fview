@@ -3423,3 +3423,81 @@ fn each_agent_has_its_own_icon_and_a_shell_the_terminal_one() {
         }
     });
 }
+
+thread_local! {
+    /// The AI choices as every window reads them from disk.
+    static CHOICES: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn choices_on_disk(
+    change: Option<(pr00fview_core::domain::agent::AiFeature, bool)>,
+) -> io::Result<String> {
+    use pr00fview_core::domain::agent::AiFeature;
+    CHOICES.with_borrow_mut(|stored| {
+        if let Some((feature, on)) = change {
+            let before = stored.clone();
+            *stored = AiFeature::stored(|f| if f == feature { on } else { f.chosen(&before) });
+        }
+        Ok(stored.clone())
+    })
+}
+
+#[test]
+fn blocking_holds_whatever_another_window_chose_and_drops_what_waits() {
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.ai_choices = choices_on_disk;
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, blocking_script);
+        stop_after(cx, 50, |_| {});
+    });
+}
+
+fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
+    use crate::ui::commands::Level;
+    use pr00fview_core::domain::agent::AiFeature;
+    let (host, _) = connected(v, cx);
+    let entry = |id, running| CommandEntry {
+        declaration: Declaration {
+            id,
+            folder: "terminals".into(),
+            label: format!("job{id}"),
+            command: "make".into(),
+            overrides: false,
+            approved: true,
+            longest: None,
+            last: None,
+        },
+        run: Some(Progress {
+            running,
+            elapsed: Default::default(),
+            overdue: false,
+            cpu: None,
+        }),
+        log: None,
+    };
+    v.terminals.commands = vec![entry(1, true), entry(2, false)];
+    // This window last read them off; another one has allowed them since.
+    crate::ui::ai::set_stored("commands=off");
+    v.choose_level(Level::Blocked, cx);
+    let stored = choices_on_disk(None).unwrap();
+    assert!(!AiFeature::Commands.enabled(&stored), "{stored}");
+    let stop = |id| Command::Commands(CommandAction::Stop(id));
+    assert_eq!(host.asked(), [stop(2)]);
+
+    // Switching them off in Settings ends yolo, which would resume by itself.
+    v.choose_level(Level::Ask, cx);
+    v.terminals.commands.clear();
+    v.terminals.yolo = true;
+    host.asked();
+    v.toggle_feature(AiFeature::Commands, cx);
+    assert_eq!(
+        host.asked(),
+        [Command::Commands(CommandAction::Yolo(false))]
+    );
+}

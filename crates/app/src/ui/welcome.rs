@@ -323,6 +323,9 @@ impl ReviewView {
                 }
             }
         }
+        if !level.ai() {
+            self.end_commands(cx);
+        }
         AGENTS_FRONT.set(level.agents_in_front());
         let front = match level.agents_in_front() {
             true => FRONT_AGENTS,

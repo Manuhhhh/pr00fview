@@ -209,7 +209,12 @@ impl ReviewView {
         // Written at once rather than queued: a small file, and what the other windows
         // chose has to be read in the same step.
         match (self.services.ai_choices)(Some((feature, !enabled(feature)))) {
-            Ok(stored) => set_stored(&stored),
+            Ok(stored) => {
+                set_stored(&stored);
+                if !enabled(AiFeature::Commands) {
+                    self.end_commands(cx);
+                }
+            }
             Err(e) => {
                 self.notice = Some(localize!(
                     "No se pudo guardar la preferencia: {e}",

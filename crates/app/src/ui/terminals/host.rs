@@ -157,7 +157,7 @@ impl ReviewView {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
-            Update::Commands(entries, limit) => self.hear_commands(entries, limit, cx),
+            Update::Commands(entries, _) => self.hear_commands(entries, cx),
             Update::Planning(tabs) => {
                 self.terminals.overview.planning = Some(tabs.into_iter().collect())
             }
