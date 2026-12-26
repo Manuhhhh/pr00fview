@@ -49,6 +49,7 @@ Decisions (2026-12-25, user):
 - **S34.** "agrega un panel mas de procesos o comandos o como lo quieras llamar" (screenshot: the Diff and Tasks buttons). So: a third view in that switch.
 - **S35.** "y estos iconos de scripts pasen a verse a la derecha de donde salen las ventanas de archivos, que se haga un espacio para poner los mas genericos, run check lint tests  build y se vea el icono cuadrado sin nombre, solo si le haces hover que se pueda ver el nombre. Para los que no sean tan comunes que sigan saliendo en el footer" (screenshot: the footer buttons). Assumption: Run, Check, Tests, Lint and Build move to the right end of the bar of open files as square icons with the name on hover; their menus and behavior stay; everything else, the terminal button included, stays in the footer.
 - **S36.** "Agrega un modo yolo que aprueba todo". Assumption: "todo" is every declared command. Off by default, turned on only in the window (no `--agents` command or agent can do it), and visibly marked while on. It does not change other trust questions (language servers, repository hooks, extensions).
+- **S37.** "Tiene que mejorar demasiado visualmente el panel de lets personalize your experience, quiero que sea fachero y  estetico, podes agregar animaciones, que este todo oscuro y te salgan las primeras opciones, quiero que se vean como bocetos o ilustraciones simplificadas de como se veria cada opcion, la idea es que al elegir puedas ver en vivo lo que elegir y pasar a los siguiente". So: one choice per step, on a dark screen; each option is a simplified drawing of how it would look; choosing shows the result live; then the next step.
 
 ## Tasks
 
@@ -78,6 +79,7 @@ Wave A (independent):
 - T26 (S30) worker. waiting for a free worker
 - T27 (S32, S36) worker. waiting for a free worker
 - T28 (S35) worker. waits for T25, which changes the same buttons
+- T29 (S37) worker. running on feat/welcome-steps
 
 Wave B:
 - T4 (S4) done, in develop
@@ -126,3 +128,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S35.
 - 2026-12-26 (user, verbatim): "por repo".
 - 2026-12-26 (user, verbatim): the request quoted in S36.
+- 2026-12-26 (user, verbatim): the request quoted in S37.
