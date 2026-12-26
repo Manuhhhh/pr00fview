@@ -56,6 +56,10 @@ pub(super) struct Client {
     native_agents: Vec<Agent>,
     agent_restart: bool,
     agent_mode: bool,
+    /// The connected service ends everything when asked.
+    shutdown: bool,
+    /// It was asked to, and has not left yet.
+    stopping: bool,
 }
 
 /// Starts the service apart, so closing the window or its terminal spares it.
@@ -119,6 +123,8 @@ impl Client {
             native_agents: Vec::new(),
             agent_restart: false,
             agent_mode: false,
+            shutdown: false,
+            stopping: false,
         }
     }
 
@@ -175,6 +181,11 @@ impl Client {
 
     fn lost(&mut self) {
         self.disconnect();
+        // Asked to end: its leaving is the answer, and nothing starts another here.
+        if std::mem::take(&mut self.stopping) {
+            self.push(Update::ShutDown);
+            return;
+        }
         self.connection = Connection::Retrying {
             at: Instant::now() + FIRST_RETRY,
             delay: FIRST_RETRY,
@@ -214,6 +225,7 @@ impl Client {
         self.acp = welcome["acp"] == true;
         self.agent_restart = welcome["agent_restart"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
+        self.shutdown = welcome["shutdown"] == true;
         self.acp_profiles = welcome["acp_profiles"] == true;
         self.native_agents = welcome["native_agents"]
             .as_array()
@@ -289,6 +301,18 @@ impl Client {
             Command::Save(list) => {
                 if let Some(Err(e)) = self.store.as_ref().map(|s| s.save(list)) {
                     self.push(Update::Failed(Fault::Service(e.to_string())));
+                }
+                return;
+            }
+            Command::Shutdown => {
+                if !matches!(self.connection, Connection::Up { .. }) {
+                    self.connect();
+                }
+                if matches!(self.connection, Connection::Up { .. }) && self.shutdown {
+                    self.stopping = true;
+                    self.request(&command);
+                } else {
+                    self.push(Update::ShutDown);
                 }
                 return;
             }

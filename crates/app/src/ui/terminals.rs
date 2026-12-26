@@ -243,6 +243,11 @@ pub(super) struct Terminals {
 }
 
 impl Terminals {
+    /// There is a terminal service to speak to.
+    pub(super) fn served(&self) -> bool {
+        self.host.is_some()
+    }
+
     pub(super) fn new(cx: &mut Context<ReviewView>) -> Self {
         let filter = cx.new(Editor::search_input);
         cx.subscribe(&filter, |_, _, _: &editor::TextChanged, cx| cx.notify())

@@ -168,6 +168,7 @@ impl ReviewView {
             }
             Update::Failed(Fault::AgentNotStarted { tab, why }) => self.shell_instead(tab, why, cx),
             Update::Failed(why) => self.terminals.problem = Some(why),
+            Update::ShutDown => self.restart_now(cx),
         }
     }
 

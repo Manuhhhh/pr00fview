@@ -416,6 +416,19 @@ impl Service {
         Ok(id)
     }
 
+    /// Stops what runs and drops what waits.
+    pub(super) fn stop_commands(&mut self) {
+        let ids: Vec<u64> = self
+            .commands
+            .entries()
+            .iter()
+            .map(|e| e.declaration.id)
+            .collect();
+        for id in ids {
+            self.stop_command(id);
+        }
+    }
+
     fn stop_command(&mut self, id: u64) {
         if self.commands.queue.cancel(id)
             && let Some(process) = self.commands.processes.get_mut(&id)

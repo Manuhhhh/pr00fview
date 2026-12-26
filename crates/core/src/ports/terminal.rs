@@ -216,6 +216,9 @@ pub enum Command {
         text: String,
     },
     Save(SavedList),
+    /// End every terminal, agent and command of every window, and the service with them.
+    /// Answered with [`Update::ShutDown`] once it is gone, or at once by one from before.
+    Shutdown,
 }
 
 /// Why a text was not left in the prompt of an agent.
@@ -316,6 +319,7 @@ pub enum Update {
     /// What became of the notes sent with this `id`.
     Notes(u64, Result<(), Undelivered>),
     Failed(Fault),
+    ShutDown,
 }
 
 /// A process below the agent of a terminal.

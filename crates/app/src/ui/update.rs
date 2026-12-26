@@ -1,9 +1,11 @@
 //! The header button that installs a newer release and then restarts into it.
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{Context, Div, Stateful, div, prelude::*, rgb};
 
+use super::style::{modal_box, modal_button};
 use super::{ReviewView, localize, settings::zpx, theme::ink, tr};
+use pr00fview_core::ports::terminal::Command;
 
 /// The blocking operations of an update; never called on the GPUI thread.
 pub type CheckUpdate = Arc<dyn Fn() -> io::Result<Option<String>> + Send + Sync>;
@@ -24,7 +26,14 @@ pub(super) enum Update {
     Available(String),
     Installing,
     Ready(PathBuf),
+    /// Restart was pressed: it ends what runs, so it is asked first.
+    Confirming(PathBuf),
+    /// The terminal service is ending; the window restarts once it has.
+    Stopping(PathBuf),
 }
+
+/// How long a service that does not end is waited for.
+const STOP: Duration = Duration::from_secs(8);
 
 impl ReviewView {
     /// Asks once, at start. Not finding out is not worth interrupting anyone.
@@ -81,16 +90,73 @@ impl ReviewView {
         cx.notify();
     }
 
+    fn ask_restart(&mut self, cx: &mut Context<Self>) {
+        if let Update::Ready(program) = &self.update {
+            self.update = Update::Confirming(program.clone());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn cancel_restart(&mut self, cx: &mut Context<Self>) {
+        if let Update::Confirming(program) = &self.update {
+            self.update = Update::Ready(program.clone());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn confirming_restart(&self) -> bool {
+        matches!(self.update, Update::Confirming(_))
+    }
+
+    /// Ends the terminal service, so the new version serves too, then restarts.
     fn restart_updated(&mut self, cx: &mut Context<Self>) {
-        let Update::Ready(program) = &self.update else {
+        let Update::Confirming(program) = &self.update else {
             return;
         };
-        let program = program.clone();
+        self.update = Update::Stopping(program.clone());
         // What is being written is kept for the next start.
         self.flush_drafts(cx);
         self.flush_notes();
-        cx.set_restart_path(program);
-        cx.restart();
+        if !self.terminals.served() {
+            return self.restart_now(cx);
+        }
+        self.terminals.command(Command::Shutdown);
+        let late = cx.background_executor().timer(STOP);
+        cx.spawn(async move |this, cx| {
+            late.await;
+            this.update(cx, |v, cx| v.restart_now(cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn restart_now(&mut self, cx: &mut Context<Self>) {
+        if let Update::Stopping(program) = &self.update {
+            cx.set_restart_path(program.clone());
+            cx.restart();
+        }
+    }
+
+    pub(super) fn restart_modal(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.confirming_restart() {
+            return None;
+        }
+        let cancel = modal_button("restart-cancel", tr("Cancelar", "Cancel"), false)
+            .on_click(cx.listener(|v, _, _, cx| v.cancel_restart(cx)));
+        let restart = modal_button("restart-confirm", tr("Reiniciar", "Restart"), true)
+            .on_click(cx.listener(|v, _, _, cx| v.restart_updated(cx)));
+        Some(modal_box(
+            "restart-modal",
+            tr("¿Reiniciar Pr00fview?", "Restart Pr00fview?"),
+            tr(
+                "Se cierran todas las terminales, los agentes y los comandos en curso, de \
+                 todas las ventanas. Las conversaciones del chat integrado se pierden.",
+                "Every terminal, agent and running command of every window ends. \
+                 Conversations of the integrated chat are lost.",
+            )
+            .into(),
+            [cancel, restart],
+        ))
     }
 
     /// Update, then Restart; nothing while there is no later release.
@@ -101,7 +167,8 @@ impl ReviewView {
                 localize!("Actualizar a {version}", "Update to {version}")
             }
             Update::Installing => tr("Actualizando…", "Updating…").into(),
-            Update::Ready(_) => tr("Reiniciar", "Restart").into(),
+            Update::Ready(_) | Update::Confirming(_) => tr("Reiniciar", "Restart").into(),
+            Update::Stopping(_) => tr("Reiniciando…", "Restarting…").into(),
         };
         Some(
             div()
@@ -115,7 +182,7 @@ impl ReviewView {
                 .text_color(rgb(ink::white()))
                 .cursor_pointer()
                 .on_click(cx.listener(|v, _, _, cx| match v.update {
-                    Update::Ready(_) => v.restart_updated(cx),
+                    Update::Ready(_) => v.ask_restart(cx),
                     _ => v.install_update(cx),
                 }))
                 .child(label),

@@ -492,6 +492,12 @@ impl ReviewView {
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         let opens = keys::pressed(Command::Menu, &event.keystroke);
+        if self.confirming_restart() {
+            if event.keystroke.key == "escape" {
+                self.cancel_restart(cx);
+            }
+            return true;
+        }
         if self.new_menu_open() {
             self.new_menu_key(&event.keystroke, window, cx);
             return true;

@@ -282,6 +282,8 @@ struct Service {
     commands: commands::Commands,
     /// [`QUIET`], or what the environment says.
     quiet: Duration,
+    /// A window asked for everything to end.
+    quitting: bool,
 }
 
 /// Writes a window's mail until it is closed.
@@ -568,6 +570,9 @@ impl Service {
                 );
             }
             Command::Save(_) => {}
+            // As with what it approves, only a window ends everything.
+            Command::Shutdown if window => self.shut_down(),
+            Command::Shutdown => {}
         }
     }
 
@@ -1187,8 +1192,23 @@ impl Service {
         }
     }
 
+    /// Ends all it holds; it leaves once their processes are gone, and only then do the
+    /// windows see their connection close.
+    fn shut_down(&mut self) {
+        self.quitting = true;
+        let agents: Vec<Name> = self.agents.keys().cloned().collect();
+        for name in agents {
+            self.close_agent(&name);
+        }
+        let terminals: Vec<Name> = self.terminals.keys().cloned().collect();
+        for name in terminals {
+            self.close(&name);
+        }
+        self.stop_commands();
+    }
+
     fn busy(&self) -> bool {
-        !self.clients.is_empty()
+        !self.clients.is_empty() && !self.quitting
             || !self.processes.is_empty()
             || self.commands.running()
             || self.agent_running()
@@ -1233,7 +1253,9 @@ impl Service {
                 self.handle(work);
             }
             self.tick();
-            if self.busy() {
+            if self.quitting && !self.busy() {
+                return;
+            } else if self.busy() {
                 self.idle_since = Instant::now();
             } else if self.idle_since.elapsed() >= grace {
                 return;
@@ -1271,6 +1293,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         messages: Vec::new(),
         dismissed: Vec::new(),
         commands: commands::Commands::load(),
+        quitting: false,
     };
     service.run(received, grace);
     serving.finish()

@@ -70,11 +70,14 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 ### Updates
 
 At start Pr00fview asks GitHub for the latest release. When it is newer, the header offers
-**Update**, then **Restart**. It puts the release's AppImage, or on Windows its two programs, in
+**Update**, then **Restart**. Restart asks first: it also ends the service of your terminals, so
+the new version serves them, and with it every terminal, agent and running command of every
+window; conversations of the integrated chat are lost. It puts the release's AppImage, or on Windows its two programs, in
 the place of the ones in use, only if `SHA256SUMS.sig` was made with a key listed in
 [`ci/release-signers`](ci/release-signers) and each file matches the sums. It needs `curl` and
-`ssh-keygen`; Windows has both unless its OpenSSH Client was removed. On Windows, a program that
-is still running, such as the service of your terminals, stays next to the new one as
+`ssh-keygen`; Windows has both unless its OpenSSH Client was removed. A service from a version
+before this one is not ended by Restart: it leaves once every window and terminal is closed. On
+Windows, a program that is still running, such as that service, stays next to the new one as
 `pr00fview.exe.old0` until a later start.
 
 To publish releases that can be installed, make a key once, add its public line to

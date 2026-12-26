@@ -65,7 +65,7 @@ pub fn welcome() -> Value {
     let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
     json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
            "agent_restart": true,
-           "agent_mode": true})
+           "agent_mode": true, "shutdown": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {
@@ -130,6 +130,7 @@ pub fn encode_command(command: &Command) -> Option<Value> {
             json!({"do": "notes", "id": id, "tab": tab, "text": text})
         }
         Command::Save(_) => return None,
+        Command::Shutdown => json!({"do": "shutdown"}),
     })
 }
 
@@ -206,6 +207,7 @@ pub fn decode_command(value: &Value) -> Option<Command> {
             control: value["control"].as_bool()?,
         },
         "copy" => Command::Copy,
+        "shutdown" => Command::Shutdown,
         "notes" => Command::Notes {
             id: number(&value["id"])?,
             tab: tab()?,
@@ -331,6 +333,8 @@ pub fn read_presence(value: &Value) -> Option<Presence> {
 /// `None` for what only the window itself reports.
 pub fn encode_update(update: &Update) -> Option<Value> {
     Some(match update {
+        // The window's own client tells it.
+        Update::ShutDown => return None,
         Update::Link(_) => return None,
         Update::Spawn {
             folder,

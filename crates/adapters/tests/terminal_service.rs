@@ -3596,6 +3596,23 @@ fn yolo_and_allowing_everything_are_one_setting() {
 }
 
 #[test]
+fn a_window_can_end_the_service_and_all_it_holds() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    prompt(&host, "orphan");
+    let child = || sandbox.acp_log().iter().find_map(|m| m["child"].as_i64());
+    until("the child", || child().is_some());
+    let child = i32::try_from(child().unwrap()).unwrap();
+    host.send(Command::Shutdown);
+    seen.until(&host, "the service to say it left", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::ShutDown))
+    });
+    // Its window is still there, and nothing else is.
+    until("the child to end", || !alive(child));
+    until("the service to leave", || sandbox.services().is_empty());
+}
+
+#[test]
 fn stopping_a_turn_cancels_it_and_its_question() {
     let sandbox = Sandbox::new().with_fake_acp();
     let (host, mut seen) = started(&sandbox);
