@@ -1686,6 +1686,21 @@ fn an_enter_that_may_have_answered_a_question_is_not_released() {
 }
 
 #[test]
+fn an_enter_followed_by_a_question_without_a_turn_is_not_released() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    press(&it.host, "x", false);
+    press(&it.host, "enter", false);
+    // Asking before it ever said it was working.
+    it.says("blocked", Activity::AwaitingReply);
+    agents::report(&it.worker, "done").unwrap();
+    it.says("done", Activity::Done);
+    it.holds("x\r");
+}
+
+#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
