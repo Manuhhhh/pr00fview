@@ -30,6 +30,7 @@ use std::{
 };
 
 /// How long an agent asked to end has before it is killed.
+#[cfg(unix)]
 const HANG_UP: Duration = Duration::from_secs(2);
 /// How the crate names a request the agent left unanswered by closing its output.
 const CONNECTION_CLOSED: &str = "incoming_transport_closed";

@@ -533,7 +533,7 @@ pub fn cpu_time(_: u32) -> Option<std::time::Duration> {
 
 /// Nothing to share between terminals: their processes are not read here.
 #[derive(Default)]
-pub struct Table;
+pub struct Table {}
 
 pub fn commands(_: &Table, _: &Master, _: &Leader, _: Front) -> Commands {
     Commands::Unavailable
