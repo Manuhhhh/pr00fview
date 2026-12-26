@@ -16,6 +16,7 @@ use gpui::{
 };
 use pr00fview_core::domain::actions::{Action, ActionKind};
 use pr00fview_core::domain::activation::data_id;
+use pr00fview_core::domain::commands::Kind;
 use pr00fview_core::domain::panel::Mode;
 
 /// Built-in test commands the panel runs itself, with a result on each test. The others,
@@ -171,6 +172,12 @@ enum Way {
     FileTests,
     /// The installed linters over the open file, with their findings.
     Linters,
+    /// What an agent declared and the user approved, run by the queue.
+    Declared {
+        folder: PathBuf,
+        label: String,
+        command: String,
+    },
 }
 
 impl Way {
@@ -178,7 +185,7 @@ impl Way {
     fn of_file(&self) -> bool {
         match self {
             Way::Type(offer) => offer.of_file,
-            Way::AllTests => false,
+            Way::AllTests | Way::Declared { .. } => false,
             Way::FileTests | Way::Linters => true,
         }
     }
@@ -209,6 +216,27 @@ fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> 
     let (of_file, typed): (Vec<_>, Vec<_>) = typed.partition(Way::of_file);
     let whole = all.into_iter().chain(typed);
     whole.chain(file).chain(of_file).collect()
+}
+
+/// The ways of a button with the declared command of its label, and what a click on it does
+/// at once, if anything. One that overrides goes first and takes the click.
+fn with_declared(
+    mut ways: Vec<Way>,
+    declared: Option<Way>,
+    overrides: bool,
+) -> (Vec<Way>, Option<Way>) {
+    if let Some(declared) = declared {
+        if overrides {
+            ways.insert(0, declared.clone());
+            return (ways, Some(declared));
+        }
+        ways.push(declared);
+    }
+    let direct = match ways.as_slice() {
+        [only] if only.direct() => Some(only.clone()),
+        _ => None,
+    };
+    (ways, direct)
 }
 
 impl ReviewView {
@@ -306,6 +334,7 @@ impl ReviewView {
             }
             Way::AllTests => self.run_all_tests(cx),
             Way::FileTests => self.run_file_tests(cx),
+            Way::Declared { folder, label, .. } => self.run_declared(folder, label, cx),
             Way::Linters => {
                 // The findings are under the code, so it comes back on screen.
                 self.leave_terminal(cx);
@@ -322,41 +351,56 @@ impl ReviewView {
         let listed = !self.runnable_tests().is_empty();
         let kinds = [
             (
-                ActionKind::Run,
+                Kind::Build,
+                None,
+                "footer-build",
+                Icon::Extensions,
+                tr("Compilar", "Build"),
+                ink::amber(),
+            ),
+            (
+                Kind::Run,
+                Some(ActionKind::Run),
                 "footer-run",
                 Icon::Play,
                 tr("Ejecutar", "Run"),
                 ink::green(),
             ),
             (
-                ActionKind::Check,
+                Kind::Check,
+                Some(ActionKind::Check),
                 "footer-check",
                 Icon::Search,
                 tr("Chequear", "Check"),
                 ink::blue(),
             ),
             (
-                ActionKind::Test,
+                Kind::Test,
+                Some(ActionKind::Test),
                 "footer-test",
                 Icon::Flask,
                 "Tests",
                 ink::blue(),
             ),
             (
-                ActionKind::Lint,
+                Kind::Lint,
+                Some(ActionKind::Lint),
                 "footer-lint",
                 Icon::Check,
                 "Lint",
                 ink::amber(),
             ),
         ];
-        let buttons = kinds
+        let mut buttons: Vec<Div> = kinds
             .into_iter()
-            .filter_map(|(kind, id, mark, label, color)| {
-                let typed = offered.iter().filter(|o| o.kind == kind).cloned();
+            .filter_map(|(kind, of_extensions, id, mark, label, color)| {
+                let typed = offered
+                    .iter()
+                    .filter(|o| Some(o.kind) == of_extensions)
+                    .cloned();
                 let ways = match kind {
-                    ActionKind::Test => test_ways(tested, listed, typed),
-                    ActionKind::Lint => {
+                    Kind::Test => test_ways(tested, listed, typed),
+                    Kind::Lint => {
                         let (of_file, whole): (Vec<_>, Vec<_>) = typed.partition(|o| o.of_file);
                         let whole = whole.into_iter().map(Way::Type);
                         whole
@@ -366,25 +410,53 @@ impl ReviewView {
                     }
                     _ => typed.map(Way::Type).collect(),
                 };
-                let first = ways.first()?.clone();
-                let direct = ways.len() == 1 && first.direct();
+                let declared = self.declared_for(kind);
+                let overrides = declared.is_some_and(|e| e.declaration.overrides);
+                let declared = declared.map(|e| Way::Declared {
+                    folder: e.declaration.folder.clone(),
+                    label: e.declaration.label.clone(),
+                    command: e.declaration.command.clone(),
+                });
+                let (ways, direct) = with_declared(ways, declared, overrides);
+                if ways.is_empty() {
+                    return None;
+                }
                 let open = self.terminals.actions_menu == Some(kind);
+                let listed = ways.len() > 1;
+                let toggle = move |v: &mut Self, cx: &mut Context<Self>| {
+                    v.terminals.commands_open = false;
+                    v.terminals.actions_menu = (!open).then_some(kind);
+                    cx.notify();
+                };
+                let caret = || div().text_color(rgb(ink::muted())).child("▴");
+                let split = direct.is_some() && listed;
                 let button = footer_button(id, mark, label, color)
-                    .when(open, |el| el.track_scroll(&self.terminals.actions_button))
-                    .when(!direct, |el| {
-                        el.child(div().text_color(rgb(ink::muted())).child("▴"))
+                    .when(open && !split, |el| {
+                        el.track_scroll(&self.terminals.actions_button)
                     })
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if direct {
-                            return v.take_way(first.clone(), w, cx);
-                        }
-                        v.terminals.actions_menu = (!open).then_some(kind);
-                        cx.notify();
+                    .when(direct.is_none(), |el| el.child(caret()))
+                    .on_click(cx.listener(move |v, _, w, cx| match &direct {
+                        Some(way) => v.take_way(way.clone(), w, cx),
+                        None => toggle(v, cx),
                     }));
+                // The click runs the declared command: what it replaces stays one click away.
+                let more = split.then(|| {
+                    div()
+                        .id(SharedString::from(format!("{id}-more")))
+                        .px(zpx(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(ink::selected())))
+                        .when(open, |el| el.track_scroll(&self.terminals.actions_button))
+                        .child(caret())
+                        .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
+                });
                 let menu = open.then(|| self.ways_menu(ways, cx));
-                Some(div().relative().flex_none().child(button).children(menu))
-            });
-        buttons.collect()
+                let buttons = row().child(button).children(more);
+                Some(div().relative().flex_none().child(buttons).children(menu))
+            })
+            .collect();
+        buttons.extend(self.commands_button(cx));
+        buttons
     }
 
     /// The list above a button, each command written out.
@@ -420,6 +492,10 @@ impl ReviewView {
                 Way::Linters => (
                     file_label(tr("linters instalados", "installed linters")),
                     None,
+                ),
+                Way::Declared { label, command, .. } => (
+                    format!("{label} · {}", tr("declarado", "declared")),
+                    Some(command.clone()),
                 ),
             };
             div()
@@ -766,5 +842,40 @@ mod tests {
         for command in IN_PANEL {
             assert!(manifests.contains(&format!("\"{command}\"")), "{command}");
         }
+    }
+
+    #[test]
+    fn a_declared_command_takes_the_click_only_when_it_overrides_or_is_alone() {
+        let declared = Way::Declared {
+            folder: "/w".into(),
+            label: "test".into(),
+            command: "make test".into(),
+        };
+        let extension = || vec![Way::AllTests];
+        let with = |ways, overrides| with_declared(ways, Some(declared.clone()), overrides);
+        assert_eq!(
+            with(extension(), true),
+            (
+                vec![declared.clone(), Way::AllTests],
+                Some(declared.clone())
+            )
+        );
+        assert_eq!(
+            with(extension(), false),
+            (vec![Way::AllTests, declared.clone()], None)
+        );
+        assert_eq!(
+            with(vec![], false),
+            (vec![declared.clone()], Some(declared.clone()))
+        );
+        // Without one, a button does what it did.
+        assert_eq!(
+            with_declared(extension(), None, false),
+            (extension(), Some(Way::AllTests))
+        );
+        assert_eq!(
+            with_declared(vec![Way::FileTests], None, false),
+            (vec![Way::FileTests], None)
+        );
     }
 }

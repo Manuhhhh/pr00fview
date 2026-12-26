@@ -10,6 +10,7 @@ mod appearance;
 mod backdrop;
 mod catalog;
 mod checks_side;
+mod commands;
 mod dotenv;
 mod drafts;
 mod editor;
@@ -3322,7 +3323,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                 window
                     .update(cx, |view, _, cx| {
                         let (list, host) = terminals;
-                        view.connect_terminals(list, host, cx);
+                        view.connect_terminals(list, host, verify_core::command_store::any(), cx);
                         view.refresh_backdrops(cx);
                     })
                     .ok();

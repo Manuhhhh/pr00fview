@@ -1,13 +1,16 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
 use crate::ui::{navigation::Panel, windows::WindowRef};
+use pr00fview_core::domain::commands::{Declaration, Kind, Limit};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
         screen::{Run, Screen, Style},
         terminal::{CloseAnswer, Sessions, TabState},
     },
-    ports::terminal::{Command, Link, SavedList, TerminalHost, Update},
+    ports::terminal::{
+        Command, CommandAction, CommandEntry, Link, SavedList, TerminalHost, Update,
+    },
 };
 use std::sync::Mutex;
 
@@ -1641,5 +1644,57 @@ fn a_task_shows_how_the_worker_on_its_branch_is() {
             ]
         );
         assert_eq!(v.task_rows(Path::new("/w/web")), []);
+    });
+}
+
+#[test]
+fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let mut entry = CommandEntry {
+            declaration: Declaration {
+                id: 1,
+                folder: "terminals".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: true,
+                approved: false,
+                longest: None,
+                last: None,
+            },
+            run: None,
+            log: None,
+        };
+        let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
+            host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
+            v.poll_terminals(cx);
+        };
+        told(v, &entry, cx);
+        assert_eq!(v.declared_for(Kind::Test), None);
+        v.approve_command(&entry.declaration, cx);
+        assert_eq!(
+            host.asked(),
+            [Command::Commands(CommandAction::Approve {
+                folder: "terminals".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: true,
+            })]
+        );
+        entry.declaration.approved = true;
+        told(v, &entry, cx);
+        assert_eq!(v.declared_for(Kind::Test), Some(&entry));
+        assert_eq!(v.declared_for(Kind::Build), None);
+        // Another folder's command is not this project's button.
+        entry.declaration.folder = "/elsewhere".into();
+        told(v, &entry, cx);
+        assert_eq!(v.declared_for(Kind::Test), None);
+        entry.declaration.folder = "terminals".into();
+        told(v, &entry, cx);
+        crate::ui::ai::set_stored("commands=off");
+        assert_eq!(v.declared_for(Kind::Test), None);
+        crate::ui::ai::set_stored("agents=off");
+        assert_eq!(v.declared_for(Kind::Test), None);
+        crate::ui::ai::set_stored("");
     });
 }
