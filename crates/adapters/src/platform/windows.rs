@@ -214,6 +214,11 @@ pub(crate) fn runs(_: &Path) -> bool {
     true
 }
 
+/// Whether the folder holds a program called `name`.
+pub(crate) fn has_program(dir: &Path, name: &str) -> bool {
+    program_in(dir, name).is_some()
+}
+
 /// The program called `name` in one of the folders of `PATH`: the system alone only looks for
 /// `.exe` files, and `npm` is not one.
 pub(crate) fn on_path(name: &str) -> PathBuf {

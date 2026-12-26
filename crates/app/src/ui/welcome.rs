@@ -837,7 +837,25 @@ impl ReviewView {
             .child(match ready {
                 true => self.welcome_summary(cx),
                 false => self.welcome_cards(current, cx),
-            });
+            })
+            // With the question of who works here, which agents the «+» offers.
+            .when(
+                current == Step::Ai && experience() != Experience::NoAi,
+                |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(zpx(6.))
+                            .child(div().text_color(rgb(QUIET)).child(tr(
+                                "Los agentes que ofrece el botón +",
+                                "The agents the + button offers",
+                            )))
+                            .child(self.menu_agents_choice(cx)),
+                    )
+                },
+            );
 
         let dots = row()
             .flex_none()

@@ -106,6 +106,12 @@ pub(crate) fn runs(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|meta| is_executable(&meta))
 }
 
+/// Whether the folder holds a program called `name`.
+pub(crate) fn has_program(dir: &Path, name: &str) -> bool {
+    let file = dir.join(name);
+    file.is_file() && runs(&file)
+}
+
 /// The program called `name`, as it is given to [`super::program`], which looks for it.
 pub(crate) fn on_path(name: &str) -> PathBuf {
     name.into()

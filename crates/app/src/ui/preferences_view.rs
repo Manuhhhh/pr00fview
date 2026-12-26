@@ -78,6 +78,7 @@ pub(super) enum Setting {
     ReducedMotion,
     Experience,
     DefaultAgent,
+    MenuAgents,
     AiSpawn,
     AiClose,
     AiNotify,
@@ -90,7 +91,7 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Language,
         Self::Layout,
         Self::SessionsView,
@@ -105,6 +106,7 @@ impl Setting {
         Self::ReducedMotion,
         Self::Experience,
         Self::DefaultAgent,
+        Self::MenuAgents,
         Self::AiSpawn,
         Self::AiClose,
         Self::AiNotify,
@@ -128,6 +130,7 @@ impl Setting {
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
             Self::Experience
             | Self::DefaultAgent
+            | Self::MenuAgents
             | Self::AiSpawn
             | Self::AiClose
             | Self::AiNotify
@@ -156,6 +159,7 @@ impl Setting {
             Self::HighContrast => tr("Alto contraste", "High contrast"),
             Self::ReducedMotion => tr("Reducir movimiento", "Reduce motion"),
             Self::DefaultAgent => tr("Agente por defecto", "Default agent"),
+            Self::MenuAgents => tr("Agentes del botón +", "Agents on the + button"),
             Self::AiSpawn => tr("Abrir subagentes", "Open workers"),
             Self::AiClose => tr("Cerrar subagentes", "Close workers"),
             Self::AiNotify => tr("Avisar los informes", "Tell of reports"),
@@ -226,6 +230,10 @@ impl Setting {
                 "Una sesión nueva lo abre primero. Ninguno deja solo la terminal.",
                 "A new session opens it first. None leaves the shell alone.",
             ),
+            Self::MenuAgents => tr(
+                "Los instalados que ofrece el + al abrir una terminal.",
+                "The installed ones the + offers when it opens a terminal.",
+            ),
             Self::AiSpawn => tr(
                 "Un agente puede abrir otros en su propio worktree (--agents spawn).",
                 "An agent may open others, each in its own worktree (--agents spawn).",
@@ -285,6 +293,9 @@ impl Setting {
             Self::Zoom => "zoom escala scale grande big letra vista",
             Self::HighContrast => "contraste contrast vision visión leer",
             Self::ReducedMotion => "movimiento motion animacion animación animation mareo",
+            Self::MenuAgents => {
+                "ia ai agente agent terminal menu menú plus codex claude opencode antigravity pi"
+            }
             Self::DefaultAgent => {
                 "ia ai agente agent sesion sesión session default codex claude opencode antigravity pi"
             }
@@ -621,6 +632,7 @@ impl ReviewView {
         match setting {
             Setting::Fonts => card.child(self.font_settings(cx)),
             Setting::DefaultAgent => card.child(self.default_agent_choice(cx)),
+            Setting::MenuAgents => card.child(self.menu_agents_choice(cx)),
             Setting::Layout => card.child(self.arrangement_choice(cx)),
             Setting::Experience => card.child(self.experience_choice(cx)),
             Setting::Palette => card.child(self.palette_settings(cx)),

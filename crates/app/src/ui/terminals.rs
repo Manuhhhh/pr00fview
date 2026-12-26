@@ -441,8 +441,12 @@ impl ReviewView {
         self.terminals.bar_tabs()
     }
 
+    #[cfg(test)]
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
-        let starter = super::ai::default_agent();
+        self.add_terminal_with(super::ai::default_agent(), cx)
+    }
+
+    fn add_terminal_with(&mut self, starter: Option<Starter>, cx: &mut Context<Self>) -> u64 {
         let id = self.add_session(&self.new_session_folder(), starter, cx);
         self.start_agent(starter);
         id
@@ -561,11 +565,34 @@ impl ReviewView {
 
     /// A new shell, shown with the keyboard.
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_session_with(super::ai::default_agent(), window, cx);
+    }
+
+    /// A new session with `starter` in it, shown with the keyboard.
+    pub(super) fn new_session_with(
+        &mut self,
+        starter: Option<Starter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.terminals.shown {
             self.terminals.return_focus = window.focused(cx);
         }
-        let id = self.add_terminal(cx);
+        let id = self.add_terminal_with(starter, cx);
         self.open_terminal(id, window, cx);
+    }
+
+    /// One more tab of the session on screen, with `starter` in it.
+    pub(super) fn new_tab(
+        &mut self,
+        starter: Option<Starter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.terminals.selected {
+            self.open_terminal(session, window, cx);
+            self.open_tab_with(starter, window, cx);
+        }
     }
 
     /// One more shell in the selected terminal, or a first terminal without any.
@@ -720,11 +747,24 @@ impl ReviewView {
     }
 
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab_with(None, window, cx);
+    }
+
+    fn open_tab_with(
+        &mut self,
+        starter: Option<Starter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(id) = self.terminals.selected
             && let Some(tab) = self.terminals.sessions.open_tab(id)
         {
+            if starter == Some(Starter::Integrated) {
+                self.terminals.sessions.set_integrated(tab);
+            }
             self.launch(id, tab);
             self.sync_terminals();
+            self.start_agent(starter);
             window.focus(&self.terminals.focus, cx);
             cx.notify();
         }

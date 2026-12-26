@@ -4,6 +4,7 @@ use super::{
     list::{activity_color, activity_text},
     *,
 };
+use crate::ui::new_terminal::Plus;
 use crate::ui::theme::ink;
 use crate::ui::windows::{self, WindowRef};
 use gpui::{
@@ -415,11 +416,8 @@ impl ReviewView {
                 .child(strip.flex_initial())
                 .child(row().flex_none().h_full().px(zpx(4.)).child(
                     plus_button("new-tab", tr("Nueva terminal", "New terminal")).on_click(
-                        cx.listener(|v, _, w, cx| {
-                            if let Some(session) = v.terminals.selected {
-                                v.open_terminal(session, w, cx);
-                                v.open_tab(w, cx);
-                            }
+                        cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
+                            v.press_plus(Plus::Tab, e.position(), w, cx)
                         }),
                     ),
                 ))

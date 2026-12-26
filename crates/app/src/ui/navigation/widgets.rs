@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::new_terminal::Plus;
 use crate::ui::terminals::ABOVE_WORKSPACES;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
@@ -344,7 +345,9 @@ impl ReviewView {
                     .when(panel == Panel::Terminals, |el| {
                         el.child(
                             plus_button("panel-new-terminal", tr("Nueva sesión", "New session"))
-                                .on_click(cx.listener(|v, _, w, cx| v.new_terminal(w, cx))),
+                                .on_click(cx.listener(|v, e: &gpui::ClickEvent, w, cx| {
+                                    v.press_plus(Plus::Session, e.position(), w, cx)
+                                })),
                         )
                     })
                     .when(panel == Panel::Settings, |el| {

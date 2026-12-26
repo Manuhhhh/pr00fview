@@ -1,6 +1,7 @@
 //! The block of terminals under the sidebar, and their initials when it is closed.
 use super::Renaming;
 use super::*;
+use crate::ui::new_terminal::Plus;
 use crate::ui::theme::ink;
 use gpui::{Animation, AnimationExt as _, MouseButton};
 use pr00fview_core::domain::{
@@ -364,8 +365,8 @@ impl ReviewView {
             )
             .child(
                 plus_button("new-terminal", tr("Nueva sesión", "New session")).on_click(
-                    cx.listener(|v, _, window, cx| {
-                        v.new_terminal(window, cx);
+                    cx.listener(|v, e: &gpui::ClickEvent, window, cx| {
+                        v.press_plus(Plus::Session, e.position(), window, cx)
                     }),
                 ),
             );
