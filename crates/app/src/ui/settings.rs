@@ -396,6 +396,42 @@ pub fn set_wrapped(on: bool) {
 /// Name under which the extensions kept out of the side panel are stored, one per line.
 pub const UNLISTED: &str = "hidden-extensions";
 
+/// The preference of the extension commands hidden from the buttons, one per line: the
+/// project and what tells the command apart.
+pub const HIDDEN_COMMANDS: &str = "hidden-commands";
+
+thread_local! {
+    static HIDDEN_COMMAND_LINES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+pub fn set_hidden_commands(stored: &str) {
+    let lines = stored.lines().filter(|line| !line.is_empty());
+    HIDDEN_COMMAND_LINES.set(lines.map(str::to_owned).collect());
+}
+
+fn hidden_line(root: &std::path::Path, command: &str) -> String {
+    format!("{}\t{command}", root.display())
+}
+
+pub fn command_hidden(root: &std::path::Path, command: &str) -> bool {
+    HIDDEN_COMMAND_LINES.with_borrow(|lines| lines.contains(&hidden_line(root, command)))
+}
+
+/// Hides a command of the project at `root` or shows it again, and returns what to store.
+pub(super) fn toggle_hidden_command(root: &std::path::Path, command: &str) -> String {
+    let line = hidden_line(root, command);
+    HIDDEN_COMMAND_LINES.with_borrow_mut(|lines| {
+        if !lines.remove(&line) {
+            lines.insert(line);
+        }
+        lines
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
 /// Whether the extension `id` is only shown in Settings. It works the same.
 pub fn unlisted(id: &str) -> bool {
     UNLISTED_IDS.with_borrow(|ids| ids.contains(id))
