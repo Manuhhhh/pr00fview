@@ -1,0 +1,376 @@
+//! The command queue: what agents declared, what the user approved and what runs. Pure data:
+//! whoever holds it starts and ends the processes.
+//!
+//! A declaration is untrusted input. It never runs unless the user approved that exact text
+//! for that exact folder, and any change takes the approval back.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Declarations kept at once, so that a program cannot fill the list without end.
+pub const MAX_DECLARATIONS: usize = 64;
+pub const MAX_LABEL: usize = 40;
+pub const MAX_COMMAND: usize = 300;
+
+/// What a label stands for. The first five have buttons of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Build,
+    Run,
+    Lint,
+    Check,
+    Test,
+    /// Listed under "Commands".
+    Custom,
+}
+
+impl Kind {
+    pub fn of(label: &str) -> Self {
+        match label.to_ascii_lowercase().as_str() {
+            "build" => Self::Build,
+            "run" => Self::Run,
+            "lint" => Self::Lint,
+            "check" => Self::Check,
+            "test" => Self::Test,
+            _ => Self::Custom,
+        }
+    }
+}
+
+/// A built-in label is written one way, whatever case it was declared in.
+fn normal(label: &str) -> String {
+    match Kind::of(label) {
+        Kind::Custom => label.into(),
+        _ => label.to_ascii_lowercase(),
+    }
+}
+
+/// Text that is shown as it runs: one line, with nothing that hides or reorders.
+fn plain(text: &str, most: usize) -> bool {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    !text.trim().is_empty() && text.chars().count() <= most && !text.contains(hidden)
+}
+
+/// How a finished run ended, and how long it took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Passed(Duration),
+    /// With its exit code, when it had one.
+    Failed(Option<i32>, Duration),
+    /// Ended by the user or the orchestrator.
+    Stopped(Duration),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declaration {
+    pub id: u64,
+    /// The folder it runs in, absolute.
+    pub folder: PathBuf,
+    pub label: String,
+    /// The line a shell runs.
+    pub command: String,
+    /// Its footer button runs it in place of what an extension offers.
+    pub overrides: bool,
+    /// The user said yes to exactly what is above.
+    pub approved: bool,
+    /// The longest run that passed.
+    pub longest: Option<Duration>,
+    pub last: Option<Outcome>,
+}
+
+/// The terminal whose program asked for a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asker {
+    pub list: String,
+    pub tab: u64,
+}
+
+/// A command waiting or running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub id: u64,
+    /// `None`: the user asked.
+    pub by: Option<Asker>,
+    pub running: bool,
+    /// It passed its limit, and whoever judges it was told.
+    pub overdue: bool,
+}
+
+/// Why it was not done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    /// The folder, label or command cannot be shown as it would run.
+    Invalid,
+    Full,
+    Unknown,
+    Unapproved,
+    /// It is already queued or running.
+    Busy,
+}
+
+/// When a running command is taken to be hung: the longest run that passed plus `margin`
+/// percent, and never before `floor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub margin: u32,
+    pub floor: Duration,
+}
+
+impl Default for Limit {
+    fn default() -> Self {
+        Self {
+            margin: 20,
+            floor: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Limit {
+    pub const MAX_MARGIN: u32 = 1000;
+    pub const MAX_FLOOR: Duration = Duration::from_secs(3600);
+
+    /// The one stored in `text`, one `name=value` per line; what does not read is the default.
+    pub fn from_stored(text: &str) -> Self {
+        let value = |name: &str| {
+            text.lines()
+                .filter_map(|line| line.trim().split_once('='))
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.parse::<u64>().ok())
+        };
+        let usual = Self::default();
+        Self {
+            margin: value("margin").map_or(usual.margin, |m| {
+                m.min(u64::from(Self::MAX_MARGIN)) as u32
+            }),
+            floor: value("floor")
+                .map_or(usual.floor, Duration::from_secs)
+                .min(Self::MAX_FLOOR),
+        }
+    }
+
+    pub fn stored(self) -> String {
+        format!("margin={}\nfloor={}\n", self.margin, self.floor.as_secs())
+    }
+
+    fn after(self, longest: Duration) -> Duration {
+        let margin = longest.saturating_mul(self.margin) / 100;
+        longest.saturating_add(margin).max(self.floor)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Queue {
+    declarations: Vec<Declaration>,
+    /// In the order they were asked for.
+    runs: Vec<Run>,
+}
+
+impl Queue {
+    /// What was declared before, as it was stored.
+    pub fn stored(declarations: Vec<Declaration>) -> Self {
+        Self {
+            declarations,
+            runs: Vec::new(),
+        }
+    }
+
+    pub fn declarations(&self) -> &[Declaration] {
+        &self.declarations
+    }
+
+    pub fn declaration(&self, id: u64) -> Option<&Declaration> {
+        self.declarations.iter().find(|d| d.id == id)
+    }
+
+    pub fn run(&self, id: u64) -> Option<&Run> {
+        self.runs.iter().find(|r| r.id == id)
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = &Run> {
+        self.runs.iter().filter(|r| r.running)
+    }
+
+    fn position(&self, folder: &Path, label: &str) -> Option<usize> {
+        let label = normal(label);
+        self.declarations
+            .iter()
+            .position(|d| d.folder == folder && d.label == label)
+    }
+
+    /// Adds or changes what `label` is in `folder`. A change takes the approval, the times
+    /// measured and a queued run; a running one goes on.
+    pub fn declare(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        overrides: bool,
+    ) -> Result<u64, Rejected> {
+        let shown = folder.to_str().is_some_and(|f| plain(f, 4096));
+        if !folder.is_absolute()
+            || !shown
+            || !plain(label, MAX_LABEL)
+            || !plain(command, MAX_COMMAND)
+        {
+            return Err(Rejected::Invalid);
+        }
+        if let Some(at) = self.position(folder, label) {
+            let declared = &mut self.declarations[at];
+            let id = declared.id;
+            if declared.command != command || declared.overrides != overrides {
+                declared.command = command.into();
+                declared.overrides = overrides;
+                declared.approved = false;
+                declared.longest = None;
+                declared.last = None;
+                self.runs.retain(|r| r.id != id || r.running);
+            }
+            return Ok(id);
+        }
+        if self.declarations.len() >= MAX_DECLARATIONS {
+            return Err(Rejected::Full);
+        }
+        let id = self.declarations.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        self.declarations.push(Declaration {
+            id,
+            folder: folder.into(),
+            label: normal(label),
+            command: command.into(),
+            overrides,
+            approved: false,
+            longest: None,
+            last: None,
+        });
+        Ok(id)
+    }
+
+    /// The user's yes to what they were shown. `false` when it changed since.
+    pub fn approve(&mut self, folder: &Path, label: &str, command: &str, overrides: bool) -> bool {
+        let Some(at) = self.position(folder, label) else {
+            return false;
+        };
+        let declared = &mut self.declarations[at];
+        let same = declared.command == command && declared.overrides == overrides;
+        declared.approved |= same;
+        same
+    }
+
+    /// Queues the approved command of `label` in `folder`.
+    pub fn request(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        by: Option<Asker>,
+    ) -> Result<u64, Rejected> {
+        let declared = self
+            .position(folder, label)
+            .map(|at| &self.declarations[at])
+            .ok_or(Rejected::Unknown)?;
+        if !declared.approved {
+            return Err(Rejected::Unapproved);
+        }
+        let id = declared.id;
+        if self.run(id).is_some() {
+            return Err(Rejected::Busy);
+        }
+        self.runs.push(Run {
+            id,
+            by,
+            running: false,
+            overdue: false,
+        });
+        Ok(id)
+    }
+
+    fn kind(&self, id: u64) -> Kind {
+        self.declaration(id)
+            .map_or(Kind::Custom, |d| Kind::of(&d.label))
+    }
+
+    /// Marks as running what may start now and gives their ids. A `run` command stays up, so
+    /// it waits for nobody; the others go one at a time.
+    pub fn start(&mut self) -> Vec<u64> {
+        let mut taken = self
+            .running()
+            .any(|r| self.kind(r.id) != Kind::Run);
+        let mut started = Vec::new();
+        for at in 0..self.runs.len() {
+            let run = &self.runs[at];
+            if run.running {
+                continue;
+            }
+            if self.kind(run.id) != Kind::Run {
+                if taken {
+                    continue;
+                }
+                taken = true;
+            }
+            started.push(run.id);
+            self.runs[at].running = true;
+        }
+        started
+    }
+
+    /// The end of a run. Its times stay only if the command did not change meanwhile.
+    pub fn finish(&mut self, id: u64, outcome: Outcome) {
+        self.runs.retain(|r| r.id != id);
+        let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        // A change took the approval: what just ended is not what is declared now.
+        if !declared.approved {
+            return;
+        }
+        declared.last = Some(outcome);
+        if let Outcome::Passed(took) = outcome {
+            declared.longest = declared.longest.max(Some(took));
+        }
+    }
+
+    /// Drops a queued run. `true`: it is running, and ending it is the caller's.
+    pub fn cancel(&mut self, id: u64) -> bool {
+        let running = self.run(id).is_some_and(|r| r.running);
+        if !running {
+            self.runs.retain(|r| r.id != id);
+        }
+        running
+    }
+
+    /// Forgets a declaration that is not running.
+    pub fn remove(&mut self, id: u64) -> bool {
+        if self.cancel(id) {
+            return false;
+        }
+        let before = self.declarations.len();
+        self.declarations.retain(|d| d.id != id);
+        self.declarations.len() != before
+    }
+
+    /// The longest `id` is expected to take. None before a passing run, and none for `run`.
+    pub fn limit(&self, id: u64, limit: Limit) -> Option<Duration> {
+        if self.kind(id) == Kind::Run {
+            return None;
+        }
+        Some(limit.after(self.declaration(id)?.longest?))
+    }
+
+    /// Whether `id`, running for `elapsed`, has just passed its limit. Said once; it does not
+    /// stop anything.
+    pub fn overdue(&mut self, id: u64, elapsed: Duration, limit: Limit) -> bool {
+        let past = self.limit(id, limit).is_some_and(|most| elapsed > most);
+        let run = self.runs.iter_mut().find(|r| r.id == id && r.running);
+        match run {
+            Some(run) if past && !run.overdue => {
+                run.overdue = true;
+                true
+            }
+            _ => false,
+        }
+    }
+}

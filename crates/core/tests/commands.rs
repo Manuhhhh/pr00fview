@@ -1,0 +1,168 @@
+//! The command queue: nothing runs unapproved, and a limit only warns.
+use pr00fview_core::domain::commands::{
+    Kind, Limit, Outcome, Queue, Rejected,
+};
+use std::{path::Path, time::Duration};
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// A queue with `label` declared in `/w` and approved.
+fn approved(queue: &mut Queue, label: &str, command: &str) -> u64 {
+    let folder = Path::new("/w");
+    let id = queue.declare(folder, label, command, false).unwrap();
+    assert!(queue.approve(folder, label, command, false));
+    id
+}
+
+#[test]
+fn a_command_runs_only_once_the_user_approved_that_text_in_that_folder() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let id = queue.declare(w, "test", "make test", false).unwrap();
+    assert_eq!(queue.request(w, "test", None), Err(Rejected::Unapproved));
+    // What was shown is no longer what is declared, or it is another folder.
+    assert!(!queue.approve(w, "test", "make tests", false));
+    assert!(!queue.approve(w, "test", "make test", true));
+    assert!(!queue.approve(Path::new("/x"), "test", "make test", false));
+    assert!(queue.approve(w, "test", "make test", false));
+    assert_eq!(
+        queue.request(Path::new("/x"), "test", None),
+        Err(Rejected::Unknown)
+    );
+    assert_eq!(queue.request(w, "test", None), Ok(id));
+}
+
+#[test]
+fn a_changed_declaration_is_approved_again_and_loses_its_times_and_queued_run() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let id = approved(&mut queue, "test", "make test");
+    queue.request(w, "test", None).unwrap();
+    queue.start();
+    queue.finish(id, Outcome::Passed(secs(100)));
+    // The same again changes nothing.
+    queue.declare(w, "test", "make test", false).unwrap();
+    assert!(queue.declarations()[0].approved);
+    queue.request(w, "test", None).unwrap();
+    for (command, overrides) in [("make all", false), ("make all", true)] {
+        assert_eq!(queue.declare(w, "test", command, overrides), Ok(id));
+        let now = &queue.declarations()[0];
+        assert!(!now.approved && now.longest.is_none() && now.last.is_none());
+        assert_eq!(queue.run(id), None);
+        queue.approve(w, "test", command, overrides);
+    }
+}
+
+#[test]
+fn what_hides_or_splits_a_line_is_not_declared() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let long = "x".repeat(301);
+    for command in ["", "  ", "a\nrm b", "a\u{1b}[2K", "a \u{202e}b", &long] {
+        let declared = queue.declare(w, "test", command, false);
+        assert_eq!(declared, Err(Rejected::Invalid), "{command:?}");
+    }
+    let label = "y".repeat(41);
+    assert_eq!(queue.declare(w, &label, "ls", false), Err(Rejected::Invalid));
+    assert_eq!(
+        queue.declare(Path::new("w"), "test", "ls", false),
+        Err(Rejected::Invalid)
+    );
+    for n in 0..64 {
+        queue.declare(w, &format!("c{n}"), "ls", false).unwrap();
+    }
+    assert_eq!(queue.declare(w, "more", "ls", false), Err(Rejected::Full));
+}
+
+#[test]
+fn the_built_in_labels_are_told_apart_from_the_others() {
+    let kinds = ["Build", "run", "LINT", "check", "test", "deploy"].map(Kind::of);
+    use Kind::*;
+    assert_eq!(kinds, [Build, Run, Lint, Check, Test, Custom]);
+}
+
+#[test]
+fn commands_wait_their_turn_except_run_and_one_is_not_queued_twice() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let build = approved(&mut queue, "build", "b");
+    let test = approved(&mut queue, "test", "t");
+    let run = approved(&mut queue, "run", "r");
+    queue.request(w, "build", None).unwrap();
+    assert_eq!(queue.request(w, "Build", None), Err(Rejected::Busy));
+    queue.request(w, "test", None).unwrap();
+    queue.request(w, "run", None).unwrap();
+    assert_eq!(queue.start(), [build, run]);
+    assert!(queue.start().is_empty());
+    assert!(!queue.run(test).unwrap().running);
+    queue.finish(build, Outcome::Failed(Some(2), secs(3)));
+    assert_eq!(queue.start(), [test]);
+    // A queued one is just dropped; a running one is for the caller to end.
+    queue.finish(test, Outcome::Stopped(secs(1)));
+    queue.request(w, "build", None).unwrap();
+    queue.request(w, "test", None).unwrap();
+    queue.start();
+    assert!(!queue.cancel(test));
+    assert_eq!(queue.run(test), None);
+    assert!(queue.cancel(build));
+}
+
+#[test]
+fn the_limit_is_the_longest_passing_run_and_a_margin_with_a_floor() {
+    let limit = Limit::default();
+    assert_eq!((limit.margin, limit.floor), (20, secs(30)));
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let id = approved(&mut queue, "test", "t");
+    let ran = |queue: &mut Queue, outcome| {
+        queue.request(w, "test", None).unwrap();
+        queue.start();
+        queue.finish(id, outcome);
+    };
+    assert_eq!(queue.limit(id, limit), None);
+    ran(&mut queue, Outcome::Failed(Some(1), secs(500)));
+    assert_eq!(queue.limit(id, limit), None);
+    ran(&mut queue, Outcome::Passed(secs(10)));
+    assert_eq!(queue.limit(id, limit), Some(secs(30)));
+    ran(&mut queue, Outcome::Passed(secs(100)));
+    ran(&mut queue, Outcome::Passed(secs(50)));
+    assert_eq!(queue.limit(id, limit), Some(secs(120)));
+    let wider = Limit {
+        margin: 50,
+        floor: secs(200),
+    };
+    assert_eq!(queue.limit(id, wider), Some(secs(200)));
+
+    // Told once per run, and it stays running.
+    queue.request(w, "test", None).unwrap();
+    queue.start();
+    assert!(!queue.overdue(id, secs(120), limit));
+    assert!(queue.overdue(id, secs(121), limit));
+    assert!(!queue.overdue(id, secs(500), limit));
+    assert!(queue.run(id).unwrap().running && queue.run(id).unwrap().overdue);
+}
+
+#[test]
+fn a_run_command_has_no_limit() {
+    let mut queue = Queue::default();
+    let w = Path::new("/w");
+    let id = approved(&mut queue, "run", "r");
+    queue.request(w, "run", None).unwrap();
+    queue.start();
+    queue.finish(id, Outcome::Passed(secs(100)));
+    assert_eq!(queue.limit(id, Limit::default()), None);
+}
+
+#[test]
+fn the_limit_is_stored_as_written_and_nonsense_keeps_the_default() {
+    let limit = Limit {
+        margin: 40,
+        floor: secs(90),
+    };
+    assert_eq!(Limit::from_stored(&limit.stored()), limit);
+    assert_eq!(Limit::from_stored("margin=x\nfloor=\n"), Limit::default());
+    let huge = Limit::from_stored("margin=999999\nfloor=999999");
+    assert_eq!((huge.margin, huge.floor), (1000, secs(3600)));
+}
