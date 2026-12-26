@@ -50,6 +50,8 @@ pub(in crate::ui) struct Talks {
     menu: Option<Opened>,
     /// The row the keys are on, and the text it was chosen for.
     chosen: (usize, String),
+    /// What was typed to narrow the list of models.
+    search: String,
     /// The text whose commands the user closed with Escape.
     hidden: Option<String>,
     /// The conversations that can be continued, as last read.
@@ -907,6 +909,10 @@ impl ReviewView {
             Some(Menu::Model) => c
                 .models
                 .iter()
+                .filter(|model| {
+                    let typed = talks.search.to_lowercase();
+                    model.name.to_lowercase().contains(&typed)
+                })
                 .map(|model| {
                     let on = c.options.model.as_ref() == Some(&model.id);
                     let act = options(&|o| o.model = Some(model.id.clone()));
@@ -971,6 +977,7 @@ impl ReviewView {
         let talks = &mut self.terminals.talks;
         talks.menu = menu.map(|menu| Opened { tab, draft, menu });
         talks.chosen = Default::default();
+        talks.search.clear();
         cx.notify();
         let folder = self.terminals.current_tab().and_then(|tab| {
             let mut all = self.terminals.sessions.all().iter();
@@ -1112,6 +1119,35 @@ impl ReviewView {
         true
     }
 
+    /// Typing while the models are listed narrows them instead of reaching the box.
+    pub(in crate::ui) fn chat_search(
+        &mut self,
+        stroke: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((tab, _, input)) = self.chat_talk() else {
+            return false;
+        };
+        let held = stroke.modifiers;
+        let listed = self.chat_opened(tab, input.read(cx).text()) == Some(Menu::Model);
+        if !listed || held.control || held.platform {
+            return false;
+        }
+        let talks = &mut self.terminals.talks;
+        if stroke.key == "backspace" {
+            talks.search.pop();
+        } else {
+            let typed = stroke.key_char.as_deref();
+            let Some(typed) = typed.filter(|t| !t.chars().any(char::is_control)) else {
+                return false;
+            };
+            talks.search.push_str(typed);
+        }
+        talks.chosen = Default::default();
+        cx.notify();
+        true
+    }
+
     /// The keys a shown list takes before the box does.
     pub(in crate::ui) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let rows = self.chat_rows(cx).len();
@@ -1206,6 +1242,20 @@ impl ReviewView {
                     v.chat_choose(Some(at), cx);
                 }))
         });
+        let search = (self.chat_opened(tab, draft) == Some(Menu::Model)).then(|| {
+            let (text, color) = match talks.search.is_empty() {
+                true => (tr("Buscar modelo", "Search models").into(), ink::muted()),
+                false => (talks.search.clone(), ink::text()),
+            };
+            row()
+                .gap(zpx(8.))
+                .px(zpx(10.))
+                .py(zpx(6.))
+                .border_b_1()
+                .border_color(rgb(ink::line()))
+                .child(icon(Icon::Search, ink::muted()))
+                .child(div().text_color(rgb(color)).child(text))
+        });
         Some(
             div()
                 .on_mouse_down_out(cx.listener(|v, _, window, cx| v.dismiss_chat_list(window, cx)))
@@ -1214,17 +1264,34 @@ impl ReviewView {
                 .flex_col()
                 .min_w(zpx(220.))
                 .max_w(zpx(440.))
-                .max_h(zpx(240.))
-                .overflow_y_scroll()
-                .track_scroll(&talks.menu_scroll)
-                .p(zpx(4.))
                 .border_1()
                 .border_color(rgb(ink::border()))
                 .rounded(zpx(10.))
                 .bg(rgb(ink::panel()))
-                .children(none)
-                .children(rows),
+                .children(search)
+                .child(
+                    div()
+                        .id("agent-menu-rows")
+                        .flex()
+                        .flex_col()
+                        .max_h(zpx(240.))
+                        .overflow_y_scroll()
+                        .track_scroll(&talks.menu_scroll)
+                        .p(zpx(4.))
+                        .children(none)
+                        .children(rows),
+                ),
         )
+    }
+
+    /// The list shown over the box itself: the commands of what is typed, and those opened
+    /// by a command.
+    fn chat_list_here(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (tab, _, input) = self.chat_talk()?;
+        match self.chat_opened(tab, input.read(cx).text()) {
+            Some(Menu::Model | Menu::Effort) => None,
+            _ => self.chat_list(cx),
+        }
     }
 
     /// The levels of effort along a track: a press, or a drag let go, takes one.
@@ -1349,8 +1416,12 @@ impl ReviewView {
         label: String,
         menu: Menu,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        div()
+    ) -> Div {
+        let opened = self
+            .chat_talk()
+            .and_then(|(tab, _, input)| self.chat_opened(tab, input.read(cx).text()));
+        let list = (opened == Some(menu)).then(|| self.chat_list(cx)).flatten();
+        let button = div()
             .id(id)
             .flex_none()
             .px(zpx(6.))
@@ -1359,7 +1430,17 @@ impl ReviewView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::selected())))
             .child(label)
-            .on_click(cx.listener(move |v, _, _, cx| v.chat_menu(menu, cx)))
+            .on_click(cx.listener(move |v, _, _, cx| v.chat_menu(menu, cx)));
+        // The list floats over the button that opened it, kept inside the window.
+        let list = list.map(|list| {
+            div().absolute().top_0().right_0().child(gpui::deferred(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::BottomRight)
+                    .snap_to_window()
+                    .child(div().pb(zpx(6.)).child(list.occlude())),
+            ))
+        });
+        div().relative().flex_none().child(button).children(list)
     }
 
     fn said(&self, at: usize, place: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
@@ -1613,18 +1694,14 @@ impl ReviewView {
             .gap(zpx(6.))
             .relative()
             // The lists float over the conversation, so opening one moves nothing.
-            .children(self.chat_list(cx).map(|list| {
-                // Over its button on the right; the commands of what is typed, on the left.
-                let chosen = self.chat_talk().is_some_and(|(tab, _, input)| {
-                    self.chat_opened(tab, input.read(cx).text()).is_some()
-                });
+            // Those of the model and the effort hang from their buttons.
+            .children(self.chat_list_here(cx).map(|list| {
                 row()
                     .absolute()
                     .bottom(gpui::relative(1.))
                     .left_0()
                     .right_0()
                     .pb(zpx(6.))
-                    .when(chosen, |el| el.justify_end())
                     .child(gpui::deferred(list.occlude()))
             }))
             .children(self.queue(tab, cx))

@@ -78,7 +78,7 @@ fn catalog(answer: &Value) -> Happened {
             .iter()
             .map(|model| Model {
                 id: text(&model["value"]),
-                name: text(&model["displayName"]),
+                name: model_name(model),
                 efforts: model["supportedEffortLevels"]
                     .as_array()
                     .into_iter()

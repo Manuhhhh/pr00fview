@@ -1132,6 +1132,9 @@ impl ReviewView {
         }
         let target = self.terminals.target(window, cx);
         let plain = !key.modifiers.modified() && !key.modifiers.shift;
+        if self.prompting(window, cx) && self.chat_search(key, cx) {
+            return Some(true);
+        }
         if plain && self.prompting(window, cx) && self.menu_key(&key.key, cx) {
             return Some(true);
         }

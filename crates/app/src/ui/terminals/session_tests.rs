@@ -4038,3 +4038,67 @@ fn dragging_over_a_message_selects_it_and_it_can_be_copied() {
         .detach();
     });
 }
+
+#[test]
+fn the_models_are_narrowed_by_typing_and_the_box_keeps_its_text() {
+    use pr00fview_core::domain::session::Model;
+    let model = |id: &str, name: &str| Model {
+        id: id.into(),
+        name: name.into(),
+        efforts: vec![],
+    };
+    let conversation = Conversation {
+        phase: Phase::Ready,
+        models: vec![
+            model("default", "Default (Opus)"),
+            model("sonnet", "Sonnet"),
+            model("haiku", "Haiku"),
+        ],
+        ..Conversation::default()
+    };
+    let host = FakeHost::default();
+    let asked = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::ClaudeCode)), w, cx);
+                    let tab = v.terminals.current_tab().unwrap().id;
+                    host.answer([
+                        Update::Link(Link::Connected),
+                        Update::State(tab, TabState::Live),
+                        Update::Conversation(tab, Arc::new(conversation)),
+                    ]);
+                    v.poll_terminals(cx);
+                    v.chat_menu(crate::ui::terminals::agent_view::Menu::Model, cx);
+                    for key in ["h", "a", "i", "x", "backspace"] {
+                        let mut stroke = gpui::Keystroke::parse(key).unwrap();
+                        stroke.key_char = (key.len() == 1).then(|| key.to_owned());
+                        assert!(v.chat_search(&stroke, cx), "{key}");
+                    }
+                    assert!(v.menu_key("enter", cx));
+                })
+                .unwrap();
+            let told = asked.asked();
+            assert!(told.iter().any(|c| matches!(
+                c,
+                Command::Agent(AgentCommand::Tune { model: Some(model), .. }) if model == "haiku"
+            )));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
