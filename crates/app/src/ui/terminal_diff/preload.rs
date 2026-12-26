@@ -142,7 +142,7 @@ impl ReviewView {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 impl DiffPanel {
     pub(in crate::ui) fn keeps(&self, folder: &Path) -> bool {
         self.kept.contains_key(folder)

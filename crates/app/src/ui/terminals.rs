@@ -3,7 +3,7 @@
 mod agent_view;
 mod dock;
 pub(in crate::ui) use dock::{Typed, footer_button, quoted, tool_button};
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(in crate::ui) use view::Role;
 mod energy;
 mod grid;
@@ -446,7 +446,7 @@ impl ReviewView {
         self.terminals.bar_tabs()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
         self.add_terminal_with(super::ai::default_agent(), cx)
     }
