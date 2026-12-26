@@ -57,7 +57,7 @@ fn no_statements() -> StatementServices {
     }
 }
 
-fn statement_check(name: &str, state: StatementState) -> StatementCheck {
+pub(super) fn statement_check(name: &str, state: StatementState) -> StatementCheck {
     StatementCheck {
         names: vec![name.into()],
         report: StatementReport {

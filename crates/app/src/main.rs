@@ -19,6 +19,7 @@ use std::{
 
 use pr00fview_core::application::{
     review::load_review,
+    save::SaveError,
     standing::{CacheNote, RunSummary},
     statements::{
         StatementCheck, accept_statement, accept_statements, check_statements, clear_statements,
@@ -37,7 +38,7 @@ use pr00fview_core::{
 use verify_core::{
     baseline::FsBaseline,
     extension_releases, extension_repository, extension_watch, external,
-    files::{FsFiles, ProjectFiles, save_rust_file, save_workspace_file},
+    files::{FsFiles, ProjectFiles, save_workspace_file},
     highlight::{SyntectHighlighter, extensions_dir, install},
     lean::LeanScanner,
     native_lsp::{self, NativeTool},
@@ -122,6 +123,38 @@ impl Highlighter for TopOnly<'_> {
     }
 }
 
+/// Saves a file of the open project inside it, and one opened on its own inside its folder.
+fn save_document(
+    root: Option<&Path>,
+    path: &Path,
+    opened: &str,
+    edited: &str,
+) -> Result<(), SaveError> {
+    let folder = root.filter(|root| path.starts_with(root)).or(path.parent());
+    let folder = folder.ok_or_else(|| SaveError::Write(std::io::ErrorKind::NotFound.into()))?;
+    save_workspace_file(folder, path, opened, edited)
+}
+
+/// Makes this window reachable by the files opened while it runs.
+#[cfg(unix)]
+fn instance(env: &verify_core::terminal::Env) -> Option<ui::Instance> {
+    let (window, opened) = verify_core::instance::Window::listen(env)
+        .map_err(|e| eprintln!("pr00fview: files will open in a new window: {e}"))
+        .ok()?;
+    let publish = std::rc::Rc::new(move |root: Option<&Path>, focused| {
+        if let Err(e) = window.publish(root, focused) {
+            eprintln!("pr00fview: this window cannot be found by new files: {e}");
+        }
+    });
+    Some(ui::Instance { opened, publish })
+}
+
+/// Windows would need a named pipe limited to the user: every launch opens a window.
+#[cfg(not(unix))]
+fn instance(_: &verify_core::terminal::Env) -> Option<ui::Instance> {
+    None
+}
+
 /// The last run, with the workspace root it ran in.
 type LastRun = Arc<Mutex<Option<(PathBuf, Run)>>>;
 
@@ -136,7 +169,9 @@ fn main() {
             Err(_) => 1,
         });
     }
-    let Some(mut mode) = cli::parse(std::env::args().skip(1)) else {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let files = cli::files(&args, |name| Path::new(name).is_file());
+    let Some(mut mode) = files.map(cli::Mode::Open).or_else(|| cli::parse(args)) else {
         eprintln!("{}", cli::USAGE);
         process::exit(2);
     };
@@ -158,6 +193,22 @@ fn main() {
         } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         _ => {}
+    }
+    let env: verify_core::terminal::Env = std::env::vars_os().collect();
+    if let cli::Mode::Open(files) = &mut mode {
+        for file in files.iter_mut() {
+            if let Ok(real) = file.canonicalize() {
+                *file = real;
+            }
+        }
+        // A running window takes them: only what none took needs a new one.
+        #[cfg(unix)]
+        {
+            *files = verify_core::instance::deliver(&env, files);
+            if files.is_empty() {
+                return;
+            }
+        }
     }
     // The execution port takes an absolute workspace, including for a CLI-opened project.
     if let cli::Mode::Workspace(Some(root)) = &mut mode
@@ -290,10 +341,7 @@ fn main() {
             }
         }),
         read_disk: Arc::new(|path| std::fs::read_to_string(path)),
-        save: Arc::new(|root, path, opened, edited| match root {
-            Some(root) => save_workspace_file(root, path, opened, edited),
-            None => save_rust_file(None, path, opened, edited),
-        }),
+        save: Arc::new(save_document),
         highlight: Arc::new(move |extension, text| {
             fit(text, typing_colors.highlight(extension, text))
         }),
@@ -319,7 +367,12 @@ fn main() {
         .flat_map(|(_, set)| set.always_shown.clone());
     ui::set_always_shown(shown.collect());
     ui::set_file_icons(extensions.icons, built_in);
-    ui::run(mode, services, verify_core::terminal::start_for_user());
+    ui::run(
+        mode,
+        services,
+        verify_core::terminal::start_for_user(),
+        instance(&env),
+    );
 }
 
 /// The stored extension preferences of `root`, with the reasons part of them was ignored.
@@ -763,6 +816,28 @@ fn install_extension(folder: &std::path::Path) -> i32 {
 mod tests {
     use super::*;
     use verify::{LEAN_SPEC, REQUIRED, RUST_SOURCE};
+
+    #[test]
+    fn a_file_outside_the_project_is_saved_in_its_own_folder() {
+        let dir = std::env::temp_dir().join(format!("pr00fview-loose-{}", process::id()));
+        let (root, outside) = (dir.join("project"), dir.join("other"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let (inside, loose) = (root.join("a.txt"), outside.join("b.txt"));
+        for file in [&inside, &loose] {
+            std::fs::write(file, "old").unwrap();
+        }
+        let saved = [
+            save_document(Some(&root), &inside, "old", "new"),
+            save_document(Some(&root), &loose, "old", "new"),
+            save_document(None, &loose, "new", "newer"),
+        ];
+        let read = |file| std::fs::read_to_string(file).unwrap();
+        let found = (read(&inside), read(&loose));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(saved.iter().all(Result::is_ok), "{saved:?}");
+        assert_eq!(found, ("new".into(), "newer".into()));
+    }
 
     #[test]
     fn verification_needs_the_four_inputs_and_the_toolchain() {

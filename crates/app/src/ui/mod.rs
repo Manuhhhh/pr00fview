@@ -30,6 +30,7 @@ mod lsp;
 mod markdown;
 mod menubar;
 pub use extensions::{AppearanceInfo, External, NativeInfo, Prefs};
+pub use external_open::Instance;
 pub use lint::LinterInfo;
 pub use lsp::ServerInfo;
 pub use navigation::set_always_shown;
@@ -68,6 +69,7 @@ mod trust;
 mod update;
 #[cfg(test)]
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
+mod external_open;
 mod windows;
 mod workspaces;
 mod worktrees;
@@ -1465,6 +1467,7 @@ impl ReviewView {
                             }
                         }
                         this.open_target(0, cx);
+                        this.open_waiting(cx);
                         if trusted.is_none()
                             && this.discard.is_none()
                             && let Some(root) = this.root.clone()
@@ -1482,6 +1485,7 @@ impl ReviewView {
                             "Could not open {}: {e}",
                             root.display()
                         ));
+                        this.open_waiting(cx);
                         cx.notify();
                     }
                 }
@@ -1726,9 +1730,13 @@ impl ReviewView {
                     .collect();
                 return Ok((review, readings));
             }
-            let root = root.ok_or_else(|| io::Error::other("Missing workspace root"))?;
-            let relative = path.strip_prefix(&root).map_err(io::Error::other)?;
-            let source = services.navigation.read(&root, relative)?;
+            let root = root.filter(|root| path.starts_with(root));
+            let folder = root
+                .as_deref()
+                .or(path.parent().filter(|_| path.is_absolute()));
+            let folder = folder.ok_or_else(|| io::Error::other("Missing folder"))?;
+            let relative = path.strip_prefix(folder).map_err(io::Error::other)?;
+            let source = services.navigation.read(folder, relative)?;
             Ok((
                 Review {
                     source,
@@ -2129,7 +2137,6 @@ impl ReviewView {
             return;
         };
         if index.is_some_and(|i| self.targets.get(i).is_none_or(|t| t.rust != path))
-            || (index.is_none() && self.root.is_none())
             || !self.activity.start(Activity::Saving)
         {
             // Asked for in a question that is gone by now: say why the window stays.
@@ -3142,7 +3149,7 @@ pub type TerminalService = (
 );
 
 /// Opens the review window and blocks until it closes.
-pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
+pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance: Option<Instance>) {
     let kill_servers = services.external.kill_servers.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         // Without a display server GPUI opens windows nobody sees instead of failing.
@@ -3308,6 +3315,19 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                     })
                     .ok();
                 window
+                    .update(cx, |view, window, cx| {
+                        let Some(instance) = instance else { return };
+                        let publish = instance.publish.clone();
+                        view.serve_instance(instance, cx);
+                        cx.observe_window_activation(window, move |v, window, _| {
+                            if window.is_window_active() {
+                                publish(v.root.as_deref(), true);
+                            }
+                        })
+                        .detach();
+                    })
+                    .ok();
+                window
                     .update(cx, |view, _, cx| match mode {
                         Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
                         Mode::Workspace(None) => view.open_last_workspace(cx),
@@ -3322,6 +3342,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService) {
                         | Mode::TaskAdd { .. }
                         | Mode::TaskDone(_)
                         | Mode::Wait => {}
+                        Mode::Open(files) => view.open_at_start(files, cx),
                         Mode::Files(target) => {
                             view.targets = vec![target];
                             view.open_target(0, cx);

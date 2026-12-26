@@ -1,4 +1,5 @@
 //! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
+//! `pr00fview <file>…`,
 //! `pr00fview --install <extension-folder or GitHub link>` or
 //! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number>]";
+pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -15,6 +16,8 @@ pub enum Mode {
     Workspace(Option<PathBuf>),
     /// Review exactly one Rust file against one Lean file.
     Files(Target),
+    /// Open these files, in the running window when there is one.
+    Open(Vec<PathBuf>),
     /// Copy an extension folder, or those of a GitHub link, into the extensions directory
     /// and exit.
     Install(PathBuf),
@@ -40,6 +43,12 @@ pub enum Mode {
     },
     /// Mark a task of this project done and exit.
     TaskDone(u64),
+}
+
+/// The files to open when every argument names one: what a file manager passes.
+pub fn files(args: &[String], is_file: impl Fn(&str) -> bool) -> Option<Vec<PathBuf>> {
+    let named = |arg: &String| !arg.starts_with("--") && is_file(arg);
+    (!args.is_empty() && args.iter().all(named)).then(|| args.iter().map(PathBuf::from).collect())
 }
 
 /// `None` unless there are zero, one or three arguments, `--install <folder or link>` or
@@ -162,6 +171,25 @@ mod tests {
         assert_eq!(parsed(&["--agents", "task", "add", " "]), None);
         assert_eq!(parsed(&["--agents", "task", "done", "x"]), None);
         assert_eq!(parsed(&["--agents", "task"]), None);
+    }
+
+    #[test]
+    fn arguments_that_all_name_files_are_files_to_open() {
+        let exists = |name: &str| name.starts_with('/') || name.ends_with(".rs");
+        let asked = |items: &[&str]| files(&argv(items), exists);
+        assert_eq!(asked(&["/a.txt"]), Some(vec!["/a.txt".into()]));
+        assert_eq!(
+            asked(&["/a.txt", "b.rs", "/c"]),
+            Some(vec!["/a.txt".into(), "b.rs".into(), "/c".into()])
+        );
+        for other in [
+            &[][..],
+            &["folder"],
+            &["a.rs", "b.rs", "grid_index"],
+            &["--install", "/a"],
+        ] {
+            assert_eq!(asked(other), None, "{other:?}");
+        }
     }
 
     #[test]
