@@ -178,8 +178,24 @@ pub(super) fn encode_agents(agents: impl Iterator<Item = Peer>) -> Value {
     json!({"is": "agents", "agents": agents})
 }
 
-pub(super) fn encode_told(told: Result<(), Refusal>) -> Value {
-    json!({"is": "told", "refused": told.err().map(refusal_code)})
+/// What became of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// It waits in the prompt, for the user to send or delete.
+    Left,
+    /// It was sent to a worker of the caller.
+    Submitted,
+    /// It will be sent to a worker of the caller once that one can take it.
+    Held,
+}
+
+pub(super) fn encode_told(told: Result<Told, Refusal>) -> Value {
+    let how = told.ok().map(|told| match told {
+        Told::Left => "left",
+        Told::Submitted => "submitted",
+        Told::Held => "held",
+    });
+    json!({"is": "told", "how": how, "refused": told.err().map(refusal_code)})
 }
 
 /// Asks the running service, never starting one, and waits for the answer called `is`.
@@ -246,12 +262,18 @@ pub(super) fn encode_folders(folders: &[PathBuf]) -> Value {
     json!({"is": "folders", "folders": folders})
 }
 
-/// Leaves `text` in the prompt of the agent in terminal `to`, signed and not sent.
-pub fn tell(env: &Env, to: u64, text: &str) -> Result<(), Error> {
+/// Writes `text`, signed, to the agent in terminal `to`. It is sent only when that one is a
+/// worker of the caller; otherwise it is left in its prompt.
+pub fn tell(env: &Env, to: u64, text: &str) -> Result<Told, Error> {
     let question = |from| json!({"do": "tell", "from": from, "to": to, "text": text});
     let (_, answer) = ask(env, question, "told")?;
-    match answer["refused"].as_str() {
-        None => Ok(()),
-        Some(code) => Err(read_refusal(code).map_or(Error::Unsupported, Error::Refused)),
+    if let Some(code) = answer["refused"].as_str() {
+        return Err(read_refusal(code).map_or(Error::Unsupported, Error::Refused));
     }
+    // A service that does not say how only ever leaves it.
+    Ok(match answer["how"].as_str() {
+        Some("submitted") => Told::Submitted,
+        Some("held") => Told::Held,
+        _ => Told::Left,
+    })
 }

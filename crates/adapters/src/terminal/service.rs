@@ -248,6 +248,8 @@ struct Service {
     probed: Instant,
     spawned: Vec<orchestration::Spawned>,
     reports: Vec<orchestration::Report>,
+    /// What orchestrators wrote to their workers and is yet to be submitted.
+    messages: Vec<orchestration::Message>,
     /// Workers that were closed. A window that was not there to hear of it is told when it
     /// connects, or it would keep their rows.
     dismissed: Vec<Name>,
@@ -564,7 +566,6 @@ impl Service {
         }
     }
 
-    /// Leaves a message in the prompt of another agent. It is never sent: that is the user's.
     /// Where there is a terminal, or one is about to start: of every list.
     fn folders(&self) -> Vec<PathBuf> {
         let open = self.terminals.values().flat_map(|t| {
@@ -576,7 +577,15 @@ impl Service {
         open.flatten().chain(self.awaited()).collect()
     }
 
-    fn tell(&mut self, list: &str, from: u64, to: u64, text: &str) -> Result<(), Refusal> {
+    /// Writes to another agent. The message is submitted only to a worker of `from`; in any
+    /// other prompt it is left unsent: sending it is the user's.
+    fn tell(
+        &mut self,
+        list: &str,
+        from: u64,
+        to: u64,
+        text: &str,
+    ) -> Result<agents::Told, Refusal> {
         if from == to {
             return Err(Refusal::Yourself);
         }
@@ -590,7 +599,12 @@ impl Service {
             .ok_or(Refusal::UnknownSender)?;
         let agent = sender.presence.map(|p| p.agent);
         let message = letter(agent, from, sender.cwd().as_deref(), text);
-        self.leave(&(list.to_owned(), to), &message)
+        let to = (list.to_owned(), to);
+        // Whose worker it is comes from what was recorded when it was spawned.
+        if self.spawned_by(&to, from) {
+            return self.hold(to, message);
+        }
+        self.leave(&to, &message).map(|()| agents::Told::Left)
     }
 
     /// Pastes `message` in the prompt of an agent that can take it, without sending it.
@@ -1024,6 +1038,7 @@ impl Service {
             }
         }
         self.tell_reports();
+        self.submit_messages();
         self.watch_commands();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
@@ -1127,6 +1142,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
         spawned: Vec::new(),
         reports: Vec::new(),
+        messages: Vec::new(),
         dismissed: Vec::new(),
         commands: commands::Commands::load(),
     };

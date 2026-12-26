@@ -114,6 +114,14 @@ impl Report {
     }
 }
 
+/// What an orchestrator wrote to its worker, until it can be submitted.
+pub(super) struct Message {
+    to: Name,
+    /// The process it was written to: a later one of the same tab gets nothing.
+    serial: u64,
+    text: String,
+}
+
 /// The command that starts `agent` on the task of `file`, or `None` when the path could be read
 /// as something else by any of the shells a terminal may run.
 fn line(agent: Agent, file: &Path) -> Option<String> {
@@ -386,7 +394,70 @@ impl Service {
         }
     }
 
-    /// Submits `line`, which holds nothing a program wrote, to an agent that can take it.
+    /// Whether `from` spawned the terminal of `name` and its agent is yet to leave.
+    pub(super) fn spawned_by(&self, name: &Name, from: u64) -> bool {
+        self.spawned
+            .iter()
+            .any(|s| s.list == name.0 && s.tab == Some(name.1) && s.spawner == from && !s.left)
+    }
+
+    /// Keeps `text` for the worker of `name` and submits it as soon as it can take it.
+    pub(super) fn hold(&mut self, name: Name, mut text: String) -> Result<agents::Told, Refusal> {
+        let terminal = self
+            .terminals
+            .get(&name)
+            .filter(|t| t.state == TabState::Live && t.presence.is_some())
+            .ok_or(Refusal::NoAgent)?;
+        // Without it each line break is Enter.
+        if !terminal.emulator.bracketed_paste() {
+            return Err(Refusal::NotReady);
+        }
+        // An Enter right after it would only break the line.
+        if text.ends_with('\\') {
+            text.push(' ');
+        }
+        let serial = terminal.serial;
+        self.messages.push(Message {
+            to: name.clone(),
+            serial,
+            text,
+        });
+        self.submit_messages();
+        // Messages leave in order, so this one is still the last if it waits.
+        let held = self.messages.last().is_some_and(|m| m.to == name);
+        Ok(match held {
+            true => agents::Told::Held,
+            false => agents::Told::Submitted,
+        })
+    }
+
+    /// Submits what waits for workers, each under the rule of the reports: see [`Self::submit`].
+    /// What was for one that left or was closed is dropped.
+    pub(super) fn submit_messages(&mut self) {
+        let (spawned, terminals) = (&self.spawned, &self.terminals);
+        self.messages.retain(|m| {
+            spawned
+                .iter()
+                .any(|s| s.list == m.to.0 && s.tab == Some(m.to.1) && !s.left)
+                && terminals
+                    .get(&m.to)
+                    .is_some_and(|t| t.serial == m.serial && t.state == TabState::Live)
+        });
+        let mut index = 0;
+        while let Some(message) = self.messages.get(index) {
+            let (to, text) = (message.to.clone(), message.text.clone());
+            if !self.submit(&to, &text) {
+                index += 1;
+                continue;
+            }
+            if let Some(terminal) = self.terminals.get_mut(&to) {
+                terminal.typed_text(&text);
+            }
+            self.messages.remove(index);
+        }
+    }
+
+    /// Submits `line` to an agent that can take it.
     pub(super) fn submit(&mut self, name: &Name, line: &str) -> bool {
         if !self.idle(name) {
             return false;
