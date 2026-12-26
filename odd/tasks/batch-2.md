@@ -52,6 +52,7 @@ Decisions (2026-12-25, user):
 - **S37.** "Tiene que mejorar demasiado visualmente el panel de lets personalize your experience, quiero que sea fachero y  estetico, podes agregar animaciones, que este todo oscuro y te salgan las primeras opciones, quiero que se vean como bocetos o ilustraciones simplificadas de como se veria cada opcion, la idea es que al elegir puedas ver en vivo lo que elegir y pasar a los siguiente". So: one choice per step, on a dark screen; each option is a simplified drawing of how it would look; choosing shows the result live; then the next step. Then "Tiene que transmitir una sensacion de un espacio propio a medida y bien cuidado". And "Agrega mas temas de colores tambien": more color themes to choose from, there and in Settings.
 - **S38.** "quiero que salga un circulo en diff tasks o commmands cuando algo cambia en alguno de esos paneles." Assumption: a dot on the button of a view that is not on screen, when what it shows changes; opening the view removes it.
 - **S39.** "Y que arriba se note claramente quien es el orquestador , en el titulo de la ventana y con coloresy quienes los workers" (screenshot: the tab bar of a session). So: the tabs of the bar and the window title tell the orchestrator from its workers, with color and not only color.
+- **S40.** "El objetivo es paralelizar, que el ide le deje claro al agente que mientras se revisa un report se puedan crear nuevos worktrees con implementaciones en progreso". So: what Pr00fview tells an orchestrator (the report notice, spawn and wait output, agent instructions) says to keep spawning pending work while a report is reviewed.
 
 ## Tasks
 
@@ -79,12 +80,11 @@ Wave A (independent):
 - T24 (S28) done, in develop
 - T25 (S29, S31, S33, S34) done, in develop
 - T26 (S30) worker. running on feat/only-ai-interface
-- T27 (S32, S36) worker. waiting for a free worker
-- T28 (S35) worker. waits for T25, which changes the same buttons
+- T27 (S32, S36, S40) worker. running on feat/agents-use-commands
+- T28 (S35) and T32 (S39) worker. running on feat/top-bars
 - T29 (S37) worker. running on feat/welcome-steps
 - T30 (S29, S33) worker. running on feat/lighter-task-polling: cost and marks found by the verification of T25
 - T31 (S38) worker. waits for T30, which changes the same polling
-- T32 (S39) worker. waits for a free worker
 - T33 (user, directly to a worker: every agent message is submitted by itself) on feat/auto-send: to review
 
 Wave B:
@@ -140,3 +140,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request with the screenshot quoted in S30.
 - 2026-12-26 (user, verbatim): the request quoted in S38.
 - 2026-12-26 (user, verbatim): the request quoted in S39.
+- 2026-12-26 (user, verbatim): the request quoted in S40.
