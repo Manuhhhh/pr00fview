@@ -63,6 +63,7 @@ impl Sandbox {
         env.insert("LANG".into(), "C.UTF-8".into());
         env.insert("HERDR_PANE".into(), "outer".into());
         env.insert(SERVICE_FLAG.into(), "1".into());
+        env.insert("PR00FVIEW_PROMPT_QUIET_MS".into(), "1000".into());
         Self { root, env }
     }
 
@@ -1782,32 +1783,6 @@ fn an_edited_prompt_without_a_backslash_is_released_when_the_turn_ends() {
 }
 
 #[test]
-fn a_typed_key_the_agent_never_drew_is_not_submitted_over() {
-    for agent in KNOWN {
-        let mut sandbox = Sandbox::new();
-        let mut it = drawing(&mut sandbox, agent);
-        it.done_showing(&empty(agent));
-        press(&it.host, "x", false);
-        until("x", || it.got() == "x");
-        // Something else is redrawn, with the key still not on screen.
-        it.writes(&empty(agent));
-        agents::report(&it.worker, "done").unwrap();
-        it.stays("x");
-    }
-}
-
-#[test]
-fn a_report_is_submitted_after_a_turn_that_ends_in_error() {
-    let mut sandbox = Sandbox::new();
-    let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
-    it.says("working", Activity::Working);
-    it.writes(&empty(Agent::ClaudeCode));
-    it.says("error", Activity::Error);
-    agents::report(&it.worker, "done").unwrap();
-    it.holds(&it.told());
-}
-
-#[test]
 fn keys_that_write_nothing_do_not_hold_a_report_back() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
@@ -2023,10 +1998,7 @@ fn an_empty_input_line_takes_the_report_however_the_keys_went() {
         let mut it = drawing(&mut sandbox, agent);
         it.done_showing(&empty(agent));
         // None of these is followed by a turn, and the prompt ends up empty.
-        press(&it.host, "@", false);
-        it.holds("@");
-        it.writes(&screen(agent, &["@"], 3));
-        for key in ["backspace", "escape", "up"] {
+        for key in ["@", "backspace", "escape", "up"] {
             press(&it.host, key, false);
         }
         let keys = "@\x7f\x1b\x1b[A";
@@ -2035,6 +2007,45 @@ fn an_empty_input_line_takes_the_report_however_the_keys_went() {
         agents::report(&it.worker, "done").unwrap();
         it.holds(&format!("{keys}{}", it.told()));
     }
+}
+
+#[test]
+fn nothing_is_submitted_soon_after_a_key_however_empty_the_input_looks() {
+    let press = |key: &str, control| KeyPress {
+        key: key.into(),
+        control,
+        ..KeyPress::default()
+    };
+    // Text the agent has not drawn, a line brought back from history, a yank.
+    let cases = [
+        (press("x", false), "x"),
+        (press("up", false), "\x1b[A"),
+        (press("y", true), "\x19"),
+    ];
+    for (key, sent) in cases {
+        let mut sandbox = Sandbox::new();
+        sandbox
+            .env
+            .insert("PR00FVIEW_PROMPT_QUIET_MS".into(), "60000".into());
+        let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
+        it.done_showing(&empty(Agent::ClaudeCode));
+        it.host.send(Command::Key(key));
+        it.holds(sent);
+        it.writes(&empty(Agent::ClaudeCode));
+        agents::report(&it.worker, "done").unwrap();
+        it.stays(sent);
+    }
+}
+
+#[test]
+fn a_report_is_submitted_after_a_turn_that_ends_in_error() {
+    let mut sandbox = Sandbox::new();
+    let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
+    it.says("working", Activity::Working);
+    it.writes(&empty(Agent::ClaudeCode));
+    it.says("error", Activity::Error);
+    agents::report(&it.worker, "done").unwrap();
+    it.holds(&it.told());
 }
 
 #[test]

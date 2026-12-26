@@ -146,32 +146,6 @@ impl Emulator {
         Some(self.shows_empty_input(glyph, own_cursor))
     }
 
-    /// Whether the input line of `agent` shows something written: a row below a rule, with
-    /// its glyph, the cursor on it, and text that is not a placeholder.
-    pub fn shows_input_text(&self, agent: Agent) -> bool {
-        let (glyph, own_cursor) = match agent {
-            Agent::ClaudeCode => ('\u{276f}', true),
-            Agent::Codex => ('\u{203a}', false),
-            _ => return false,
-        };
-        let grid = self.term.grid();
-        let line = grid.cursor.point.line;
-        if line.0 < 1 || self.term.columns() < 3 {
-            return false;
-        }
-        let above = |c| grid[Line(line.0 - 1)][Column(c)].c == '\u{2500}';
-        let cell = |column: usize| &grid[line][Column(column)];
-        above(0)
-            && above(1)
-            && cell(0).c == glyph
-            && (2..self.term.columns()).any(|column| {
-                let cell = cell(column);
-                !matches!(cell.c, ' ' | '\u{a0}')
-                    && !cell.flags.contains(Flags::DIM)
-                    && !(own_cursor && cell.flags.contains(Flags::INVERSE))
-            })
-    }
-
     /// The one shape that is empty: between two rules, a row with the glyph, a blank, the
     /// cursor and at most a dim placeholder. A draft of more rows has no rule right below,
     /// and a dialog or a panel writes something that is not dim.

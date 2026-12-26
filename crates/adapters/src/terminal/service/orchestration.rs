@@ -406,7 +406,6 @@ impl Service {
         }
         // Until the agent shows it or its turn starts, another line would land on this one.
         terminal.draft = Some(Draft::Submitted);
-        terminal.undrawn = true;
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
@@ -423,7 +422,7 @@ impl Service {
                     Some(Activity::Done | Activity::Error)
                 )
                 && t.emulator.bracketed_paste()
-                && t.prompt_free()
+                && t.prompt_free(self.quiet)
         })
     }
 
