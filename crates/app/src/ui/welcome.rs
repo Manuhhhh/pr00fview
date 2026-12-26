@@ -448,7 +448,8 @@ fn chip(id: (&'static str, usize), name: String, selected: bool) -> Stateful<Div
 mod tests {
     use super::super::editor_regressions::plain_view;
     use super::*;
-    use pr00fview_core::domain::agent::{Agent, Presence};
+    use crate::ui::worktrees_view::offered_agents;
+    use pr00fview_core::domain::agent::{Activity, Agent, Presence};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -493,8 +494,26 @@ mod tests {
                         activity: None,
                     },
                 );
+                let id = v.terminals.sessions.create(Path::new("welcome-workspace"));
+                let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+                let working = Presence {
+                    agent: Agent::ClaudeCode,
+                    activity: Some(Activity::Working),
+                };
+                v.terminals.agents.insert(tab, working);
+                let said = |v: &ReviewView| {
+                    let session = v.terminals.sessions.get(id).unwrap();
+                    let agent = v.terminals.session_agent(session);
+                    (agent.is_some(), v.terminals.session_working(session))
+                };
+                assert_eq!(said(v), (true, 1));
+                assert_eq!(offered_agents().len(), Agent::ALL.len() + 1);
+
                 v.choose_experience(Experience::NoAi, cx);
                 assert_eq!(experience(), Experience::NoAi);
+                // Neither a row says of an agent nor a new worktree starts one.
+                assert_eq!(said(v), (false, 0));
+                assert_eq!(offered_agents(), [None]);
                 let stored = CHOICES.lock().unwrap().clone();
                 for feature in AiFeature::ALL {
                     assert!(!feature.chosen(&stored), "{feature:?}");

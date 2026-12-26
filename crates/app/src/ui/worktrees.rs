@@ -4,7 +4,7 @@ use super::navigation::git_error;
 use super::terminals::Typed;
 use super::*;
 use pr00fview_core::{
-    domain::agent::Agent,
+    domain::agent::{Agent, AiFeature},
     ports::worktree::{CreateError, Left, Loss, Plan, RemoveError, Worktree},
 };
 use std::time::Duration;
@@ -473,6 +473,8 @@ impl ReviewView {
         self.terminals.sessions.rename(id, &plan.branch);
         self.terminals.diff.open = true;
         self.open_terminal(id, window, cx);
+        // Chosen before AI was switched off, it is not started either.
+        let agent = agent.filter(|_| super::ai::enabled(AiFeature::Agents));
         if let Some(agent) = agent {
             self.type_line(Typed {
                 line: agent.command().into(),

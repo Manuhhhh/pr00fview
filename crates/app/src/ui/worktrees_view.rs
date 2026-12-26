@@ -5,7 +5,7 @@ use super::theme::ink;
 use super::worktrees::{Removal, Row, Sheet, left_behind, short, some_of};
 use super::*;
 use gpui::{Div, FontWeight, SharedString, Stateful};
-use pr00fview_core::domain::agent::Agent;
+use pr00fview_core::domain::agent::{Agent, AiFeature};
 
 /// Branches shown at once: typing leaves fewer.
 const STARTS: usize = 8;
@@ -23,6 +23,13 @@ fn choice(id: impl Into<gpui::ElementId>, label: String, on: bool) -> Stateful<D
     let mark = if on { "✓ " } else { "" };
     small_button(id, format!("{mark}{label}"), true)
         .when(on, |el| el.border_color(rgb(ink::blue())))
+}
+
+/// What a new worktree may start: nothing but the shell with AI off.
+pub(super) fn offered_agents() -> Vec<Option<Agent>> {
+    let on = super::ai::enabled(AiFeature::Agents);
+    let agents = Agent::ALL.into_iter().filter(|_| on).map(Some);
+    std::iter::once(None).chain(agents).collect()
 }
 
 impl ReviewView {
@@ -185,7 +192,7 @@ impl ReviewView {
             None => tr("el commit actual", "the current commit").into(),
         };
         let start = localize!("Empieza en: {start}", "Starts at: {start}");
-        let agents = std::iter::once(None).chain(Agent::ALL.map(Some));
+        let agents = offered_agents().into_iter();
         let agents = agents.enumerate().map(|(at, agent)| {
             let label = agent.map_or(tr("Sin agente", "No agent"), Agent::name);
             choice(("worktree-agent", at), label.into(), sheet.agent == agent).on_click(

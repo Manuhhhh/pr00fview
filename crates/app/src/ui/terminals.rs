@@ -329,18 +329,13 @@ impl Terminals {
         most_urgent(
             std::iter::once(shown)
                 .chain(others)
-                .filter_map(|id| self.agents.get(&id).copied()),
+                .filter_map(|id| self.agent(id)),
         )
     }
 
     /// How many of a session's tabs have an agent working.
     pub(super) fn session_working(&self, session: &Session) -> usize {
-        working(
-            session
-                .tabs
-                .iter()
-                .filter_map(|t| self.agents.get(&t.id).copied()),
-        )
+        working(session.tabs.iter().filter_map(|t| self.agent(t.id)))
     }
 
     /// Input reaches a process only over a live connection to a running tab.
