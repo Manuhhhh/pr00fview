@@ -115,6 +115,7 @@ pub fn encode_command(command: &Command) -> Option<Value> {
         }),
         Command::Copy => json!({"do": "copy"}),
         Command::Commands(action) => commands::encode_action(action)?,
+        Command::Processes(tabs) => json!({"do": "processes", "tabs": tabs}),
         Command::Notes { id, tab, text } => {
             json!({"do": "notes", "id": id, "tab": tab, "text": text})
         }
@@ -143,6 +144,13 @@ pub fn decode_command(value: &Value) -> Option<Command> {
     Some(match value["do"].as_str()? {
         "list" => Command::Connect,
         "queue" => Command::Commands(commands::decode_action(value)?),
+        "processes" => Command::Processes(
+            value["tabs"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64)
+                .collect(),
+        ),
         "launch" => Command::Launch {
             tab: tab()?,
             cwd: value["cwd"].as_str()?.into(),
@@ -348,6 +356,13 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         }),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
+        Update::Processes(tabs) => {
+            let tabs: Vec<Value> = tabs
+                .iter()
+                .map(|(tab, found)| json!([tab, super::agents::commands_value(found)]))
+                .collect();
+            json!({"is": "processes", "tabs": tabs})
+        }
         Update::Notes(_, Err(Undelivered::Disconnected)) => return None,
         Update::Notes(id, told) => json!({
             "is": "notes", "id": id,
@@ -381,6 +396,13 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             spawner: number(&value["spawner"]),
         },
         "dismiss" => Update::Dismiss(number(&value["tab"])?),
+        "processes" => Update::Processes(
+            value["tabs"]
+                .as_array()?
+                .iter()
+                .filter_map(|t| Some((t[0].as_u64()?, super::agents::read_commands(&t[1]))))
+                .collect(),
+        ),
         "commands" => Update::Commands(
             commands::decode_entries(&value["entries"]),
             commands::decode_limit(value),
@@ -549,6 +571,7 @@ mod tests {
                 control: false,
             },
             Command::Copy,
+            Command::Processes(vec![4, 9]),
         ] {
             let sent = encode_command(&command).expect("sent");
             assert_eq!(decode_command(&sent), Some(command));

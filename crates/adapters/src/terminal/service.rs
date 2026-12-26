@@ -411,6 +411,21 @@ impl Service {
             // any program of the user can say so, so this is not a sandbox.
             Command::Commands(action) if window => self.command_action(action),
             Command::Commands(_) => {}
+            // Command lines may hold what only the user should read, as `status` gives an
+            // orchestrator its own workers only.
+            Command::Processes(tabs) if window => {
+                let found = tabs
+                    .into_iter()
+                    .filter_map(|tab| {
+                        let terminal = self.terminals.get(&(list.clone(), tab))?;
+                        Some((tab, terminal.commands()))
+                    })
+                    .collect();
+                if let Some(answer) = wire::encode_update(&Update::Processes(found)) {
+                    self.post(id, answer);
+                }
+            }
+            Command::Processes(_) => {}
             Command::Connect => {
                 client.window = true;
                 let records = self

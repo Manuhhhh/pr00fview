@@ -101,33 +101,7 @@ pub struct Worker {
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) const MAX_PROCESSES: usize = 40;
 
-/// A process below the agent of a worker.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Process {
-    /// How many listed processes are above it.
-    pub depth: usize,
-    /// Its command line, shortened.
-    pub command: String,
-    pub elapsed: Duration,
-    /// Processor time of it and of what it started.
-    pub cpu: Duration,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Commands {
-    /// This system does not let the service read them.
-    Unavailable,
-    /// No agent is in front of the terminal.
-    NoAgent,
-    Running {
-        /// Each one followed by what it started.
-        list: Vec<Process>,
-        /// Left out as started together with the agent, such as MCP servers.
-        helpers: usize,
-        /// Left out past [`MAX_PROCESSES`].
-        more: usize,
-    },
-}
+pub use pr00fview_core::ports::terminal::{Process, Processes as Commands};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerStatus {
@@ -237,7 +211,7 @@ fn seconds(value: &Value) -> Option<Duration> {
     value.as_u64().map(Duration::from_secs)
 }
 
-fn commands_value(commands: &Commands) -> Value {
+pub(crate) fn commands_value(commands: &Commands) -> Value {
     match commands {
         Commands::Unavailable => json!("unavailable"),
         Commands::NoAgent => json!("nobody"),
@@ -255,7 +229,7 @@ fn commands_value(commands: &Commands) -> Value {
     }
 }
 
-fn read_commands(value: &Value) -> Commands {
+pub(crate) fn read_commands(value: &Value) -> Commands {
     if value == "nobody" {
         return Commands::NoAgent;
     }

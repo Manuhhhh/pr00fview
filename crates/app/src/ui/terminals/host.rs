@@ -145,6 +145,7 @@ impl ReviewView {
                 self.terminals.commands = entries;
                 self.terminals.command_limit = limit;
             }
+            Update::Processes(_) => {}
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
     }
