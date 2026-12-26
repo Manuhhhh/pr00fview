@@ -1284,6 +1284,7 @@ fn what_a_ctrl_click_opens_is_underlined_under_the_pointer() {
             let links = &mut v.terminals.links;
             assert_eq!(links.hovered(), None);
             // The URL needs no look at the disk.
+            assert_eq!(links.marked(0), std::slice::from_ref(&(31..44)));
             assert!(links.point(Some((0, 31))));
             assert_eq!(links.hovered(), Some((0, 31..44)));
             // Moving along it changes nothing to draw.
@@ -1297,6 +1298,10 @@ fn what_a_ctrl_click_opens_is_underlined_under_the_pointer() {
             executor.timer(std::time::Duration::from_millis(300)).await;
             view.update(cx, |v, _| {
                 let links = &mut v.terminals.links;
+                // Colored without the pointer: not the file that is not there.
+                links.point(None);
+                assert_eq!(links.marked(0), [6..18, 31..44]);
+                assert!(links.marked(1).is_empty());
                 links.point(Some((0, 6)));
                 assert_eq!(links.hovered(), Some((0, 6..18)));
                 // A file that is not there, another row, and the pointer gone.
