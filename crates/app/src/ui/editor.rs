@@ -1329,24 +1329,26 @@ impl Editor {
         }
     }
 
-    /// A text box for prose, such as a message: it always wraps.
+    /// A text box for prose, such as a message: it always wraps, and the `[Image#n]` mark
+    /// of a pasted image behaves as one character.
     pub fn message_box(cx: &mut Context<Self>) -> Self {
         Self {
             wraps: true,
+            buffer: Buffer::new("").with_atomic_marks(),
             ..Self::text_box(cx)
         }
     }
 
     /// Replaces the whole text, with nothing to undo back to.
     pub fn reset(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.buffer = Buffer::new(text);
+        self.buffer.restart(text);
         self.marked = None;
         self.changed(cx);
     }
 
     pub fn clear_query(&mut self, cx: &mut Context<Self>) {
         debug_assert!(self.single_line || self.bare);
-        self.buffer = Buffer::new("");
+        self.buffer.restart("");
         self.marked = None;
         self.changed(cx);
     }
@@ -3300,6 +3302,24 @@ mod tests {
             });
             crate::ui::settings::set_wrapped(false);
             // Quitting before the loop runs would be lost.
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn only_a_message_box_keeps_an_image_mark_whole_even_after_it_is_cleared() {
+        use gpui::AppContext;
+        gpui_platform::headless().run(move |cx| {
+            let message = cx.new(super::Editor::message_box);
+            let plain = cx.new(super::Editor::text_box);
+            for (editor, left) in [(message, ""), (plain, "[Image#1")] {
+                editor.update(cx, |e, cx| {
+                    e.clear_query(cx);
+                    e.type_text("[Image#1]", cx);
+                    e.mutate(cx, super::Buffer::delete_backward);
+                    assert_eq!(e.text(), left);
+                });
+            }
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });
     }

@@ -2,7 +2,7 @@
 //!
 //! Offsets are byte offsets that always sit on a `char` boundary. Lines and columns are
 //! zero-based and counted in `char`s. `\r\n` is one line break: nothing stops inside it.
-use super::wrap;
+use super::{prompt, wrap};
 use std::ops::Range;
 
 /// One reversible edit: `removed` replaced by `inserted` at `at`, with the selection around it.
@@ -39,6 +39,8 @@ pub struct Buffer {
     line_starts: Vec<usize>,
     /// `text != persisted`, refreshed whenever either changes.
     modified: bool,
+    /// Whether nothing stops inside an `[Image#n]` mark nor removes a part of it.
+    atomic_marks: bool,
 }
 
 impl Buffer {
@@ -55,7 +57,22 @@ impl Buffer {
             undo: Vec::new(),
             redo: Vec::new(),
             run: None,
+            atomic_marks: false,
         }
+    }
+
+    /// `[Image#n]` marks behave as one character each, as in a message with pasted images.
+    pub fn with_atomic_marks(mut self) -> Self {
+        self.atomic_marks = true;
+        self
+    }
+
+    /// Replaces the whole text with nothing to undo, keeping how the buffer behaves.
+    pub fn restart(&mut self, text: impl Into<String>) {
+        *self = Self {
+            atomic_marks: self.atomic_marks,
+            ..Self::new(text)
+        };
     }
 
     pub fn text(&self) -> &str {
@@ -109,14 +126,19 @@ impl Buffer {
     }
 
     pub fn select(&mut self, range: Range<usize>) {
-        self.put_selection(self.clamp(range.start), self.clamp(range.end));
+        let range = self.covering(self.boundary(range.start)..self.boundary(range.end));
+        self.put_selection(range.start, range.end);
         self.goal_column = None;
     }
 
     /// Double click: selects the word, or run of symbols, that touches `offset`. A word wins
     /// over symbols on the other side. Between blanks only the cursor moves.
     pub fn select_word(&mut self, offset: usize) {
-        let at = self.clamp(offset);
+        let at = self.boundary(offset);
+        if let Some(mark) = self.mark_around(at) {
+            self.select(mark);
+            return;
+        }
         let after = self.text[at..].chars().next();
         let before = self.text[..at].chars().next_back();
         let rank = |c: Option<char>| match c.filter(|c| !c.is_whitespace()).map(word_kind) {
@@ -159,7 +181,7 @@ impl Buffer {
     /// What the keyboard does: `text` takes the place of `range`, which an input method may
     /// put over the letter it is still composing.
     pub fn type_over(&mut self, range: Range<usize>, text: &str) {
-        self.edit(self.clamp(range.start)..self.clamp(range.end), text);
+        self.edit(self.boundary(range.start)..self.boundary(range.end), text);
     }
 
     /// The next keystroke starts its own undo step, as after a pause.
@@ -411,6 +433,7 @@ impl Buffer {
         if range.is_empty() && inserted.is_empty() {
             return;
         }
+        let range = self.covering(range);
         let before = (self.anchor, self.head);
         let removed = self.text[range.clone()].to_string();
         let one = |s: &str| s != "\n" && s.chars().count() == 1;
@@ -507,6 +530,7 @@ impl Buffer {
     }
 
     fn move_to(&mut self, target: usize, extend: bool, reset_goal: bool) {
+        let target = self.whole(target);
         let anchor = if extend { self.anchor } else { target };
         self.put_selection(anchor, target);
         if reset_goal {
@@ -523,7 +547,41 @@ impl Buffer {
             .map_or(range.end, |(i, _)| range.start + i)
     }
 
+    /// Where the cursor may rest for `offset`: the nearest edge of a mark it falls in.
     fn clamp(&self, offset: usize) -> usize {
+        self.whole(self.boundary(offset))
+    }
+
+    fn mark_around(&self, at: usize) -> Option<Range<usize>> {
+        self.atomic_marks
+            .then(|| prompt::mark_around(&self.text, at))
+            .flatten()
+    }
+
+    fn whole(&self, at: usize) -> usize {
+        self.mark_around(at).map_or(at, |mark| {
+            if at - mark.start <= mark.end - at {
+                mark.start
+            } else {
+                mark.end
+            }
+        })
+    }
+
+    /// `range` grown to hold every mark it would cut; a bare cursor moves out of one.
+    fn covering(&self, range: Range<usize>) -> Range<usize> {
+        if range.is_empty() {
+            let at = self.whole(range.start);
+            return at..at;
+        }
+        let start = self
+            .mark_around(range.start)
+            .map_or(range.start, |m| m.start);
+        let end = self.mark_around(range.end).map_or(range.end, |m| m.end);
+        start..end
+    }
+
+    fn boundary(&self, offset: usize) -> usize {
         let mut at = offset.min(self.text.len());
         while !self.text.is_char_boundary(at) {
             at -= 1;
@@ -534,8 +592,12 @@ impl Buffer {
         at
     }
 
+    /// A mark is a word of its own.
     fn prev_word(&self, offset: usize) -> usize {
         let before = self.text[..offset].trim_end();
+        if let Some(mark) = self.mark_ending(before.len()) {
+            return mark.start;
+        }
         let Some(last) = before.chars().next_back() else {
             return 0;
         };
@@ -546,7 +608,8 @@ impl Buffer {
             .take_while(|&c| !c.is_whitespace() && word_kind(c) == kind)
             .map(char::len_utf8)
             .sum();
-        before.len() - run
+        let start = before.len() - run;
+        self.mark_around(start).map_or(start, |mark| mark.end)
     }
 
     fn next_word(&self, offset: usize) -> usize {
@@ -556,14 +619,31 @@ impl Buffer {
         let Some(&(_, first)) = chars.peek() else {
             return self.text.len();
         };
+        let from = offset + rest.len() - rest.trim_start().len();
+        if let Some(mark) = self.mark_starting(from) {
+            return mark.end;
+        }
         let kind = word_kind(first);
         let end = chars
             .find(|&(_, c)| c.is_whitespace() || word_kind(c) != kind)
             .map_or(rest.len(), |(i, _)| i);
-        offset + end
+        let end = offset + end;
+        self.mark_around(end).map_or(end, |mark| mark.start)
+    }
+
+    fn mark_starting(&self, at: usize) -> Option<Range<usize>> {
+        self.mark_around(at + 1).filter(|mark| mark.start == at)
+    }
+
+    fn mark_ending(&self, at: usize) -> Option<Range<usize>> {
+        self.mark_around(at.checked_sub(1)?)
+            .filter(|mark| mark.end == at)
     }
 
     fn prev_boundary(&self, offset: usize) -> usize {
+        if let Some(mark) = self.mark_ending(offset) {
+            return mark.start;
+        }
         if self.text[..offset].ends_with("\r\n") {
             return offset - 2;
         }
@@ -574,6 +654,9 @@ impl Buffer {
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
+        if let Some(mark) = self.mark_starting(offset) {
+            return mark.end;
+        }
         if self.text[offset..].starts_with("\r\n") {
             return offset + 2;
         }
@@ -719,5 +802,95 @@ mod tests {
         assert_eq!(walk(&mut buffer, false), 0);
         buffer.move_row(true, true, 3);
         assert_eq!(buffer.selection(), 0..5);
+    }
+
+    /// "a [Image#1] b": the mark is bytes 2..11.
+    fn marked() -> Buffer {
+        Buffer::new("a [Image#1] b").with_atomic_marks()
+    }
+
+    #[test]
+    fn the_cursor_jumps_over_a_mark() {
+        let mut buffer = marked();
+        buffer.set_cursor(2);
+        buffer.move_right(false);
+        assert_eq!(buffer.cursor(), 11);
+        buffer.move_left(true);
+        assert_eq!(buffer.selection(), 2..11);
+        buffer.set_cursor(13);
+        buffer.move_word_left(false);
+        buffer.move_word_left(false);
+        assert_eq!(buffer.cursor(), 2);
+        buffer.move_word_right(false);
+        assert_eq!(buffer.cursor(), 11);
+    }
+
+    #[test]
+    fn a_click_or_a_vertical_move_lands_on_an_edge_of_a_mark() {
+        let mut buffer = marked();
+        buffer.set_cursor(4);
+        assert_eq!(buffer.cursor(), 2);
+        buffer.set_cursor(9);
+        assert_eq!(buffer.cursor(), 11);
+        let mut buffer = Buffer::new("abcd\n[Image#1]").with_atomic_marks();
+        buffer.set_cursor(3);
+        buffer.move_down(false);
+        assert_eq!(buffer.cursor(), 5);
+        buffer.set_cursor(3);
+        buffer.move_row(true, false, 20);
+        assert_eq!(buffer.cursor(), 5);
+    }
+
+    #[test]
+    fn a_deletion_takes_the_whole_mark_and_nothing_else() {
+        type Deletion = (usize, fn(&mut Buffer));
+        let deletions: [Deletion; 4] = [
+            (11, Buffer::delete_backward),
+            (2, Buffer::delete_forward),
+            (11, Buffer::delete_word_backward),
+            (2, Buffer::delete_word_forward),
+        ];
+        for (at, delete) in deletions {
+            let mut buffer = marked();
+            buffer.set_cursor(at);
+            delete(&mut buffer);
+            assert_eq!((buffer.text(), buffer.cursor()), ("a  b", 2));
+            assert!(buffer.undo());
+            assert_eq!(buffer.text(), "a [Image#1] b");
+        }
+        let mut buffer = Buffer::new("([Image#12].").with_atomic_marks();
+        buffer.set_cursor(12);
+        buffer.move_word_left(false);
+        assert_eq!(buffer.cursor(), 11);
+        buffer.set_cursor(0);
+        buffer.delete_word_forward();
+        assert_eq!(buffer.text(), "[Image#12].");
+    }
+
+    #[test]
+    fn a_selection_never_cuts_a_mark() {
+        let mut buffer = marked();
+        buffer.select(0..5);
+        assert_eq!(buffer.selection(), 0..11);
+        buffer.set_cursor(0);
+        buffer.select_to(9);
+        assert_eq!(buffer.selection(), 0..11);
+        buffer.select_word(5);
+        assert_eq!(buffer.selection(), 2..11);
+        buffer.type_over(4..6, "x");
+        assert_eq!(buffer.text(), "a x b");
+    }
+
+    #[test]
+    fn marks_stay_atomic_after_a_restart_and_are_plain_text_elsewhere() {
+        let mut buffer = marked();
+        buffer.restart("[Image#2]");
+        buffer.set_cursor(9);
+        buffer.delete_backward();
+        assert_eq!(buffer.text(), "");
+        let mut plain = Buffer::new("[Image#1]");
+        plain.set_cursor(9);
+        plain.delete_backward();
+        assert_eq!(plain.text(), "[Image#1");
     }
 }
