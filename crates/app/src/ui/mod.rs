@@ -70,6 +70,7 @@ mod update;
 #[cfg(test)]
 pub use theme::{SYNTAX, SYNTAX_PLAIN};
 mod external_open;
+mod welcome;
 mod windows;
 mod workspaces;
 mod worktrees;
@@ -2941,6 +2942,10 @@ impl Render for ReviewView {
         self.leave_closed_box(window, cx);
         self.surface_focus(window, cx);
         scrollbar::nothing_over();
+        // Once the folder is open: a shell opened before would start elsewhere.
+        if self.root.is_some() && std::mem::take(&mut self.nav.arranging) {
+            self.arrange(true, window, cx);
+        }
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
         self.nav.look.window = window.viewport_size();
@@ -3089,8 +3094,11 @@ impl Render for ReviewView {
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
             .children(self.close_terminal_modal(cx))
+            .children(self.welcome_view(cx))
     }
 }
+
+pub use welcome::ask_how_to_personalize;
 
 /// Applies the stored interface preferences; call it before `run`.
 pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
@@ -3131,6 +3139,10 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     if let Ok(chosen) = stored(ai::AI_PREFERENCE) {
         ai::set_stored(&chosen);
     }
+    welcome::set_stored(
+        stored(welcome::LAYOUT).ok().as_deref(),
+        stored(welcome::FRONT).ok().as_deref(),
+    );
     if let Ok(chosen) = stored(sounds::SOUNDS) {
         sounds::set_stored(&chosen);
     }
@@ -3328,24 +3340,29 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                     })
                     .ok();
                 window
-                    .update(cx, |view, _, cx| match mode {
-                        Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
-                        Mode::Workspace(None) => view.open_last_workspace(cx),
-                        // `main` runs these and exits before a window opens.
-                        Mode::Install(_)
-                        | Mode::Agents
-                        | Mode::Tell(..)
-                        | Mode::Spawn(..)
-                        | Mode::Close(_)
-                        | Mode::Status(_)
-                        | Mode::Report(_)
-                        | Mode::TaskAdd { .. }
-                        | Mode::TaskDone(_)
-                        | Mode::Wait => {}
-                        Mode::Open(files) => view.open_at_start(files, cx),
-                        Mode::Files(target) => {
-                            view.targets = vec![target];
-                            view.open_target(0, cx);
+                    .update(cx, |view, _, cx| {
+                        view.nav.welcome = welcome::asked();
+                        view.nav.arranging =
+                            !view.nav.welcome && matches!(mode, Mode::Workspace(_));
+                        match mode {
+                            Mode::Workspace(Some(root)) => view.open_workspace(root, cx),
+                            Mode::Workspace(None) => view.open_last_workspace(cx),
+                            // `main` runs these and exits before a window opens.
+                            Mode::Install(_)
+                            | Mode::Agents
+                            | Mode::Tell(..)
+                            | Mode::Spawn(..)
+                            | Mode::Close(_)
+                            | Mode::Status(_)
+                            | Mode::Report(_)
+                            | Mode::TaskAdd { .. }
+                            | Mode::TaskDone(_)
+                            | Mode::Wait => {}
+                            Mode::Open(files) => view.open_at_start(files, cx),
+                            Mode::Files(target) => {
+                                view.targets = vec![target];
+                                view.open_target(0, cx);
+                            }
                         }
                     })
                     .ok();

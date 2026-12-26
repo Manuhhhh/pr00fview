@@ -178,6 +178,21 @@ fn main() {
     if let cli::Mode::Install(folder) = &mode {
         process::exit(install_extension(folder));
     }
+    let asks_agents = matches!(
+        mode,
+        cli::Mode::Agents
+            | cli::Mode::Tell(..)
+            | cli::Mode::Spawn(..)
+            | cli::Mode::Report(_)
+            | cli::Mode::Wait
+            | cli::Mode::Status(_)
+            | cli::Mode::Close(_)
+            | cli::Mode::TaskAdd { .. }
+            | cli::Mode::TaskDone(_)
+    );
+    if asks_agents && let Some(code) = agents::refused_without_ai() {
+        process::exit(code);
+    }
     match &mode {
         cli::Mode::Agents => process::exit(agents::list()),
         cli::Mode::Tell(to, text) => process::exit(agents::tell(*to, text)),
@@ -208,6 +223,13 @@ fn main() {
             if files.is_empty() {
                 return;
             }
+        }
+    }
+    // Asked before anything is written, so that a first run still looks like one.
+    if verify_core::preferences::first_run() {
+        let welcome = pr00fview_core::domain::agent::WELCOME_PREFERENCE;
+        if verify_core::preferences::save_preference(welcome, "pending").is_ok() {
+            ui::ask_how_to_personalize();
         }
     }
     // The execution port takes an absolute workspace, including for a CLI-opened project.

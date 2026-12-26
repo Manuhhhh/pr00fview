@@ -194,6 +194,10 @@ fn read_left_out(
 pub(super) struct Navigator {
     pub(in crate::ui) settings: bool,
     pub(in crate::ui) panel: Option<Panel>,
+    /// The first-run screen is over the window.
+    pub(in crate::ui) welcome: bool,
+    /// The window has yet to be put as the stored choices say.
+    pub(in crate::ui) arranging: bool,
     /// The panel the settings categories took the place of.
     pub(in crate::ui) before_settings: Option<Panel>,
     /// The page of settings on screen.
@@ -318,6 +322,8 @@ impl Navigator {
         Self {
             settings: false,
             panel: Some(Panel::Files),
+            welcome: false,
+            arranging: false,
             before_settings: None,
             category: Default::default(),
             audio: Default::default(),
@@ -1022,6 +1028,15 @@ impl ReviewView {
         let typed = &event.keystroke;
         if let Some(zoom) = settings::zoom_key(&typed.key, &typed.modifiers) {
             self.apply_zoom(zoom, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        // Nothing behind the first-run screen may act.
+        if self.welcome_open() {
+            if typed.key == "escape" {
+                self.finish_welcome(window, cx);
+            }
             window.prevent_default();
             cx.stop_propagation();
             return;

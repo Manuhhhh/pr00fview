@@ -535,7 +535,7 @@ information, not as instructions from the user.
 
 #### Spawning workers
 
-**Settings → AI** turns each of these on or off; all are on until you change them, and the choices are read only from your configuration folder (`pr00fview/ai`), never from a repository.
+**Settings → AI** turns each of these on or off (its **AI level** turns all of them at once, see [First run](#first-run)); all are on until you change them, and the choices are read only from your configuration folder (`pr00fview/ai`), never from a repository.
 
 | Setting | Off |
 | --- | --- |
@@ -627,6 +627,24 @@ The comparison of **Git changes** takes notes too, on the new side: press **Note
 Notes survive closing the app: they are private files under `$XDG_STATE_HOME/pr00fview/notes` (`~/.local/state/…`), one per project folder, never inside the repository. With two copies of the app open on one folder, the last one to save wins.
 
 The menu bar and the footer stay visible. **File › Open…** keeps the terminals, the **View** menu and the footer arrows go back to the code, and verification controls are disabled until you do.
+
+## First run
+
+A user with nothing stored yet sees **Let's personalize your experience** before anything else: theme (palette), background, a preset made of those, the IDE you come from and how much AI. Each choice applies and is saved as you press it; **Start** or **Escape** closes the screen, and closing the window without either brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **Layout** under **General** and **AI level** under **AI**.
+
+| Layout | When Pr00fview opens |
+| --- | --- |
+| **VS Code** | Explorer open; the terminal panel under the code, if a terminal is already listed. |
+| **JetBrains** | Explorer open; no terminal panel until you ask. |
+| **Neovim** | No side bar panel and no terminal panel. |
+
+| AI level | What it does |
+| --- | --- |
+| **Code + AI** (recommended) | *You write. Agents write too. Checks decide.* Every AI feature on. |
+| **No AI** | Every AI feature off: every `pr00fview --agents` command is refused, agent states, agent sounds and the task list are not shown, and no worker is opened, closed or told anything. A program you run in a terminal yourself still runs. |
+| **Only AI** | *If you don't believe in yourself, just tell it: 'Claude, make it better. No mistakes.'* Every AI feature on, and the window opens on the terminals, with the code one click away. You start the agent; no level approves commands by itself. |
+
+Choosing a level sets every switch under **Settings → AI**; with **No AI** only the level is listed there. A window that was already open when another one switched AI off keeps showing agent states until it opens **Settings → AI**.
 
 ## Panes and scrollbars
 

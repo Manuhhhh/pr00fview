@@ -62,6 +62,18 @@ fn switched_off(feature: AiFeature, refused: Refused) -> Option<Error> {
     }
 }
 
+/// The exit code of an `--agents` command while AI is switched off; nothing is done then.
+pub fn refused_without_ai() -> Option<i32> {
+    match agents::enabled(AiFeature::Agents) {
+        Ok(true) => None,
+        Ok(false) => {
+            eprintln!("pr00fview: AI is switched off (Settings > AI)");
+            Some(1)
+        }
+        Err(e) => Some(fail(&Error::Io(e))),
+    }
+}
+
 /// What a worker is told besides its task.
 fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     let mut brief = format!(

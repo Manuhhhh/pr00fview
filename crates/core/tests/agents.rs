@@ -2,8 +2,8 @@
 //! matters most. The process facts are samples of our own.
 
 use pr00fview_core::domain::agent::{
-    Activity, Agent, AiFeature, Chime, Presence, ProcessFacts, Records, Report, ReportState, Role,
-    chime, most_urgent, possibly_stuck, recognize, working,
+    Activity, Agent, AiFeature, Chime, Experience, Presence, ProcessFacts, Records, Report,
+    ReportState, Role, chime, most_urgent, possibly_stuck, recognize, working,
 };
 use std::path::{Path, PathBuf};
 
@@ -370,4 +370,28 @@ fn only_a_long_command_that_used_little_cpu_may_be_stuck() {
     assert!(possibly_stuck(secs(300), secs(0)));
     assert!(!possibly_stuck(secs(299), secs(0)));
     assert!(!possibly_stuck(secs(1440), secs(72)));
+}
+
+#[test]
+fn switching_agents_off_switches_every_feature_off_and_keeps_each_choice() {
+    let stored = AiFeature::stored(|f| !matches!(f, AiFeature::Agents | AiFeature::Close));
+    for feature in AiFeature::ALL {
+        assert!(!feature.enabled(&stored), "{feature:?}");
+        let chosen = !matches!(feature, AiFeature::Agents | AiFeature::Close);
+        assert_eq!(feature.chosen(&stored), chosen, "{feature:?}");
+    }
+}
+
+#[test]
+fn each_level_of_ai_is_read_back_from_what_it_sets() {
+    for level in Experience::ALL {
+        let stored = AiFeature::stored(|_| level.ai());
+        assert_eq!(Experience::of(&stored, level.agents_in_front()), level);
+        for feature in AiFeature::ALL {
+            assert_eq!(feature.enabled(&stored), level != Experience::NoAi);
+        }
+    }
+    assert!(Experience::OnlyAi.agents_in_front());
+    // Without a stored choice, the recommended one.
+    assert_eq!(Experience::of("", false), Experience::CodeAndAi);
 }
