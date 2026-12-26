@@ -24,6 +24,8 @@ const ENDED: Duration = Duration::from_secs(8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mark {
     Running,
+    /// A `run` command that is up: it may stay for hours, so its mark holds still.
+    Serving,
     Queued,
     Passed,
     Failed,
@@ -34,7 +36,10 @@ pub(super) enum Mark {
 impl Mark {
     fn of(entry: &CommandEntry) -> Option<Self> {
         match entry.run {
-            Some(run) if run.running => Some(Self::Running),
+            Some(run) if run.running => Some(match Kind::of(&entry.declaration.label) {
+                Kind::Run => Self::Serving,
+                _ => Self::Running,
+            }),
             Some(_) => Some(Self::Queued),
             None if !entry.declaration.approved => Some(Self::Unapproved),
             None => entry.declaration.last.map(Self::ended),
@@ -51,7 +56,7 @@ impl Mark {
 
     pub(super) fn color(self) -> u32 {
         match self {
-            Self::Running => ink::blue(),
+            Self::Running | Self::Serving => ink::blue(),
             Self::Queued | Self::Stopped => ink::muted(),
             Self::Passed => ink::green(),
             Self::Failed => ink::red(),
@@ -64,6 +69,7 @@ impl Mark {
 pub(super) fn mark_view(mark: Mark, id: impl Into<gpui::ElementId>) -> Div {
     let glyph = match mark {
         Mark::Running => None,
+        Mark::Serving => Some("●"),
         Mark::Queued => Some("◌"),
         Mark::Passed => Some("✓"),
         Mark::Failed => Some("✕"),
@@ -187,12 +193,19 @@ impl ReviewView {
                 .commands
                 .iter()
                 .find(|e| e.declaration.id == id);
-            let ran = before.is_some_and(|before| {
-                // One removed from the queue never ran: its last outcome is an older one.
-                before.run.is_some_and(|run| {
-                    run.running || before.declaration.last != entry.declaration.last
-                })
-            });
+            // One removed from the queue never ran: its last outcome is an older one. A
+            // new one may have ended before it was ever seen running; what the first list
+            // holds is old news.
+            let ran = match before {
+                Some(before) => {
+                    before.run.is_some_and(|run| run.running)
+                        || before.declaration.last != entry.declaration.last
+                }
+                None => {
+                    self.terminals.commands_heard
+                        && matches!(entry.declaration.last, Some(Outcome::Failed(..)))
+                }
+            };
             if entry.run.is_some() {
                 self.terminals.ended.remove(&id);
             } else if let Some(outcome) = entry.declaration.last.filter(|_| ran) {
@@ -213,6 +226,7 @@ impl ReviewView {
             }
         }
         self.terminals.commands = entries;
+        self.terminals.commands_heard = true;
         self.terminals.command_limit = limit;
     }
 
@@ -221,6 +235,7 @@ impl ReviewView {
         let picked = || self.terminals.commands.iter().filter(|e| of(e));
         let now = |mark| picked().any(|e| Mark::of(e) == Some(mark)).then_some(mark);
         now(Mark::Running)
+            .or_else(|| now(Mark::Serving))
             .or_else(|| now(Mark::Queued))
             .or_else(|| {
                 picked()

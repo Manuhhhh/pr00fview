@@ -569,6 +569,7 @@ impl Service {
         let now = Instant::now();
         self.spawned.iter_mut().for_each(|s| s.give_up(now));
         let terminals = &self.terminals;
+        let table = pty::Table::default();
         let workers: Vec<WorkerStatus> = self
             .spawned
             .iter()
@@ -588,7 +589,7 @@ impl Service {
                         .filter(|t| t.presence.is_some())
                         .map(|t| t.since.elapsed()),
                     quiet: terminal.map(|t| t.printed.elapsed()),
-                    commands: terminal.map_or(Commands::NoAgent, Terminal::commands),
+                    commands: terminal.map_or(Commands::NoAgent, |t| t.commands(&table)),
                 }
             })
             .collect();

@@ -14,6 +14,7 @@ use pr00fview_core::domain::{
 use pr00fview_core::ports::git::Entry;
 use pr00fview_core::ports::terminal::{Command, Link, Process, Processes};
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 /// A line of the task list of a project.
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +45,34 @@ impl Running {
     pub(in crate::ui) fn commands(&self) -> usize {
         self.list.iter().filter(|p| p.depth == 0).count()
     }
+}
+
+/// How long a process has run, as written; `drawn` rounds the same way.
+fn elapsed_shown(elapsed: Duration) -> String {
+    let elapsed = elapsed.as_secs();
+    match elapsed / 60 {
+        0 => format!("{elapsed} s"),
+        minutes => format!("{minutes} min"),
+    }
+}
+
+/// An answer with only what is drawn of it.
+fn drawn(processes: &Processes, timed: bool) -> Processes {
+    let mut drawn = processes.clone();
+    if let Processes::Running { list, helpers, .. } = &mut drawn {
+        *helpers = 0;
+        for process in list {
+            process.cpu = Duration::ZERO;
+            let shown = match timed {
+                true => process.elapsed.as_secs(),
+                false => 0,
+            };
+            // Past a minute only the minutes are written.
+            let step = if shown < 60 { 1 } else { 60 };
+            process.elapsed = Duration::from_secs(shown / step * step);
+        }
+    }
+    drawn
 }
 
 /// What closes together: a whole project, or one of its working folders.
@@ -299,14 +328,30 @@ impl ReviewView {
         }
         tabs.sort_unstable();
         tabs.dedup();
+        let watched = self.terminals.window_active && self.tasks_listed();
         if tabs.is_empty() {
             self.terminals.processes.clear();
-        } else if self.terminals.link == Link::Connected {
+        } else if watched && self.terminals.link == Link::Connected {
             self.terminals.command(Command::Processes(tabs));
         }
     }
 
-    fn toggle_task(&mut self, key: (PathBuf, u64), cx: &mut Context<Self>) {
+    /// Keeps the answer and says whether it changes what is on screen: the processor time
+    /// is never drawn, and the elapsed one only inside an open task.
+    pub(super) fn hear_processes(&mut self, found: Vec<(u64, Processes)>) -> bool {
+        let found: HashMap<u64, Processes> = found.into_iter().collect();
+        let timed = !self.terminals.overview.expanded.is_empty();
+        let old = &self.terminals.processes;
+        let same = old.len() == found.len()
+            && found.iter().all(|(tab, new)| {
+                old.get(tab)
+                    .is_some_and(|old| drawn(old, timed) == drawn(new, timed))
+            });
+        self.terminals.processes = found;
+        !same
+    }
+
+    pub(in crate::ui) fn toggle_task(&mut self, key: (PathBuf, u64), cx: &mut Context<Self>) {
         let expanded = &mut self.terminals.overview.expanded;
         if !expanded.remove(&key) {
             expanded.insert(key);
@@ -988,11 +1033,7 @@ fn processes(state: TaskState, running: Option<Running>) -> Div {
     }
     let more = running.more;
     list.children(running.list.into_iter().map(|process| {
-        let elapsed = process.elapsed.as_secs();
-        let elapsed = match elapsed / 60 {
-            0 => format!("{elapsed} s"),
-            minutes => format!("{minutes} min"),
-        };
+        let elapsed = elapsed_shown(process.elapsed);
         row()
             .gap(zpx(6.))
             .pl(zpx(10. * process.depth as f32))

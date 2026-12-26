@@ -809,3 +809,34 @@ fn an_installed_provider_runs_only_while_it_is_allowed_and_says_that_it_can() {
         until(cx, view, |_| true, |cx| cx.quit());
     });
 }
+
+#[test]
+fn only_a_run_of_the_tests_counts_as_testing() {
+    for (provider, category, testing) in [
+        ("tla-ts", Category::Properties, false),
+        ("vitest", Category::Tests, true),
+    ] {
+        gpui_platform::headless().run(move |cx| {
+            let fake = Arc::new(Fake::default());
+            fake.blocked.store(true, Ordering::Relaxed);
+            let (view, file) = fixture(cx, fake.clone(), provider, category);
+            view.update(cx, |v, cx| {
+                assert!(!v.tests_running());
+                v.request_execution(category, &file, cx);
+                v.confirm_discard(cx);
+                assert!(v.activity == Activity::Executing);
+                assert_eq!(v.tests_running(), testing);
+            });
+            fake.blocked.store(false, Ordering::Relaxed);
+            until(
+                cx,
+                view.clone(),
+                |v| v.activity == Activity::Idle,
+                move |cx| {
+                    assert!(!view.read(cx).tests_running());
+                    cx.quit();
+                },
+            );
+        });
+    }
+}

@@ -2372,6 +2372,23 @@ fn a_task_lists_the_commands_below_the_agents_on_its_branch() {
         };
         assert_eq!(running(v), None);
 
+        // Nothing is asked from a window that is not in front, or with no list on screen.
+        v.nav.show_files();
+        host.asked();
+        v.terminals.window_active = false;
+        v.ask_processes();
+        v.terminals.window_active = true;
+        v.ask_processes();
+        assert_eq!(host.asked(), []);
+
+        v.show_terminal(ids[1].0, cx);
+        v.terminals.diff.open = true;
+        v.choose_beside_view(crate::ui::settings::BesideView::Tasks, cx);
+        v.terminals.window_active = false;
+        host.asked();
+        v.ask_processes();
+        assert_eq!(host.asked(), []);
+        v.terminals.window_active = true;
         host.asked();
         v.ask_processes();
         assert_eq!(host.asked(), [Command::Processes(vec![ids[1].1, tab])]);
@@ -2386,13 +2403,33 @@ fn a_task_lists_the_commands_below_the_agents_on_its_branch() {
             helpers: 2,
             more: 0,
         };
-        host.answer([Update::Processes(vec![
-            (ids[1].1, Processes::NoAgent),
-            (tab, found),
-        ])]);
-        v.poll_terminals(cx);
-        let found = running(v).unwrap();
-        assert_eq!((found.commands(), found.list.len()), (1, 2));
+        let answer = |found: &Processes| {
+            host.answer([Update::Processes(vec![
+                (ids[1].1, Processes::NoAgent),
+                (tab, found.clone()),
+            ])]);
+        };
+        answer(&found);
+        assert!(v.poll_terminals(cx));
+        let told = running(v).unwrap();
+        assert_eq!((told.commands(), told.list.len()), (1, 2));
+
+        // Times nobody sees do not redraw the window; what is on screen does.
+        let mut later = found.clone();
+        if let Processes::Running { list, .. } = &mut later {
+            list[0].cpu = Duration::from_secs(1);
+            list[0].elapsed = Duration::from_secs(2);
+        }
+        answer(&later);
+        assert!(!v.poll_terminals(cx));
+        assert_eq!(running(v).unwrap().list[0].elapsed, Duration::from_secs(2));
+        v.toggle_task((project.clone(), 1), cx);
+        answer(&found);
+        assert!(v.poll_terminals(cx));
+        answer(&found);
+        assert!(!v.poll_terminals(cx));
+        answer(&Processes::NoAgent);
+        assert!(v.poll_terminals(cx));
     });
 }
 
@@ -2677,5 +2714,79 @@ fn the_sessions_of_the_open_project_are_listed_first() {
             assert_eq!(listed(v, cx).first(), Some(&PathBuf::from(open)));
             assert_eq!(listed(v, cx).len(), 2);
         }
+    });
+}
+
+/// An approved command of the open project that is not running.
+fn idle_command(id: u64, label: &str, last: Option<Outcome>) -> CommandEntry {
+    CommandEntry {
+        declaration: Declaration {
+            id,
+            folder: "terminals".into(),
+            label: label.into(),
+            command: format!("make {label}"),
+            overrides: false,
+            approved: true,
+            longest: None,
+            last,
+        },
+        run: None,
+        log: None,
+    }
+}
+
+fn hear(
+    v: &mut ReviewView,
+    host: &FakeHost,
+    entries: &[CommandEntry],
+    cx: &mut Context<ReviewView>,
+) {
+    host.answer([Update::Commands(entries.to_vec(), Limit::default())]);
+    v.poll_terminals(cx);
+}
+
+#[test]
+fn a_run_command_is_marked_without_turning() {
+    use crate::ui::commands::Mark;
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let running = Some(Progress {
+            running: true,
+            elapsed: Default::default(),
+            overdue: false,
+            cpu: None,
+        });
+        let mut server = idle_command(1, "run", None);
+        server.run = running;
+        hear(v, &host, std::slice::from_ref(&server), cx);
+        assert_eq!(v.footer_mark(Kind::Run), Some(Mark::Serving));
+        assert_eq!(v.commands_mark(), Some(Mark::Serving));
+        // Work that ends still turns, also beside a server.
+        let mut test = idle_command(2, "test", None);
+        test.run = running;
+        hear(v, &host, &[server, test], cx);
+        assert_eq!(v.commands_mark(), Some(Mark::Running));
+    });
+}
+
+#[test]
+fn a_command_first_seen_already_failed_is_marked() {
+    use crate::ui::commands::Mark;
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        let failed = Some(Outcome::Failed(None, Default::default()));
+        // What had already failed when the window connected is not news.
+        let old = idle_command(1, "check", failed);
+        hear(v, &host, std::slice::from_ref(&old), cx);
+        assert_eq!(v.footer_mark(Kind::Check), None);
+        // One that never started is heard of only once it ended.
+        let build = idle_command(2, "build", None);
+        hear(v, &host, &[old.clone(), build], cx);
+        let build = idle_command(2, "build", failed);
+        let test = idle_command(3, "test", failed);
+        hear(v, &host, &[old, build, test], cx);
+        assert_eq!(v.footer_mark(Kind::Build), Some(Mark::Failed));
+        assert_eq!(v.footer_mark(Kind::Test), Some(Mark::Failed));
+        assert_eq!(v.footer_mark(Kind::Check), None);
     });
 }

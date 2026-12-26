@@ -79,7 +79,10 @@ fn built_in_themes_are_always_offered_and_an_installed_name_replaces_one() {
     };
     let (palettes, problems) = all(None);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(names(&palettes), ["Blood", "Ocean"]);
+    let built_in = [
+        "Blood", "Ember", "Espresso", "Glacier", "Linen", "Moss", "Ocean", "Paper", "Plum",
+    ];
+    assert_eq!(names(&palettes), built_in);
 
     let tmp = TempDir::new().unwrap();
     put(
@@ -87,9 +90,12 @@ fn built_in_themes_are_always_offered_and_an_installed_name_replaces_one() {
         r#"{"palettes":{"Ocean":{"ui.page":"111111"},"Zen":{}}}"#,
     );
     let (palettes, _) = all(Some(tmp.path()));
-    assert_eq!(names(&palettes), ["Blood", "Ocean", "Zen"]);
+    let mut with_mine = built_in.to_vec();
+    with_mine.push("Zen");
+    assert_eq!(names(&palettes), with_mine);
+    let ocean = palettes.iter().find(|p| p.name == "Ocean").unwrap();
     assert_eq!(
-        palettes[1].colors,
+        ocean.colors,
         [("ui.page".to_string(), "111111".to_string())]
     );
 }

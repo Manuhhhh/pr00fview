@@ -58,6 +58,7 @@ impl Trust {
 }
 
 struct Active {
+    category: Category,
     file: Identity,
     cancel: Arc<AtomicBool>,
 }
@@ -118,6 +119,12 @@ impl ReviewView {
             && !file.path.as_os_str().is_empty()
             && contained(&file.root)
             && contained(&file.path)
+    }
+
+    /// Whether what runs now is a file's tests, not another kind of check.
+    pub(super) fn tests_running(&self) -> bool {
+        let active = self.execution.active.as_ref();
+        active.is_some_and(|run| run.category == Category::Tests)
     }
 
     pub(super) fn extension_mode(&self, id: &str) -> Mode {
@@ -248,6 +255,7 @@ impl ReviewView {
         });
         let cancel = Arc::new(AtomicBool::new(false));
         self.execution.active = Some(Active {
+            category,
             file: file.clone(),
             cancel: cancel.clone(),
         });

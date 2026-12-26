@@ -196,6 +196,8 @@ pub(super) struct Terminals {
     pub(super) ended_count: u64,
     /// What runs below the agent of each tab asked about, as the service last told it.
     pub(super) processes: HashMap<u64, pr00fview_core::ports::terminal::Processes>,
+    /// A list of commands has arrived over this link.
+    pub(super) commands_heard: bool,
     collapsed: bool,
     scroll: ScrollHandle,
     pub(super) height: f32,
@@ -266,6 +268,7 @@ impl Terminals {
             ended: HashMap::new(),
             ended_count: 0,
             processes: HashMap::new(),
+            commands_heard: false,
             collapsed: false,
             scroll: ScrollHandle::new(),
             height: zf(220.),
