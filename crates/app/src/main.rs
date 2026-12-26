@@ -174,6 +174,13 @@ fn main() {
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         _ => {}
     }
+    // Asked before anything is written, so that a first run still looks like one.
+    if verify_core::preferences::first_run() {
+        let welcome = pr00fview_core::domain::agent::WELCOME_PREFERENCE;
+        if verify_core::preferences::save_preference(welcome, "pending").is_ok() {
+            ui::ask_how_to_personalize();
+        }
+    }
     // The execution port takes an absolute workspace, including for a CLI-opened project.
     if let cli::Mode::Workspace(Some(root)) = &mut mode
         && let Ok(absolute) = std::path::absolute(&*root)

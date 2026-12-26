@@ -65,6 +65,7 @@ impl Category {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
     Language,
+    Layout,
     HiddenFiles,
     CopyOnSelect,
     Fonts,
@@ -74,6 +75,7 @@ pub(super) enum Setting {
     Zoom,
     HighContrast,
     ReducedMotion,
+    Experience,
     AiSpawn,
     AiClose,
     AiNotify,
@@ -85,8 +87,9 @@ pub(super) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 20] = [
         Self::Language,
+        Self::Layout,
         Self::HiddenFiles,
         Self::CopyOnSelect,
         Self::Fonts,
@@ -96,6 +99,7 @@ impl Setting {
         Self::Zoom,
         Self::HighContrast,
         Self::ReducedMotion,
+        Self::Experience,
         Self::AiSpawn,
         Self::AiClose,
         Self::AiNotify,
@@ -108,11 +112,14 @@ impl Setting {
 
     fn category(self) -> Category {
         match self {
-            Self::Language | Self::HiddenFiles | Self::CopyOnSelect => Category::General,
+            Self::Language | Self::Layout | Self::HiddenFiles | Self::CopyOnSelect => {
+                Category::General
+            }
             Self::Fonts | Self::Palette | Self::Background => Category::Appearance,
             Self::LongLines => Category::Editor,
             Self::Zoom | Self::HighContrast | Self::ReducedMotion => Category::Accessibility,
-            Self::AiSpawn
+            Self::Experience
+            | Self::AiSpawn
             | Self::AiClose
             | Self::AiNotify
             | Self::AiInstructions
@@ -126,6 +133,8 @@ impl Setting {
     fn title(self) -> &'static str {
         match self {
             Self::Language => tr("Idioma", "Language"),
+            Self::Layout => tr("Distribución", "Layout"),
+            Self::Experience => tr("Nivel de IA", "AI level"),
             Self::CopyOnSelect => tr("Copiar al seleccionar", "Copy on select"),
             Self::HiddenFiles => tr("Archivos ocultos", "Hidden files"),
             Self::Fonts => tr("Fuentes", "Fonts"),
@@ -151,6 +160,14 @@ impl Setting {
             Self::Language => tr(
                 "El idioma de los menús y mensajes.",
                 "The language of menus and messages.",
+            ),
+            Self::Layout => tr(
+                "Como el IDE del que venís. Se aplica la próxima vez que abras Pr00fview.",
+                "Like the IDE you come from. Applies the next time Pr00fview opens.",
+            ),
+            Self::Experience => tr(
+                "Cuánta IA querés alrededor del código. Ningún nivel aprueba comandos solo.",
+                "How much AI you want around the code. No level approves commands by itself.",
             ),
             Self::CopyOnSelect => tr(
                 "Lo que seleccionás en la terminal se copia al soltar el mouse.",
@@ -227,6 +244,8 @@ impl Setting {
     fn keywords(self) -> &'static str {
         match self {
             Self::Language => "idioma language español english",
+            Self::Layout => "layout distribucion distribución ide vscode jetbrains neovim vim",
+            Self::Experience => "ia ai nivel level sin no only solo agentes agents",
             Self::CopyOnSelect => "terminal copiar copy portapapeles clipboard seleccion selección",
             Self::HiddenFiles => "gitignore dotfiles explorador explorer",
             Self::Fonts => "letra tipografia tipografía font typeface size tamaño terminal",
@@ -453,6 +472,11 @@ impl ReviewView {
         let cards: Vec<Div> = Setting::ALL
             .into_iter()
             .filter(|setting| setting.category() == category)
+            // With AI off, the level is all there is to say about it.
+            .filter(|setting| {
+                let ai = *setting != Setting::Experience && category == Category::Ai;
+                !ai || super::ai::enabled(AiFeature::Agents)
+            })
             .map(|setting| self.setting_card(setting, cx))
             .collect();
         div()
@@ -560,6 +584,8 @@ impl ReviewView {
         let card = card.child(about);
         match setting {
             Setting::Fonts => card.child(self.font_settings(cx)),
+            Setting::Layout => card.child(self.arrangement_choice(cx)),
+            Setting::Experience => card.child(self.experience_choice(cx)),
             Setting::Palette => card.child(self.palette_settings(cx)),
             Setting::Background => card.child(self.background_settings(cx)),
             Setting::AiInstructions => card.child(self.instructions_settings(cx)),
@@ -616,16 +642,20 @@ impl ReviewView {
 
     fn contrast_switch(&self, cx: &mut Context<Self>) -> Div {
         let on = theme::high_contrast();
-        row()
-            .flex_none()
-            .child(
-                switch("high-contrast".into(), on).on_click(cx.listener(move |v, _, _, cx| {
-                    theme::set_high_contrast(!on);
-                    v.persist(theme::HIGH_CONTRAST, settings::wrap_code(!on).into(), cx);
-                    // The colors are worked out again from the chosen palette.
-                    v.choose_palette(theme::palettes().1, cx);
-                })),
-            )
+        row().flex_none().child(
+            switch("high-contrast".into(), on)
+                .on_click(cx.listener(move |v, _, _, cx| v.choose_contrast(!on, cx))),
+        )
+    }
+
+    pub(super) fn choose_contrast(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == theme::high_contrast() {
+            return;
+        }
+        theme::set_high_contrast(on);
+        self.persist(theme::HIGH_CONTRAST, settings::wrap_code(on).into(), cx);
+        // The colors are worked out again from the chosen palette.
+        self.choose_palette(theme::palettes().1, cx);
     }
 
     fn copy_switch(&self, cx: &mut Context<Self>) -> Div {
