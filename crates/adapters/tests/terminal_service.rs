@@ -8,11 +8,12 @@ use pr00fview_core::{
         commands::Outcome,
         keys::KeyPress,
         screen::Screen,
+        session::{Conversation, Entry, Phase, ToolState},
         terminal::TabState,
     },
     ports::terminal::{
-        Command, CommandAction, CommandEntry, Link, MouseAction, MouseButton, SavedList,
-        SelectPoint, TerminalHost, Unavailable, Undelivered, Update,
+        AgentCommand, Command, CommandAction, CommandEntry, Fault, Link, MouseAction, MouseButton,
+        SavedList, SelectPoint, TerminalHost, Unavailable, Undelivered, Update,
     },
 };
 use std::{
@@ -2820,4 +2821,309 @@ fn a_message_between_others_is_left_in_the_prompt() {
     let told = agents::tell(&other, 2, "across").unwrap();
     assert_eq!(told, agents::Told::Left);
     it.worker_holds(&pasted(3, "a program", &work, "across"));
+}
+
+/// An `opencode` that speaks ACP without a model. It notes every line it receives in
+/// `acp.log`, beside itself. The prompt says what its turn does: `ask` asks a permission and
+/// says the answer, `crash` ends it, anything else is answered.
+const FAKE_ACP: &str = r##"#!/usr/bin/env python3
+import json, os, sys
+folder = os.path.dirname(os.path.abspath(__file__))
+log = open(os.path.join(folder, "acp.log"), "a")
+log.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd(),
+                      "terminal": os.environ.get("PR00FVIEW_TERMINAL")}) + "\n")
+log.flush()
+
+def send(message):
+    message["jsonrpc"] = "2.0"
+    print(json.dumps(message), flush=True)
+
+def receive():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    log.write(line)
+    log.flush()
+    return json.loads(line)
+
+def update(body):
+    send({"method": "session/update", "params": {"sessionId": "s1", "update": body}})
+
+def say(text):
+    update({"sessionUpdate": "agent_message_chunk", "messageId": "m" + str(turn),
+            "content": {"type": "text", "text": text}})
+
+turn = 0
+while True:
+    message = receive()
+    method, ident = message.get("method"), message.get("id")
+    if method == "initialize":
+        send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"id": ident, "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        turn += 1
+        task = message["params"]["prompt"][0]["text"]
+        if task == "crash":
+            sys.stderr.write("boom in the turn\n")
+            sys.exit(3)
+        reason = "end_turn"
+        update({"sessionUpdate": "tool_call", "toolCallId": "t" + str(turn), "title": "write",
+                "status": "pending"})
+        if task == "ask":
+            send({"id": 900 + turn, "method": "session/request_permission", "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "t" + str(turn), "title": "write",
+                             "locations": [{"path": "/w/notes"}]},
+                "options": [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+            while True:
+                answer = receive()
+                if answer.get("method") == "session/cancel":
+                    reason = "cancelled"
+                elif answer.get("id") == 900 + turn:
+                    outcome = answer["result"]["outcome"]
+                    say(outcome.get("optionId", outcome["outcome"]))
+                    break
+        else:
+            say("done: " + task)
+        update({"sessionUpdate": "tool_call_update", "toolCallId": "t" + str(turn),
+                "status": "completed"})
+        send({"id": ident, "result": {"stopReason": reason}})
+"##;
+
+impl Sandbox {
+    /// Puts the fake agent ahead of any real one.
+    fn with_fake_acp(mut self) -> Self {
+        let bin = self.root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let agent = bin.join("opencode");
+        fs::write(&agent, FAKE_ACP).unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        self.env.insert("PATH".into(), path);
+        self.env.insert(TERMINAL_VARIABLE.into(), "outer:1".into());
+        self
+    }
+
+    fn acp_log(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(self.root.path().join("bin/acp.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+}
+
+impl Seen {
+    fn conversation(&self, tab: u64) -> Option<&Conversation> {
+        self.updates.iter().rev().find_map(|u| match u {
+            Update::Conversation(t, conversation) if *t == tab => Some(&**conversation),
+            _ => None,
+        })
+    }
+
+    fn reaches(&mut self, host: &Host, what: &str, done: impl Fn(&Conversation) -> bool) {
+        self.until(host, what, |s| s.conversation(1).is_some_and(&done));
+    }
+}
+
+fn agent(host: &Host, action: AgentCommand) {
+    host.send(Command::Agent(action));
+}
+
+fn prompt(host: &Host, text: &str) {
+    agent(
+        host,
+        AgentCommand::Prompt {
+            tab: 1,
+            text: text.into(),
+        },
+    );
+}
+
+/// A window with a fake agent ready in tab 1.
+fn started(sandbox: &Sandbox) -> (Host, Seen) {
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Show(Some(1)));
+    agent(
+        &host,
+        AgentCommand::Start {
+            tab: 1,
+            cwd: sandbox.work(),
+        },
+    );
+    let mut seen = Seen::default();
+    seen.reaches(&host, "the session", |c| c.phase == Phase::Ready);
+    (host, seen)
+}
+
+fn said(conversation: &Conversation) -> Vec<&str> {
+    conversation
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Message { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_integrated_agent_takes_a_prompt_asks_the_user_and_outlives_its_window() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    assert_eq!(seen.state(1), Some(TabState::Live));
+    let log = sandbox.acp_log();
+    assert_eq!(log[0]["argv"], serde_json::json!(["acp"]));
+    assert_eq!(log[0]["terminal"], serde_json::Value::Null);
+    // Nothing is run or read for the agent: no capability says otherwise.
+    let capabilities = &log[1]["params"]["clientCapabilities"];
+    assert_ne!(capabilities["terminal"], true, "{capabilities}");
+    assert_ne!(capabilities["fs"]["readTextFile"], true, "{capabilities}");
+    assert_ne!(capabilities["fs"]["writeTextFile"], true, "{capabilities}");
+
+    prompt(&host, "ask");
+    seen.reaches(&host, "the permission", |c| !c.asks.is_empty());
+    seen.says(&host, 1, Agent::OpenCode, Some(Activity::AwaitingReply));
+    let ask = seen.conversation(1).unwrap().asks[0].clone();
+    assert_eq!(ask.title, "write /w/notes");
+    // An answer that was not offered answers nothing, and nothing answers by itself.
+    agent(
+        &host,
+        AgentCommand::Answer {
+            tab: 1,
+            ask: ask.id,
+            choice: "always".into(),
+        },
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sandbox.acp_log().iter().all(|m| m["id"] != 901));
+
+    // The window goes; the agent stays with its question.
+    drop(host);
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Connect);
+    host.send(Command::Show(Some(1)));
+    let mut seen = Seen::default();
+    seen.reaches(&host, "the question again", |c| c.asks.len() == 1);
+    seen.says(&host, 1, Agent::OpenCode, Some(Activity::AwaitingReply));
+    assert_eq!(seen.state(1), Some(TabState::Live));
+
+    agent(
+        &host,
+        AgentCommand::Answer {
+            tab: 1,
+            ask: ask.id,
+            choice: "no".into(),
+        },
+    );
+    seen.reaches(&host, "the end of the turn", |c| {
+        c.phase == Phase::Ready && c.ran
+    });
+    seen.says(&host, 1, Agent::OpenCode, Some(Activity::Done));
+    let conversation = seen.conversation(1).unwrap();
+    assert_eq!(said(conversation), ["no"]);
+    assert_eq!(conversation.entries[0], Entry::Prompt("ask".into()));
+    assert!(conversation.entries.iter().any(|e| matches!(
+        e,
+        Entry::Tool {
+            state: ToolState::Done,
+            ..
+        }
+    )));
+
+    let pid = i32::try_from(sandbox.acp_log()[0]["pid"].as_i64().unwrap()).unwrap();
+    host.send(Command::Close { tab: 1 });
+    // SAFETY: `kill` with signal 0 only asks whether the process is there.
+    until("the agent to end", || unsafe { libc::kill(pid, 0) } != 0);
+    drop(host);
+    until("the service to leave", || sandbox.services().is_empty());
+}
+
+#[test]
+fn stopping_a_turn_cancels_it_and_its_question() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    prompt(&host, "ask");
+    seen.reaches(&host, "the permission", |c| !c.asks.is_empty());
+    agent(&host, AgentCommand::Cancel { tab: 1 });
+    seen.reaches(&host, "the turn to stop", |c| {
+        c.phase == Phase::Ready && c.asks.is_empty()
+    });
+    let conversation = seen.conversation(1).unwrap();
+    assert_eq!(said(conversation), ["cancelled"]);
+    assert!(matches!(conversation.entries.last(), Some(Entry::Notice(n)) if n == "Stopped"));
+    // The session goes on.
+    prompt(&host, "again");
+    seen.reaches(&host, "another turn", |c| {
+        said(c).last() == Some(&"done: again")
+    });
+}
+
+#[test]
+fn an_agent_that_ends_says_why_and_takes_no_more() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (host, mut seen) = started(&sandbox);
+    prompt(&host, "crash");
+    seen.until(&host, "its end", |s| {
+        s.state(1) == Some(TabState::Ended(Some(3)))
+    });
+    seen.reaches(&host, "the reason", |c| c.phase == Phase::Over);
+    let notices: Vec<_> = seen
+        .conversation(1)
+        .unwrap()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Notice(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(notices.concat().contains("boom in the turn"), "{notices:?}");
+}
+
+#[test]
+fn a_service_from_before_integrated_agents_is_asked_for_none() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.socket().parent().unwrap().to_path_buf();
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let listener = UnixListener::bind(sandbox.socket()).unwrap();
+    let older = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let read = |stream: &mut std::os::unix::net::UnixStream| {
+            let mut head = [0; 4];
+            stream.read_exact(&mut head).ok()?;
+            let mut body = vec![0; u32::from_le_bytes(head) as usize];
+            stream.read_exact(&mut body).ok()?;
+            Some(String::from_utf8_lossy(&body).into_owned())
+        };
+        read(&mut stream).unwrap();
+        let welcome = br#"{"welcome":2}"#;
+        stream
+            .write_all(&(welcome.len() as u32).to_le_bytes())
+            .unwrap();
+        stream.write_all(welcome).unwrap();
+        std::iter::from_fn(|| read(&mut stream)).collect::<Vec<_>>()
+    });
+    let (_, host) = sandbox.window("c");
+    agent(
+        &host,
+        AgentCommand::Start {
+            tab: 1,
+            cwd: sandbox.work(),
+        },
+    );
+    let mut seen = Seen::default();
+    seen.until(&host, "the refusal", |s| {
+        s.state(1) == Some(TabState::Interrupted)
+    });
+    assert!(
+        seen.updates
+            .iter()
+            .any(|u| matches!(u, Update::Failed(Fault::NoIntegratedAgents)))
+    );
+    drop(host);
+    assert!(older.join().unwrap().iter().all(|m| !m.contains("agent")));
 }

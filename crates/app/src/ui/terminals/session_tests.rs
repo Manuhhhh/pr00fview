@@ -6,10 +6,11 @@ use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Presence},
         screen::{Run, Screen, Style},
+        session::{Ask, Choice, Conversation, Entry, Phase, ToolState},
         terminal::{CloseAnswer, Sessions, TabState},
     },
     ports::terminal::{
-        Command, CommandAction, CommandEntry, Link, SavedList, TerminalHost, Update,
+        AgentCommand, Command, CommandAction, CommandEntry, Link, SavedList, TerminalHost, Update,
     },
 };
 use std::sync::Mutex;
@@ -2277,4 +2278,150 @@ fn the_diffs_of_the_session_are_preloaded_refreshed_and_dropped_with_their_termi
         .detach();
     });
     assert!(done.get(), "the script did not finish");
+}
+
+#[test]
+fn an_integrated_default_opens_no_shell_and_takes_no_keys() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        crate::ui::load_preferences(|name| match name {
+            "default-agent" => Ok("opencode-acp".into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        let asked = host.asked();
+        assert!(asked.iter().any(|c| matches!(
+            c,
+            Command::Agent(AgentCommand::Start { tab: started, .. }) if *started == tab
+        )));
+        assert!(
+            !asked
+                .iter()
+                .any(|c| matches!(c, Command::Launch { .. } | Command::Paste(_))),
+            "{asked:?}"
+        );
+        // It stays an agent's tab after a restart of the window.
+        assert!(v.terminals.saved.sessions.is_integrated(tab));
+        host.answer([
+            Update::Link(Link::Connected),
+            Update::State(tab, TabState::Live),
+        ]);
+        v.poll_terminals(cx);
+        assert!(!v.terminals.writable());
+        // Asked for again, it is started again as an agent.
+        v.launch(id, tab);
+        assert!(matches!(
+            host.asked().as_slice(),
+            [Command::Agent(AgentCommand::Start { .. })]
+        ));
+    });
+}
+
+#[test]
+fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it() {
+    let host = FakeHost::default();
+    let asked = host.clone();
+    let prompts = move || {
+        let found = asked.asked().into_iter().filter_map(|c| match c {
+            Command::Agent(AgentCommand::Prompt { text, .. }) => Some(text),
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let conversation = |phase, asks| {
+        Arc::new(Conversation {
+            entries: vec![
+                Entry::Prompt("go".into()),
+                Entry::Message {
+                    id: "m".into(),
+                    text: "Working on it".into(),
+                },
+                Entry::Tool {
+                    id: "t".into(),
+                    title: "write /w/notes".into(),
+                    state: ToolState::Running,
+                },
+                Entry::Notice("Stopped".into()),
+            ],
+            phase,
+            asks,
+            ..Conversation::default()
+        })
+    };
+    let ask = Ask {
+        id: 1,
+        title: "write /w/notes".into(),
+        choices: vec![Choice {
+            id: "once".into(),
+            name: "Allow once".into(),
+            allows: true,
+        }],
+    };
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_agent_tab(w, cx);
+                    v.terminals.current_tab().unwrap().id
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+                Update::Conversation(tab, conversation(Phase::Working, vec![ask])),
+            ]);
+            window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+            // Drawn with its question, then the keys are in the prompt.
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            window
+                .update(cx, |v, w, cx| {
+                    assert!(v.prompting(w, cx));
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("next", cx));
+                    v.send_prompt(cx);
+                    assert_eq!(input.read(cx).text(), "next");
+                })
+                .unwrap();
+            assert_eq!(prompts(), [""; 0]);
+            answers.answer([Update::Conversation(
+                tab,
+                conversation(Phase::Ready, Vec::new()),
+            )]);
+            window
+                .update(cx, |v, _, cx| {
+                    v.poll_terminals(cx);
+                    v.send_prompt(cx);
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    assert_eq!(input.read(cx).text(), "");
+                })
+                .unwrap();
+            assert_eq!(prompts(), ["next"]);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
 }

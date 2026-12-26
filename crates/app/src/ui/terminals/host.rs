@@ -137,6 +137,9 @@ impl ReviewView {
                     self.find_links(cx);
                 }
             }
+            Update::Conversation(tab, conversation) => {
+                self.take_conversation(tab, conversation, cx);
+            }
             Update::Copied(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
@@ -237,6 +240,9 @@ impl ReviewView {
             terminals.streaming = visible_tab;
             if terminals.screen.as_ref().map(|s| s.0) != visible_tab {
                 terminals.screen = None;
+            }
+            if terminals.talks.shown.as_ref().map(|s| s.0) != visible_tab {
+                terminals.talks.shown = None;
             }
             terminals.command(Command::Show(visible_tab));
         }

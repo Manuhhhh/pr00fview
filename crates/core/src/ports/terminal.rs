@@ -6,6 +6,7 @@ use crate::domain::{
     commands::{Declaration, Limit},
     keys::KeyPress,
     screen::Screen,
+    session::Conversation,
     terminal::{Sessions, TabState},
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -90,6 +91,30 @@ pub enum MouseAction {
     Release,
 }
 
+/// What the user does with the integrated agent of a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentCommand {
+    /// Start the agent in `cwd`. A user action only, like starting a shell.
+    Start {
+        tab: u64,
+        cwd: PathBuf,
+    },
+    Prompt {
+        tab: u64,
+        text: String,
+    },
+    /// The user's answer to a permission the agent waits for.
+    Answer {
+        tab: u64,
+        ask: u64,
+        choice: String,
+    },
+    /// Stop the turn; the session goes on.
+    Cancel {
+        tab: u64,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Connect and report what the service holds.
@@ -130,6 +155,7 @@ pub enum Command {
     },
     Copy,
     Commands(CommandAction),
+    Agent(AgentCommand),
     /// Leave the user's notes in the prompt of the agent in `tab`, on screen or not. Answered
     /// with the same `id`, but by a service from before it was added, which says nothing.
     Notes {
@@ -189,6 +215,8 @@ pub enum Fault {
     /// The folder of the session no longer exists.
     MissingFolder(PathBuf),
     PasteTooLarge,
+    /// The running service is from before integrated agents.
+    NoIntegratedAgents,
     /// What the service or the filesystem answered.
     Service(String),
 }
@@ -196,6 +224,8 @@ pub enum Fault {
 #[derive(Clone, Debug)]
 pub enum Update {
     Link(Link),
+    /// All of the conversation of a tab, sent while it is on screen.
+    Conversation(u64, Arc<Conversation>),
     /// Every record the service holds for the list; the rest was lost.
     Snapshot(Vec<(u64, TabState)>),
     State(u64, TabState),

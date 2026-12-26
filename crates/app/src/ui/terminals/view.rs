@@ -9,6 +9,7 @@ use crate::ui::windows::{self, WindowRef};
 use gpui::{
     Animation, AnimationExt, PathBuilder, Pixels, Point, canvas, ease_in_out, point, px, relative,
 };
+use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::{
     domain::terminal::Tab,
     ports::terminal::{Fault, Unavailable},
@@ -46,6 +47,11 @@ fn fault(why: &Fault) -> String {
         Fault::PasteTooLarge => tr(
             "El texto pegado supera 1 MiB.",
             "The pasted text is larger than 1 MiB.",
+        )
+        .into(),
+        Fault::NoIntegratedAgents => tr(
+            "El servicio de terminales en marcha es anterior a los agentes integrados. Cierra todas las ventanas y terminales, y vuelve a abrir Pr00fview.",
+            "The running terminal service is older than integrated agents. Close every window and terminal, then open Pr00fview again.",
         )
         .into(),
         Fault::Service(why) => why.clone(),
@@ -124,25 +130,38 @@ impl ReviewView {
         if let Some(problem) = &self.terminals.problem {
             banners.push(banner(fault(problem), ink::red()));
         }
+        let integrated = self.terminals.sessions.is_integrated(tab.id);
         let (text, color) = match tab.state {
             TabState::Live => return banners,
             TabState::Starting => {
-                banners.push(banner(
-                    tr("Abriendo la shell…", "Starting the shell…").into(),
-                    ink::muted(),
-                ));
+                let text = match integrated {
+                    true => tr("Abriendo el agente…", "Starting the agent…"),
+                    false => tr("Abriendo la shell…", "Starting the shell…"),
+                };
+                banners.push(banner(text.into(), ink::muted()));
                 return banners;
             }
             TabState::Ended(Some(code)) => (
-                localize!(
-                    "La shell terminó (código {}).",
-                    "The shell ended (code {}).",
-                    code
-                ),
+                match integrated {
+                    true => localize!(
+                        "El agente terminó (código {}).",
+                        "The agent ended (code {}).",
+                        code
+                    ),
+                    false => localize!(
+                        "La shell terminó (código {}).",
+                        "The shell ended (code {}).",
+                        code
+                    ),
+                },
                 ink::muted(),
             ),
             TabState::Ended(None) => (
-                tr("La shell terminó.", "The shell ended.").into(),
+                match integrated {
+                    true => tr("El agente terminó.", "The agent ended."),
+                    false => tr("La shell terminó.", "The shell ended."),
+                }
+                .into(),
                 ink::muted(),
             ),
             TabState::Interrupted => (
@@ -159,7 +178,11 @@ impl ReviewView {
             banner(text, color).child(
                 small_button(
                     "new-shell",
-                    tr("Abrir shell nueva", "Open a new shell").into(),
+                    match integrated {
+                        true => tr("Abrir otra sesión", "Start a new session"),
+                        false => tr("Abrir shell nueva", "Open a new shell"),
+                    }
+                    .into(),
                     true,
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.restart_tab(id, w, cx))),
@@ -399,7 +422,11 @@ impl ReviewView {
                             }
                         }),
                     ),
-                )),
+                ))
+                .children(crate::ui::ai::enabled(AiFeature::Agents).then(|| {
+                    small_button("new-agent-tab", "+ OpenCode".into(), true)
+                        .on_click(cx.listener(|v, _, w, cx| v.open_agent_tab(w, cx)))
+                })),
         )
     }
 

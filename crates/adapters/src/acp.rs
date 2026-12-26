@@ -237,7 +237,8 @@ fn keep_errors(mut errors: impl Read + Send + 'static, kept: Arc<Mutex<Vec<u8>>>
     });
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, Responder<RequestPermissionResponse, agent_client_protocol::V1>>>>;
+type Waiting =
+    Arc<Mutex<HashMap<u64, Responder<RequestPermissionResponse, agent_client_protocol::V1>>>>;
 
 /// The protocol, until it fails (`Some` says why) or the session is dropped.
 async fn talk(
@@ -344,9 +345,7 @@ fn answer(waiting: &Waiting, ask: u64, outcome: Value) -> Result<(), agent_clien
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&ask);
     match responder {
-        Some(responder) => {
-            responder.respond(serde_json::from_value(json!({"outcome": outcome}))?)
-        }
+        Some(responder) => responder.respond(serde_json::from_value(json!({"outcome": outcome}))?),
         None => Ok(()),
     }
 }

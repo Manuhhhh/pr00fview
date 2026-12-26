@@ -186,6 +186,8 @@ pub struct Sessions {
     last_tab: u64,
     /// The orchestrators whose workers are collapsed. Not stored: panel state.
     folded: BTreeSet<u64>,
+    /// The tabs that hold an integrated agent instead of a shell.
+    integrated: BTreeSet<u64>,
 }
 
 impl Sessions {
@@ -202,6 +204,7 @@ impl Sessions {
             last_id,
             last_tab,
             folded: BTreeSet::new(),
+            integrated: BTreeSet::new(),
         }
     }
 
@@ -215,6 +218,17 @@ impl Sessions {
 
     pub fn last_tab(&self) -> u64 {
         self.last_tab
+    }
+
+    pub fn is_integrated(&self, tab: u64) -> bool {
+        self.integrated.contains(&tab)
+    }
+
+    /// Notes that a tab holds an integrated agent. Ids are never reused, so it stays true.
+    pub fn set_integrated(&mut self, tab: u64) {
+        if self.tab(tab).is_some() {
+            self.integrated.insert(tab);
+        }
     }
 
     pub fn tab(&self, tab: u64) -> Option<Tab> {

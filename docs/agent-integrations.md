@@ -1,6 +1,6 @@
 # Coding agent integrations
 
-Research, not a decision. Question: what would native support for Claude Code, Codex, Pi, Antigravity (`agy`) and OpenCode give Pr00fview over running them in a terminal, and how should it be built? Checked on 2026-12-25; these tools change weekly, so check again before building.
+Research, with its [first slice](#first-slice) now built (see [the README](../README.md#integrated-opencode)). Question: what would native support for Claude Code, Codex, Pi, Antigravity (`agy`) and OpenCode give Pr00fview over running them in a terminal, and how should it be built? Checked on 2026-12-25; these tools change weekly, so check again before building.
 
 ## How to read the claims
 
@@ -95,7 +95,7 @@ The rule that keeps Pr00fview out of trouble: **run the binary the user installe
 | OpenCode HTTP | HTTP client and event stream | A moving, experimental API. |
 | SDKs | TypeScript or Python sidecar | A second runtime to ship. Not recommended. |
 
-The crate turns on `preserve_order` in `serde_json` (**L**, its manifest). Cargo unifies features, so JSON written elsewhere in the workspace would keep insertion order instead of sorted keys. Check stored files, digests and tests before adding it; writing the few ACP messages Pr00fview needs on `serde_json` is the alternative.
+The crate turns on `preserve_order` in `serde_json` (**L**, its manifest). The `pr00fview` binary already had it on through `gpui` (**L**, `flint tree`), so adding the crate changes nothing it writes; `verify-core` tested on its own now keeps insertion order too, and its tests pass.
 
 Adapters for Claude Code, Codex and Pi are npm packages: they need Node, are one more thing to pin, and run code with the user's permissions. Pr00fview should not download them by itself.
 
@@ -134,7 +134,7 @@ OpenCode, because it is installed, speaks ACP itself and needs no adapter.
 
 Tests run against a fake ACP agent. Pr00fview advertises no file system or terminal capability, so it runs nothing on the agent's behalf. Out of scope: history, diffs, cost, other agents.
 
-**Before building**, one real session with the user's authorization (it may cost money) has to show that OpenCode asks through `session/request_permission` with their configuration; if it approves by itself, the slice shows no permission buttons.
+**Built** on 2026-12-26. One real session with OpenCode 2.6.7 and the author's configuration, in a disposable repository, **wrote the file without asking**: no `session/request_permission` arrived (**L**). The buttons therefore appear only with a configuration that asks, and the README and the session view say so. That path was exercised only against a fake agent.
 
 Next, in order: diffs and usage, then Claude Code through its adapter once the subscription question is answered, then `agy` once installed.
 

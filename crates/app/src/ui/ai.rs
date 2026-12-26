@@ -19,20 +19,50 @@ thread_local! {
 /// Name under which the agent a new session starts is stored, by its command.
 pub(super) const DEFAULT_AGENT: &str = "default-agent";
 
-thread_local! {
-    static CHOSEN_AGENT: Cell<Option<Agent>> = const { Cell::new(None) };
+/// What can open in a new session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Starter {
+    /// Typed in the session's shell.
+    Terminal(Agent),
+    /// OpenCode as data, with no terminal.
+    Integrated,
 }
 
-/// Anything that is not the command of an agent leaves the shell alone.
+impl Starter {
+    pub(super) fn all() -> impl Iterator<Item = Self> {
+        Agent::ALL
+            .into_iter()
+            .map(Self::Terminal)
+            .chain([Self::Integrated])
+    }
+
+    /// How it is stored, also the id of its buttons.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Terminal(agent) => agent.command(),
+            Self::Integrated => "opencode-acp",
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Terminal(agent) => agent.name(),
+            Self::Integrated => tr("OpenCode (integrado)", "OpenCode (integrated)"),
+        }
+    }
+}
+
+thread_local! {
+    static CHOSEN_AGENT: Cell<Option<Starter>> = const { Cell::new(None) };
+}
+
+/// Anything that is not the id of a starter leaves the shell alone.
 pub(super) fn set_default_agent(stored: &str) {
-    let chosen = Agent::ALL
-        .into_iter()
-        .find(|a| a.command() == stored.trim());
-    CHOSEN_AGENT.set(chosen);
+    CHOSEN_AGENT.set(Starter::all().find(|s| s.id() == stored.trim()));
 }
 
 /// The agent a new session starts, none with AI off.
-pub(super) fn default_agent() -> Option<Agent> {
+pub(super) fn default_agent() -> Option<Starter> {
     CHOSEN_AGENT.get().filter(|_| enabled(AiFeature::Agents))
 }
 
@@ -79,12 +109,12 @@ impl ReviewView {
     /// The buttons that choose the agent a new session starts, or none.
     pub(super) fn default_agent_choice(&self, cx: &mut Context<Self>) -> Div {
         let chosen = default_agent();
-        let agents = std::iter::once(None).chain(Agent::ALL.into_iter().map(Some));
+        let agents = std::iter::once(None).chain(Starter::all().map(Some));
         let segments = segments(
             agents
                 .map(|agent| {
-                    let id = agent.map_or("default-shell", Agent::command);
-                    let name = agent.map_or(tr("Ninguno", "None"), Agent::name);
+                    let id = agent.map_or("default-shell", Starter::id);
+                    let name = agent.map_or(tr("Ninguno", "None"), Starter::name);
                     segment(id, name, chosen == agent)
                         .on_click(cx.listener(move |v, _, _, cx| v.choose_default_agent(agent, cx)))
                 })
@@ -93,8 +123,8 @@ impl ReviewView {
         div().flex().child(segments.flex_wrap())
     }
 
-    fn choose_default_agent(&mut self, agent: Option<Agent>, cx: &mut Context<Self>) {
-        let stored = agent.map_or("", Agent::command);
+    fn choose_default_agent(&mut self, agent: Option<Starter>, cx: &mut Context<Self>) {
+        let stored = agent.map_or("", Starter::id);
         set_default_agent(stored);
         self.persist(DEFAULT_AGENT, stored.into(), cx);
         cx.notify();

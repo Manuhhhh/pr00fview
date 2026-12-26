@@ -148,6 +148,10 @@ fn encode(list_id: &str, list: &SavedList) -> Vec<u8> {
                     if let Some(name) = session.tab_name(tab.id) {
                         value["name"] = name.into();
                     }
+                    // Only integrated agents have it; a window from before ignores it.
+                    if list.sessions.is_integrated(tab.id) {
+                        value["integrated"] = true.into();
+                    }
                     value
                 })
                 .collect();
@@ -232,6 +236,11 @@ fn decode(bytes: &[u8]) -> Option<(String, SavedList)> {
         if let (Some(id), Some(name)) = (tab["id"].as_u64(), tab["name"].as_str()) {
             sessions.rename_tab(id, name);
         }
+        if let Some(id) = tab["id"].as_u64()
+            && tab["integrated"] == true
+        {
+            sessions.set_integrated(id);
+        }
     }
     for session in value["sessions"].as_array()? {
         if let (Some(id), Some(tab)) = (session["id"].as_u64(), session["spawned_by"].as_u64()) {
@@ -265,6 +274,7 @@ mod tests {
         list.sessions.set_state(second, TabState::Live);
         list.sessions.rename(id, "Review API");
         list.sessions.rename_tab(second, "build");
+        list.sessions.set_integrated(second);
         list.visible = Some(id);
         store.save(&list).unwrap();
         let list_id = store.list_id.clone();

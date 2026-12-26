@@ -23,10 +23,7 @@ pub enum Entry {
     /// What the user sent.
     Prompt(String),
     /// What the agent answered. Chunks of one message are joined.
-    Message {
-        id: String,
-        text: String,
-    },
+    Message { id: String, text: String },
     Tool {
         id: String,
         title: String,
@@ -245,9 +242,8 @@ impl Conversation {
             total -= self.entries.remove(0).len();
         }
         if total > MAX_TEXT
-            && let Some(
-                Entry::Prompt(text) | Entry::Notice(text) | Entry::Message { text, .. },
-            ) = self.entries.first_mut()
+            && let Some(Entry::Prompt(text) | Entry::Notice(text) | Entry::Message { text, .. }) =
+                self.entries.first_mut()
         {
             cut(text, MAX_TEXT);
         }
