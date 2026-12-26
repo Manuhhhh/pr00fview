@@ -2198,6 +2198,38 @@ fn past_its_limit_the_orchestrator_is_told_and_nothing_stops_until_it_says() {
 }
 
 #[test]
+fn a_change_while_it_runs_leaves_the_running_line_shown_as_running() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    let id = agents::declare(&me, &work, "test", "sleep 5", false).unwrap();
+    seen.until(&host, "the declaration", |s| commands(s).len() == 1);
+    approve(&host, &commands(&seen)[0]);
+    agents::run_command(&me, &work, "test").unwrap();
+    seen.until(&host, "it running", |s| commands(s)[0].run.is_some());
+
+    agents::declare(&me, &work, "test", "echo NEW", false).unwrap();
+    let listed = agents::listed(&me).unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|e| {
+            let declared = &e.declaration;
+            let running = e.run.is_some_and(|r| r.running);
+            (declared.command.as_str(), declared.approved, running)
+        })
+        .collect();
+    assert_eq!(shown, [("sleep 5", true, true), ("echo NEW", false, false)]);
+    assert_eq!(listed[1].log, None);
+
+    agents::stop_command(&me, id).unwrap();
+    seen.until(&host, "its end", |s| {
+        commands(s).len() == 1 && commands(s)[0].run.is_none()
+    });
+    assert_eq!(commands(&seen)[0].declaration.command, "echo NEW");
+}
+
+#[test]
 fn only_who_asked_and_its_orchestrator_stop_a_command_and_the_user_always() {
     let mut sandbox = Sandbox::new();
     let it = &mut Orchestrator::new(&mut sandbox);
