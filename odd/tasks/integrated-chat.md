@@ -33,6 +33,7 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - S18: "correji visualmente los iconos del chat como el + y la flecha arriba, que cuando esta chico se centren verticalmente y cuando esta grande tenga un margen cosistente del extremo inferior y lateral".
 - S19: "tengo permissions en allow all y lo mismo. Los tools de mcp no deben chequear los permisos del agente orignal para pedir permiso o no y agrega al accept edits un YOLO mode para aceptar TODO". Replaces the S6 assumption. Assumption: agent questions and plan approval are not permissions and still wait.
 - S20: "Quiero tambien que el chat integrado permita seleccionar texto".
+- S21: "suma que el parallel planning de contexto al agente sobre usar worktrees y eliminar con pr00fview de manera segura los que no se usan".
 
 ## Tasks
 
@@ -54,6 +55,7 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - [ ] T16 S14-S16 first batch: A2, A1, C1-C3, B1, B4
 - [ ] T17 rest of S14-S17
 - [ ] T18 S20 inline (task 44)
+- [x] T19 S21 inline (task 45) (RED: planning draft lacked the removal command)
 
 ## Log
 
@@ -73,3 +75,5 @@ Round 2 (L9): "Make the integrated chat feel as good as the best desktop agent a
 - L11 (2026-12-26): S19 verbatim. Claude Code 2.1.357 accepts `set_permission_mode` without a restart (probed, no prompt sent).
 - 2026-12-26: T14 and T15: verify-core terminal_service 85 passed, pr00fview 598 passed, lint clean, screenshots in headless sway (one line, four lines, YOLO). Risk: item 2 (permissions); no independent verifier or review run: pending. Reinstalled.
 - L12 (2026-12-26): "Quiero tambien que el chat integrado permita seleccionar texto"
+- L13 (2026-12-26): "suma que el parallel planning de contexto al agente sobre usar worktrees y eliminar con pr00fview de manera segura los que no se usan"
+- 2026-12-26: an uncommitted fix of the previous session (Allow all never picks a lasting choice) verified and committed as fa2481d.

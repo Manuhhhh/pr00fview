@@ -1723,6 +1723,8 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(draft.contains("task add") && draft.contains("--batch") && draft.contains("--task"));
     assert!(draft.contains("pr00fview --agents command list"));
     assert!(draft.contains("pr00fview --agents command run <label>"));
+    assert!(draft.contains("pr00fview --agents worktree remove <branch or folder>"));
+    assert!(draft.contains("never rm or git worktree remove"));
     assert!(!draft.contains(['\r', '\n']));
     assert!(agents::list_with_planning(&it.boss).unwrap().1);
     assert!(!agents::list_with_planning(&it.worker).unwrap().1);

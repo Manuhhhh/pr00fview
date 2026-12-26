@@ -155,6 +155,9 @@ pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel pl
     parallel waves with pr00fview --agents task add \"<title>\" --batch <wave>. \
     For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \
     with pr00fview --agents spawn <branch> \"<scope, checks and reporting>\" --task <number>. \
+    Each worktree holds one worker's branch; once its work is merged and verified and the \
+    worktree is unused, delete it with pr00fview --agents worktree remove <branch or folder>, \
+    never rm or git worktree remove. Keep a worktree still in use or holding unmerged work. \
     Respect approvals and limits. Avoid nested workers. Review reports with pr00fview --agents wait, \
     verify results before pr00fview --agents task done <number> and start newly unblocked work. \
     Keep simple or conflicting work sequential. Wait for a user goal. ";
