@@ -120,11 +120,13 @@ fn label(text: &str) -> String {
     label
 }
 
-/// What is asked, as written, without what hides or reorders it.
+/// What is asked, as written, with what hides or reorders it spelled out.
 fn readable(text: &str) -> String {
-    let mut text = clean(&text.replace(['\u{2028}', '\u{2029}'], "\n"));
-    text.retain(|c| matches!(c, '\n' | '\t') || !unseen(c));
-    text
+    let spelled = |c: char| match matches!(c, '\n' | '\t') || !unseen(c) {
+        true => c.to_string(),
+        false => c.escape_unicode().to_string(),
+    };
+    text.replace("\r\n", "\n").chars().map(spelled).collect()
 }
 
 impl Entry {
@@ -223,12 +225,14 @@ impl Conversation {
                     ask.title.push_str(CUT);
                     ask.choices.retain(|choice| !choice.allows);
                 }
-                // An id is sent back as it came, so one too long to keep cannot be chosen.
-                ask.choices.retain(|choice| choice.id.len() <= MAX_LABEL);
+                ask.choices.retain_mut(|choice| {
+                    choice.name = readable(&choice.name).replace(['\n', '\t'], " ");
+                    let whole = choice.name.len() <= MAX_LABEL;
+                    cut(&mut choice.name, MAX_LABEL);
+                    // An id is sent back as it came; a name not read whole allows nothing.
+                    choice.id.len() <= MAX_LABEL && (whole || !choice.allows)
+                });
                 ask.choices.truncate(MAX_CHOICES);
-                for choice in &mut ask.choices {
-                    choice.name = label(&choice.name);
-                }
                 self.asks.push(ask);
             }
             Happened::Stopped { why } => {
@@ -373,7 +377,15 @@ mod tests {
         conversation.prompt("go");
         conversation.apply(Happened::Asked(ask()));
         assert_eq!(conversation.activity(), Some(Activity::AwaitingReply));
-        assert_eq!(conversation.asks[0].title, "write\nnotes");
+        assert_eq!(conversation.asks[0].title, "write\n\\u{202e}notes");
+        let mut hidden = ask();
+        let (name, all) = ("a".repeat(MAX_LABEL + 1), hidden.choices[0].clone());
+        hidden.choices.push(Choice { name, ..all });
+        hidden.choices[0].name = "Allow\u{200b}".into();
+        conversation.apply(Happened::Asked(hidden));
+        let choices = &conversation.asks[1].choices;
+        assert!(matches!(&choices[..], [only] if only.name == "Allow\\u{200b}"));
+        conversation.asks.pop();
         assert!(!conversation.answer(7, "always"));
         assert!(!conversation.answer(8, "once"));
         assert!(conversation.answer(7, "once"));

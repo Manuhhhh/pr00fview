@@ -95,6 +95,7 @@ impl Service {
             return;
         }
         self.dismissed.retain(|gone| *gone != name);
+        self.close_agent(&name);
         if !cwd.is_dir() {
             self.send(id, &Update::Failed(Fault::MissingFolder(cwd.into())));
             self.send(id, &Update::State(name.1, TabState::Interrupted));

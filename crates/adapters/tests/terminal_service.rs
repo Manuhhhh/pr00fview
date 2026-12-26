@@ -2899,6 +2899,7 @@ while True:
             send({"id": 900 + turn, "method": "session/request_permission", "params": {
                 "sessionId": "s1",
                 "toolCall": {"toolCallId": "t" + str(turn), "title": "write",
+                             "content": [{"type": "new", "text": "unread"}],
                              "locations": [{"path": "/w/notes"}]},
                 "options": [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
@@ -3013,7 +3014,10 @@ fn an_integrated_agent_takes_a_prompt_asks_the_user_and_outlives_its_window() {
     seen.reaches(&host, "the permission", |c| !c.asks.is_empty());
     seen.says(&host, 1, Agent::OpenCode, Some(Activity::AwaitingReply));
     let ask = seen.conversation(1).unwrap().asks[0].clone();
-    assert_eq!(ask.title, "write /w/notes");
+    // What the protocol cannot read is shown all the same.
+    assert!(
+        ask.title.contains("unread") && ask.title.ends_with("write\n[{\"path\":\"/w/notes\"}]")
+    );
     // An answer that was not offered answers nothing, and nothing answers by itself.
     agent(
         &host,
@@ -3188,6 +3192,42 @@ fn an_agent_that_is_not_installed_is_reported_for_its_tab() {
             matches!(u, Update::Failed(Fault::AgentNotStarted { tab: 1, why }) if why.contains("opencode"))
         })
     });
+}
+
+#[test]
+fn an_ended_agent_leaves_its_tab_to_the_shell_or_to_nothing() {
+    for shell in [true, false] {
+        let sandbox = Sandbox::new().with_fake_acp();
+        let (host, mut seen) = started(&sandbox);
+        prompt(&host, "crash");
+        seen.until(&host, "its end", |s| {
+            s.state(1) == Some(TabState::Ended(Some(3)))
+        });
+        let cwd = sandbox.work();
+        if shell {
+            host.send(Command::Launch { tab: 1, cwd });
+            run(&host, "echo shell-$((1+1))");
+            seen.shows(&host, "shell-2");
+        } else {
+            let cwd = cwd.join("gone");
+            agent(&host, AgentCommand::Start { tab: 1, cwd });
+            seen.until(&host, "the refusal", |s| {
+                s.state(1) == Some(TabState::Interrupted)
+            });
+        }
+        drop(host);
+        let (_, host) = sandbox.window("c");
+        host.send(Command::Connect);
+        let mut seen = Seen::default();
+        let records = |s: &Seen| {
+            s.updates.iter().find_map(|u| match u {
+                Update::Snapshot(records) => Some(records.iter().filter(|r| r.0 == 1).count()),
+                _ => None,
+            })
+        };
+        seen.until(&host, "the snapshot", |s| records(s).is_some());
+        assert_eq!(records(&seen), Some(usize::from(shell)));
+    }
 }
 
 #[test]

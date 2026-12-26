@@ -806,6 +806,8 @@ impl Service {
             self.send(id, &Update::State(name.1, TabState::Live));
             return;
         }
+        // The tab is a terminal from here on, whether or not the shell starts.
+        self.close_agent(&name);
         let size = self.clients.get(&id).map_or((80, 24), |c| c.size);
         let started = if cwd.is_dir() {
             self.start(&name, cwd, size)
