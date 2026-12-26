@@ -1,0 +1,109 @@
+//! Native CLIs exchange newline-delimited JSON. Only this layer owns the pipes.
+//! Each protocol translates frames and user orders into writes and conversation events.
+mod codex;
+
+use super::{Order, Tell};
+use pr00fview_core::domain::{agent::Agent, session::Happened};
+use serde_json::Value;
+use smol::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    stream::StreamExt,
+};
+use std::{path::PathBuf, time::Duration};
+
+pub(super) enum Input {
+    Start(PathBuf),
+    Prompt(String),
+    Answer(u64, String),
+    Cancel,
+    Frame(Value),
+}
+
+#[derive(Debug)]
+pub(super) enum Action {
+    Send(Value),
+    Tell(Happened),
+}
+
+pub(super) trait Protocol: Send {
+    fn handle(&mut self, input: Input) -> Result<Vec<Action>, String>;
+}
+
+pub(super) fn provider(agent: Agent) -> (&'static [&'static str], Option<Box<dyn Protocol>>) {
+    match agent {
+        Agent::Codex => (codex::ARGS, Some(Box::<codex::Codex>::default())),
+        Agent::ClaudeCode | Agent::Pi => (&[], None),
+        Agent::OpenCode | Agent::Antigravity => (&["acp"], None),
+    }
+}
+
+pub(super) async fn talk(
+    mut protocol: Box<dyn Protocol>,
+    mut writer: impl AsyncWrite + Unpin,
+    reader: impl AsyncRead + Unpin,
+    cwd: PathBuf,
+    orders: smol::channel::Receiver<Order>,
+    tell: Tell,
+) -> Result<(), String> {
+    // Keep the line stream across orders, even when only part of a frame has arrived.
+    let mut lines = BufReader::new(reader).lines();
+    let mut input = Input::Start(cwd);
+    let mut deadline = Some(smol::Timer::after(Duration::from_secs(60)));
+    loop {
+        if matches!(input, Input::Cancel) {
+            deadline = Some(smol::Timer::after(Duration::from_secs(15)));
+        }
+        for action in protocol.handle(input)? {
+            match action {
+                Action::Tell(event) => {
+                    if matches!(event, Happened::Ready | Happened::Stopped { .. }) {
+                        deadline = None;
+                    }
+                    tell(event);
+                }
+                Action::Send(value) => {
+                    let mut bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+                    bytes.push(b'\n');
+                    writer.write_all(&bytes).await.map_err(|e| e.to_string())?;
+                    writer.flush().await.map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let order = async {
+            Ok(match orders.recv().await {
+                Ok(Order::Prompt(text)) => Some(Input::Prompt(text)),
+                Ok(Order::Answer(id, choice)) => Some(Input::Answer(id, choice)),
+                Ok(Order::Cancel) => Some(Input::Cancel),
+                Err(_) => None,
+            })
+        };
+        let frame = async {
+            loop {
+                let Some(line) = lines.next().await else {
+                    // Output and the process watcher preserve stderr and the exit status.
+                    return smol::future::pending().await;
+                };
+                let line = line.map_err(|e| e.to_string())?;
+                if !line.trim().is_empty() {
+                    let value: Value = serde_json::from_str(&line)
+                        .map_err(|e| format!("Invalid agent JSON: {e}"))?;
+                    if !value.is_object() {
+                        return Err("Expected a JSON object from the agent".to_owned());
+                    }
+                    return Ok(Some(Input::Frame(value)));
+                }
+            }
+        };
+        let timeout = async {
+            if let Some(timer) = &mut deadline {
+                timer.await;
+                return Err("The agent did not acknowledge startup or cancellation".to_owned());
+            }
+            smol::future::pending().await
+        };
+        let Some(next) = smol::future::or(timeout, smol::future::or(order, frame)).await? else {
+            return Ok(());
+        };
+        input = next;
+    }
+}

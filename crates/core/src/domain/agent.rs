@@ -83,7 +83,7 @@ impl Agent {
         match self {
             Self::OpenCode | Self::Antigravity => self.command(),
             Self::ClaudeCode => "claude-agent-acp",
-            Self::Codex => "codex-acp",
+            Self::Codex => self.command(),
             Self::Pi => "pi-acp",
         }
     }

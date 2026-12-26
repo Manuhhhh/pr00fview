@@ -191,7 +191,7 @@ mod tests {
             [
                 Choice {
                     starter: codex,
-                    missing: Some("codex-acp")
+                    missing: None
                 },
                 Choice {
                     starter: claude,
@@ -200,7 +200,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            choices(Some(codex), |p| p == "codex-acp"),
+            choices(Some(codex), |p| p == "codex"),
             [Choice {
                 starter: codex,
                 missing: None
@@ -225,6 +225,10 @@ mod tests {
             [
                 Choice {
                     starter: Starter::Terminal(Agent::Codex),
+                    missing: None
+                },
+                Choice {
+                    starter: Starter::Integrated(Agent::Codex),
                     missing: None
                 },
                 Choice {

@@ -135,18 +135,12 @@ impl Service {
         // It is in no terminal, so it can neither report nor write to other agents.
         env.remove(std::ffi::OsStr::new(TERMINAL_VARIABLE));
         let program = agent.acp_program();
-        let arguments: &[&str] = match agent {
-            Agent::OpenCode | Agent::Antigravity => &["acp"],
-            Agent::ClaudeCode | Agent::Codex | Agent::Pi => &[],
-        };
         let started = executable(&env, program).and_then(|path| {
-            acp::start(
-                acp::Start {
-                    program: path.into(),
-                    arguments,
-                    env,
-                    cwd,
-                },
+            acp::start_agent(
+                agent,
+                path.into(),
+                env,
+                cwd,
                 move |happened| {
                     let _ = tells.send(Work::Agent(serial, happened));
                 },

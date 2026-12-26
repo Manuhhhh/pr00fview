@@ -57,9 +57,13 @@ pub fn hello(list: &str) -> Value {
     json!({"hello": VERSION, "list": list})
 }
 
+/// These profiles require a native provider. Never route their prompts to a legacy adapter.
+pub(super) const NATIVE: &[Agent] = &[Agent::Codex];
+
 pub fn welcome() -> Value {
     // Added later: a window asks a service from before for no integrated agent.
-    json!({"welcome": VERSION, "acp": true, "acp_profiles": true})
+    let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
+    json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {

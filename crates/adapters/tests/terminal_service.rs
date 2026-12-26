@@ -3022,6 +3022,33 @@ def receive():
     log.flush()
     return json.loads(line)
 
+if os.path.basename(__file__) == "codex":
+    init = receive()
+    assert init["method"] == "initialize"
+    send({"id": init["id"], "result": {}})
+    assert receive()["method"] == "initialized"
+    start = receive()
+    assert start["method"] == "thread/start"
+    send({"id": start["id"], "result": {"thread": {"id": "th"}}})
+    while True:
+        request = receive()
+        assert request["method"] == "turn/start"
+        task = request["params"]["input"][0]["text"]
+        turn = str(request["id"])
+        send({"id": request["id"], "result": {"turn": {"id": turn}}})
+        params = {"threadId": "th", "turnId": turn, "itemId": "x"}
+        if task == "ask":
+            send({"id": "q", "method": "item/commandExecution/requestApproval",
+                  "params": dict(params, command="pwd", cwd=os.getcwd())})
+            assert receive()["result"]["decision"] == "decline"
+            stop = receive()
+            assert stop["method"] == "turn/interrupt"
+            send({"id": stop["id"], "result": {}})
+        else:
+            send({"method": "item/agentMessage/delta", "params": dict(params, delta="done: " + task)})
+        send({"method": "turn/completed", "params": {"threadId": "th", "turn": {
+            "id": turn, "status": "interrupted" if task == "ask" else "completed"}}})
+
 def update(body):
     send({"method": "session/update", "params": {"sessionId": "s1", "update": body}})
 
@@ -3095,7 +3122,7 @@ impl Sandbox {
     fn with_fake_acp(mut self) -> Self {
         let bin = self.root.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["opencode", "agy", "claude-agent-acp", "codex-acp", "pi-acp"] {
+        for program in ["opencode", "agy", "claude-agent-acp", "codex", "pi-acp"] {
             let agent = bin.join(program);
             fs::write(&agent, FAKE_ACP).unwrap();
             fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3174,7 +3201,7 @@ fn said(conversation: &Conversation) -> Vec<&str> {
 fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once() {
     for (profile, program, args) in [
         (Agent::ClaudeCode, "claude-agent-acp", vec![]),
-        (Agent::Codex, "codex-acp", vec![]),
+        (Agent::Codex, "codex", vec!["app-server"]),
         (Agent::Antigravity, "agy", vec!["acp"]),
         (Agent::Pi, "pi-acp", vec![]),
         (Agent::OpenCode, "opencode", vec!["acp"]),
@@ -3459,6 +3486,19 @@ fn a_service_from_before_integrated_agents_is_asked_for_none() {
 fn integrated_profiles_are_never_sent_to_an_opencode_only_service() {
     unsupported_agent(
         br#"{"welcome":2,"acp":true}"#,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: "/w".into(),
+            agent: Agent::Codex,
+            first: Some("private".into()),
+        },
+    );
+}
+
+#[test]
+fn native_profiles_never_send_a_prompt_to_an_old_adapter_service() {
+    unsupported_agent(
+        br#"{"welcome":2,"acp":true,"acp_profiles":true}"#,
         AgentCommand::StartProfile {
             tab: 1,
             cwd: "/w".into(),

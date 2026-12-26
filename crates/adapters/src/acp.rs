@@ -1,6 +1,8 @@
-//! Coding agents spoken to over the Agent Client Protocol, through its official crate. No
-//! file system or terminal capability is advertised, so nothing is run for the agent here,
-//! and a permission is only ever answered by a call of [`AgentSession::answer`].
+//! Process supervision for integrated agents. ACP uses the official client with no file
+//! or terminal capabilities. Native providers share the same session and process lifetime.
+mod native;
+
+use pr00fview_core::domain::agent::Agent;
 
 use agent_client_protocol::{
     ByteStreams, Client, Handled, Responder, UntypedMessage,
@@ -136,6 +138,38 @@ pub fn start(
     tell: impl Fn(Happened) + Send + Sync + 'static,
     ended: impl FnOnce(Option<i32>) + Send + 'static,
 ) -> io::Result<Session> {
+    launch(None, start, tell, ended)
+}
+
+/// Start an installed agent using its own protocol and fixed arguments.
+pub(crate) fn start_agent(
+    agent: Agent,
+    program: OsString,
+    env: HashMap<OsString, OsString>,
+    cwd: &Path,
+    tell: impl Fn(Happened) + Send + Sync + 'static,
+    ended: impl FnOnce(Option<i32>) + Send + 'static,
+) -> io::Result<Session> {
+    let (arguments, provider) = native::provider(agent);
+    launch(
+        provider,
+        Start {
+            program,
+            arguments,
+            env,
+            cwd,
+        },
+        tell,
+        ended,
+    )
+}
+
+fn launch(
+    provider: Option<Box<dyn native::Protocol>>,
+    start: Start<'_>,
+    tell: impl Fn(Happened) + Send + Sync + 'static,
+    ended: impl FnOnce(Option<i32>) + Send + 'static,
+) -> io::Result<Session> {
     let mut command = Command::new(&start.program);
     command
         .args(start.arguments)
@@ -181,8 +215,25 @@ pub fn start(
     };
     thread::spawn(move || {
         smol::block_on(async {
-            let transport = ByteStreams::new(smol::Unblock::new(input), smol::Unblock::new(output));
-            let talking = async { Err(talk(transport, cwd, received, tell.clone()).await) };
+            let (writer, reader) = (smol::Unblock::new(input), smol::Unblock::new(output));
+            let talking = async {
+                Err(match provider {
+                    Some(protocol) => {
+                        native::talk(protocol, writer, reader, cwd, received, tell.clone())
+                            .await
+                            .err()
+                    }
+                    None => {
+                        talk(
+                            ByteStreams::new(writer, reader),
+                            cwd,
+                            received,
+                            tell.clone(),
+                        )
+                        .await
+                    }
+                })
+            };
             let exiting = async {
                 let code = exited.recv().await.ok().flatten();
                 // What it said last may still be on its way.

@@ -518,12 +518,12 @@ The list (names, folders, tabs, identifiers and last known states) is stored in 
 
 Choose **+ → <agent> (integrated)** for a chat in a session tab. **Enter** sends, **Shift+Enter** adds a line and **Stop** cancels the turn. Messages, tool calls and permission requests appear in the tab. You can also choose the agent in the new worktree form, in **Only AI** or under **Settings → AI → Default agent**. To use the same mode for every agent on **+**, choose a default agent and turn on **Use integrated mode**.
 
-Pr00fview starts a local [Agent Client Protocol](https://agentclientprotocol.com) program in the session folder. Install the programs you trust separately and put them on the terminal service's `PATH`. The **+** menu looks for installed programs each time it opens. If only terminal agents appear, check **Settings → AI → Default agent** and the adapters below.
+Pr00fview starts the local CLI or an [Agent Client Protocol](https://agentclientprotocol.com) program in the session folder. Install the programs you trust separately and put them on the terminal service's `PATH`. The **+** menu looks for installed programs each time it opens. If only terminal agents appear, check **Settings → AI → Default agent** and the adapters below.
 
 | Agent | Command launched | Setup |
 | --- | --- | --- |
 | Claude Code | `claude-agent-acp` | [Claude Agent adapter](https://github.com/agentclientprotocol/claude-agent-acp), standalone or `@agentclientprotocol/claude-agent-acp` |
-| Codex | `codex-acp` | [Codex adapter](https://github.com/agentclientprotocol/codex-acp), package `@agentclientprotocol/codex-acp` |
+| Codex | `codex app-server` | [Codex CLI](https://github.com/openai/codex/tree/main/codex-rs/app-server) with app-server v2. Uses an ephemeral thread, workspace writes and on-request review by the user. |
 | Antigravity | `agy acp` | [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) with ACP support |
 | Pi | `pi-acp` | Both `pi` and the [community adapter](https://github.com/svkozak/pi-acp) `pi-acp` |
 | OpenCode | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp) |

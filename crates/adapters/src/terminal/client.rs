@@ -8,7 +8,7 @@ use super::{
     store::Store,
     wire,
 };
-use pr00fview_core::domain::terminal::TabState;
+use pr00fview_core::domain::{agent::Agent, terminal::TabState};
 use pr00fview_core::ports::terminal::{
     AgentCommand, Command, Fault, Link, Unavailable, Undelivered, Update,
 };
@@ -53,6 +53,7 @@ pub(super) struct Client {
     /// The connected service holds integrated agents.
     acp: bool,
     acp_profiles: bool,
+    native_agents: Vec<Agent>,
 }
 
 /// Starts the service apart, so closing the window or its terminal spares it.
@@ -113,6 +114,7 @@ impl Client {
             launching: HashSet::new(),
             acp: false,
             acp_profiles: false,
+            native_agents: Vec::new(),
         }
     }
 
@@ -188,6 +190,10 @@ impl Client {
         }
     }
 
+    fn supports_profile(&self, agent: Agent) -> bool {
+        self.acp_profiles && (!wire::NATIVE.contains(&agent) || self.native_agents.contains(&agent))
+    }
+
     fn open(&mut self, list: &str) -> Result<Stream, Unavailable> {
         let failed = |e: io::Error| Unavailable::Failed(e.to_string());
         let address = endpoint::prepare(&self.config.env).map_err(failed)?;
@@ -203,6 +209,12 @@ impl Client {
         }
         self.acp = welcome["acp"] == true;
         self.acp_profiles = welcome["acp_profiles"] == true;
+        self.native_agents = welcome["native_agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|agent| Agent::from_command(agent.as_str()?))
+            .collect();
         stream.set_read_timeout(None).map_err(failed)?;
         Ok(stream)
     }
@@ -293,8 +305,8 @@ impl Client {
                 if matches!(command, Command::Agent(_))
                     && matches!(self.connection, Connection::Up { .. })
                     && (!self.acp
-                        || (matches!(command, Command::Agent(AgentCommand::StartProfile { .. }))
-                            && !self.acp_profiles))
+                        || matches!(&command, Command::Agent(AgentCommand::StartProfile { agent, .. })
+                            if !self.supports_profile(*agent)))
                 {
                     self.push(Update::Failed(Fault::NoIntegratedAgents));
                     self.push(Update::State(tab, TabState::Interrupted));
