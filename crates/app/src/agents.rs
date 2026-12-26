@@ -85,6 +85,14 @@ pub fn refused_without_ai() -> Option<i32> {
     }
 }
 
+/// How agents are told to use declared commands.
+const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents command run \
+    <label>` (`pr00fview --agents command list` shows them). Declare a new one with `command set` \
+    only if it will be reused; run one-off things outside it.";
+
+/// What an orchestrator is told besides the news.
+const KEEP_SPAWNING: &str = "Keep spawning the pending work while you review a report.";
+
 /// What a worker is told besides its task.
 fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     let mut brief = format!(
@@ -93,7 +101,8 @@ fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
          - Do not merge, push or touch other worktrees.\n\
          - Always finish by reporting, also when you failed or could not go on. Before you end \
          your last turn, run:\n  \
-         `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n"
+         `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n\
+         - {USE_COMMANDS}\n"
     );
     if let Some(instructions) = instructions {
         brief.push_str("\n## From the user, for every worker\n\n");
@@ -154,7 +163,7 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> i32 {
         Ok(()) => {
             println!(
                 "Opened a worker on branch {} in {folder}. Run pr00fview --agents wait to \
-                 hear from it.",
+                 hear from it. {KEEP_SPAWNING}\n{USE_COMMANDS}",
                 plan.branch
             );
             0
@@ -541,8 +550,9 @@ pub fn command_set(label: &str, line: &str, overrides: bool) -> i32 {
     match done {
         Ok(id) => {
             println!(
-                "Declared command {id}. A new or changed one runs only once the user approves \
-                 it in Pr00fview, under Commands; do not wait for that."
+                "Declared command {id}. Unless the user already approved this line for this \
+                 repository, it runs only once they approve it in Pr00fview, under Commands; do \
+                 not wait for that."
             );
             0
         }
@@ -714,6 +724,9 @@ fn tidings(news: &News) -> String {
             );
         }
         out.push('\n');
+    }
+    if !news.reports.is_empty() || !news.silent.is_empty() {
+        let _ = writeln!(out, "{KEEP_SPAWNING}\n{USE_COMMANDS}\n");
     }
     if news.workers.is_empty() {
         out.push_str("No worker is open.\n");
@@ -1076,6 +1089,8 @@ mod orchestration_tests {
         let told = brief("Do it.", "feat/x", None);
         assert!(told.contains("Always finish by reporting, also when you failed"));
         assert!(told.contains("pr00fview --agents report"));
+        assert!(told.contains("pr00fview --agents command run <label>"));
+        assert!(told.contains("only if it will be reused; run one-off things outside"));
     }
 
     #[test]
@@ -1089,8 +1104,10 @@ mod orchestration_tests {
         });
         assert_eq!(
             told,
-            "The worker in /w/a finished without a report: nothing says how it went.\n\n\
-             No worker is open.\n"
+            format!(
+                "The worker in /w/a finished without a report: nothing says how it went.\n\n\
+                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n\nNo worker is open.\n"
+            )
         );
     }
 
@@ -1116,10 +1133,13 @@ mod orchestration_tests {
         });
         assert_eq!(
             told,
-            "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
-             - /w/a: waiting for the user: ask them to answer in its terminal\n\
-             - /w/b: its terminal ended\n\
-             - /w/c: its agent left, its shell is still open\n"
+            format!(
+                "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
+                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n\n\
+                 - /w/a: waiting for the user: ask them to answer in its terminal\n\
+                 - /w/b: its terminal ended\n\
+                 - /w/c: its agent left, its shell is still open\n"
+            )
         );
         assert_eq!(tidings(&News::default()), "No worker is open.\n");
         assert_eq!(

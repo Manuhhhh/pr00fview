@@ -134,6 +134,7 @@ pub(super) fn encode_action(action: &CommandAction) -> Option<Value> {
         }
         CommandAction::Stop(id) => json!({"do": "queue", "what": "stop", "id": id}),
         CommandAction::Remove(id) => json!({"do": "queue", "what": "remove", "id": id}),
+        CommandAction::Yolo(on) => json!({"do": "queue", "what": "yolo", "on": on}),
         CommandAction::Limit(limit) => json!({
             "do": "queue", "what": "limit",
             "margin": limit.margin, "floor": limit.floor.as_secs(),
@@ -158,6 +159,7 @@ pub(super) fn decode_action(value: &Value) -> Option<CommandAction> {
         "stop" => CommandAction::Stop(value["id"].as_u64()?),
         "remove" => CommandAction::Remove(value["id"].as_u64()?),
         "limit" => CommandAction::Limit(decode_limit(value)),
+        "yolo" => CommandAction::Yolo(value["on"].as_bool()?),
         _ => return None,
     })
 }

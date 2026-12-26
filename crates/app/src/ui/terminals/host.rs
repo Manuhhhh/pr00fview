@@ -157,6 +157,7 @@ impl ReviewView {
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, limit) => self.hear_commands(entries, limit, cx),
+            Update::Yolo(on) => self.terminals.yolo = on,
             Update::Processes(found) => {
                 self.hear_processes(found);
             }

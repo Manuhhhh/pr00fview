@@ -192,6 +192,8 @@ pub(super) struct Terminals {
     pub(super) command_limit: pr00fview_core::domain::commands::Limit,
     /// The list of declared commands is open above its button.
     pub(super) commands_open: bool,
+    /// The service takes every declared command as approved.
+    pub(super) yolo: bool,
     pub(super) commands_button: ScrollHandle,
     /// Commands whose run ended a moment ago, by number: in which order, and how.
     pub(super) ended: HashMap<u64, (u64, crate::ui::commands::Mark)>,
@@ -266,6 +268,7 @@ impl Terminals {
             commands: Vec::new(),
             command_limit: Default::default(),
             commands_open: false,
+            yolo: false,
             commands_button: ScrollHandle::new(),
             ended: HashMap::new(),
             ended_count: 0,

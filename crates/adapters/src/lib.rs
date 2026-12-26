@@ -40,6 +40,7 @@ pub mod preferences;
 pub mod project_prefs;
 pub mod reading;
 pub mod recent;
+mod repository_place;
 #[cfg(unix)]
 mod runner;
 #[cfg(windows)]

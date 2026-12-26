@@ -361,6 +361,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         Update::Conversation(tab, conversation) => session::encode_conversation(*tab, conversation),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
+        Update::Yolo(on) => json!({"is": "yolo", "on": on}),
         Update::Processes(tabs) => {
             let tabs: Vec<Value> = tabs
                 .iter()
@@ -412,6 +413,7 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 .filter_map(|t| Some((t[0].as_u64()?, super::agents::read_commands(&t[1]))))
                 .collect(),
         ),
+        "yolo" => Update::Yolo(value["on"].as_bool()?),
         "commands" => Update::Commands(
             commands::decode_entries(&value["entries"]),
             commands::decode_limit(value),
