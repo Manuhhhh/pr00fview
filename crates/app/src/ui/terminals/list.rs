@@ -187,6 +187,20 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Whether a click on the row of `id` collapses or expands: only that of an orchestrator
+    /// already on screen, so going to one never hides its workers.
+    pub(in crate::ui) fn row_click_folds(&self, id: u64) -> bool {
+        self.terminals.selected == Some(id)
+            && self.terminals.shown
+            && !self.terminals.sessions.workers(id).is_empty()
+    }
+
+    pub(in crate::ui) fn click_row_fold(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.row_click_folds(id) {
+            self.toggle_workers(id, cx);
+        }
+    }
+
     /// The color of what waits on the user in a row: its own, else that of a collapsed
     /// worker, a failed one first.
     fn row_attention(&self, session: &Session) -> Option<u32> {
@@ -593,6 +607,10 @@ impl ReviewView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(ink::hover())))
             .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
+                // Read before opening it, which puts it on screen.
+                if e.click_count() == 1 {
+                    v.click_row_fold(id, cx);
+                }
                 v.open_terminal(id, window, cx);
                 if e.click_count() == 2 {
                     v.rename_terminal(id, window, cx);

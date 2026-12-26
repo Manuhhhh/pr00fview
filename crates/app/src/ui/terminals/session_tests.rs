@@ -1592,6 +1592,26 @@ fn an_orchestrator_says_how_its_workers_are_apart_from_those_that_wait() {
 }
 
 #[test]
+fn a_click_anywhere_on_a_shown_orchestrator_collapses_its_workers() {
+    with_view(|v, cx| {
+        let (_, orchestrator, worker) = with_workers(v, cx);
+        v.show_terminal(worker, cx);
+        let folded = |v: &crate::ui::ReviewView| v.terminals.sessions.is_folded(orchestrator);
+
+        // The first click only goes to it.
+        assert!(!v.row_click_folds(orchestrator));
+        v.show_terminal(orchestrator, cx);
+        v.click_row_fold(orchestrator, cx);
+        assert!(folded(v));
+        v.click_row_fold(orchestrator, cx);
+        assert!(!folded(v));
+        // A terminal that spawned nobody has nothing to collapse.
+        v.show_terminal(worker, cx);
+        assert!(!v.row_click_folds(worker));
+    });
+}
+
+#[test]
 fn the_closed_side_bar_has_one_initial_per_session_not_per_agent() {
     with_view(|v, cx| {
         crate::language::Language::English.select();
