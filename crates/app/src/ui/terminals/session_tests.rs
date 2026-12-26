@@ -975,6 +975,23 @@ fn tabs_of(v: &ReviewView, session: u64) -> Vec<u64> {
 }
 
 #[test]
+fn parallel_planning_follows_the_selected_agent_and_service() {
+    with_view(|v, cx| {
+        let (host, [_, (id, tab)]) = connected(v, cx);
+        say(v, &host, tab, Activity::Done, cx);
+        assert!(v.planning_target().is_err());
+        host.answer([Update::Planning(vec![tab])]);
+        v.poll_terminals(cx);
+        assert_eq!(v.planning_target(), Ok((tab, true)));
+        let other = agent_tab(v, &host, id, Activity::Done, cx);
+        assert_eq!(v.planning_target(), Ok((other, false)));
+        host.answer([Update::Link(Link::Reconnecting)]);
+        v.poll_terminals(cx);
+        assert!(v.planning_target().is_err());
+    });
+}
+
+#[test]
 fn closing_a_tab_with_an_agent_in_progress_always_asks() {
     with_view(|v, cx| {
         let (host, [_, (id, first)]) = connected(v, cx);

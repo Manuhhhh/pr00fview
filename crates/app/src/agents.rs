@@ -358,15 +358,21 @@ pub fn task_list() -> i32 {
     if workers.is_none() && !tasks.tasks.is_empty() {
         println!("No terminal can be asked from here: states are only what was recorded.");
     }
-    print!("{}", task_lines(&tasks, &workers.unwrap_or_default()));
+    let (workers, planning) = workers.unwrap_or_default();
+    if planning {
+        println!(
+            "Parallel planning is on. Check dependencies and active workers before assigning independent tasks from the next ready batch."
+        );
+    }
+    print!("{}", task_lines(&tasks, &workers));
     0
 }
 
 /// How the workers of each branch are, as far as this terminal can ask: the caller, the
 /// other agents and the workers it spawned. `None` outside a Pr00fview terminal.
-fn branch_workers() -> Option<HashMap<String, WorkerAt>> {
+fn branch_workers() -> Option<(HashMap<String, WorkerAt>, bool)> {
     let env = std::env::vars_os().collect();
-    let agents = agents::list(&env).ok()?;
+    let (agents, planning) = agents::list_with_planning(&env).ok()?;
     let spawned = agents::status(&env, None).unwrap_or_default();
     let folder = std::env::current_dir().ok()?;
     let trees = trees(&folder).ok()?;
@@ -387,7 +393,10 @@ fn branch_workers() -> Option<HashMap<String, WorkerAt>> {
         }
     }
     let states = found.into_iter();
-    Some(states.map(|(b, all)| (b, worker_state(all))).collect())
+    Some((
+        states.map(|(b, all)| (b, worker_state(all))).collect(),
+        planning,
+    ))
 }
 
 fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>) -> String {

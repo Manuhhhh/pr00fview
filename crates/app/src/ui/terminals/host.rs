@@ -82,6 +82,7 @@ impl ReviewView {
                 } else {
                     // What an unreachable service said last is no longer current.
                     self.terminals.agents.clear();
+                    self.terminals.overview.planning = None;
                     self.terminals.free.clear();
                     self.terminals.commands.clear();
                     self.terminals.commands_heard = false;
@@ -157,6 +158,9 @@ impl ReviewView {
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, limit) => self.hear_commands(entries, limit, cx),
+            Update::Planning(tabs) => {
+                self.terminals.overview.planning = Some(tabs.into_iter().collect())
+            }
             Update::Yolo(on) => self.terminals.yolo = on,
             Update::Processes(found) => {
                 self.hear_processes(found);

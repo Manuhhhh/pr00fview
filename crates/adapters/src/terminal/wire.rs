@@ -117,6 +117,7 @@ pub fn encode_command(command: &Command) -> Option<Value> {
         }),
         Command::Copy => json!({"do": "copy"}),
         Command::Commands(action) => commands::encode_action(action)?,
+        Command::Planning { tab, on } => json!({"do":"planning","tab":tab,"on":on}),
         Command::Processes(tabs) => json!({"do": "processes", "tabs": tabs}),
         Command::Agent(action) => session::encode_action(action)?,
         Command::Notes { id, tab, text } => {
@@ -147,6 +148,10 @@ pub fn decode_command(value: &Value) -> Option<Command> {
     Some(match value["do"].as_str()? {
         "list" => Command::Connect,
         "queue" => Command::Commands(commands::decode_action(value)?),
+        "planning" => Command::Planning {
+            tab: tab()?,
+            on: value["on"].as_bool()?,
+        },
         "processes" => Command::Processes(
             value["tabs"]
                 .as_array()?
@@ -361,6 +366,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
         Update::Conversation(tab, conversation) => session::encode_conversation(*tab, conversation),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
+        Update::Planning(tabs) => json!({"is":"planning","tabs":tabs}),
         Update::Yolo(on) => json!({"is": "yolo", "on": on}),
         Update::Processes(tabs) => {
             let tabs: Vec<Value> = tabs
@@ -412,6 +418,13 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 .iter()
                 .filter_map(|t| Some((t[0].as_u64()?, super::agents::read_commands(&t[1]))))
                 .collect(),
+        ),
+        "planning" => Update::Planning(
+            value["tabs"]
+                .as_array()?
+                .iter()
+                .map(Value::as_u64)
+                .collect::<Option<_>>()?,
         ),
         "yolo" => Update::Yolo(value["on"].as_bool()?),
         "commands" => Update::Commands(
@@ -474,6 +487,18 @@ pub fn decode_update(value: &Value) -> Option<Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planning_is_scoped_to_a_tab_and_reports_the_active_tabs() {
+        let request = json!({"do":"planning","tab":9,"on":true});
+        assert_eq!(
+            encode_command(&decode_command(&request).unwrap()),
+            Some(request)
+        );
+        assert!(decode_command(&json!({"do":"planning","tab":9})).is_none());
+        let state = json!({"is":"planning","tabs":[9,12]});
+        assert_eq!(encode_update(&decode_update(&state).unwrap()), Some(state));
+    }
 
     #[test]
     fn a_frame_is_its_length_then_json_and_reads_back() {

@@ -78,6 +78,8 @@ pub(in crate::ui) type Group = (bool, PathBuf);
 
 #[derive(Default)]
 pub(in crate::ui) struct Overview {
+    /// None until a service supporting parallel planning sends its first list.
+    pub(super) planning: Option<HashSet<u64>>,
     /// Where each folder with a terminal belongs; one not read yet is a project of its own.
     places: HashMap<PathBuf, Place>,
     /// The task list of each project, by its main folder, as last read.
@@ -525,6 +527,84 @@ impl ReviewView {
         Some((digest(project), digest(format!("{rows:?}"))))
     }
 
+    /// The service is authoritative, including after reconnecting to a running session.
+    pub(in crate::ui) fn planning_target(&self) -> Result<(u64, bool), &'static str> {
+        let terminal = tr(
+            "Abrí un agente en una terminal para coordinar tareas.",
+            "Open a terminal agent to coordinate tasks.",
+        );
+        let tab = self.terminals.current_tab().ok_or(terminal)?.id;
+        if self.terminals.sessions.is_integrated(tab) {
+            return Err(terminal);
+        }
+        if self.terminals.sessions.is_worker(tab) {
+            return Err(tr(
+                "Se configura en el orquestador.",
+                "Set this in the orchestrator tab.",
+            ));
+        }
+        self.terminals.agent(tab).ok_or(terminal)?;
+        let tabs = self.terminals.overview.planning.as_ref().ok_or(tr(
+            "Reiniciá el servicio de terminales para habilitar esta opción.",
+            "Restart the terminal service to enable this option.",
+        ))?;
+        let on = tabs.contains(&tab);
+        if !on && !crate::ui::ai::enabled(AiFeature::Spawn) {
+            return Err(tr(
+                "Habilitá la creación de agentes en Ajustes.",
+                "Enable worker spawning in Settings.",
+            ));
+        }
+        Ok((tab, on))
+    }
+
+    fn planning_control(&self, cx: &mut Context<Self>) -> Div {
+        use crate::ui::style::{row, switch};
+        let target = self.planning_target();
+        let busy = target.is_ok_and(|(tab, _)| {
+            matches!(
+                self.terminals.agent(tab).and_then(|p| p.activity),
+                Some(Activity::Working | Activity::AwaitingReply)
+            )
+        });
+        let note = match target {
+            Err(why) => why,
+            Ok(_) if busy => tr(
+                "Esperá a que el agente esté libre.",
+                "Wait for the agent to be idle.",
+            ),
+            Ok(_) => tr(
+                "Al cambiar, se pegan instrucciones en esta pestaña. Envialas con tu pedido.",
+                "Switching pastes instructions here. Send them with your request.",
+            ),
+        };
+        let header = row().gap(zpx(8.)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(tr("Planificación en paralelo", "Parallel planning")),
+        );
+        let header = match target {
+            Ok((tab, on)) => header.child(
+                switch("plan-tasks".into(), on)
+                    .when(busy, |el| el.opacity(0.55).cursor_default())
+                    .when(!busy, |el| {
+                        el.on_click(cx.listener(move |v, _, _, _| {
+                            if v.planning_target() == Ok((tab, on)) {
+                                v.terminals.command(Command::Planning { tab, on: !on });
+                            }
+                        }))
+                    }),
+            ),
+            Err(_) => header,
+        };
+        div()
+            .px(zpx(12.))
+            .py(zpx(6.))
+            .child(header)
+            .child(div().mt(zpx(4.)).text_color(rgb(ink::muted())).child(note))
+    }
+
     /// The tasks of the project of the terminal on screen.
     pub(in crate::ui) fn project_tasks(&self, cx: &mut Context<Self>) -> Div {
         let project = self.selected_project();
@@ -564,6 +644,7 @@ impl ReviewView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(self.planning_control(cx))
                     .children(rows),
             )
     }

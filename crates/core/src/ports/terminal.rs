@@ -165,6 +165,11 @@ pub enum Command {
     },
     Copy,
     Commands(CommandAction),
+    /// Paste a standing planning instruction in the selected terminal agent's draft.
+    Planning {
+        tab: u64,
+        on: bool,
+    },
     /// What runs below the agents in these tabs. Answered with [`Update::Processes`], but by a
     /// service from before it was added, which says nothing. Only a window is answered.
     Processes(Vec<u64>),
@@ -270,6 +275,8 @@ pub enum Update {
     /// Whether every declared command is taken as approved, sent to a window when it
     /// connects and on every change.
     Yolo(bool),
+    /// Terminal tabs with parallel planning on. Older services never send this.
+    Planning(Vec<u64>),
     /// What runs below the agent of each tab asked about that still has a terminal.
     Processes(Vec<(u64, Processes)>),
     /// What became of the notes sent with this `id`.

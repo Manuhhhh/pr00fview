@@ -228,6 +228,11 @@ fn ask(env: &Env, question: impl FnOnce(u64) -> Value, is: &str) -> Result<(u64,
 
 /// The agents in the other terminals of the list the caller's belongs to.
 pub fn list(env: &Env) -> Result<Agents, Error> {
+    list_with_planning(env).map(|(agents, _)| agents)
+}
+
+/// Also returns whether the calling agent should plan the task list for parallel work.
+pub fn list_with_planning(env: &Env) -> Result<(Agents, bool), Error> {
     let (you, answer) = ask(env, |from| json!({"do": "agents", "from": from}), "agents")?;
     let others = answer["agents"]
         .as_array()
@@ -241,7 +246,7 @@ pub fn list(env: &Env) -> Result<Agents, Error> {
             })
         })
         .collect();
-    Ok(Agents { you, others })
+    Ok((Agents { you, others }, answer["planning"] == true))
 }
 
 /// Every folder a terminal is in or was opened in, whatever its list, and those where a

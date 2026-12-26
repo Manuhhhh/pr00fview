@@ -1704,6 +1704,64 @@ impl Orchestrator {
 }
 
 #[test]
+fn parallel_planning_edits_only_the_idle_orchestrators_draft() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    it.host.send(Command::Planning { tab: 1, on: true });
+    it.seen.until(&it.host, "busy refusal", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::Failed(_)))
+    });
+    assert!(it.got().is_empty());
+    it.says("done", Activity::Done);
+    it.host.send(Command::Planning { tab: 1, on: true });
+    it.seen.until(&it.host, "planning", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::Planning(tabs) if tabs == &[1]))
+    });
+    until("the plan", || it.got().ends_with("\x1b[201~"));
+    let draft = it.got();
+    assert!(draft.contains("task add") && draft.contains("--batch") && draft.contains("--task"));
+    assert!(!draft.contains(['\r', '\n']));
+    assert!(agents::list_with_planning(&it.boss).unwrap().1);
+    assert!(!agents::list_with_planning(&it.worker).unwrap().1);
+    it.host.send(Command::Planning { tab: 1, on: false });
+    until("off", || it.got().contains("Parallel planning is off"));
+    assert!(!agents::list_with_planning(&it.boss).unwrap().1);
+    assert!(!it.got().contains(['\r', '\n']));
+}
+
+#[test]
+fn parallel_planning_survives_reconnecting_and_reminds_on_a_report() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("done", Activity::Done);
+    it.host.send(Command::Planning { tab: 1, on: true });
+    until("the plan", || it.got().ends_with("\x1b[201~"));
+    let draft = it.got();
+    drop(it.host);
+    it.host = sandbox.window("c").1;
+    it.host.send(Command::Show(Some(1)));
+    it.host.send(Command::Connect);
+    it.seen = Seen::default();
+    it.seen.until(&it.host, "the same planner", |s| {
+        s.updates
+            .iter()
+            .any(|u| matches!(u, Update::Planning(tabs) if tabs == &[1]))
+    });
+    press(&it.host, "enter", false);
+    it.says("working", Activity::Working);
+    agents::report(&it.worker, "done").unwrap();
+    it.says("done", Activity::Done);
+    let line = it.told().replace(
+        "\x1b[201~",
+        " Check pr00fview --agents task list for newly unblocked independent tasks.\x1b[201~",
+    );
+    it.holds(&format!("{draft}\r{line}"));
+}
+
+#[test]
 fn a_report_is_told_to_the_orchestrator_once_and_only_after_its_turn() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);

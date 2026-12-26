@@ -128,6 +128,8 @@ struct Terminal {
     reporter: Option<pty::Front>,
     /// The process of the agent `presence` speaks of.
     instance: Option<pty::Front>,
+    /// Process that received the planning instruction, never inherited by a new agent.
+    planning: Option<pty::Front>,
     records: Records,
     /// What the windows were last told.
     presence: Option<Presence>,
@@ -438,6 +440,11 @@ impl Service {
                 }
             }
             Command::Processes(_) => {}
+            Command::Planning { tab, on } => {
+                if window && client.shown == Some(tab) {
+                    self.set_planning(id, &(list, tab), on);
+                }
+            }
             Command::Agent(action) if window => self.agent_action(id, &list, action),
             Command::Agent(_) => {}
             Command::Connect => {
@@ -477,6 +484,7 @@ impl Service {
                         self.send(id, &Update::Free(name.1, Some(folder)));
                     }
                 }
+                self.send(id, &self.planning_tabs(&list));
             }
             Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
             Command::Close { tab } => {
@@ -565,16 +573,21 @@ impl Service {
         }
         match question {
             agents::Question::List { from } => {
-                agents::encode_agents(names.iter().filter(|name| name.1 != from).filter_map(
-                    |name| {
-                        let terminal = self.terminals.get(name)?;
-                        Some(agents::Peer {
-                            tab: name.1,
-                            presence: terminal.presence?,
-                            folder: terminal.cwd(),
-                        })
-                    },
-                ))
+                let mut reply =
+                    agents::encode_agents(names.iter().filter(|name| name.1 != from).filter_map(
+                        |name| {
+                            let terminal = self.terminals.get(name)?;
+                            Some(agents::Peer {
+                                tab: name.1,
+                                presence: terminal.presence?,
+                                folder: terminal.cwd(),
+                            })
+                        },
+                    ));
+                if self.planning_on(&(list.to_owned(), from)) {
+                    reply["planning"] = true.into();
+                }
+                reply
             }
             agents::Question::Tell { from, to, text } => {
                 agents::encode_told(self.tell(list, from, to, &text))
@@ -734,6 +747,7 @@ impl Service {
             input,
             reporter: None,
             instance: None,
+            planning: None,
             records: Records::default(),
             presence: None,
             free: None,
@@ -754,6 +768,10 @@ impl Service {
             return;
         };
         let presence = terminal.look();
+        let reset = terminal.planning.is_some() && terminal.planning != terminal.instance;
+        if reset {
+            terminal.planning = None;
+        }
         if presence != terminal.presence {
             let worth = chime(terminal.presence, presence);
             let activity = presence.and_then(|p| p.activity);
@@ -793,6 +811,9 @@ impl Service {
                 ring(worth, self.role(name));
             }
             self.announce(&name.0, &Update::Agent(name.1, presence));
+        }
+        if reset {
+            self.announce(&name.0, &self.planning_tabs(&name.0));
         }
         self.tell_free(name);
     }
@@ -862,6 +883,9 @@ impl Service {
         let Some(terminal) = self.terminals.remove(name) else {
             return;
         };
+        if terminal.planning.is_some() {
+            self.announce(&name.0, &self.planning_tabs(&name.0));
+        }
         if terminal.presence.is_some() {
             self.note_silent(name);
         }

@@ -144,7 +144,65 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
     ))
 }
 
+// Fixed text only. No project data or terminal output is pasted as an instruction.
+const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is turned off, \
+    first run pr00fview --agents task list and pr00fview --agents status. \
+    Reuse existing tasks. Split substantial work into independent tasks with disjoint files, \
+    clear deliverables and checks. Record dependencies by task number in titles and group \
+    parallel waves with pr00fview --agents task add \"<title>\" --batch <wave>. \
+    For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \
+    with pr00fview --agents spawn <branch> \"<scope, checks and reporting>\" --task <number>. \
+    Respect approvals and limits. Avoid nested workers. Review reports with pr00fview --agents wait, \
+    verify results before pr00fview --agents task done <number> and start newly unblocked work. \
+    Keep simple or conflicting work sequential. Wait for a user goal. ";
+const STOP_PLANNING: &str = " [Pr00fview] Parallel planning is off. Stop applying the standing \
+    parallel planning instruction. Leave current workers and tasks intact. ";
+
 impl Service {
+    pub(super) fn planning_tabs(&self, list: &str) -> Update {
+        Update::Planning(
+            self.terminals
+                .iter()
+                .filter(|(name, terminal)| name.0 == list && terminal.planning.is_some())
+                .map(|(name, _)| name.1)
+                .collect(),
+        )
+    }
+
+    pub(super) fn planning_on(&self, name: &Name) -> bool {
+        self.terminals
+            .get(name)
+            .is_some_and(|t| t.planning.is_some())
+            && allowed(AiFeature::Spawn)
+    }
+
+    /// A user gesture edits the draft. Only the user submits it with the goal.
+    pub(super) fn set_planning(&mut self, id: u64, name: &Name, on: bool) {
+        self.probe(name);
+        let Some(terminal) = self.terminals.get(name) else {
+            return;
+        };
+        if terminal.planning.is_some() == on {
+            return;
+        }
+        let worker = self
+            .spawned
+            .iter()
+            .any(|s| s.list == name.0 && s.tab == Some(name.1));
+        let busy = terminal
+            .presence
+            .is_some_and(|p| p.activity == Some(Activity::Working));
+        let text = if on { PLAN } else { STOP_PLANNING };
+        if worker || busy || (on && !allowed(AiFeature::Spawn)) || self.leave(name, text).is_err() {
+            self.send(id, &Update::Failed(Fault::Service("Parallel planning requires an idle terminal agent with worker spawning enabled.".into())));
+            return;
+        }
+        if let Some(terminal) = self.terminals.get_mut(name) {
+            terminal.planning = if on { terminal.instance } else { None };
+        }
+        self.announce(&name.0, &self.planning_tabs(&name.0));
+    }
+
     /// Why a worker of `from` cannot be opened now.
     pub(super) fn ready(&self, list: &str, from: u64) -> Result<(), agents::Refused> {
         if !allowed(AiFeature::Spawn) {
@@ -391,7 +449,12 @@ impl Service {
             if !allowed(AiFeature::Notify) {
                 return;
             }
-            let line = self.reports[index].line(self.others(&name.0, name.1));
+            let mut line = self.reports[index].line(self.others(&name.0, name.1));
+            if self.planning_on(&name) {
+                line.push_str(
+                    " Check pr00fview --agents task list for newly unblocked independent tasks.",
+                );
+            }
             if self.submit(&name, &line, None) {
                 self.reports[index].told = true;
             }
