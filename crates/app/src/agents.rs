@@ -220,9 +220,11 @@ pub fn report(text: &str) -> i32 {
 /// A folder outside Git is a project of its own.
 fn here() -> io::Result<Place> {
     let folder = std::env::current_dir()?;
-    let listed = verify_core::navigation::Project
-        .list(&folder)
-        .unwrap_or_default();
+    let listed = match verify_core::navigation::Project.list(&folder) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Vec::new(),
+        // Its tasks must not be filed under a folder that only looks outside Git.
+        listed => listed?,
+    };
     let trees: Vec<Tree> = listed
         .into_iter()
         .map(|t| Tree {
@@ -358,7 +360,7 @@ pub fn worktree_list() -> i32 {
     for worktree in listed {
         let folder = resolved(worktree.folder);
         let branch = worktree.branch.as_deref().unwrap_or("no branch");
-        let verdict = match unused(&git, &root, &folder, &terminals) {
+        let verdict = match unused(&git, &root, &folder, || Ok(terminals.clone())) {
             Ok(_) => "unused, can be removed".into(),
             Err(why) => format!("kept, {}", reason(&why)),
         };
@@ -372,16 +374,25 @@ pub fn worktree_remove(target: &str) -> i32 {
     if let Some(off) = switched_off(AiFeature::Close, Refused::CloseOff) {
         return fail(&off);
     }
-    let folder = match worker_folder(target) {
-        Ok(folder) => resolved(folder),
-        Err(e) => return fail(&Error::Io(e)),
-    };
-    let (root, _, terminals) = match surroundings() {
+    let (root, listed, _) = match surroundings() {
         Ok(found) => found,
         Err(code) => return code,
     };
+    let folder = match removed_folder(target, listed) {
+        Ok(folder) => folder,
+        Err(why) => {
+            eprintln!("pr00fview: nothing was removed: {why}");
+            return 1;
+        }
+    };
     let git = verify_core::navigation::Project;
-    let done = unused(&git, &root, &folder, &terminals).and_then(|loss| {
+    let env = std::env::vars_os().collect();
+    // Asked again, after what Git says: one may have been opened meanwhile.
+    let terminals = || {
+        let folders = agents::folders(&env).map_err(|e| io::Error::other(format!("{e:?}")))?;
+        Ok(folders.into_iter().map(resolved).collect())
+    };
+    let done = unused(&git, &root, &folder, terminals).and_then(|loss| {
         git.remove(&root, &folder, &loss).map_err(Kept::Refused)?;
         Ok(loss)
     });
@@ -404,6 +415,29 @@ pub fn worktree_remove(target: &str) -> i32 {
     }
 }
 
+/// The worktree `target` names, to be removed. A branch and a folder of two different ones
+/// name neither: nothing is deleted on a guess.
+fn removed_folder(target: &str, listed: Vec<Worktree>) -> Result<PathBuf, String> {
+    let path = resolved(std::path::absolute(target).map_err(|e| e.to_string())?);
+    let worktrees: Vec<(Option<String>, PathBuf)> = listed
+        .into_iter()
+        .map(|w| (w.branch, resolved(w.folder)))
+        .collect();
+    let branch = worktrees.iter().find(|w| w.0.as_deref() == Some(target));
+    match branch {
+        Some((_, folder)) if *folder != path && worktrees.iter().any(|w| w.1 == path) => {
+            Err(format!(
+                "{target} is the branch of {} and also the folder {}; give the folder of the \
+                 one you mean, as a full path or starting with ./",
+                folder.display(),
+                path.display()
+            ))
+        }
+        Some((_, folder)) => Ok(folder.clone()),
+        None => Ok(path),
+    }
+}
+
 fn named(files: &[PathBuf]) -> String {
     let mut named: Vec<String> = files
         .iter()
@@ -418,7 +452,10 @@ fn named(files: &[PathBuf]) -> String {
 
 fn reason(why: &Kept) -> String {
     match why {
-        Kept::Terminal(folder) => format!("a terminal is open in it ({})", folder.display()),
+        Kept::Terminal(folder) => format!(
+            "a terminal is open in it, or a declared command is queued or running there ({})",
+            folder.display()
+        ),
         Kept::Detached => "it is on no branch".into(),
         Kept::NoCurrentBranch => "no branch is checked out where you are".into(),
         Kept::Unmerged { branch, into } => {

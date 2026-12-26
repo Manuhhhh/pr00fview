@@ -205,6 +205,12 @@ impl ReviewView {
         self.shown_tree().filter(|&at| at != here)
     }
 
+    /// The folder of that worktree: its root, wherever in it the terminal was opened.
+    pub(super) fn other_folder(&self) -> Option<&Path> {
+        let tree = self.selector.trees.get(self.other_tree()?)?;
+        Some(&tree.folder)
+    }
+
     /// The name on the button of the top bar; `None` without one.
     pub(super) fn header_worktree(&self) -> Option<String> {
         let at = self.shown_tree()?;

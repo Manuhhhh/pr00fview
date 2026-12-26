@@ -36,6 +36,10 @@ pub(in crate::ui) struct Overview {
     places: HashMap<PathBuf, Place>,
     /// The task list of each project, by its main folder, as last read.
     tasks: BTreeMap<PathBuf, TaskList>,
+    /// Projects whose list could not be read, and folders whose worktrees could not be
+    /// listed, so that each is said once.
+    unreadable: HashSet<PathBuf>,
+    unlisted: HashSet<PathBuf>,
     /// By working folder; absent until Git answers, and outside Git.
     changes: HashMap<PathBuf, Changes>,
     /// The group whose close was pressed once.
@@ -82,23 +86,31 @@ fn counters(found: Changes) -> Div {
         })
 }
 
+/// What was found of each folder: its place, or why its repository could not be read.
+type Found = Vec<(PathBuf, io::Result<Place>)>;
+
 /// The repository of each folder. Blocks.
-fn places(services: &Services, folders: HashSet<PathBuf>) -> HashMap<PathBuf, Place> {
-    folders
-        .into_iter()
-        .map(|folder| {
-            let listed = services.worktrees.list(&folder).unwrap_or_default();
-            let trees: Vec<Tree> = listed
-                .into_iter()
-                .map(|t| Tree {
-                    folder: t.folder,
-                    branch: t.branch,
-                    main: t.main,
-                })
-                .collect();
-            let at = place(&folder, &trees);
-            (folder, at)
-        })
+fn places(services: &Services, folders: HashSet<PathBuf>) -> Found {
+    let place_in = |folder: &Path| {
+        let listed = match services.worktrees.list(folder) {
+            // Outside Git a folder is a project of its own.
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => Vec::new(),
+            listed => listed?,
+        };
+        let trees: Vec<Tree> = listed
+            .into_iter()
+            .map(|t| Tree {
+                folder: t.folder,
+                branch: t.branch,
+                main: t.main,
+            })
+            .collect();
+        Ok(place(folder, &trees))
+    };
+    let found = folders.into_iter();
+    found
+        .map(|folder| (place_in(&folder), folder))
+        .map(|(at, folder)| (folder, at))
         .collect()
 }
 
@@ -138,8 +150,9 @@ impl ReviewView {
         cx.spawn(async move |this, cx| {
             let found = job.await;
             this.update(cx, |v, cx| {
-                let folders = found.values().map(|at| at.worktree.clone()).collect();
-                v.terminals.overview.places = found;
+                v.keep_places(found);
+                let places = v.terminals.overview.places.values();
+                let folders = places.map(|at| at.worktree.clone()).collect();
                 v.count_changes(folders, cx);
                 v.load_tasks(cx);
                 cx.notify();
@@ -147,6 +160,33 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// What could not be read now keeps where it was last found, and is said once.
+    fn keep_places(&mut self, found: Found) {
+        let overview = &mut self.terminals.overview;
+        let mut places = HashMap::new();
+        for (folder, at) in found {
+            match at {
+                Ok(at) => {
+                    overview.unlisted.remove(&folder);
+                    places.insert(folder, at);
+                }
+                Err(e) => {
+                    if let Some(last) = overview.places.get(&folder) {
+                        places.insert(folder.clone(), last.clone());
+                    }
+                    if overview.unlisted.insert(folder.clone()) {
+                        let folder = folder.display();
+                        self.notice = Some(localize!(
+                            "No se pudieron leer los worktrees de {folder}: {e}",
+                            "Could not read the worktrees of {folder}: {e}"
+                        ));
+                    }
+                }
+            }
+        }
+        overview.places = places;
     }
 
     /// Asks Git about each working folder apart, so a slow one delays only itself.
@@ -231,6 +271,12 @@ impl ReviewView {
         rows
     }
 
+    /// Where `folder` was last found to be.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::ui) fn place_of(&self, folder: &Path) -> Option<&Place> {
+        self.terminals.overview.places.get(folder)
+    }
+
     /// What Git and the store would have answered.
     #[cfg(all(test, target_os = "linux"))]
     pub(in crate::ui) fn assume_tasks(&mut self, places: &[Place], project: &Path, list: TaskList) {
@@ -255,16 +301,25 @@ impl ReviewView {
             this.update(cx, |v, cx| {
                 let mut tasks = BTreeMap::new();
                 for (read, project) in found {
+                    let overview = &mut v.terminals.overview;
                     match read {
-                        Ok(list) if !list.tasks.is_empty() => {
-                            tasks.insert(project, list);
+                        Ok(list) => {
+                            overview.unreadable.remove(&project);
+                            if !list.tasks.is_empty() {
+                                tasks.insert(project, list);
+                            }
                         }
-                        Ok(_) => {}
                         Err(e) => {
-                            v.notice = Some(localize!(
-                                "No se pudo leer la lista de tareas: {e}",
-                                "Could not read the task list: {e}"
-                            ));
+                            // What was read before stays on screen.
+                            if let Some(last) = overview.tasks.get(&project) {
+                                tasks.insert(project.clone(), last.clone());
+                            }
+                            if overview.unreadable.insert(project) {
+                                v.notice = Some(localize!(
+                                    "No se pudo leer la lista de tareas: {e}",
+                                    "Could not read the task list: {e}"
+                                ));
+                            }
                         }
                     }
                 }

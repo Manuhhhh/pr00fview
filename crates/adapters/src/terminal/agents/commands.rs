@@ -1,5 +1,6 @@
 //! Declaring commands, queueing the approved ones and stopping them. Nothing here approves:
-//! only the user does, in the window.
+//! the approval is a window's message, which the service cannot tell from that of another
+//! program of the user.
 use super::{Env, Error, ask, done};
 use crate::terminal::wire::decode_entries;
 use pr00fview_core::ports::terminal::CommandEntry;

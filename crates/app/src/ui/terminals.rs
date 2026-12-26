@@ -742,7 +742,8 @@ impl ReviewView {
 
     /// Puts the dragged tab where the tab `onto` is.
     pub(super) fn drop_tab_window(&mut self, dragged: u64, onto: u64, cx: &mut Context<Self>) {
-        let Some(id) = self.terminals.selected else {
+        // Its own session, which on a bar with workers may not be the one shown.
+        let Some(id) = self.terminals.session_of(dragged) else {
             return;
         };
         let Some(session) = self.terminals.sessions.get(id) else {

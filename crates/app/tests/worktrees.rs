@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 use pr00fview_core::{
     domain::{keys::KeyPress, terminal::TabState},
-    ports::terminal::{Command as Ask, TerminalHost, Update},
+    ports::terminal::{Command as Ask, CommandAction, TerminalHost, Update},
 };
 use std::{
     fs,
@@ -349,4 +349,77 @@ fn nothing_is_removed_without_knowing_the_terminals_or_with_closing_switched_off
     sandbox.kept(&done, "the user turned off closing workers");
     // Listing changes nothing, so it stays.
     succeeded(&sandbox.run(&main, &["worktree", "list"]));
+}
+
+#[test]
+fn a_report_marks_the_task_of_its_branch() {
+    let mut sandbox = Sandbox::new("report");
+    let main = sandbox.main();
+    sandbox.inside();
+    let added = ["task", "add", "Fix it", "--branch", "feat"];
+    succeeded(&sandbox.run(&main, &added));
+    // The terminal of the orchestrator stays listed: the worker's opens in the new worktree.
+    succeeded(&sandbox.run(&main, &["spawn", "feat", "do it"]));
+    let lists = sandbox.root.join("h/pr00fview/task-lists");
+    let reported = || {
+        let files = fs::read_dir(&lists).unwrap().flatten().map(|e| e.path());
+        files
+            .filter(|f| f.extension().is_some_and(|kind| kind == "json"))
+            .any(|f| fs::read_to_string(f).unwrap().contains("\"reported\":true"))
+    };
+    assert!(!reported());
+
+    let folder = sandbox.root.join("w/repo-worktrees/feat");
+    let worker = sandbox.terminal(&folder);
+    let orchestrator = sandbox.env[std::ffi::OsStr::new("PR00FVIEW_TERMINAL")].clone();
+    let (_, list) = orchestrator.to_str().unwrap().split_once(':').unwrap();
+    let inside = format!("{worker}:{list}");
+    sandbox
+        .env
+        .insert("PR00FVIEW_TERMINAL".into(), inside.into());
+    succeeded(&sandbox.run(&folder, &["report", "done"]));
+    assert!(reported());
+}
+
+#[test]
+fn a_queued_or_running_command_keeps_a_worktree() {
+    let mut sandbox = Sandbox::new("command");
+    sandbox.inside();
+    let busy = sandbox.worktree("busy");
+    let set = ["command", "set", "wait", "sleep 30"];
+    succeeded(&sandbox.run(&busy, &set));
+    let host = sandbox.host.as_ref().unwrap();
+    host.send(Ask::Commands(CommandAction::Approve {
+        folder: busy.clone(),
+        label: "wait".into(),
+        command: "sleep 30".into(),
+        overrides: false,
+    }));
+    until("the command starts", || {
+        let out = sandbox.run(&busy, &["command", "run", "wait"]);
+        out.status.success()
+    });
+
+    sandbox.kept(&busy, "a declared command is queued or running there");
+    succeeded(&sandbox.run(&busy, &["command", "stop", "1"]));
+}
+
+#[test]
+fn a_branch_that_is_also_a_folder_of_another_worktree_removes_neither() {
+    let mut sandbox = Sandbox::new("twice");
+    sandbox.inside();
+    let named = sandbox.worktree("twice");
+    // Another worktree, in the folder `twice` below where it is called from.
+    let below = sandbox.main().join("twice");
+    let path = below.to_str().unwrap();
+    git(
+        &sandbox.main(),
+        &["worktree", "add", "-q", "-b", "other", path],
+    );
+
+    refused(&sandbox.remove("twice"), "give the folder");
+    assert!(named.exists() && below.exists());
+
+    succeeded(&sandbox.remove("./twice"));
+    assert!(named.exists() && !below.exists());
 }

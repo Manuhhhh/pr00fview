@@ -276,3 +276,36 @@ fn a_running_line_and_its_limit_stay_with_the_run_while_the_new_one_waits() {
     assert_eq!(queue.replaced(id), None);
     assert_eq!(queue.limit(id, limit), None);
 }
+
+/// A file edited by hand must not make one line run under another's approval.
+#[test]
+fn a_stored_list_keeps_one_declaration_per_number_and_label_and_no_more_than_allowed() {
+    let stored = |id, label: &str, command: &str, approved| Declaration {
+        id,
+        folder: W.into(),
+        label: label.into(),
+        command: command.into(),
+        overrides: false,
+        approved,
+        longest: None,
+        last: None,
+    };
+    let mut all = vec![
+        stored(1, "Test", "first", false),
+        stored(1, "lint", "same number", true),
+        stored(2, "test", "same label", true),
+    ];
+    all.extend((3..80).map(|n| stored(n, &format!("c{n}"), "ls", false)));
+    let mut queue = Queue::stored(all);
+    let kept = queue.declarations();
+    assert_eq!(kept.len(), 64);
+    assert_eq!(
+        (kept[0].label.as_str(), kept[0].command.as_str()),
+        ("test", "first")
+    );
+    assert_eq!(kept[1].id, 3);
+    assert_eq!(
+        queue.request(Path::new(W), "test", None),
+        Err(Rejected::Unapproved)
+    );
+}

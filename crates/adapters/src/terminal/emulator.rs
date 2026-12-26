@@ -381,6 +381,47 @@ fn color(color: AnsiColor) -> Color {
 mod tests {
     use super::*;
 
+    /// The screens of `claude` 2.1.357 and `codex` 0.180.0, as they wrote them to a terminal
+    /// of 80 by 24: started with no network and throwaway settings, and nothing was sent.
+    #[test]
+    fn the_input_of_a_real_screen_is_empty_only_when_it_is() {
+        macro_rules! captured {
+            ($name:literal, $empty:literal) => {
+                (
+                    $name,
+                    include_bytes!(concat!("../../tests/fixtures/prompts/", $name, ".ansi"))
+                        .as_slice(),
+                    $empty,
+                )
+            };
+        }
+        let screens = [
+            captured!("claude-empty", true),
+            captured!("claude-typed", false),
+            captured!("claude-cleared", true),
+            captured!("claude-rows", false),
+            captured!("claude-rowscleared", true),
+            captured!("claude-slash", false),
+            captured!("codex-empty", true),
+            captured!("codex-typed", false),
+            captured!("codex-cleared", true),
+            captured!("codex-rows", false),
+            captured!("codex-rowscleared", true),
+            captured!("codex-slash", false),
+        ];
+        for (name, bytes, empty) in screens {
+            let agent = if name.starts_with("claude") {
+                Agent::ClaudeCode
+            } else {
+                Agent::Codex
+            };
+            let mut emulator = Emulator::new(80, 24);
+            emulator.feed(bytes);
+            emulator.end_sync();
+            assert_eq!(emulator.input_is_empty(agent), Some(empty), "{name}");
+        }
+    }
+
     fn at(column: u16, row: u16, right_half: bool) -> SelectPoint {
         SelectPoint {
             column,

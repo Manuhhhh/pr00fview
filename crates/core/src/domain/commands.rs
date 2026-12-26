@@ -194,13 +194,25 @@ pub struct Queue {
 
 impl Queue {
     /// What was declared before, as it was stored. A line that could not be declared now is
-    /// left out: it cannot be shown to be approved.
-    pub fn stored(mut declarations: Vec<Declaration>) -> Self {
-        declarations.retain(|d| showable(&d.folder, &d.label, &d.command));
-        Self {
-            declarations,
-            runs: Vec::new(),
+    /// left out: it cannot be shown to be approved. So is a second one of a number or of a
+    /// label, which would run under the approval of the other, and whatever is past the most
+    /// that are kept.
+    pub fn stored(declarations: Vec<Declaration>) -> Self {
+        let mut queue = Self::default();
+        for mut declared in declarations {
+            if queue.declarations.len() == MAX_DECLARATIONS
+                || !showable(&declared.folder, &declared.label, &declared.command)
+            {
+                continue;
+            }
+            declared.label = normal(&declared.label);
+            let taken = queue.declaration(declared.id).is_some()
+                || queue.position(&declared.folder, &declared.label).is_some();
+            if !taken {
+                queue.declarations.push(declared);
+            }
         }
+        queue
     }
 
     pub fn declarations(&self) -> &[Declaration] {
@@ -218,6 +230,12 @@ impl Queue {
     /// What the run of `id` is running, when that is no longer what is declared.
     pub fn replaced(&self, id: u64) -> Option<&Declaration> {
         self.run(id)?.replaced.as_deref()
+    }
+
+    /// Where each queued or running command runs.
+    pub fn busy_folders(&self) -> impl Iterator<Item = &Path> {
+        let declared = self.runs.iter().filter_map(|r| self.declaration(r.id));
+        declared.map(|d| d.folder.as_path())
     }
 
     pub fn running(&self) -> impl Iterator<Item = &Run> {

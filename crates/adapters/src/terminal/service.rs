@@ -565,7 +565,8 @@ impl Service {
     }
 
     /// Leaves a message in the prompt of another agent. It is never sent: that is the user's.
-    /// Where there is a terminal, or one is about to start: of every list.
+    /// Where there is a terminal, one is about to start, or a declared command is queued or
+    /// running: of every list.
     fn folders(&self) -> Vec<PathBuf> {
         let open = self.terminals.values().flat_map(|t| {
             let shell = (t.state == TabState::Live)
@@ -573,7 +574,8 @@ impl Service {
                 .flatten();
             [Some(t.opened.clone()), t.cwd(), shell]
         });
-        open.flatten().chain(self.awaited()).collect()
+        let open = open.flatten().chain(self.awaited());
+        open.chain(self.commands.folders()).collect()
     }
 
     fn tell(&mut self, list: &str, from: u64, to: u64, text: &str) -> Result<(), Refusal> {
