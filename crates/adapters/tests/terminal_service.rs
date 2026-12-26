@@ -1639,7 +1639,7 @@ impl Orchestrator {
     fn told(&self) -> String {
         format!(
             "\x1b[200~[Pr00fview] The worker in {} reported. \
-             Run pr00fview --agents wait to read it.\x1b[201~\r",
+             Run pr00fview --agents wait to read it. Keep spawning pending work meanwhile.\x1b[201~\r",
             self.folder.display()
         )
     }
@@ -1811,7 +1811,7 @@ fn keys_that_write_nothing_do_not_hold_a_report_back() {
 fn silent(folder: &Path) -> String {
     format!(
         "\x1b[200~[Pr00fview] The worker in {} finished without a report. \
-         Run pr00fview --agents wait to check it.\x1b[201~\r",
+         Run pr00fview --agents wait to check it. Keep spawning pending work meanwhile.\x1b[201~\r",
         folder.display()
     )
 }

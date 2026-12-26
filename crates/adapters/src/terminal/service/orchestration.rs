@@ -109,7 +109,7 @@ impl Report {
         };
         format!(
             "[Pr00fview] The worker in {folder} {what}. \
-             Run pr00fview --agents wait to {to} it."
+             Run pr00fview --agents wait to {to} it. Keep spawning pending work meanwhile."
         )
     }
 }
