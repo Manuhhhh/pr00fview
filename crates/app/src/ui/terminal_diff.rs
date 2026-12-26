@@ -3,6 +3,7 @@
 mod preload;
 
 use super::navigation::{Panel, git_missing_text};
+use super::preferences_view::{segment, segments};
 use super::*;
 use crate::ui::theme::ink;
 use crate::ui::theme::{self, Face};
@@ -443,6 +444,10 @@ impl ReviewView {
             diff.turn_to(folder.clone());
             self.load_notes(&folder, cx);
             self.mark_notes();
+            // Its project may not have been looked up yet.
+            if self.tasks_view() {
+                self.place_terminals(cx);
+            }
         }
         let seen = self.terminals.diff.seen.filter(|_| only_news);
         let read = folder.clone();
@@ -508,7 +513,11 @@ impl ReviewView {
             .min_h_0()
             .bg(rgb(ink::panel()))
             .font_family(self.mono)
-            .text_size(zpx(12.));
+            .text_size(zpx(12.))
+            .children(self.beside_switch(cx));
+        if self.tasks_view() {
+            return panel.child(self.project_tasks());
+        }
         // Above any message: which folder this is matters with no changes too.
         let panel = panel.children(self.diff_folder(width));
         if let Some(message) = message {
@@ -699,6 +708,27 @@ impl ReviewView {
         .detach();
     }
 
+    /// The buttons that choose between the diff and the tasks. None with AI off.
+    fn beside_switch(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents);
+        let tasks = self.tasks_view();
+        let button = |id, name, to_tasks: bool| {
+            segment(id, name, tasks == to_tasks)
+                .on_click(cx.listener(move |v, _, _, cx| v.choose_beside_view(to_tasks, cx)))
+        };
+        let buttons = vec![
+            button("beside-diff", "Diff", false),
+            button("beside-tasks-switch", tr("Tareas", "Tasks"), true),
+        ];
+        shown.then(|| {
+            row()
+                .flex_none()
+                .px(zpx(12.))
+                .pt(zpx(6.))
+                .child(segments(buttons))
+        })
+    }
+
     /// The folder whose changes are shown, with a warning when it is not the open project.
     fn diff_folder(&self, width: f32) -> Option<Div> {
         let folder = self.terminals.diff.folder.as_deref()?;
@@ -866,6 +896,7 @@ impl ReviewView {
 
     /// A file of the Git panel: the diff beside the terminal opens at it.
     pub(super) fn show_change_beside(&mut self, file: usize, cx: &mut Context<Self>) {
+        self.choose_beside_view(false, cx);
         if !self.terminals.diff.open {
             self.toggle_diff(cx);
         }

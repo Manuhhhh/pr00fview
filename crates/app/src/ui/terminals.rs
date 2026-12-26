@@ -455,7 +455,7 @@ impl ReviewView {
                 .update(cx, |input, cx| input.clear_query(cx));
         }
         self.terminals.collapsed = false;
-        if self.nav.shows(Panel::Terminals) {
+        if self.tasks_listed() {
             self.place_terminals(cx);
         }
         id

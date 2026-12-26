@@ -2278,3 +2278,31 @@ fn the_diffs_of_the_session_are_preloaded_refreshed_and_dropped_with_their_termi
     });
     assert!(done.get(), "the script did not finish");
 }
+
+#[test]
+fn the_panel_beside_the_terminal_keeps_the_chosen_view_and_lists_the_tasks() {
+    use crate::ui::settings;
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let (_, first, second) = with_workers(v, cx);
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("waits", Some("1"), None);
+        v.assume_tasks(&[at("/w/api", "/w/api", "main")], &project, list);
+        v.show_terminal(first, cx);
+        assert!(!v.tasks_view());
+
+        v.choose_beside_view(true, cx);
+        v.show_terminal(second, cx);
+        assert!(v.tasks_view());
+
+        v.show_change_beside(0, cx);
+        assert!(!v.tasks_view() && !settings::tasks_beside());
+
+        crate::ui::load_preferences(|name| match name {
+            settings::BESIDE_VIEW => Ok("tasks".into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        assert!(v.tasks_view());
+    });
+}

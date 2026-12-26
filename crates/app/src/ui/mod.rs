@@ -3114,6 +3114,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
     settings::set_hidden_files(
         stored(settings::HIDDEN_FILES).is_ok_and(|code| code.trim() == settings::wrap_code(true)),
     );
+    settings::set_tasks_beside(stored(settings::BESIDE_VIEW).ok().as_deref());
     if let Ok(images) = stored(appearance::IMAGES) {
         appearance::set_added_images(&images);
     }

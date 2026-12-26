@@ -121,7 +121,7 @@ impl ReviewView {
                     self.chime(role, chime, self.terminals.on_screen(tab), cx);
                 }
                 // An agent that moved on may have changed its folder.
-                if self.nav.shows(super::Panel::Terminals) {
+                if self.tasks_listed() {
                     self.place_terminals(cx);
                 }
             }
