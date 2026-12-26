@@ -1747,10 +1747,48 @@ fn a_task_shows_how_the_worker_on_its_branch_is() {
                 TaskRow::Batch("1".into()),
                 task(2, "waits", TaskState::NeedsYou),
                 task(3, "nobody", TaskState::Pending),
-                TaskRow::Finished("0".into(), 1),
             ]
         );
         assert_eq!(v.task_rows(Path::new("/w/web")), []);
+    });
+}
+
+#[test]
+fn a_batch_disappears_only_when_complete_and_returns_with_new_work() {
+    use crate::ui::terminals::TaskRow;
+    use pr00fview_core::domain::task_list::{TaskList, TaskState};
+    with_view(|v, _| {
+        let project = Path::new("/w/api");
+        let mut list = TaskList::default();
+        list.add("first", Some("A"), None);
+        list.add("second", Some("A"), Some("feat/x"));
+        assert!(list.finish(1));
+        assert!(list.report("feat/x"));
+        v.assume_tasks(&[], project, list.clone());
+        assert!(matches!(
+            v.task_rows(project).as_slice(),
+            [
+                TaskRow::Batch(_),
+                TaskRow::Task {
+                    state: TaskState::Done,
+                    ..
+                },
+                TaskRow::Task {
+                    state: TaskState::Reported,
+                    ..
+                },
+            ]
+        ));
+
+        assert!(list.finish(2));
+        v.assume_tasks(&[], project, list.clone());
+        assert!(v.task_rows(project).is_empty());
+
+        list.add("another", Some("A"), None);
+        v.assume_tasks(&[], project, list);
+        let rows = v.task_rows(project);
+        assert_eq!(rows[0], TaskRow::Batch("A".into()));
+        assert_eq!(rows.len(), 4);
     });
 }
 
@@ -2994,8 +3032,8 @@ fn a_bar_with_workers_tells_the_orchestrator_from_them() {
         v.terminals.sessions.rename(worker, "feat/x");
         assert_eq!(v.bar_role(main), Some(Role::Orchestrator));
         assert_eq!(v.bar_role(worker), Some(Role::Worker));
-        // Each says so with a word of its own, not only a color.
-        assert_ne!(Role::Orchestrator.badge(), Role::Worker.badge());
+        // The title still spells out the role selected on the bar.
+        assert_ne!(Role::Orchestrator.name(), Role::Worker.name());
         assert_ne!(Role::Orchestrator.color(), Role::Worker.color());
 
         let title = v.window_title();

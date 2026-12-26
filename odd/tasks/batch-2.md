@@ -66,6 +66,7 @@ Decisions (2026-12-25, user):
 - **S51.** "que se use una funcion propia de pr00fview para remover los worktrees con mas seguridad, solo para asegurar que un rm -rf mal redactado no borre nada importante".
 - **S52.** "reemplaza los iconos", after "esos logos no estan bien, reemplazalos por SVG fieles a los originales". So the agent icons of S47 are the vendors' own marks, tinted by state.
 - **S53.** "y saca los iconos de estrella y enter con los textos orch y worker, ocupan espacio del titulo". The colored mark of the role stays (S39).
+- **S54.** "hace que una tanda hecha al 100% se oculte". The Tasks panel hides completed batches. The command keeps the history.
 
 ## Tasks
 
@@ -100,14 +101,15 @@ Wave A (independent):
 - T33 done, in develop
 - T35 (S41, S42) inline. done, in develop
 - T36 (S43) and T31 (S38) done, in develop
-- T37 (S44), T39 (S46) and S50 worker. running on feat/agent-reminders
+- T37 (S44), T39 (S46) and S50 done, in develop
 - T38 (S45) done, in develop
-- T40 (S47) worker. running on feat/compact-headers
+- T40 (S47) done, in develop
 - T41 (S48) done, in develop
 - T42 (S49) done inline
-- T43 (S51) worker. running on feat/safe-worktree-remove
-- T44 (S52) worker. running on feat/agent-logos
-- T45 (S53) inline. waits for feat/agent-logos, which edits the same headers
+- T43 (S51) done, in develop
+- T44 (S52) done, in develop
+- T45 (S53) inline. done, in develop
+- T46 (S54) inline. done, in develop
 
 Wave B:
 - T4 (S4) done, in develop
@@ -172,3 +174,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S51.
 - 2026-12-26 (user, verbatim): "reemplaza los iconos".
 - 2026-12-26 (user, verbatim): the request quoted in S53.
+- 2026-12-26 (user, verbatim): the request quoted in S54.

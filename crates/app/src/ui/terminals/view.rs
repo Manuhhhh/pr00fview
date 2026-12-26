@@ -71,9 +71,6 @@ fn banner(text: String, color: u32) -> Div {
         .child(div().min_w_0().text_color(rgb(color)).child(text))
 }
 
-/// What the badge of a role adds to the least width of its tab.
-const ROLE_ROOM: f32 = 70.;
-
 /// What a tab of a bar with workers is to the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Role {
@@ -86,14 +83,6 @@ impl Role {
         match self {
             Self::Orchestrator => tr("Orquestador", "Orchestrator"),
             Self::Worker => "Worker",
-        }
-    }
-
-    /// The mark and word of its badge: they tell the two apart without the color.
-    pub(in crate::ui) fn badge(self) -> &'static str {
-        match self {
-            Self::Orchestrator => tr("★ Orq", "★ Orch"),
-            Self::Worker => "↳ Worker",
         }
     }
 
@@ -110,18 +99,6 @@ impl Role {
             Self::Worker => ink::blue(),
         }
     }
-}
-
-fn role_badge(role: Role, text: &'static str) -> Div {
-    div()
-        .flex_none()
-        .px(zpx(5.))
-        .rounded(zpx(4.))
-        .border_1()
-        .border_color(rgb(role.color()))
-        .text_size(zpx(11.))
-        .text_color(rgb(role.color()))
-        .child(text)
 }
 
 /// The icon that stands for a tab: whose it is, and in its color what that agent is doing.
@@ -175,6 +152,24 @@ fn mark_icon(id: u64, mark: TabMark) -> gpui::Stateful<Div> {
         .when(mark.asks, |el| el.bg(rgb(mark.color)))
         .tooltip(move |_, cx| cx.new(|_| Name(hint.clone())).into())
         .child(icon(mark.icon, color))
+}
+
+/// A role colors the edge without taking space from the title.
+fn terminal_tab(
+    id: u64,
+    place: usize,
+    active: bool,
+    role: Option<Role>,
+    mark: TabMark,
+) -> gpui::Stateful<Div> {
+    windows::window_tab(("terminal-tab", id as usize), place, active)
+        .flex_initial()
+        .when_some(role, |el, role| {
+            el.border_t_2().border_color(rgb(role.color()))
+        })
+        .w(zpx(windows::TAB_WINDOW))
+        .min_w(zpx(windows::MIN_WINDOW))
+        .child(mark_icon(id, mark))
 }
 
 impl ReviewView {
@@ -444,21 +439,14 @@ impl ReviewView {
                 name: self.bar_label(owner, id),
                 grabbed: Default::default(),
             };
-            let role = self.bar_role(owner);
             strip = strip.child(
-                windows::window_tab(
-                    ("terminal-tab", id as usize),
+                terminal_tab(
+                    id,
                     place,
                     self.terminals.shown && id == active,
+                    self.bar_role(owner),
+                    self.tab_mark(id),
                 )
-                .flex_initial()
-                .when_some(role, |el, role| {
-                    el.border_t_2().border_color(rgb(role.color()))
-                })
-                .w(zpx(windows::TAB_WINDOW))
-                .min_w(zpx(
-                    windows::MIN_WINDOW + if role.is_some() { ROLE_ROOM } else { 0. }
-                ))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
@@ -495,8 +483,6 @@ impl ReviewView {
                         v.rename_tab(id, w, cx);
                     }
                 }))
-                .child(mark_icon(id, self.tab_mark(id)))
-                .children(role.map(|role| role_badge(role, role.badge())))
                 .child(if self.terminals.renaming == Some(Renaming::Tab(id)) {
                     // A click places the cursor; it must not reach the tab.
                     div()
@@ -891,13 +877,10 @@ mod tests {
                 activity: Some(Activity::AwaitingReply),
             };
             let button = || div().flex_none().size(px(22.));
-            let role = Role::Orchestrator;
-            row()
-                .w(px(windows::MIN_WINDOW + ROLE_ROOM))
-                .gap(px(8.))
-                .child(div().flex_none().w(px(7.)))
-                .child(mark_icon(1, TabMark::of(Some(agent))))
-                .child(role_badge(role, role.badge()))
+            let contents = row()
+                .flex_1()
+                .min_w_0()
+                .gap(zpx(8.))
                 .child(
                     div()
                         .flex_1()
@@ -907,7 +890,17 @@ mod tests {
                 )
                 .child(button())
                 .child(button())
-                .on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds)
+                .on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds);
+            row().w(zpx(windows::MIN_WINDOW)).child(
+                terminal_tab(
+                    1,
+                    0,
+                    true,
+                    Some(Role::Orchestrator),
+                    TabMark::of(Some(agent)),
+                )
+                .child(contents),
+            )
         }
     }
 
@@ -925,6 +918,7 @@ mod tests {
         });
         let seen = seen.borrow();
         let end = seen.last().expect("buttons").right();
-        assert!(end <= px(windows::MIN_WINDOW + ROLE_ROOM), "{seen:?}");
+        assert!(end <= px(windows::MIN_WINDOW), "{seen:?}");
+        assert!(seen[0].size.width > px(0.), "{seen:?}");
     }
 }

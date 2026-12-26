@@ -28,8 +28,6 @@ pub(in crate::ui) enum TaskRow {
         /// What runs below the agents on its branch; `None` when that is not known.
         running: Option<Running>,
     },
-    /// A finished batch and how many tasks it had: one line, so old ones take no room.
-    Finished(String, usize),
 }
 
 /// The processes below the agents working on a task.
@@ -407,7 +405,6 @@ impl ReviewView {
         let mut rows = Vec::new();
         for batch in list.batches() {
             if batch.finished {
-                rows.push(TaskRow::Finished(batch.name.into(), batch.tasks.len()));
                 continue;
             }
             rows.push(TaskRow::Batch(batch.name.into()));
@@ -543,7 +540,7 @@ impl ReviewView {
             Some(project) => {
                 let mut rows = self.task_list_view(project, "beside-batch", cx);
                 if rows.is_empty() {
-                    rows.push(note(tr("Sin tareas", "No tasks")));
+                    rows.push(note(tr("Sin tareas pendientes", "No outstanding tasks")));
                 }
                 rows
             }
@@ -599,7 +596,7 @@ impl ReviewView {
     ) -> Vec<gpui::AnyElement> {
         let mut rows = self.task_rows(project).into_iter().peekable();
         let mut batches = Vec::new();
-        while let Some(found) = rows.next() {
+        while let Some(TaskRow::Batch(name)) = rows.next() {
             let id = SharedString::from(format!("{place}-{}-{}", project.display(), batches.len()));
             let card = div()
                 .id(id)
@@ -613,75 +610,56 @@ impl ReviewView {
                 .border_color(rgb(ink::line()))
                 .overflow_hidden()
                 .text_size(zpx(12.));
-            let head = || {
-                row()
-                    .h(zpx(26.))
-                    .px(zpx(8.))
-                    .gap(zpx(6.))
-                    .bg(rgb(ink::hover()))
-            };
-            let card = match found {
-                TaskRow::Batch(name) => {
-                    let mut tasks = Vec::new();
-                    while let Some(task @ TaskRow::Task { .. }) =
-                        rows.next_if(|row| matches!(row, TaskRow::Task { .. }))
-                    {
-                        tasks.push(task);
+            let mut tasks = Vec::new();
+            while let Some(task @ TaskRow::Task { .. }) =
+                rows.next_if(|row| matches!(row, TaskRow::Task { .. }))
+            {
+                tasks.push(task);
+            }
+            let done = tasks.iter().filter(|task| {
+                matches!(
+                    task,
+                    TaskRow::Task {
+                        state: TaskState::Done,
+                        ..
                     }
-                    let done = tasks.iter().filter(|task| {
-                        matches!(
-                            task,
-                            TaskRow::Task {
-                                state: TaskState::Done,
-                                ..
-                            }
-                        )
-                    });
-                    let (done, total) = (done.count(), tasks.len());
-                    card.child(
-                        head()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(ink::white()))
-                                    .child(localize!("Tanda {}", "Batch {}", name)),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(ink::muted()))
-                                    .child(format!("{done}/{total}")),
-                            ),
-                    )
-                    // How much of the batch is done.
-                    .child(
-                        div().h(zpx(2.)).bg(rgb(ink::line())).child(
+                )
+            });
+            let (done, total) = (done.count(), tasks.len());
+            let card = card
+                .child(
+                    row()
+                        .h(zpx(26.))
+                        .px(zpx(8.))
+                        .gap(zpx(6.))
+                        .bg(rgb(ink::hover()))
+                        .child(
                             div()
-                                .h_full()
-                                .w(gpui::relative(done as f32 / total.max(1) as f32))
-                                .bg(rgb(ink::green())),
+                                .flex_1()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(ink::white()))
+                                .child(localize!("Tanda {}", "Batch {}", name)),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(ink::muted()))
+                                .child(format!("{done}/{total}")),
                         ),
-                    )
-                    .children(
-                        tasks
-                            .into_iter()
-                            .filter_map(|task| self.task_card(project, task, cx)),
-                    )
-                }
-                TaskRow::Finished(name, count) => card.child(
-                    head()
-                        .text_color(rgb(ink::muted()))
-                        .child(div().text_color(rgb(ink::green())).child("✓"))
-                        .child(localize!(
-                            "Tanda {} · hechas: {}",
-                            "Batch {} · done: {}",
-                            name,
-                            count
-                        )),
-                ),
-                // Every task comes after the header of its batch.
-                TaskRow::Task { .. } => continue,
-            };
+                )
+                // How much of the batch is done.
+                .child(
+                    div().h(zpx(2.)).bg(rgb(ink::line())).child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(done as f32 / total.max(1) as f32))
+                            .bg(rgb(ink::green())),
+                    ),
+                )
+                .children(
+                    tasks
+                        .into_iter()
+                        .filter_map(|task| self.task_card(project, task, cx)),
+                );
             batches.push(card.into_any_element());
         }
         batches
