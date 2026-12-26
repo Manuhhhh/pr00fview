@@ -773,6 +773,8 @@ struct ReviewView {
     highlight_epoch: u64,
     /// The review window must take the keyboard back on the next frame.
     refocus: bool,
+    /// The title last given to the window.
+    window_titled: String,
     /// The user trusts the open folder to run its code.
     folder_trusted: bool,
     /// Statement states of the open file, precomputed; render only reads them.
@@ -2611,6 +2613,7 @@ impl ReviewView {
             .child(self.menu_titles(cx))
             .children(self.worktree_selector(cx))
             .children(self.header_tools(cx))
+            .children(self.role_heading())
             .child(
                 div()
                     .min_w_0()
@@ -2949,6 +2952,11 @@ impl Render for ReviewView {
         // Once the folder is open: a shell opened before would start elsewhere.
         if self.root.is_some() && std::mem::take(&mut self.nav.arranging) {
             self.arrange(true, window, cx);
+        }
+        let title = self.window_title();
+        if title != self.window_titled {
+            window.set_window_title(&title);
+            self.window_titled = title;
         }
         // The sizes GPUI counts in rems follow the zoom with the rest.
         window.set_rem_size(zpx(16.));
@@ -3302,6 +3310,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         discard: None,
                         highlight_epoch: 0,
                         refocus: false,
+                        window_titled: "Pr00fview".into(),
                         folder_trusted: false,
                         contracts: ListState::new(0, ListAlignment::Top, zpx(300.)).measure_all(),
                         function_at: Vec::new(),

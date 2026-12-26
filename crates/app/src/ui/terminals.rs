@@ -3,6 +3,8 @@
 mod agent_view;
 mod dock;
 pub(in crate::ui) use dock::{footer_button, quoted, tool_button};
+#[cfg(test)]
+pub(in crate::ui) use view::Role;
 mod energy;
 mod grid;
 mod host;

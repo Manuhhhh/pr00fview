@@ -443,6 +443,8 @@ check the project and, as a square in the corner, the terminal panel.
 
 **Run**, **Check**, **Tests**, **Lint** and **Build** are square icons at the right end of the bar of open files, with the name on hover. Each shows where an extension that is on [offers it](#commands) for the workspace (**Tests** and **Lint** also run the panel tests, after the usual confirmation, and the installed linters) or a [declared command](#commands-agents-declare) has its label. They stay there with no file open, and in a narrow window they go under the files.
 
+When a session has workers, its tabs say which is which with a colored top edge and a badge, **★ Orch** for the orchestrator and **↳ Worker** for each of its workers, and the top bar and the window title name the one selected, such as `Pr00fview — Worker: feat/x`.
+
 ### Terminal sounds with the window closed
 
 The sounds of an agent that finishes or asks also play when no window shows its terminals: the

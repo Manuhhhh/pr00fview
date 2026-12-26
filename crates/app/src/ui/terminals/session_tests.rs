@@ -2655,6 +2655,32 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
 }
 
 #[test]
+fn a_bar_with_workers_tells_the_orchestrator_from_them() {
+    use crate::ui::terminals::Role;
+    with_view(|v, cx| {
+        let (_, [(main, first), (worker, _)]) = connected(v, cx);
+        v.show_terminal(main, cx);
+        // Alone, there is nobody to tell apart.
+        assert_eq!(v.bar_role(main), None);
+        assert_eq!(v.window_title(), "Pr00fview");
+
+        v.terminals.sessions.set_spawner(worker, first);
+        v.terminals.sessions.rename(worker, "feat/x");
+        assert_eq!(v.bar_role(main), Some(Role::Orchestrator));
+        assert_eq!(v.bar_role(worker), Some(Role::Worker));
+        // Each says so with a word of its own, not only a color.
+        assert_ne!(Role::Orchestrator.badge(), Role::Worker.badge());
+        assert_ne!(Role::Orchestrator.color(), Role::Worker.color());
+
+        let title = v.window_title();
+        let orchestrator = format!("Pr00fview — {}: ", Role::Orchestrator.name());
+        assert!(title.starts_with(&orchestrator), "{title}");
+        v.show_terminal(worker, cx);
+        assert_eq!(v.window_title(), "Pr00fview — Worker: feat/x");
+    });
+}
+
+#[test]
 fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
     with_view(|v, cx| {
         let (host, _) = connected(v, cx);
