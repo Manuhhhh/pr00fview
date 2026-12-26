@@ -59,7 +59,7 @@ Wave A (independent):
 - T16 (S20) done, released in 0.12.0
 - T17 (S21) done, in develop
 - T18 (S22) done, in develop
-- T19 (S23) worker. running on feat/tasks-in-diff-panel
+- T19 (S23) done, in develop
 - T20 (S24) inline. done, in develop
 - T21 (S25) inline. done, in develop
 - T22 (S26) inline. done, in develop
