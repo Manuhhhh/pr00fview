@@ -59,9 +59,9 @@ Wave A (independent):
 - T17 (S21) done, in develop
 - T18 (S22) done, in develop
 - T19 (S23) worker. running on feat/tasks-in-diff-panel
-- T20 (S24) inline. pending
-- T21 (S25) inline. pending
-- T22 (S26) inline. pending
+- T20 (S24) inline. done, in develop
+- T21 (S25) inline. done, in develop
+- T22 (S26) inline. done, in develop
 
 Wave B:
 - T4 (S4) done, in develop
