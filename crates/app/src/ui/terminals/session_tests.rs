@@ -724,6 +724,42 @@ fn arrows_and_tab_choose_a_button_of_the_close_question_and_enter_presses_it() {
 }
 
 #[test]
+fn leaving_the_name_input_keeps_the_typed_name_as_enter_does() {
+    gpui_platform::headless().run(|cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, window, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+                    let id = v.add_terminal(cx);
+                    v.name_terminal(id, window, cx);
+                    v.type_in_name("review", cx);
+                    v.finish_rename(cx);
+                    let name = |v: &ReviewView| v.terminals.sessions.get(id).unwrap().name.clone();
+                    let kept = name(v);
+                    assert!(kept.ends_with("review"), "{kept}");
+                    // Nothing is being named any more: leaving again changes nothing.
+                    v.type_in_name("more", cx);
+                    v.finish_rename(cx);
+                    assert_eq!(name(v), kept);
+                })
+                .expect("view");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
 fn control_t_adds_a_window_to_the_terminal_and_creates_one_only_without_any() {
     gpui_platform::headless().run(|cx| {
         let services = services_with(

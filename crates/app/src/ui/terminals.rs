@@ -171,6 +171,8 @@ pub(super) struct Terminals {
     pub(super) filter: Entity<Editor>,
     rename: Entity<Editor>,
     renaming: Option<Renaming>,
+    /// Ends the naming when its input loses the focus.
+    rename_left: Option<gpui::Subscription>,
     /// The footer action whose list of ways is open.
     pub(super) actions_menu: Option<pr00fview_core::domain::commands::Kind>,
     /// Where the button of the open list is: a press there closes it by itself.
@@ -242,6 +244,7 @@ impl Terminals {
             filter,
             rename,
             renaming: None,
+            rename_left: None,
             actions_menu: None,
             actions_button: ScrollHandle::new(),
             commands: Vec::new(),
@@ -582,8 +585,28 @@ impl ReviewView {
             input.clear_query(cx);
             input.type_text(name, cx);
         });
-        window.focus(&self.terminals.rename.focus_handle(cx), cx);
+        let input = self.terminals.rename.focus_handle(cx);
+        window.focus(&input, cx);
+        let left = cx.on_blur(&input, window, |v, _, cx| v.finish_rename(cx));
+        self.terminals.rename_left = Some(left);
         cx.notify();
+    }
+
+    /// The name input was left, by a press or a focus change elsewhere: as Enter does.
+    /// Nothing happens once Enter or Escape ended the naming.
+    pub(super) fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        if self.terminals.renaming.is_some() {
+            let name = self.terminals.rename.read(cx).text().to_string();
+            self.commit_rename(&name);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn type_in_name(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.terminals
+            .rename
+            .update(cx, |input, cx| input.type_text(text, cx));
     }
 
     fn commit_rename(&mut self, name: &str) {

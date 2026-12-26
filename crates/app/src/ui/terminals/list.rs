@@ -626,6 +626,10 @@ impl ReviewView {
                 // A click places the cursor; it must not reach the row and move the focus.
                 div()
                     .id("rename-input")
+                    .on_mouse_down_out(cx.listener(|v, _, window, cx| {
+                        v.finish_rename(cx);
+                        v.focus_after_list_input(window, cx);
+                    }))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(self.terminals.rename.clone())
             } else {

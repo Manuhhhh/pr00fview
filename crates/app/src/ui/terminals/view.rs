@@ -299,6 +299,10 @@ impl ReviewView {
                     div()
                         .flex_1()
                         .id("rename-tab-input")
+                        .on_mouse_down_out(cx.listener(|v, _, window, cx| {
+                            v.finish_rename(cx);
+                            v.focus_after_list_input(window, cx);
+                        }))
                         .w(zpx(120.))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(self.terminals.rename.clone())
