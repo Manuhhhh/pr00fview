@@ -301,6 +301,7 @@ fn subagents(c: &Conversation) -> Div {
 /// The sign of a turn under way: what it does now, and for how long.
 fn working(c: &Conversation, armed: bool, leaves: bool) -> Div {
     let doing = match c.entries.last() {
+        _ if c.compacting => tr("Compactando…", "Compacting…"),
         Some(Entry::Tool {
             state: ToolState::Running,
             ..
@@ -1113,10 +1114,19 @@ impl ReviewView {
             return key == "escape" && self.escape_turn(cx);
         }
         let chosen = self.chosen(&draft).min(rows.saturating_sub(1));
+        let effort = self.chat_opened(tab, &draft) == Some(Menu::Effort);
         let talks = &mut self.terminals.talks;
         match key {
             "up" if rows > 0 => talks.chosen = ((chosen + rows - 1) % rows, draft),
             "down" if rows > 0 => talks.chosen = ((chosen + 1) % rows, draft),
+            // The effort slider stops at its ends.
+            "left" | "right" if rows > 0 && open && effort => {
+                let next = match key {
+                    "left" => chosen.saturating_sub(1),
+                    _ => (chosen + 1).min(rows - 1),
+                };
+                talks.chosen = (next, draft);
+            }
             "enter" | "tab" if rows > 0 => return self.chat_choose(None, cx),
             "escape" => {
                 if open {
@@ -1143,6 +1153,9 @@ impl ReviewView {
             return None;
         }
         let chosen = self.chosen(draft).min(rows.len().saturating_sub(1));
+        if self.chat_opened(tab, draft) == Some(Menu::Effort) && !rows.is_empty() {
+            return Some(self.effort_slider(rows, chosen, cx));
+        }
         let talks = &self.terminals.talks;
         let none = rows.is_empty().then(|| {
             div().px(zpx(10.)).py(zpx(6.)).child(note(
@@ -1182,6 +1195,7 @@ impl ReviewView {
         });
         Some(
             div()
+                .on_mouse_down_out(cx.listener(|v, _, window, cx| v.dismiss_chat_list(window, cx)))
                 .id("agent-menu")
                 .flex()
                 .flex_col()
@@ -1196,6 +1210,92 @@ impl ReviewView {
                 .children(none)
                 .children(rows),
         )
+    }
+
+    /// The levels of effort along a track: a press, or a drag let go, takes one.
+    fn effort_slider(
+        &self,
+        rows: Vec<Choosable>,
+        chosen: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let last = rows.len().saturating_sub(1);
+        let levels = rows.into_iter().enumerate().map(|(at, choice)| {
+            let dot = div()
+                .size(zpx(if at == chosen { 12. } else { 8. }))
+                .rounded_full()
+                .bg(rgb(if at <= chosen {
+                    ink::amber()
+                } else {
+                    ink::border()
+                }));
+            div()
+                .id(("agent-effort", at))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .gap(zpx(4.))
+                .cursor_pointer()
+                .child(
+                    row()
+                        .w_full()
+                        .h(zpx(14.))
+                        .child(div().flex_1().h(px(2.)).bg(rgb(if at == 0 {
+                            ink::panel()
+                        } else if at <= chosen {
+                            ink::amber()
+                        } else {
+                            ink::border()
+                        })))
+                        .child(dot)
+                        .child(div().flex_1().h(px(2.)).bg(rgb(if at == last {
+                            ink::panel()
+                        } else if at < chosen {
+                            ink::amber()
+                        } else {
+                            ink::border()
+                        }))),
+                )
+                .child(note(choice.name, ink::muted()))
+                // The knob follows a drag and snaps to the level under it.
+                .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        v.chat_point(at, cx);
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |v, _, _, cx| {
+                        v.chat_choose(Some(at), cx);
+                    }),
+                )
+        });
+        div()
+            .on_mouse_down_out(cx.listener(|v, _, window, cx| v.dismiss_chat_list(window, cx)))
+            .id("agent-menu")
+            .flex()
+            .p(zpx(8.))
+            .border_1()
+            .border_color(rgb(ink::border()))
+            .rounded(zpx(10.))
+            .bg(rgb(ink::panel()))
+            .children(levels)
+    }
+
+    fn chat_point(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some((.., input)) = self.chat_talk() else {
+            return;
+        };
+        self.terminals.talks.chosen = (at, input.read(cx).text().to_owned());
+        cx.notify();
+    }
+
+    /// A press outside a list only closes it: it reaches nothing underneath.
+    fn dismiss_chat_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        cx.stop_propagation();
+        self.menu_key("escape", cx);
     }
 
     /// The buttons under the box that open what can be chosen.
@@ -1280,6 +1380,8 @@ impl ReviewView {
                                 if !open.remove(&first) {
                                     open.insert(first.clone());
                                 }
+                                // Its header stays in view, however long it is.
+                                v.terminals.talks.scroll.scroll_to_item(at);
                                 cx.notify();
                             })),
                     )
@@ -1299,6 +1401,19 @@ impl ReviewView {
                     .into_any_element()
             }
             Entry::Notice(text) => note(text.clone(), ink::amber()).into_any_element(),
+            Entry::Compacted { before, after } => {
+                let (before, after) = (before / 1000, after / 1000);
+                let mark = localize!(
+                    "Conversación compactada: {before}k → {after}k tokens",
+                    "Conversation compacted: {before}k → {after}k tokens"
+                );
+                row()
+                    .gap(zpx(8.))
+                    .child(div().flex_1().h(px(1.)).bg(rgb(ink::line())))
+                    .child(note(mark, ink::muted()))
+                    .child(div().flex_1().h(px(1.)).bg(rgb(ink::line())))
+                    .into_any_element()
+            }
         }
     }
 
@@ -1515,6 +1630,22 @@ impl ReviewView {
                     .children(folder.map(|f| note(f, ink::muted())))
                     .children(status.map(|s| note(s, ink::amber())))
                     .children(usage.map(|u| note(u, ink::muted())))
+                    .children((claude && phase == Some(Phase::Ready)).then(|| {
+                        div()
+                            .id("agent-compact")
+                            .flex_none()
+                            .px(zpx(6.))
+                            .rounded(zpx(4.))
+                            .text_size(zpx(12.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(ink::selected())))
+                            .child(tr("Compactar", "Compact"))
+                            .on_click(cx.listener(move |v, _, _, _| {
+                                let text = "/compact".into();
+                                let compact = AgentCommand::Prompt { tab, text };
+                                v.terminals.command(Command::Agent(compact));
+                            }))
+                    }))
                     .child(div().flex_1())
                     .children(self.chat_planning(cx))
                     .children(buttons.into_iter().flatten())

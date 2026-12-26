@@ -238,6 +238,19 @@ impl Claude {
                     out.push(Action::Tell(Happened::Resumed));
                 }
             }
+            Some("status") if frame["status"] == "compacting" => {
+                out.push(Action::Tell(Happened::Compacting(true)));
+            }
+            Some("status") if !frame["compact_result"].is_null() => {
+                out.push(Action::Tell(Happened::Compacting(false)));
+            }
+            Some("compact_boundary") => {
+                let held = |key: &str| frame["compact_metadata"][key].as_u64().unwrap_or(0);
+                out.push(Action::Tell(Happened::Compacted {
+                    before: held("pre_tokens"),
+                    after: held("post_tokens"),
+                }));
+            }
             Some("task_started") if frame["task_type"] == "local_agent" => {
                 self.subagents.insert(id.clone());
                 out.push(Action::Tell(Happened::Subagent {
@@ -826,6 +839,26 @@ mod tests {
         assert!(matches!(
             aside.as_slice(),
             [Action::Tell(Happened::Subagent { command: true, .. })]
+        ));
+    }
+
+    #[test]
+    fn a_compaction_is_told_while_it_runs_and_where_it_happened() {
+        let mut session = turn();
+        let mut told = |frame| session.handle(Input::Frame(frame)).unwrap();
+        let began = told(json!({"type":"system","subtype":"status","status":"compacting"}));
+        assert!(matches!(
+            began.as_slice(),
+            [Action::Tell(Happened::Compacting(true))]
+        ));
+        let mark = told(json!({"type":"system","subtype":"compact_boundary",
+            "compact_metadata":{"pre_tokens":17000,"post_tokens":3000}}));
+        assert!(matches!(
+            mark.as_slice(),
+            [Action::Tell(Happened::Compacted {
+                before: 17000,
+                after: 3000
+            })]
         ));
     }
 }

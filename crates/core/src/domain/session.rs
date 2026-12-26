@@ -50,6 +50,8 @@ pub enum Entry {
     },
     /// The turn or the session did not end normally; holds why, in the agent's words.
     Notice(String),
+    /// The agent summarized what came before, to make room: the tokens it held, and holds.
+    Compacted { before: u64, after: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +181,12 @@ pub enum Happened {
         command: bool,
     },
     SubagentEnded(String),
+    /// The agent is summarizing the conversation, or stopped doing it.
+    Compacting(bool),
+    Compacted {
+        before: u64,
+        after: u64,
+    },
     /// The agent began a turn by itself, as when a subagent ends.
     Resumed,
     /// What it can be asked to do and to run as.
@@ -222,6 +230,7 @@ pub struct Conversation {
     /// When the turn began, in seconds since the Unix epoch; 0 when not known.
     pub since: u64,
     pub subagents: Vec<Subagent>,
+    pub compacting: bool,
 }
 
 /// At most `limit` bytes, cut between characters.
@@ -254,6 +263,7 @@ impl Entry {
     fn len(&self) -> usize {
         match self {
             Self::Prompt(text) | Self::Notice(text) | Self::Message { text, .. } => text.len(),
+            Self::Compacted { .. } => 0,
             Self::Tool { title, .. } => title.len(),
         }
     }
@@ -520,6 +530,13 @@ impl Conversation {
                 }
             }
             Happened::SubagentEnded(id) => self.subagents.retain(|s| s.id != id),
+            Happened::Compacting(on) => self.compacting = on,
+            Happened::Compacted { before, after } => {
+                if let Some(usage) = &mut self.usage {
+                    usage.context = after;
+                }
+                self.push(Entry::Compacted { before, after });
+            }
             Happened::Resumed => {
                 if self.phase == Phase::Ready {
                     self.phase = Phase::Working;
@@ -534,6 +551,7 @@ impl Conversation {
                 }
                 self.ran = true;
                 self.failed = false;
+                self.compacting = false;
                 if let Some(why) = why {
                     self.push(Entry::Notice(clean(&why)));
                 }

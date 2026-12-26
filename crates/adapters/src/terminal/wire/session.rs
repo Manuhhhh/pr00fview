@@ -166,6 +166,7 @@ fn entry(entry: &Entry) -> Value {
         } => json!({"tool": id, "title": title, "state": code(&TOOL_STATES, *state),
             "since": since, "took": took}),
         Entry::Notice(text) => json!({"notice": text}),
+        Entry::Compacted { before, after } => json!({"compacted": [before, after]}),
     }
 }
 
@@ -177,6 +178,11 @@ fn read_entry(value: &Value) -> Option<Entry> {
         Some(Entry::Message {
             id,
             text: text("text")?,
+        })
+    } else if let Some(held) = value["compacted"].as_array() {
+        Some(Entry::Compacted {
+            before: held.first()?.as_u64()?,
+            after: held.get(1)?.as_u64()?,
         })
     } else if let Some(id) = text("tool") {
         Some(Entry::Tool {
@@ -218,6 +224,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "session": conversation.session,
         "commands": conversation.commands.iter().map(|c| json!([c.name, c.about])).collect::<Vec<_>>(),
         "models": conversation.models.iter().map(|m| json!([m.id, m.name, m.efforts])).collect::<Vec<_>>(),
+        "compacting": conversation.compacting,
         "usage": conversation.usage.map(|u| json!([u.context, u.window, u.cost, u.five_hour, u.weekly, u.five_hour_resets, u.weekly_resets])),
         "subagents": conversation.subagents.iter().map(|s| json!([s.id, s.title, s.doing, s.since, s.command])).collect::<Vec<_>>(),
         "options": encode_options(&conversation.options),
@@ -303,6 +310,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         options: read_options(&value["options"]),
         queued: read_list(&value["queued"], |q| q.as_str().map(String::from)),
         since: value["since"].as_u64().unwrap_or(0),
+        compacting: value["compacting"] == true,
         subagents: read_list(&value["subagents"], |s| {
             Some(Subagent {
                 id: s[0].as_str()?.into(),
@@ -384,6 +392,7 @@ mod tests {
         let conversation = Conversation {
             queued: vec!["next".into()],
             since: 7,
+            compacting: true,
             subagents: vec![Subagent {
                 id: "a".into(),
                 title: "look".into(),
@@ -431,6 +440,10 @@ mod tests {
                     took: Some(4),
                 },
                 Entry::Notice("n".into()),
+                Entry::Compacted {
+                    before: 2,
+                    after: 1,
+                },
             ],
             asks: vec![Ask {
                 id: 3,
