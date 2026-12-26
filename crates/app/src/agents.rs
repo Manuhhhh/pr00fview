@@ -49,13 +49,13 @@ pub fn tell(to: u64, text: &str) -> i32 {
         Ok(told) => {
             match told {
                 Told::Left => println!(
-                    "Left in the prompt of terminal {to}. The user decides whether to send it; \
-                     do not wait for an answer."
+                    "Left in the prompt of terminal {to}: its agent reports no state. The user \
+                     decides whether to send it; do not wait for an answer."
                 ),
-                Told::Submitted => println!("Submitted to your worker in terminal {to}."),
+                Told::Submitted => println!("Submitted to the agent in terminal {to}."),
                 Told::Held => println!(
-                    "Held for your worker in terminal {to}: it is submitted by itself once its \
-                     turn is over and its prompt is empty. Do not send it again."
+                    "Held for terminal {to}: it is submitted by itself once that agent's turn \
+                     is over and its prompt is empty. Do not send it again."
                 ),
             }
             0

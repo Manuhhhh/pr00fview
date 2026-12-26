@@ -579,8 +579,9 @@ impl Service {
         open.chain(self.commands.folders()).collect()
     }
 
-    /// Writes to another agent. The message is submitted only to a worker of `from`; in any
-    /// other prompt it is left unsent: sending it is the user's.
+    /// Writes to another agent. The message is submitted by itself once that one can take
+    /// it. One whose state is unknown never says when, unless it is a worker of `from` yet
+    /// to report it: there the message is left unsent.
     fn tell(
         &mut self,
         list: &str,
@@ -603,7 +604,12 @@ impl Service {
         let message = letter(agent, from, sender.cwd().as_deref(), text);
         let to = (list.to_owned(), to);
         // Whose worker it is comes from what was recorded when it was spawned.
-        if self.spawned_by(&to, from) {
+        let reports = self
+            .terminals
+            .get(&to)
+            .and_then(|t| t.presence)
+            .is_some_and(|p| p.activity.is_some());
+        if reports || self.spawned_by(&to, from) {
             return self.hold(to, message);
         }
         self.leave(&to, &message).map(|()| agents::Told::Left)

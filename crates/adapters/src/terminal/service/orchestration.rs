@@ -119,6 +119,8 @@ pub(super) struct Message {
     to: Name,
     /// The process it was written to: a later one of the same tab gets nothing.
     serial: u64,
+    /// The agent it was written to: without it, a shell would run the text.
+    agent: Agent,
     text: String,
 }
 
@@ -401,12 +403,13 @@ impl Service {
             .any(|s| s.list == name.0 && s.tab == Some(name.1) && s.spawner == from && !s.left)
     }
 
-    /// Keeps `text` for the worker of `name` and submits it as soon as it can take it.
+    /// Keeps `text` for the agent of `name` and submits it as soon as it can take it.
     pub(super) fn hold(&mut self, name: Name, mut text: String) -> Result<agents::Told, Refusal> {
-        let terminal = self
+        let (terminal, agent) = self
             .terminals
             .get(&name)
-            .filter(|t| t.state == TabState::Live && t.presence.is_some())
+            .filter(|t| t.state == TabState::Live)
+            .and_then(|t| Some((t, t.presence?.agent)))
             .ok_or(Refusal::NoAgent)?;
         // Without it each line break is Enter.
         if !terminal.emulator.bracketed_paste() {
@@ -420,6 +423,7 @@ impl Service {
         self.messages.push(Message {
             to: name.clone(),
             serial,
+            agent,
             text,
         });
         self.submit_messages();
@@ -431,17 +435,16 @@ impl Service {
         })
     }
 
-    /// Submits what waits for workers, each under the rule of the reports: see [`Self::submit`].
+    /// Submits what waits for agents, each under the rule of the reports: see [`Self::submit`].
     /// What was for one that left or was closed is dropped.
     pub(super) fn submit_messages(&mut self) {
-        let (spawned, terminals) = (&self.spawned, &self.terminals);
+        let terminals = &self.terminals;
         self.messages.retain(|m| {
-            spawned
-                .iter()
-                .any(|s| s.list == m.to.0 && s.tab == Some(m.to.1) && !s.left)
-                && terminals
-                    .get(&m.to)
-                    .is_some_and(|t| t.serial == m.serial && t.state == TabState::Live)
+            terminals.get(&m.to).is_some_and(|t| {
+                t.serial == m.serial
+                    && t.state == TabState::Live
+                    && t.presence.is_some_and(|p| p.agent == m.agent)
+            })
         });
         let mut index = 0;
         while let Some(message) = self.messages.get(index) {
