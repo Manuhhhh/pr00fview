@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::settings::BesideView;
 use super::settings::zpx;
 use super::style::*;
+use super::terminals::agent_view::modes;
 use super::terminals::{footer_button, spinner};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
@@ -16,6 +17,7 @@ use gpui::{
 };
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::commands::{Declaration, Kind, Outcome};
+use pr00fview_core::domain::session::YOLO;
 use pr00fview_core::ports::terminal::{Command, CommandAction, CommandEntry};
 
 /// How long the end of a run stays marked.
@@ -157,7 +159,7 @@ fn phase(entry: &CommandEntry) -> Option<usize> {
 
 /// What declared commands may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Level {
+pub(in crate::ui) enum Level {
     /// None is declared, approved or run.
     Blocked,
     /// Each new or changed line waits for a yes.
@@ -182,7 +184,7 @@ impl Level {
         match self {
             Self::Blocked => tr("Bloqueado", "Blocked"),
             Self::Ask => tr("Preguntar", "Ask"),
-            Self::AllowAll => tr("Permitir todo", "Allow all"),
+            Self::AllowAll => "YOLO",
         }
     }
 
@@ -212,6 +214,52 @@ impl Level {
     }
 }
 
+/// One choice of the panel of permissions, marked when in force.
+fn choice_row(
+    id: &str,
+    name: &'static str,
+    says: &'static str,
+    color: u32,
+    chosen: bool,
+) -> gpui::Stateful<Div> {
+    row()
+        .id(SharedString::from(id.to_owned()))
+        .flex_none()
+        .gap(zpx(10.))
+        .mx(zpx(8.))
+        .mt(zpx(6.))
+        .px(zpx(10.))
+        .py(zpx(6.))
+        .rounded(zpx(6.))
+        .border_1()
+        .border_color(rgb(if chosen { color } else { ink::line() }))
+        .when(chosen, |el| el.bg(rgba((color << 8) | 0x1f)))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba((color << 8) | 0x14)))
+        .child(
+            div()
+                .text_color(rgb(color))
+                .child(if chosen { "●" } else { "○" }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_color(rgb(color)).child(name))
+                .child(
+                    div()
+                        .text_size(zpx(11.))
+                        .text_color(rgb(ink::muted()))
+                        .child(says),
+                ),
+        )
+}
+
+fn mode_name(mode: &str) -> &'static str {
+    let found = modes().into_iter().find(|m| m.0 == mode);
+    found.map_or("", |m| m.1)
+}
+
 /// Whether the yes to `entry` can be taken back now: the service keeps one that is running.
 fn revocable(entry: &CommandEntry) -> bool {
     entry.declaration.approved && !entry.run.is_some_and(|run| run.running)
@@ -223,7 +271,7 @@ impl ReviewView {
     }
 
     /// Blocked is the feature switched off, which the service obeys, and allowing all is yolo.
-    pub(super) fn choose_level(&mut self, level: Level, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn choose_level(&mut self, level: Level, cx: &mut Context<Self>) {
         let allowed = level != Level::Blocked;
         // Another window may have chosen since this one last read them.
         self.load_ai_choices();
@@ -558,6 +606,12 @@ impl ReviewView {
         let hung = entries.iter().any(|e| e.run.is_some_and(|r| r.overdue));
         let open = self.terminals.commands_open;
         let note = |text: String, color: u32| div().text_color(rgb(color)).child(text);
+        // With an integrated Claude Code on screen, the button shows and changes its mode.
+        let chat = self.footer_mode();
+        let (shown, color) = match chat {
+            Some((_, mode)) if level == Level::Ask => (mode_name(mode), level.color()),
+            _ => (level.name(), level.color()),
+        };
         let button = footer_button(
             "footer-commands",
             Icon::Server,
@@ -565,8 +619,8 @@ impl ReviewView {
             ink::muted(),
         )
         .when(open, |el| el.track_scroll(&self.terminals.commands_button))
-        .border_color(rgb(level.color()))
-        .child(note(level.name().into(), level.color()))
+        .border_color(rgb(color))
+        .child(note(shown.into(), color))
         .when_some(self.commands_mark(), |el, mark| {
             el.child(mark_view(mark, "footer-commands-mark"))
         })
@@ -608,8 +662,24 @@ impl ReviewView {
             .overflow_y_scroll();
         // With AI agents off no level can be chosen: only what still runs is listed.
         let levels = super::ai::enabled(AiFeature::Agents);
-        for each in Level::ALL.into_iter().filter(|_| levels) {
-            panel = panel.child(self.level_row(each, each == level, cx));
+        match self.footer_mode() {
+            Some((tab, chosen)) if levels => {
+                for (mode, name, about) in modes() {
+                    let color = match mode == YOLO {
+                        true => Level::AllowAll.color(),
+                        false => Level::Ask.color(),
+                    };
+                    let row = choice_row(mode, name, about, color, mode == chosen);
+                    panel = panel.child(row.on_click(cx.listener(move |v, _, _, cx| {
+                        v.choose_mode(tab, mode, cx);
+                    })));
+                }
+            }
+            _ => {
+                for each in Level::ALL.into_iter().filter(|_| levels) {
+                    panel = panel.child(self.level_row(each, each == level, cx));
+                }
+            }
         }
         let entries = &self.terminals.commands;
         let waiting: Vec<_> = entries
@@ -660,38 +730,8 @@ impl ReviewView {
     }
 
     fn level_row(&self, level: Level, chosen: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let color = level.color();
-        row()
-            .id(SharedString::from(format!("permission-{level:?}")))
-            .flex_none()
-            .gap(zpx(10.))
-            .mx(zpx(8.))
-            .mt(zpx(6.))
-            .px(zpx(10.))
-            .py(zpx(6.))
-            .rounded(zpx(6.))
-            .border_1()
-            .border_color(rgb(if chosen { color } else { ink::line() }))
-            .when(chosen, |el| el.bg(rgba((color << 8) | 0x1f)))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba((color << 8) | 0x14)))
-            .child(
-                div()
-                    .text_color(rgb(color))
-                    .child(if chosen { "●" } else { "○" }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_color(rgb(color)).child(level.name()))
-                    .child(
-                        div()
-                            .text_size(zpx(11.))
-                            .text_color(rgb(ink::muted()))
-                            .child(level.says()),
-                    ),
-            )
+        let id = format!("permission-{level:?}");
+        choice_row(&id, level.name(), level.says(), level.color(), chosen)
             .on_click(cx.listener(move |v, _, _, cx| v.choose_level(level, cx)))
     }
 

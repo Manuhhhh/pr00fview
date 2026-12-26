@@ -3076,7 +3076,11 @@ if os.path.basename(__file__) == "claude":
     send({"type": "control_response", "response": {"request_id": init["request_id"],
           "subtype": "success", "response": {}}})
     while True:
-        task = receive()["message"]["content"]
+        said = receive()
+        # A change of mode and the like ask for nothing here.
+        if "message" not in said:
+            continue
+        task = said["message"]["content"]
         if task == "ask":
             send({"type": "control_request", "request_id": "q", "request": {
                 "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "pwd"}}})
@@ -3543,6 +3547,52 @@ fn allowing_everything_answers_an_integrated_agent_until_it_is_taken_back() {
     host.send(Command::Commands(CommandAction::Yolo(false)));
     prompt(&host, "ask");
     seen.reaches(&host, "the permission again", |c| !c.asks.is_empty());
+}
+
+#[test]
+fn yolo_and_allowing_everything_are_one_setting() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Show(Some(1)));
+    let claude = |tab| AgentCommand::StartProfile {
+        tab,
+        cwd: sandbox.work(),
+        agent: Agent::ClaudeCode,
+        first: None,
+    };
+    agent(&host, claude(1));
+    let mut seen = Seen::default();
+    let mode = |c: &Conversation| c.options.mode.clone();
+    seen.reaches(&host, "the session", |c| c.phase == Phase::Ready);
+    host.send(Command::Commands(CommandAction::Yolo(true)));
+    seen.reaches(&host, "yolo", |c| mode(c).as_deref() == Some("yolo"));
+    // A new agent starts in what is in force.
+    agent(&host, claude(2));
+    host.send(Command::Show(Some(2)));
+    seen.until(&host, "yolo from the start", |s| {
+        s.conversation(2)
+            .is_some_and(|c| mode(c).as_deref() == Some("yolo"))
+    });
+    host.send(Command::Show(Some(1)));
+    let choose = |to: &str| AgentCommand::Mode {
+        tab: 1,
+        mode: to.into(),
+    };
+    agent(&host, choose("acceptEdits"));
+    seen.reaches(&host, "another mode", |c| {
+        mode(c).as_deref() == Some("acceptEdits")
+    });
+    let yolo = |s: &Seen| {
+        s.updates.iter().rev().find_map(|u| match u {
+            Update::Yolo(on) => Some(*on),
+            _ => None,
+        })
+    };
+    seen.until(&host, "nothing allowed", |s| yolo(s) == Some(false));
+    agent(&host, choose("yolo"));
+    seen.until(&host, "everything allowed", |s| yolo(s) == Some(true));
+    host.send(Command::Commands(CommandAction::Yolo(false)));
+    seen.reaches(&host, "the agent asking again", |c| mode(c).is_none());
 }
 
 #[test]

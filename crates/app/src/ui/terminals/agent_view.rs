@@ -112,7 +112,7 @@ fn choosable(name: impl Into<String>, about: impl Into<String>, act: Act) -> Cho
 }
 
 /// The permission modes offered and what they are called; none skips every permission.
-fn modes() -> [(&'static str, &'static str, &'static str); 4] {
+pub(in crate::ui) fn modes() -> [(&'static str, &'static str, &'static str); 4] {
     [
         (
             "default",
@@ -1017,9 +1017,7 @@ impl ReviewView {
             // Changed where it runs, so a turn under way goes on.
             Act::Mode(mode) => {
                 if self.terminals.link == Link::Connected {
-                    let mode = mode.into();
-                    let change = AgentCommand::Mode { tab, mode };
-                    self.terminals.command(Command::Agent(change));
+                    self.choose_mode(tab, mode, cx);
                     if typed {
                         input.update(cx, |input, cx| input.reset("", cx));
                     }
@@ -1307,6 +1305,34 @@ impl ReviewView {
         self.menu_key("escape", cx);
     }
 
+    /// The integrated Claude Code on screen and how it asks permission.
+    pub(in crate::ui) fn footer_mode(&self) -> Option<(u64, &'static str)> {
+        let tab = self.terminals.current_tab()?.id;
+        let claude = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
+        if !claude || !self.terminals.visible() {
+            return None;
+        }
+        let chosen = self.chat_talk()?.1.options.mode.clone();
+        let chosen = chosen.as_deref().unwrap_or("default");
+        let mode = modes().into_iter().find(|m| m.0 == chosen)?;
+        Some((tab, mode.0))
+    }
+
+    /// Yolo is the footer's level that allows everything; the other modes are of the tab.
+    pub(in crate::ui) fn choose_mode(&mut self, tab: u64, mode: &str, cx: &mut Context<Self>) {
+        if self.terminals.link != Link::Connected {
+            return;
+        }
+        if mode == YOLO {
+            self.choose_level(crate::ui::commands::Level::AllowAll, cx);
+        } else {
+            let mode = mode.into();
+            let change = AgentCommand::Mode { tab, mode };
+            self.terminals.command(Command::Agent(change));
+            cx.notify();
+        }
+    }
+
     /// The buttons under the box that open what can be chosen.
     fn chat_chooser(
         &self,
@@ -1559,20 +1585,12 @@ impl ReviewView {
         let claude = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
         let usage = conversation.as_ref().and_then(|c| c.usage).map(used);
         let buttons = conversation.filter(|_| claude).map(|c| {
-            let mode = c.options.mode.as_deref().unwrap_or("default");
-            let mode = modes()
-                .into_iter()
-                .find(|m| m.0 == mode)
-                .map_or("", |m| m.1);
-            let yolo = c.options.mode.as_deref() == Some(YOLO);
             let model = c.options.model.as_deref().unwrap_or("default");
             let model = c.models.iter().find(|m| m.id == model);
             let model = model.map_or(tr("Modelo", "Model").into(), |m| m.name.clone());
             let effort = c.options.effort.clone();
             let effort = effort.unwrap_or_else(|| "Effort".into());
             [
-                self.chat_chooser("agent-mode", format!("{mode} ▾"), Menu::Mode, cx)
-                    .when(yolo, |el| el.text_color(rgb(ink::red()))),
                 self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx),
                 self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx),
             ]

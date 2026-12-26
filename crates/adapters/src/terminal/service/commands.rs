@@ -298,7 +298,7 @@ impl Service {
             }
             CommandAction::Stop(id) => self.stop_command(id),
             CommandAction::Remove(id) => self.remove_command(id),
-            CommandAction::Yolo(on) => self.set_yolo(on && allowed(AiFeature::Commands)),
+            CommandAction::Yolo(on) => self.choose_yolo(on),
             CommandAction::Limit(limit) => {
                 let limit = Limit::from_stored(&limit.stored());
                 match command_store::save_limit(limit) {
@@ -378,8 +378,15 @@ impl Service {
         self.save_commands();
     }
 
+    /// Allows everything or stops, unless declared commands are switched off.
+    pub(super) fn choose_yolo(&mut self, on: bool) {
+        self.set_yolo(on && allowed(AiFeature::Commands));
+    }
+
     fn set_yolo(&mut self, on: bool) {
         self.commands.queue.set_yolo(on);
+        // The integrated agents show it as their mode.
+        self.follow_yolo();
         // Allowing everything covers what the integrated agents already wait for.
         if on {
             self.grant_agents();
@@ -397,9 +404,6 @@ impl Service {
 
     /// Yolo is on only while there is a window that shows it.
     pub(super) fn end_unseen_yolo(&mut self) {
-        if self.windows().is_empty() {
-            self.end_agent_yolo();
-        }
         if self.commands.queue.yolo() && self.windows().is_empty() {
             self.set_yolo(false);
         }

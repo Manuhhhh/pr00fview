@@ -205,16 +205,24 @@ impl Service {
         }
     }
 
-    /// Only Claude Code has modes; the change reaches the turn under way.
+    /// Only Claude Code has modes; the change reaches the turn under way. Yolo is the
+    /// footer's "allow everything": one setting, so choosing either chooses both.
     fn change_mode(&mut self, name: &Name, mode: String) {
+        let known = mode == YOLO || acp::native::claude::MODES.contains(&mode.as_str());
+        let claude = |held: &Integrated| held.agent == Agent::ClaudeCode;
+        if !known || !self.agents.get(name).is_some_and(claude) {
+            return;
+        }
+        if (mode == YOLO) != self.allows_all() {
+            self.choose_yolo(mode == YOLO);
+        }
+        if mode == YOLO {
+            return;
+        }
         let all = self.allows_all();
         let Some(held) = self.agents.get_mut(name) else {
             return;
         };
-        let known = mode == YOLO || acp::native::claude::MODES.contains(&mode.as_str());
-        if held.agent != Agent::ClaudeCode || !known {
-            return;
-        }
         let before = held.presence();
         if let Some(session) = &held.session {
             session.mode(&mode);
@@ -222,6 +230,26 @@ impl Service {
         held.conversation.options.mode = Some(mode);
         held.grant(all);
         self.changed(name, before);
+    }
+
+    /// Puts every agent with modes in yolo, or takes them out of it, as is in force.
+    pub(super) fn follow_yolo(&mut self) {
+        let all = self.allows_all();
+        let mut changed = Vec::new();
+        for (name, held) in &mut self.agents {
+            let yolo = held.conversation.options.mode.as_deref() == Some(YOLO);
+            if held.agent != Agent::ClaudeCode || yolo == all {
+                continue;
+            }
+            if let Some(session) = &held.session {
+                session.mode(if all { YOLO } else { "default" });
+            }
+            held.conversation.options.mode = all.then(|| YOLO.to_owned());
+            changed.push(name.clone());
+        }
+        for name in changed {
+            self.redraw(&name);
+        }
     }
 
     /// Answers what waits in every agent that may be granted without the user.
@@ -236,19 +264,6 @@ impl Service {
             if held.grant(all) {
                 self.changed(&name, before);
             }
-        }
-    }
-
-    /// Yolo ends with the last window, for the conversations too.
-    pub(super) fn end_agent_yolo(&mut self) {
-        let yolo = |held: &Integrated| held.conversation.options.mode.as_deref() == Some(YOLO);
-        let names = self.agents.iter().filter(|(_, held)| yolo(held));
-        let names: Vec<Name> = names.map(|(name, _)| name.clone()).collect();
-        for name in names {
-            if let Some(held) = self.agents.get_mut(&name) {
-                held.conversation.options.mode = None;
-            }
-            self.redraw(&name);
         }
     }
 
@@ -317,6 +332,7 @@ impl Service {
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
             (held.planning, held.owed) = (planning, owed);
+            self.follow_yolo();
             self.changed(&name, None);
             self.announce(&name.0, &self.planning_tabs(&name.0));
         }
@@ -397,6 +413,7 @@ impl Service {
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
                 self.announce(&name.0, &self.planning_tabs(&name.0));
                 self.changed(&name, None);
+                self.follow_yolo();
             }
             Err(error) => {
                 let why = format!("{program} could not start: {error}");

@@ -1,6 +1,6 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
-mod agent_view;
+pub(in crate::ui) mod agent_view;
 mod chat_asks;
 mod chat_select;
 mod dock;
