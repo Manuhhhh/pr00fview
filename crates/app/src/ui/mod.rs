@@ -2762,6 +2762,10 @@ impl ReviewView {
             .border_color(rgb(ink::line()))
             .text_color(rgb(ink::muted()))
             .text_size(zpx(12.))
+            .when_some(self.lsp_status(), |el, status| {
+                el.child(div().min_w_0().flex_shrink(1.).truncate().child(status))
+                    .child(separator())
+            })
             .when(wide && count > 0 && contracts, |el| {
                 el.children(self.function_counts().map(|(state, n, label)| {
                     row()

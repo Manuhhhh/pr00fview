@@ -476,6 +476,28 @@ impl ReviewView {
         .detach();
     }
 
+    /// The language servers of the workspace, for the footer; none when there are none.
+    pub(super) fn lsp_status(&self) -> Option<String> {
+        let mut states: Vec<(&str, String)> = self
+            .lsp
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                let info = self.services.external.servers.iter().find(|s| &s.id == id);
+                let name = info.map_or(id.as_str(), |s| s.name.as_str());
+                let note = match slot {
+                    Slot::Starting { .. } => tr(" (iniciando…)", " (starting…)"),
+                    Slot::Running(session) if session.problem().is_none() => "",
+                    Slot::Running(_) | Slot::Failed(_) => tr(" (falló)", " (failed)"),
+                };
+                (id.as_str(), format!("{name}{note}"))
+            })
+            .collect();
+        states.sort();
+        let states: Vec<String> = states.into_iter().map(|(_, state)| state).collect();
+        (!states.is_empty()).then(|| format!("LSP: {}", states.join(", ")))
+    }
+
     /// Takes up what the servers published and why any of them stopped.
     fn lsp_refresh(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.lsp.document.as_ref().map(|d| d.file.clone()) else {

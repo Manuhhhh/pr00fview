@@ -184,6 +184,20 @@ fn a_server_starts_only_when_allowed_for_a_file_it_handles() {
 }
 
 #[test]
+fn the_footer_names_the_servers_that_run_and_none_otherwise() {
+    gpui_platform::headless().run(|cx| {
+        let log = Arc::new(Log::default());
+        let idle = fixture(cx, Arc::new(Log::default()), true, "a.rs");
+        let view = fixture(cx, log, true, "a.demo");
+        after(cx, 300, move |cx| {
+            assert_eq!(idle.read(cx).lsp_status(), None);
+            assert_eq!(view.read(cx).lsp_status().as_deref(), Some("LSP: fake"));
+            cx.quit();
+        });
+    });
+}
+
+#[test]
 fn findings_are_marked_and_follow_the_unsaved_draft() {
     gpui_platform::headless().run(|cx| {
         let log = Arc::new(Log::default());

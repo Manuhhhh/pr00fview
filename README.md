@@ -405,6 +405,8 @@ Folders that hold no file are listed unless they are hidden, `target`, `node_mod
 Opening a file whose language server or built-in linter is missing and can be installed asks, at the bottom right,
 whether to install it, showing the command first.
 
+The left of the footer names the language servers of the workspace (**LSP: …**), and whether one is starting or failed; with none it shows nothing.
+
 A language server extension that is on underlines what it reports, red for errors and amber for
 warnings, while the file is the text it was sent. A test or property that ran shows its
 result at the right of its row: green **✓ Passed**, red **× Failed**, amber **– Skipped**, blue
@@ -676,6 +678,8 @@ The menu bar and the footer stay visible. **File › Open…** keeps the termina
 ## First run
 
 A user with nothing stored yet sees **Let's personalize your experience** before anything else: theme (palette), background, a preset made of those, the IDE you come from and how much AI. Each choice applies and is saved as you press it; **Start** or **Escape** closes the screen, and closing the window without either brings it back next time. Anyone who already has settings or saved state in the `pr00fview` folders is never asked and nothing of theirs changes. Everything stays changeable in Settings: **Palette**, **Background** and **High contrast** as always, **Layout** under **General** and **AI level** under **AI**.
+
+`pr00fview --welcome [<workspace>]` opens it again whenever you want.
 
 | Layout | When Pr00fview opens |
 | --- | --- |

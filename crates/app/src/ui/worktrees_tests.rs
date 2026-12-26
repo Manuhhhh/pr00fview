@@ -565,3 +565,22 @@ fn a_deleted_folder_without_a_branch_is_not_listed() {
         ],
     );
 }
+
+#[test]
+fn the_diff_of_a_worktree_of_the_open_project_is_not_warned_about() {
+    let agent = Path::new("/w/web-worktrees/agent");
+    run(
+        Arc::new(Repo::default()),
+        Host::default(),
+        vec![
+            step(move |v, _, cx| v.check_diff_kin(agent, cx)),
+            step(move |v, _, cx| {
+                assert!(!v.diff_elsewhere(agent, Path::new("/w/web")));
+                // A project that lists no such worktree: the warning is of use there.
+                v.root = Some("/x/other".into());
+                v.check_diff_kin(agent, cx);
+            }),
+            step(move |v, _, _| assert!(v.diff_elsewhere(agent, Path::new("/x/other")))),
+        ],
+    );
+}

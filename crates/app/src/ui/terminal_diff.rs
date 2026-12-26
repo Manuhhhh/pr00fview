@@ -123,6 +123,8 @@ pub(super) struct DiffPanel {
     pub(super) slides: usize,
     /// Folder the content belongs to.
     folder: Option<PathBuf>,
+    /// A folder outside the open project, and whether it is a worktree of its repository.
+    kin: Option<(PathBuf, PathBuf, bool)>,
     /// The other folders already read, or preloaded.
     kept: HashMap<PathBuf, Kept>,
     /// Counts the reads kept.
@@ -166,6 +168,7 @@ impl Default for DiffPanel {
             sliding: false,
             slides: 0,
             folder: None,
+            kin: None,
             kept: HashMap::new(),
             reads: 0,
             preloading: false,
@@ -430,6 +433,8 @@ impl ReviewView {
         if !diff.open && !listed {
             return;
         }
+        self.check_diff_kin(&folder, cx);
+        let diff = &mut self.terminals.diff;
         diff.epoch += 1;
         diff.loading = true;
         let epoch = diff.epoch;
@@ -651,6 +656,49 @@ impl ReviewView {
         Some(context_menu(menu.at, panel))
     }
 
+    /// Whether `folder` was found to be of something else than the project at `root`.
+    pub(in crate::ui) fn diff_elsewhere(&self, folder: &Path, root: &Path) -> bool {
+        let kin = self.terminals.diff.kin.as_ref();
+        kin.is_some_and(|(f, r, same)| !same && f == folder && r == root)
+    }
+
+    /// Asks, once per folder and project, whether a folder outside the project is another
+    /// worktree of it: its changes are the project's too.
+    pub(in crate::ui) fn check_diff_kin(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let asked = self.terminals.diff.kin.as_ref();
+        if !is_elsewhere(folder, Some(&root))
+            || asked.is_some_and(|(f, r, _)| f == folder && r == &root)
+        {
+            return;
+        }
+        // Taken as the same until answered: a warning that flashes would say nothing.
+        self.terminals.diff.kin = Some((folder.to_path_buf(), root.clone(), true));
+        let worktrees = self.services.worktrees.clone();
+        let (folder, at) = (folder.to_path_buf(), root.clone());
+        let job = cx.background_executor().spawn(async move {
+            let trees = worktrees.list(&folder).unwrap_or_default();
+            (trees.iter().any(|t| at.starts_with(&t.folder)), folder)
+        });
+        cx.spawn(async move |this, cx| {
+            let (same, folder) = job.await;
+            this.update(cx, |v, cx| {
+                let kin = &mut v.terminals.diff.kin;
+                if let Some((f, r, known)) = kin
+                    && *f == folder
+                    && *r == root
+                {
+                    *known = same;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The folder whose changes are shown, with a warning when it is not the open project.
     fn diff_folder(&self, width: f32) -> Option<Div> {
         let folder = self.terminals.diff.folder.as_deref()?;
@@ -668,7 +716,7 @@ impl ReviewView {
         let warning = self
             .root
             .as_deref()
-            .filter(|root| is_elsewhere(folder, Some(root)))
+            .filter(|root| self.diff_elsewhere(folder, root))
             .map(|root| {
                 let project = named(root);
                 localize!(

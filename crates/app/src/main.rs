@@ -172,7 +172,8 @@ fn main() {
             Err(_) => 1,
         });
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let welcome_asked = cli::welcome(&mut args);
     let files = cli::files(&args, |name| Path::new(name).is_file());
     let Some(mut mode) = files.map(cli::Mode::Open).or_else(|| cli::parse(args)) else {
         eprintln!("{}", cli::USAGE);
@@ -242,6 +243,9 @@ fn main() {
                 return;
             }
         }
+    }
+    if welcome_asked {
+        ui::ask_how_to_personalize();
     }
     // Asked before anything is written, so that a first run still looks like one.
     if verify_core::preferences::first_run() {

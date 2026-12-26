@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -63,6 +63,20 @@ pub enum CommandMode {
     Run(String),
     Stop(u64),
     List,
+}
+
+/// Takes a leading `--welcome` off, which opens the window on the first-run screen. It
+/// goes alone or before a workspace; anything else keeps it, to be refused with the usage.
+pub fn welcome(args: &mut Vec<String>) -> bool {
+    let asked = match args.as_slice() {
+        [flag] => flag == "--welcome",
+        [flag, root] => flag == "--welcome" && !root.starts_with("--"),
+        _ => false,
+    };
+    if asked {
+        args.remove(0);
+    }
+    asked
 }
 
 /// The files to open when every argument names one: what a file manager passes.
@@ -190,6 +204,24 @@ mod tests {
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn welcome_goes_alone_or_before_a_workspace() {
+        for (given, asked, left) in [
+            (&["--welcome"][..], true, &[][..]),
+            (&["--welcome", "/w"], true, &["/w"]),
+            (&["/w"], false, &["/w"]),
+            (
+                &["--welcome", "--agents"],
+                false,
+                &["--welcome", "--agents"],
+            ),
+        ] {
+            let mut args = argv(given);
+            assert_eq!(welcome(&mut args), asked, "{given:?}");
+            assert_eq!(args, argv(left));
+        }
     }
 
     #[test]
