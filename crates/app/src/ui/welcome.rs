@@ -1664,7 +1664,7 @@ mod tests {
     fn the_theme_step_shows_five_dark_over_five_light_and_the_current_one() {
         let dark = ["Pr00fview", "Ocean", "Blood", "Ember", "Moss"];
         let light = ["Linen", "Paper", "Dawn", "Sky", "Sage"];
-        assert!(theme::set_palettes(verify_core::palettes::all(None).0).is_empty());
+        assert!(theme::set_palettes(crate::built_in_palettes().0).is_empty());
         theme::choose_palette(None);
         assert_eq!(theme_rows(), [dark.to_vec(), light.to_vec()]);
         theme::choose_palette(Some("Sage"));
