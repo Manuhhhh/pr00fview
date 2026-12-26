@@ -414,13 +414,12 @@ impl ReviewView {
         self.beside_view() == crate::ui::settings::BesideView::Tasks
     }
 
-    /// Whether a task list is on screen, in either panel.
+    /// Whether a task list is on screen: the Tasks view beside the terminal.
     pub(in crate::ui) fn tasks_listed(&self) -> bool {
-        let beside = self.terminals.shown && self.terminals.diff.open && self.tasks_view();
-        beside || self.nav.shows(Panel::Terminals)
+        self.terminals.shown && self.terminals.diff.open && self.tasks_view()
     }
 
-    /// The tasks of the project of the terminal on screen, as the Terminals panel lists them.
+    /// The tasks of the project of the terminal on screen.
     pub(in crate::ui) fn project_tasks(&self, cx: &mut Context<Self>) -> Div {
         let selected = self.terminals.selected;
         let session = selected.and_then(|id| self.terminals.sessions.get(id));
@@ -486,7 +485,7 @@ impl ReviewView {
     }
 
     /// The task list of `project`, under its header: a box for each batch, so where one
-    /// ends and the next begins is plain. `place` keeps apart the ids of the two panels.
+    /// ends and the next begins is plain. `place` keeps its ids apart.
     fn task_list_view(
         &self,
         project: &Path,
@@ -741,7 +740,7 @@ impl ReviewView {
         overview.changes.get(&at.worktree).copied()
     }
 
-    fn overview_groups(&self, cx: &App) -> Vec<ProjectGroup> {
+    pub(in crate::ui) fn overview_groups(&self, cx: &App) -> Vec<ProjectGroup> {
         let overview = &self.terminals.overview;
         let query = self
             .nav
@@ -751,7 +750,7 @@ impl ReviewView {
             .trim()
             .to_lowercase();
         let sessions = self.terminals.sessions.all().iter();
-        group(sessions.filter_map(|session| {
+        let mut groups = group(sessions.filter_map(|session| {
             let at = overview.places.get(&session.cwd).cloned();
             let at = at.unwrap_or_else(|| place(&session.cwd, &[]));
             let found = [
@@ -762,7 +761,14 @@ impl ReviewView {
             .iter()
             .any(|text| text.to_lowercase().contains(&query));
             found.then_some((session.id, at))
-        }))
+        }));
+        // The project open in the window comes first; the others keep their order.
+        let open = self
+            .root
+            .as_ref()
+            .and_then(|root| overview.places.get(root));
+        groups.sort_by_key(|group| open.is_none_or(|at| at.project != group.folder));
+        groups
     }
 
     /// The close control of a header: a quiet × in line with those of the rows, seen while the
@@ -810,7 +816,6 @@ impl ReviewView {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let workers = self.worker_summaries();
         let groups = self.overview_groups(cx);
-        // The open project has its list also when none of its terminals is here.
         let searched = self
             .nav
             .field(Field::Terminals)
@@ -818,27 +823,6 @@ impl ReviewView {
             .text()
             .trim()
             .is_empty();
-        let open = self
-            .root
-            .as_ref()
-            .and_then(|root| self.terminals.overview.places.get(root))
-            .map(|at| at.project.clone())
-            .filter(|project| searched && groups.iter().all(|g| g.folder != *project));
-        if let Some(project) = open {
-            let tasks = self.task_list_view(&project, "side-batch", cx);
-            if !tasks.is_empty() {
-                rows.push(
-                    row()
-                        .px(zpx(12.))
-                        .h(zpx(28.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(ink::white()))
-                        .child(folder_name(&project))
-                        .into_any_element(),
-                );
-                rows.extend(tasks);
-            }
-        }
         for (at, project) in groups.into_iter().enumerate() {
             let sessions = project.worktrees.iter().flat_map(|w| w.sessions.clone());
             let ids: Vec<u64> = sessions.collect();
@@ -872,7 +856,6 @@ impl ReviewView {
                     .children(self.group_close(element, key, ids, cx))
                     .into_any_element(),
             );
-            rows.extend(self.task_list_view(&project.folder, "side-batch", cx));
             // A worker goes under its orchestrator, whatever folder it works in.
             let sessions = &self.terminals.sessions;
             let arranged = arrange(&project, |id| sessions.orchestrator(id));

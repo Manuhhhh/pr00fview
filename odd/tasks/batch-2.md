@@ -53,6 +53,8 @@ Decisions (2026-12-25, user):
 - **S38.** "quiero que salga un circulo en diff tasks o commmands cuando algo cambia en alguno de esos paneles." Assumption: a dot on the button of a view that is not on screen, when what it shows changes; opening the view removes it.
 - **S39.** "Y que arriba se note claramente quien es el orquestador , en el titulo de la ventana y con coloresy quienes los workers" (screenshot: the tab bar of a session). So: the tabs of the bar and the window title tell the orchestrator from its workers, with color and not only color.
 - **S40.** "El objetivo es paralelizar, que el ide le deje claro al agente que mientras se revisa un report se puedan crear nuevos worktrees con implementaciones en progreso". So: what Pr00fview tells an orchestrator (the report notice, spawn and wait output, agent instructions) says to keep spawning pending work while a report is reviewed.
+- **S41.** "que en sessions de la barra lateral no se vean las tareas."
+- **S42.** "tambien quiero que figuren arriba del todo las sesiones del proyecto seleccionado actualmente". So: in the side Sessions panel the group of the open project is first.
 
 ## Tasks
 
@@ -86,6 +88,7 @@ Wave A (independent):
 - T30 (S29, S33) worker. running on feat/lighter-task-polling: cost and marks found by the verification of T25
 - T31 (S38) worker. waits for T30, which changes the same polling
 - T33 (user, directly to a worker: every agent message is submitted by itself) on feat/auto-send: to review
+- T35 (S41, S42) inline. done, in develop
 
 Wave B:
 - T4 (S4) done, in develop
@@ -141,3 +144,5 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S38.
 - 2026-12-26 (user, verbatim): the request quoted in S39.
 - 2026-12-26 (user, verbatim): the request quoted in S40.
+- 2026-12-26 (user, verbatim): the request quoted in S41.
+- 2026-12-26 (user, verbatim): the request quoted in S42.

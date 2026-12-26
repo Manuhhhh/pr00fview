@@ -18,7 +18,6 @@ mod view;
 
 use super::ai::Starter;
 use super::keys;
-use super::navigation::Panel;
 use super::windows;
 use super::windows::WindowRef;
 use super::*;

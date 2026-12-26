@@ -2653,3 +2653,29 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
         .detach();
     });
 }
+
+#[test]
+fn the_sessions_of_the_open_project_are_listed_first() {
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        connected(v, cx);
+        let project = PathBuf::from("/w/web");
+        v.assume_tasks(
+            &[
+                at("/w/api", "/w/api", "main"),
+                at("/w/web", "/w/web", "main"),
+            ],
+            &project,
+            TaskList::default(),
+        );
+        let listed = |v: &ReviewView, cx: &Context<ReviewView>| {
+            let groups = v.overview_groups(cx);
+            groups.into_iter().map(|g| g.folder).collect::<Vec<_>>()
+        };
+        for open in ["/w/web", "/w/api"] {
+            v.root = Some(open.into());
+            assert_eq!(listed(v, cx).first(), Some(&PathBuf::from(open)));
+            assert_eq!(listed(v, cx).len(), 2);
+        }
+    });
+}
