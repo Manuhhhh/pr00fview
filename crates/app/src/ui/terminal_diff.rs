@@ -415,7 +415,9 @@ impl ReviewView {
         self.poll_git_changes(cx);
         self.poll_files(cx);
         // The branches the header and the terminals are named after.
-        self.load_trees(cx);
+        if !self.selector.reading {
+            self.read_trees(true, cx);
+        }
     }
 
     pub(super) fn load_terminal_diff(&mut self, cx: &mut Context<Self>) {

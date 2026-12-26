@@ -50,6 +50,8 @@ pub(super) struct Claude {
     said: bool,
     next: u64,
     pending: HashMap<u64, (String, Value)>,
+    /// The permission that waits to leave plan mode.
+    plan: Option<u64>,
     usage: Usage,
 }
 
@@ -123,6 +125,9 @@ impl Claude {
         let title = format!("{name}\n{input}");
         self.next += 1;
         self.pending.insert(self.next, (id.into(), input.clone()));
+        if name == "ExitPlanMode" {
+            self.plan = Some(self.next);
+        }
         Ok(Action::Tell(Happened::Asked(Ask {
             id: self.next,
             title,
@@ -351,6 +356,9 @@ impl Protocol for Claude {
             Input::Answer(ask, choice) => {
                 if let Some((id, input)) = self.pending.remove(&ask) {
                     out.push(permission(&id, (choice == "allow").then_some(input)));
+                    if self.plan == Some(ask) && choice == "allow" {
+                        out.push(Action::Tell(Happened::ModeEnded));
+                    }
                 }
             }
             Input::Frame(frame) => self.frame(frame, &mut out)?,

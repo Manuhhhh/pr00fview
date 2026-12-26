@@ -2860,6 +2860,11 @@ fn the_commands_of_claude_start_over_continue_and_change_the_model() {
                     write("/model", cx);
                     v.send_prompt(cx);
                     assert!(v.menu_key("enter", cx));
+                    // Writing something else closes a list, so Enter sends what was written.
+                    write("/model", cx);
+                    v.send_prompt(cx);
+                    write("hello", cx);
+                    assert!(!v.menu_key("enter", cx));
                     // The agent's own command is written first, then sent as it is.
                     write("/rev", cx);
                     assert!(v.menu_key("tab", cx));

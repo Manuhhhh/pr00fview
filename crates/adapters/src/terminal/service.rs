@@ -131,7 +131,7 @@ struct Terminal {
     /// Process that received the planning instruction, never inherited by a new agent.
     planning: Option<pty::Front>,
     /// What a change of planning made while it worked still has to write in its draft.
-    planning_owed: Option<&'static str>,
+    planning_owed: Option<(pty::Front, &'static str)>,
     records: Records,
     /// What the windows were last told.
     presence: Option<Presence>,
@@ -774,6 +774,10 @@ impl Service {
         let reset = terminal.planning.is_some() && terminal.planning != terminal.instance;
         if reset {
             terminal.planning = None;
+        }
+        // Nothing is owed to an agent that left.
+        let owed = terminal.planning_owed.map(|(instance, _)| instance);
+        if owed.is_some() && owed != terminal.instance {
             terminal.planning_owed = None;
         }
         if presence != terminal.presence {

@@ -17,6 +17,9 @@ const HISTORY: u64 = 4 * 1024 * 1024;
 
 /// Where Claude Code keeps what it says in `folder`, under its configuration folder `config`.
 fn place(config: &Path, folder: &Path) -> PathBuf {
+    // Claude Code names it after the folder without links.
+    #[cfg(unix)]
+    let folder = &folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
     let name: String = folder
         .to_string_lossy()
         .chars()
@@ -50,7 +53,14 @@ fn lines(file: &mut File, start: u64, length: u64) -> Vec<Value> {
 
 /// What the user typed, when this line holds that and not what the program added.
 fn prompt(line: &Value) -> Option<String> {
-    if line["type"] != "user" || line["isMeta"] == true || line["isSidechain"] == true {
+    // What the program wrote in the user's place is not theirs.
+    let added = [
+        "isMeta",
+        "isSidechain",
+        "isCompactSummary",
+        "isVisibleInTranscriptOnly",
+    ];
+    if line["type"] != "user" || added.iter().any(|flag| line[*flag] == true) {
         return None;
     }
     let content = &line["message"]["content"];
@@ -64,9 +74,25 @@ fn prompt(line: &Value) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
     };
-    // Commands and notices are written as tags.
-    let typed = !text.trim().is_empty() && !text.trim_start().starts_with('<');
+    let said = text.trim_start();
+    if said.starts_with("<command-") {
+        return command(&text);
+    }
+    // Notices are written as tags.
+    let typed =
+        !said.is_empty() && !said.starts_with('<') && !said.starts_with("[Request interrupted");
     typed.then_some(text)
+}
+
+/// A slash command as it was typed, from the tags it is written with.
+fn command(text: &str) -> Option<String> {
+    let tagged = |tag: &str| {
+        let (_, rest) = text.split_once(&format!("<{tag}>"))?;
+        Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
+    };
+    let name = tagged("command-name").filter(|name| name.starts_with('/'))?;
+    let typed = format!("{name} {}", tagged("command-args").unwrap_or_default());
+    Some(typed.trim_end().to_owned())
 }
 
 fn title(path: &Path) -> Option<String> {
@@ -74,7 +100,11 @@ fn title(path: &Path) -> Option<String> {
     let size = file.metadata().ok()?.len();
     let end = lines(&mut file, size.saturating_sub(PEEK), PEEK);
     let named = end.iter().rev().find_map(|line| line["aiTitle"].as_str());
-    let first = || lines(&mut file, 0, PEEK).iter().find_map(prompt);
+    // Further in when it starts with something long, such as a picture.
+    let first = || {
+        let near = lines(&mut file, 0, PEEK).iter().find_map(prompt);
+        near.or_else(|| lines(&mut file, 0, HISTORY).iter().find_map(prompt))
+    };
     named.map(String::from).or_else(first).map(|title| {
         let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
         line.chars().take(120).collect()
@@ -175,10 +205,13 @@ mod tests {
         fs::create_dir_all(&kept).unwrap();
         let said = [
             r#"{"type":"user","isMeta":true,"message":{"content":"hidden"}}"#,
-            r#"{"type":"user","message":{"content":"<command-name>x</command-name>"}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"Summary"}}"#,
+            r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"user","message":{"content":"<system-reminder>x</system-reminder>"}}"#,
             r#"{"type":"user","message":{"content":"Fix  the\nbug"}}"#,
             r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"On it"},{"type":"tool_use","id":"t","name":"Bash"}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/review</command-name><command-args>this</command-args>"}}"#,
         ]
         .join("\n");
         fs::write(kept.join("one.jsonl"), &said).unwrap();
@@ -196,8 +229,12 @@ mod tests {
         );
         assert_eq!(told[0], Happened::Recalled("Fix  the\nbug".into()));
         assert!(matches!(&told[1], Happened::Said { text, .. } if text == "On it"));
-        assert!(matches!(
+        assert_eq!(
             told.last(),
+            Some(&Happened::Recalled("/review this".into()))
+        );
+        assert!(matches!(
+            told.get(told.len() - 2),
             Some(Happened::Tool {
                 state: Some(ToolState::Done),
                 ..

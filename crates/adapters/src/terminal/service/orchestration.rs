@@ -218,7 +218,10 @@ impl Service {
             // Turned back before it was written, there is nothing to say.
             terminal.planning_owed = match terminal.planning_owed.take() {
                 Some(_) => None,
-                None => busy.then_some(text),
+                None => terminal
+                    .instance
+                    .filter(|_| busy)
+                    .map(|instance| (instance, text)),
             };
             terminal.planning = if on { terminal.instance } else { None };
         }
@@ -230,12 +233,12 @@ impl Service {
         let owed: Vec<_> = self
             .terminals
             .iter()
-            .filter_map(|(name, t)| Some((name.clone(), t.planning_owed?)))
+            .filter_map(|(name, t)| Some((name.clone(), t.planning_owed?.1)))
             .collect();
         for (name, text) in owed {
             self.probe(&name);
             let free = self.terminals.get(&name).is_some_and(|t| {
-                t.planning_owed == Some(text)
+                t.planning_owed.is_some_and(|owed| owed.1 == text)
                     && !matches!(t.presence.and_then(|p| p.activity), Some(Activity::Working))
             });
             if free

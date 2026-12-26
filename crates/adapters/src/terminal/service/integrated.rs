@@ -122,6 +122,22 @@ impl Service {
             return;
         }
         let (agent, cwd) = (held.agent, held.cwd.clone());
+        // A first prompt still to be given goes to the new one.
+        let first = held.first.clone();
+        // Looked for before anything ends: a conversation is not lost to an agent that
+        // cannot start.
+        let program = agent.command();
+        let missing = if !cwd.is_dir() {
+            Some(Fault::MissingFolder(cwd.clone()))
+        } else {
+            executable(&endpoint::shell_env(&self.env), program)
+                .err()
+                .map(|error| Fault::Service(format!("{program} could not start: {error}")))
+        };
+        if let Some(missing) = missing {
+            self.send(id, &Update::Failed(missing));
+            return;
+        }
         let claude = agent == Agent::ClaudeCode;
         // Only Claude Code takes these; others just begin again.
         let resume = resume.filter(|_| claude);
@@ -147,7 +163,7 @@ impl Service {
         conversation.session = resume;
         conversation.options = options;
         self.close_agent(&name);
-        self.start_agent(id, name.clone(), &cwd, agent, None, &chosen);
+        self.start_agent(id, name.clone(), &cwd, agent, first, &chosen);
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
             self.changed(&name, None);

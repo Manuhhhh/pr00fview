@@ -138,6 +138,8 @@ pub enum Happened {
         commands: Vec<Slash>,
         models: Vec<Model>,
     },
+    /// The agent left the permission mode it was started in, as when a plan is accepted.
+    ModeEnded,
     /// What the user had sent, in a conversation that is continued.
     Recalled(String),
     /// The id it keeps the conversation under, to continue it later.
@@ -262,7 +264,19 @@ impl Conversation {
             Happened::Session(id) if id.len() <= MAX_LABEL => self.session = Some(id),
             Happened::Session(_) => {}
             Happened::Recalled(text) => self.push(Entry::Prompt(clean(&text))),
-            Happened::Usage(usage) => self.usage = Some(usage),
+            // What a report does not say stays: a continued conversation starts a new process.
+            Happened::Usage(usage) => {
+                let old = self.usage.unwrap_or_default();
+                let kept = |new: u64, old: u64| if new > 0 { new } else { old };
+                self.usage = Some(Usage {
+                    context: kept(usage.context, old.context),
+                    window: kept(usage.window, old.window),
+                    cost: kept(usage.cost, old.cost),
+                    five_hour: usage.five_hour.or(old.five_hour),
+                    weekly: usage.weekly.or(old.weekly),
+                });
+            }
+            Happened::ModeEnded => self.options.mode = None,
             Happened::Asked(_) if self.asks.len() >= MAX_ASKS => {}
             Happened::Withdrawn(id) => self.asks.retain(|ask| ask.id != id),
             Happened::Ready => self.phase = Phase::Ready,
@@ -408,6 +422,15 @@ mod tests {
         assert_eq!(conversation.models[0].id, "sonnet");
         assert_eq!(conversation.session.as_deref(), Some("one"));
         assert_eq!(conversation.usage.map(|u| u.window), Some(20));
+        conversation.apply(Happened::Usage(Usage {
+            context: 11,
+            ..Usage::default()
+        }));
+        let usage = conversation.usage.unwrap_or_default();
+        assert_eq!((usage.context, usage.window, usage.cost), (11, 20, 30));
+        conversation.options.mode = Some("plan".into());
+        conversation.apply(Happened::ModeEnded);
+        assert_eq!(conversation.options.mode, None);
     }
 
     fn ready() -> Conversation {

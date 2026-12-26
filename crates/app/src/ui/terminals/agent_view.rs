@@ -26,19 +26,31 @@ pub(in crate::ui) struct Talks {
     pub(super) shown: Option<(u64, Arc<Conversation>)>,
     /// What is being written for each tab.
     pub(in crate::ui) prompts: HashMap<u64, Entity<Editor>>,
-    /// What the agent said in the conversation on screen, read as Markdown.
-    read: HashMap<String, Rc<Vec<Block>>>,
+    /// What the agent said in the conversation on screen, read as Markdown: by the place
+    /// of its entry, with the text that was read.
+    read: HashMap<usize, (String, Rc<Vec<Block>>)>,
+    /// Messages are being read off the window's thread.
+    reading: bool,
     /// The groups of tools shown whole, by the id of their first one.
     open: HashSet<String>,
     scroll: ScrollHandle,
     /// The list open over the box, and the row the keys are on.
-    pub(in crate::ui) menu: Option<Menu>,
-    pub(in crate::ui) chosen: usize,
+    menu: Option<Opened>,
+    /// The row the keys are on, and the text it was chosen for.
+    chosen: (usize, String),
     /// The text whose commands the user closed with Escape.
     hidden: Option<String>,
     /// The conversations that can be continued, as last read.
     past: Vec<Past>,
     menu_scroll: ScrollHandle,
+}
+
+/// A list opened with a button or a command: it belongs to its tab and to what the box
+/// held then, so writing or changing tab closes it.
+struct Opened {
+    tab: u64,
+    draft: String,
+    menu: Menu,
 }
 
 /// A list opened over the box. The commands of what is typed need none.
@@ -152,7 +164,10 @@ fn commands(c: &Conversation, typed: &str) -> Vec<Choosable> {
         .filter(holds)
         .collect();
     // Those that start with what was typed go first.
-    rows.sort_by_key(|row| !row.name[1..].to_lowercase().starts_with(&typed));
+    rows.sort_by_key(|row| {
+        let name = row.name[1..].to_lowercase();
+        (name != typed, !name.starts_with(&typed))
+    });
     rows
 }
 
@@ -288,22 +303,55 @@ impl ReviewView {
                 .detach();
             input
         });
-        let markdown = self.services.markdown;
-        let mut known = std::mem::take(&mut self.terminals.talks.read);
-        self.terminals.talks.read = conversation
+        self.terminals.talks.shown = Some((tab, conversation));
+        self.read_messages(cx);
+    }
+
+    /// Reads as Markdown, one batch at a time, the messages on screen that changed.
+    fn read_messages(&mut self, cx: &mut Context<Self>) {
+        let talks = &mut self.terminals.talks;
+        let Some((_, conversation)) = &talks.shown else {
+            return;
+        };
+        if talks.reading {
+            return;
+        }
+        let stale: Vec<(usize, String)> = conversation
             .entries
             .iter()
-            .filter_map(|entry| match entry {
-                Entry::Message { text, .. } => Some(text),
+            .enumerate()
+            .filter_map(|(at, entry)| match entry {
+                Entry::Message { text, .. } => Some((at, text)),
                 _ => None,
             })
-            .map(|text| {
-                let blocks = known.remove(text);
-                let blocks = blocks.unwrap_or_else(|| Rc::new(markdown(text)));
-                (text.clone(), blocks)
-            })
+            .filter(|(at, text)| talks.read.get(at).is_none_or(|read| read.0 != **text))
+            .map(|(at, text)| (at, text.clone()))
             .collect();
-        self.terminals.talks.shown = Some((tab, conversation));
+        if stale.is_empty() {
+            return;
+        }
+        talks.reading = true;
+        let markdown = self.services.markdown;
+        let read = cx.background_executor().spawn(async move {
+            let read = stale.into_iter().map(|(at, text)| {
+                let blocks = markdown(&text);
+                (at, text, blocks)
+            });
+            read.collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |v, cx| {
+                v.terminals.talks.reading = false;
+                for (at, text, blocks) in read {
+                    v.terminals.talks.read.insert(at, (text, Rc::new(blocks)));
+                }
+                v.read_messages(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether the keys go into the prompt of the agent on screen.
@@ -371,7 +419,8 @@ impl ReviewView {
             true => format!("✓ {name}"),
             false => name.to_owned(),
         };
-        match talks.menu {
+        let draft = input.read(cx).text();
+        match self.chat_opened(tab, draft) {
             Some(Menu::Resume) => talks
                 .past
                 .iter()
@@ -420,17 +469,37 @@ impl ReviewView {
         }
     }
 
+    /// The list opened in `tab` while its box still holds what it held then.
+    fn chat_opened(&self, tab: u64, draft: &str) -> Option<Menu> {
+        let opened = self.terminals.talks.menu.as_ref()?;
+        (opened.tab == tab && opened.draft == draft).then_some(opened.menu)
+    }
+
+    /// The row the keys are on; the first one once something else is typed.
+    fn chosen(&self, draft: &str) -> usize {
+        let chosen = &self.terminals.talks.chosen;
+        match chosen.1 == draft {
+            true => chosen.0,
+            false => 0,
+        }
+    }
+
     pub(in crate::ui) fn chat_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        let Some((tab, _, input)) = self.chat_talk() else {
+            return;
+        };
+        let draft = input.read(cx).text().to_owned();
+        let menu = (self.chat_opened(tab, &draft) != Some(menu)).then_some(menu);
         let talks = &mut self.terminals.talks;
-        talks.menu = (talks.menu != Some(menu)).then_some(menu);
-        talks.chosen = 0;
+        talks.menu = menu.map(|menu| Opened { tab, draft, menu });
+        talks.chosen = Default::default();
         cx.notify();
         let folder = self.terminals.current_tab().and_then(|tab| {
             let mut all = self.terminals.sessions.all().iter();
             let session = all.find(|s| s.tabs.iter().any(|t| t.id == tab.id))?;
             Some(session.cwd.clone())
         });
-        let (Some(folder), Some(Menu::Resume)) = (folder, self.terminals.talks.menu) else {
+        let (Some(folder), Some(Menu::Resume)) = (folder, menu) else {
             return;
         };
         self.terminals.talks.past.clear();
@@ -457,9 +526,8 @@ impl ReviewView {
         if rows.is_empty() {
             return false;
         }
-        let at = at
-            .unwrap_or(self.terminals.talks.chosen)
-            .min(rows.len() - 1);
+        let at = at.unwrap_or_else(|| self.chosen(input.read(cx).text()));
+        let at = at.min(rows.len() - 1);
         let act = rows.swap_remove(at).act;
         let typed = input.read(cx).text().starts_with('/');
         let restart = match act {
@@ -502,7 +570,7 @@ impl ReviewView {
             input.update(cx, |input, cx| input.reset("", cx));
         }
         self.terminals.talks.menu = None;
-        self.terminals.talks.chosen = 0;
+        self.terminals.talks.chosen = Default::default();
         self.terminals.talks.scroll.scroll_to_bottom();
         cx.notify();
         true
@@ -511,26 +579,32 @@ impl ReviewView {
     /// The keys a shown list takes before the box does.
     pub(in crate::ui) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let rows = self.chat_rows(cx).len();
-        let talks = &mut self.terminals.talks;
-        if rows == 0 && talks.menu.is_none() {
+        let Some((tab, _, input)) = self.chat_talk() else {
+            return false;
+        };
+        let draft = input.read(cx).text().to_owned();
+        let open = self.chat_opened(tab, &draft).is_some();
+        if rows == 0 && !open {
             return false;
         }
+        let chosen = self.chosen(&draft).min(rows.saturating_sub(1));
+        let talks = &mut self.terminals.talks;
         match key {
-            "up" if rows > 0 => talks.chosen = (talks.chosen.min(rows - 1) + rows - 1) % rows,
-            "down" if rows > 0 => talks.chosen = (talks.chosen + 1) % rows,
+            "up" if rows > 0 => talks.chosen = ((chosen + rows - 1) % rows, draft),
+            "down" if rows > 0 => talks.chosen = ((chosen + 1) % rows, draft),
             "enter" | "tab" if rows > 0 => return self.chat_choose(None, cx),
             "escape" => {
-                if talks.menu.take().is_none() {
-                    let input = self.chat_talk().map(|(.., input)| input);
-                    let text = input.map(|i| i.read(cx).text().to_owned());
-                    self.terminals.talks.hidden = text;
+                if open {
+                    talks.menu = None;
+                } else {
+                    talks.hidden = Some(draft);
                 }
-                self.terminals.talks.chosen = 0;
+                talks.chosen = Default::default();
             }
             _ => return false,
         }
         let talks = &self.terminals.talks;
-        talks.menu_scroll.scroll_to_item(talks.chosen);
+        talks.menu_scroll.scroll_to_item(talks.chosen.0);
         cx.notify();
         true
     }
@@ -538,11 +612,13 @@ impl ReviewView {
     /// The list over the box.
     fn chat_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let rows = self.chat_rows(cx);
-        let talks = &self.terminals.talks;
-        if rows.is_empty() && talks.menu.is_none() {
+        let (tab, _, input) = self.chat_talk()?;
+        let draft = input.read(cx).text();
+        if rows.is_empty() && self.chat_opened(tab, draft).is_none() {
             return None;
         }
-        let chosen = talks.chosen.min(rows.len().saturating_sub(1));
+        let chosen = self.chosen(draft).min(rows.len().saturating_sub(1));
+        let talks = &self.terminals.talks;
         let none = rows.is_empty().then(|| {
             div().px(zpx(10.)).py(zpx(6.)).child(note(
                 tr("No hay nada para elegir", "Nothing to choose"),
@@ -664,7 +740,7 @@ impl ReviewView {
             .child(row().flex_wrap().gap(zpx(8.)).children(choices))
     }
 
-    fn said(&self, at: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
+    fn said(&self, at: usize, place: usize, group: &[Entry], cx: &mut Context<Self>) -> AnyElement {
         match &group[0] {
             Entry::Prompt(text) => div()
                 .flex()
@@ -684,10 +760,15 @@ impl ReviewView {
             Entry::Message { text, .. } => div()
                 .id(("agent-message", at))
                 .min_w_0()
-                .child(match self.terminals.talks.read.get(text) {
-                    Some(blocks) => markdown::message(self, at, blocks),
-                    None => div().child(text.clone()),
-                })
+                .child(
+                    match self.terminals.talks.read.get(&place).filter(|read| {
+                        // While it grows, what was read of its start stands.
+                        text.starts_with(&read.0)
+                    }) {
+                        Some((_, blocks)) => markdown::message(self, at, blocks),
+                        None => div().child(text.clone()),
+                    },
+                )
                 .into_any_element(),
             Entry::Tool { id, .. } => {
                 let open = self.terminals.talks.open.contains(id);
@@ -739,6 +820,7 @@ impl ReviewView {
     ) -> Div {
         let focus = input.focus_handle(cx);
         let text = input.read(cx).text().to_owned();
+        let claude_tab = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
         let lines = text.split('\n').count().clamp(2, 10) as f32;
         let round = |id: &'static str, mark: Icon, color: u32| {
             row()
@@ -839,10 +921,13 @@ impl ReviewView {
                                         .top_0()
                                         .left(zpx(4.))
                                         .text_color(rgb(ink::muted()))
-                                        .child(tr(
-                                            "Escribe / para ver los comandos",
-                                            "Type / for commands",
-                                        )),
+                                        .child(match claude_tab {
+                                            true => tr(
+                                                "Escribe / para ver los comandos",
+                                                "Type / for commands",
+                                            ),
+                                            false => tr("Escribe al agente", "Write to the agent"),
+                                        }),
                                 )
                             })
                             .child(input.clone()),
@@ -894,9 +979,14 @@ impl ReviewView {
         }
         let entries = conversation.map_or(&[][..], |c| &c.entries);
         let empty = entries.is_empty();
+        let mut place = 0;
         let said: Vec<Div> = groups(entries)
             .enumerate()
-            .map(|(at, group)| column(self.said(at, group, cx)))
+            .map(|(at, group)| {
+                let said = column(self.said(at, place, group, cx));
+                place += group.len();
+                said
+            })
             .collect();
         let asks: Vec<Div> = conversation
             .iter()

@@ -49,6 +49,8 @@ pub(super) struct Selector {
     pub(super) trees: Vec<Worktree>,
     /// The one the open folder is in.
     pub(super) here: Option<usize>,
+    /// The worktrees are being read; another read waits for it.
+    pub(super) reading: bool,
     /// Their folders without links, in the order of `trees`.
     real: Vec<PathBuf>,
     /// Entry chosen with the arrows; `trees.len()` is «Manage worktrees…».
@@ -140,13 +142,23 @@ impl ReviewView {
     }
 
     pub(super) fn load_trees(&mut self, cx: &mut Context<Self>) {
+        self.read_trees(false, cx);
+    }
+
+    /// With `polled`, a failed read keeps what is known instead of naming no branch.
+    pub(super) fn read_trees(&mut self, polled: bool, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
         let worktrees = self.services.worktrees.clone();
         let workspace = self.workspace;
+        self.selector.reading = true;
         let task = cx.background_executor().spawn(async move {
-            let mut trees = worktrees.list(&root).unwrap_or_default();
+            let listed = worktrees.list(&root);
+            if polled && listed.is_err() {
+                return None;
+            }
+            let mut trees = listed.unwrap_or_default();
             trees.retain(|tree| !tree.missing);
             // The open folder may be below one, or reached through a link.
             let real = |folder: &std::path::Path| {
@@ -154,11 +166,15 @@ impl ReviewView {
             };
             let folders: Vec<_> = trees.iter().map(|tree| real(&tree.folder)).collect();
             let here = deepest(&real(&root), folders.iter());
-            (trees, folders, here)
+            Some((trees, folders, here))
         });
         cx.spawn(async move |this, cx| {
-            let (trees, folders, here) = task.await;
+            let read = task.await;
             this.update(cx, |this, cx| {
+                this.selector.reading = false;
+                let Some((trees, folders, here)) = read else {
+                    return;
+                };
                 if this.workspace != workspace {
                     return;
                 }
