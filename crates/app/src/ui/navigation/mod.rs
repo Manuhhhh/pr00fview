@@ -1047,9 +1047,7 @@ impl ReviewView {
         }
         // Nothing behind the first-run screen may act.
         if self.welcome_open() {
-            if typed.key == "escape" {
-                self.finish_welcome(window, cx);
-            }
+            self.welcome_key(&typed.key, window, cx);
             window.prevent_default();
             cx.stop_propagation();
             return;

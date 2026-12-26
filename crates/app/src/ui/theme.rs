@@ -323,14 +323,25 @@ pub fn choose_palette(name: Option<&str>) {
             .cloned()
     });
     let colors = found.map(|p| p.colors).unwrap_or_default();
+    let (roles, variables, base) = resolve(&colors, high_contrast());
+    ROLE_COLORS.set(roles);
+    VARIABLE_COLORS.set(variables);
+    BASE.set(base);
+}
+
+/// The colors of the interface, the variables and the look that `colors` give.
+fn resolve(
+    colors: &[(String, String)],
+    strong: bool,
+) -> ([u32; ROLES.len()], [u32; 8], Appearance) {
     let mut roles = ROLES.map(|r| r.1);
     let mut variables = VARIABLES;
     let mut ignored = Appearance::DEFAULT;
     // Roles first: the editor and the terminal start from them.
-    for (key, value) in &colors {
+    for (key, value) in colors {
         recolor(&mut roles, &mut variables, &mut ignored, key, value);
     }
-    let strong = high_contrast().then(|| strongest(roles[Role::page as usize]));
+    let strong = strong.then(|| strongest(roles[Role::page as usize]));
     if let Some(ink) = strong {
         for (role, percent) in [
             (Role::text, 100),
@@ -353,7 +364,7 @@ pub fn choose_palette(name: Option<&str>) {
     base.editor.current_line = role(Role::selected);
     base.terminal.background = page;
     base.terminal.text = role(Role::text);
-    for (key, value) in &colors {
+    for (key, value) in colors {
         recolor(
             &mut roles.clone(),
             &mut variables.clone(),
@@ -372,9 +383,51 @@ pub fn choose_palette(name: Option<&str>) {
             *color = legible(*color, page);
         }
     }
-    ROLE_COLORS.set(roles);
-    VARIABLE_COLORS.set(variables);
-    BASE.set(base);
+    (roles, variables, base)
+}
+
+/// The colors a small drawing of the window is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swatch {
+    pub page: u32,
+    pub panel: u32,
+    pub line: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub syntax: [u32; 9],
+    pub terminal: u32,
+    pub terminal_text: u32,
+}
+
+impl Swatch {
+    fn new(roles: &[u32], look: &Appearance) -> Self {
+        Self {
+            page: look.editor.background,
+            panel: roles[Role::panel as usize],
+            line: roles[Role::line as usize],
+            text: look.editor.text,
+            muted: roles[Role::muted as usize],
+            syntax: look.editor.syntax,
+            terminal: look.terminal.background,
+            terminal_text: look.terminal.text,
+        }
+    }
+
+    /// The window as it is drawn now, hand-chosen colors included.
+    pub fn current() -> Self {
+        ROLE_COLORS.with_borrow(|roles| Self::new(roles, &self::current()))
+    }
+
+    /// The window as the palette `name` would draw it, without choosing it.
+    pub fn of(name: Option<&str>, strong: bool) -> Self {
+        let colors = PALETTES.with_borrow(|p| {
+            let all = p.installed.iter().chain(&p.custom);
+            let found = all.into_iter().find(|p| Some(p.name.as_str()) == name);
+            found.map(|p| p.colors.clone()).unwrap_or_default()
+        });
+        let (roles, _, look) = resolve(&colors, strong);
+        Self::new(&roles, &look)
+    }
 }
 
 /// Applies one color of a palette: `ui.<role>`, `ui.variable1` to `ui.variable8`, or a key of
@@ -1240,6 +1293,69 @@ mod tests {
         choose_palette(None);
         set_palettes(Vec::new());
         set(Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn every_built_in_theme_names_its_colors_and_keeps_text_readable() {
+        let (themes, problems) = verify_core::palettes::all(None);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(themes.len() >= 9, "{}", themes.len());
+        // What the interface derives from these is not named by a theme.
+        let derived = [
+            "editor.background",
+            "editor.text",
+            "editor.cursor",
+            "editor.line-number",
+            "editor.current-line",
+            "editor.diff-selection",
+            "terminal.text",
+            "terminal.background",
+        ];
+        let mut needed: Vec<String> = ROLES.iter().map(|r| format!("ui.{}", r.0)).collect();
+        needed.extend((1..=8).map(|n| format!("ui.variable{n}")));
+        let drawn = Appearance::color_keys().into_iter();
+        needed.extend(drawn.filter(|key| !derived.contains(&key.as_str())));
+        for theme in themes {
+            let name = &theme.name;
+            for key in &needed {
+                let named = theme.colors.iter().any(|c| c.0 == *key);
+                assert!(named, "{name} does not name {key}");
+            }
+            let (roles, _, look) = resolve(&theme.colors, false);
+            let role = |role: Role| roles[role as usize];
+            let surfaces = [Role::page, Role::panel, Role::selected, Role::card];
+            for under in surfaces.map(role) {
+                for ink in [Role::text, Role::white].map(role) {
+                    assert!(
+                        contrast(ink, under) >= 4.5,
+                        "{name}: {ink:06x} on {under:06x}"
+                    );
+                }
+                let muted = role(Role::muted);
+                assert!(contrast(muted, under) >= 3., "{name}: muted on {under:06x}");
+            }
+            let page = look.editor.background;
+            assert!(contrast(role(Role::muted), page) >= 4.5, "{name}: muted");
+            for (color, part) in look.editor.syntax.iter().zip(SYNTAX) {
+                assert!(
+                    contrast(*color, page) >= 3.,
+                    "{name}: {} {color:06x}",
+                    part.0
+                );
+            }
+            let terminal = &look.terminal;
+            assert!(
+                contrast(terminal.text, terminal.background) >= 4.5,
+                "{name}"
+            );
+            // The first is the black of the program's own backgrounds.
+            for (at, color) in terminal.ansi.iter().enumerate().skip(1) {
+                // Bright black is what programs dim text with.
+                let least = if at == 8 { 2. } else { 3. };
+                let readable = contrast(*color, terminal.background) >= least;
+                assert!(readable, "{name}: ansi{at} {color:06x}");
+            }
+        }
     }
 
     #[test]

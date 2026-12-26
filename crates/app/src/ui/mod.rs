@@ -3099,7 +3099,7 @@ impl Render for ReviewView {
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
             .children(self.close_terminal_modal(cx))
-            .children(self.welcome_view(cx))
+            .children(self.welcome_view(window, cx))
     }
 }
 
