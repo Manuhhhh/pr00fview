@@ -228,7 +228,10 @@ impl Inline {
         match event {
             Event::Text(text) => self.push(&text, false),
             Event::Code(text) => self.push(&text, true),
-            Event::InlineMath(tex) => self.push(&math::unicode(&tex), false),
+            Event::InlineMath(tex) => match math::is_formula(&tex) {
+                true => self.push(&math::unicode(&tex), false),
+                false => self.push(&format!("${tex}$"), false),
+            },
             // A formula of its own takes its own line.
             Event::DisplayMath(tex) => {
                 if !self.prose.text.is_empty() {

@@ -171,4 +171,11 @@ fn formulas_read_as_unicode_and_prices_stay_as_written() {
     assert_eq!(text(r"$$\frac{a+1}{2} \in \mathbb{R}$$"), "(a+1)/2 ∈ ℝ");
     assert_eq!(text(r"$\sqrt{x} \unknown$"), r"√x \unknown");
     assert_eq!(text("It costs $5 and $10."), "It costs $5 and $10.");
+    for shell in [
+        "Run $HOME/$USER now",
+        "Set $PATH:$HOME first",
+        "Use $FOO-$BAR",
+    ] {
+        assert_eq!(text(shell), shell);
+    }
 }

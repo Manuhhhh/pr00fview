@@ -117,6 +117,13 @@ const SUB: (&str, &str) = ("0123456789+-=()aeijkmnx", "₀₁₂₃₄₅₆₇�
 /// How deep groups are read, so a formula of braces cannot exhaust the stack.
 const DEEPEST: u8 = 16;
 
+/// Whether what lies between two `$` is a formula, and not two variables of a shell such as
+/// `$HOME/$USER`.
+pub(super) fn is_formula(tex: &str) -> bool {
+    !tex.ends_with(['/', ':', '-', '.', '=', ',', '(', '{'])
+        && (tex.chars().count() <= 2 || tex.contains(['\\', '^', '_', '=', '<', '>', '+', '(']))
+}
+
 pub(super) fn unicode(tex: &str) -> String {
     read(tex, 0)
 }
