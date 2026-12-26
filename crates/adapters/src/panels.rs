@@ -67,6 +67,7 @@ impl Mailbox {
         let mut waiting = lock(&self.0);
         for update in updates {
             match &update {
+                Update::Frame { .. } => waiting.retain(|u| !matches!(u, Update::Frame { .. })),
                 Update::Show(place, _) => {
                     waiting.retain(|u| !matches!(u, Update::Show(p, _) if p == place));
                 }
@@ -147,6 +148,7 @@ pub(crate) fn creations(value: &Value) -> Option<Vec<Creation>> {
 }
 
 pub(crate) struct Launch {
+    pub file: Option<String>,
     pub name: String,
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -230,13 +232,18 @@ impl Session {
         let (Some(mut input), Some(output), Some(mut errors)) = pipes else {
             return Err(format!("{name} could not start: no pipes"));
         };
-        let opened = json!({
+        let mut opened = json!({
             "protocol": PROTOCOL,
             "type": "open",
             "workspace": launch.workspace,
             "language": launch.language,
             "features": FEATURES,
         });
+        let viewer = launch.file.is_some();
+        if let Some(path) = launch.file {
+            opened["path"] = path.into();
+            opened["features"] = json!(["frame", "drag", "scroll", "reset"]);
+        }
         session.outbox.try_send(line_of(&opened)).ok();
         thread::Builder::new()
             .spawn(move || {
@@ -279,7 +286,7 @@ impl Session {
                     if line.trim_ascii().is_empty() {
                         continue;
                     }
-                    match read(&line) {
+                    match read(&line, viewer) {
                         Ok(update) => {
                             reader.mailbox.push(update);
                             (reader.woken)();
@@ -335,6 +342,16 @@ fn written(event: Event) -> Value {
         "id": event.id,
     });
     out["action"] = match event.action {
+        Action::Drag { dx, dy } => {
+            out["dx"] = dx.into();
+            out["dy"] = dy.into();
+            "drag"
+        }
+        Action::Scroll(dy) => {
+            out["dy"] = dy.into();
+            "scroll"
+        }
+        Action::Reset => "reset",
         Action::Press => "press",
         Action::Submit => "submit",
         Action::Choose(value) => {
@@ -384,10 +401,39 @@ fn written(event: Event) -> Value {
     out
 }
 
-fn read(line: &[u8]) -> Result<Update, String> {
+fn frame(value: &Value) -> Result<Update, String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let side = |key: &str| {
+        value[key]
+            .as_u64()
+            .filter(|n| (1..=4096).contains(n))
+            .map(|n| n as u32)
+            .ok_or("invalid frame dimensions")
+    };
+    let (width, height) = (side("width")?, side("height")?);
+    let data = value["bgra"].as_str().ok_or("missing bgra")?;
+    let size = (width * height * 4) as usize;
+    if data.len() != size.div_ceil(3) * 4 {
+        return Err("wrong frame size".into());
+    }
+    let bgra = STANDARD.decode(data).map_err(|_| "invalid base64 frame")?;
+    if bgra.len() != size {
+        return Err("wrong frame size".into());
+    }
+    Ok(Update::Frame {
+        width,
+        height,
+        bgra,
+    })
+}
+
+fn read(line: &[u8], viewer: bool) -> Result<Update, String> {
     let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
     match value["type"].as_str() {
+        Some("frame") if viewer => frame(&value),
         Some("notice") => Ok(Update::Notice(needed(&value, "text")?)),
+        _ if viewer => Err("expected a viewer frame or notice".into()),
         Some("created") => {
             let revision = value["revision"].as_u64();
             let revision = revision.ok_or("revision is missing")?;

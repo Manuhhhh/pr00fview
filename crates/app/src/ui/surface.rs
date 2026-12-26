@@ -1,5 +1,4 @@
-//! The panels extensions add to the side bar: their blocks drawn, and what is done there
-//! sent back. Nothing starts until its panel is opened.
+//! Panels and file viewers share permission checks, process lifetime and event delivery.
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -26,6 +25,8 @@ use pr00fview_core::{
 };
 
 mod around;
+mod viewer;
+pub use viewer::ViewerInfo;
 
 use super::{
     ReviewView,
@@ -53,9 +54,9 @@ pub struct PanelInfo {
     pub built_in: bool,
 }
 
-/// The program of a panel in a workspace.
+/// Bind a panel or a viewer. Only a viewer takes a project-relative file.
 pub type BindPanel =
-    Arc<dyn Fn(Option<&Path>, &str) -> Option<Box<dyn PanelProgram>> + Send + Sync>;
+    Arc<dyn Fn(Option<&Path>, &str, Option<&Path>) -> Option<Box<dyn PanelProgram>> + Send + Sync>;
 
 const ROW: f32 = 24.;
 /// Height of an item of a list.
@@ -68,6 +69,7 @@ const CHARACTER: f32 = 7.4;
 #[derive(Default)]
 pub(super) struct Surfaces {
     open: HashMap<String, Surface>,
+    viewer: Option<viewer::Viewer>,
     /// Starts so far: what an older one says is dropped.
     runs: usize,
     /// The main place covers the code. Opening a file takes it away; acting on the panel
@@ -474,7 +476,8 @@ impl ReviewView {
 
     /// The main place of an extension covers the code.
     pub(super) fn surface_shown(&self) -> bool {
-        self.surfaces.front && self.surface().is_some_and(|s| s.main.is_some())
+        self.surfaces.viewer.is_some()
+            || self.surfaces.front && self.surface().is_some_and(|s| s.main.is_some())
     }
 
     /// Something else covers the code: its shortcuts and its bars are not on screen.
@@ -488,7 +491,8 @@ impl ReviewView {
     }
 
     /// The code comes back. The panel stays, and what it showed too.
-    pub(super) fn surface_behind(&mut self) {
+    pub(super) fn surface_behind(&mut self, cx: &mut Context<Self>) {
+        self.close_viewer(cx);
         self.surfaces.front = false;
     }
 
@@ -527,6 +531,7 @@ impl ReviewView {
 
     /// Its panel was opened: the program starts, unless it already runs.
     pub(super) fn open_surface(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.close_viewer(cx);
         self.surfaces.front = true;
         let Some(info) = self.panel_info(at).cloned() else {
             return;
@@ -543,13 +548,23 @@ impl ReviewView {
     }
 
     fn start_surface(&mut self, info: &PanelInfo, cx: &mut Context<Self>) {
-        self.stop_surface(&info.id, cx);
+        self.start_program(&info.id, info.built_in, None, cx);
+    }
+
+    fn start_program(
+        &mut self,
+        id: &str,
+        built_in: bool,
+        file: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_surface(id, cx);
         self.surfaces.runs += 1;
         let run = self.surfaces.runs;
         let root = self.root.clone();
-        let waiting = !info.built_in && root.is_none();
+        let waiting = !built_in && root.is_none();
         self.surfaces.open.insert(
-            info.id.clone(),
+            id.to_owned(),
             Surface {
                 run,
                 state: match waiting {
@@ -575,7 +590,7 @@ impl ReviewView {
         }
         let external = &self.services.external;
         let (bind, allowed) = (external.panel.clone(), external.allowed.clone());
-        let (id, built_in) = (info.id.clone(), info.built_in);
+        let id = id.to_owned();
         let language = match Language::current() {
             Language::Spanish => "es",
             Language::English => "en",
@@ -588,7 +603,8 @@ impl ReviewView {
                 if !built_in && !root.is_some_and(|root| allowed(root).contains(&id)) {
                     return Ok(None);
                 }
-                let program = bind(root, &id).ok_or_else(|| "not found".to_owned())?;
+                let program =
+                    bind(root, &id, file.as_deref()).ok_or_else(|| "not found".to_owned())?;
                 // One pending wake is enough: `poll` takes everything.
                 let woken = Box::new(move || {
                     wake.try_send(()).ok();
@@ -652,6 +668,15 @@ impl ReviewView {
         let mut opened = None;
         for update in updates {
             match update {
+                Update::Frame {
+                    width,
+                    height,
+                    bgra,
+                } => {
+                    if let Some(viewer) = self.surfaces.viewer.as_mut().filter(|v| v.id == id) {
+                        viewer.frame(width, height, bgra, cx);
+                    }
+                }
                 Update::Notice(text) => said = Some(text),
                 Update::Created(ticket, answer) => created.push((ticket, answer)),
                 Update::Open(path, at) => opened = Some((path, at)),
@@ -727,6 +752,7 @@ impl ReviewView {
         }
         // The answer to what was done in the panel shows itself over the code.
         if arrived && shown && !self.surfaces.front {
+            self.close_viewer(cx);
             self.surfaces.front = true;
         }
         if arrived && shown {
@@ -842,6 +868,11 @@ impl ReviewView {
     }
 
     pub(super) fn stop_surface(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.surfaces.viewer.as_ref().is_some_and(|v| v.id == id)
+            && let Some(mut viewer) = self.surfaces.viewer.take()
+        {
+            viewer.release(cx);
+        }
         let stopped = self.surfaces.open.remove(id);
         self.surfaces.around.leave(id);
         self.forget_lost_menu();
@@ -888,6 +919,14 @@ impl ReviewView {
 
     /// The permission of `id` was written: a panel that waits for it starts.
     pub(super) fn surface_permitted(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.viewer_waiting(id)
+            && let Some(viewer) = &self.surfaces.viewer
+        {
+            let path = viewer.path.clone();
+            self.close_viewer(cx);
+            self.open_viewer(&path, cx);
+            return;
+        }
         self.stop_surface(id, cx);
         if self.surface_id() == Some(id)
             && let Some(Panel::Extension(at)) = self.nav.open_panel()
@@ -929,7 +968,9 @@ impl ReviewView {
     }
 
     pub(super) fn close_surface(&mut self, cx: &mut Context<Self>) {
-        if let Some(spot) = self.spot(Place::Main) {
+        if self.surfaces.viewer.is_some() {
+            self.close_viewer(cx);
+        } else if let Some(spot) = self.spot(Place::Main) {
             self.surface_act(spot, "", Action::Close, cx);
         }
         self.surfaces.front = false;
@@ -1127,6 +1168,9 @@ impl ReviewView {
             .min_w_0()
             .min_h_0()
             .bg(rgb(ink::panel()));
+        if let Some(viewer) = &self.surfaces.viewer {
+            return self.viewer_view(body, viewer, cx);
+        }
         let shown = self.surface().and_then(|s| Some((s, s.main.as_ref()?)));
         let (Some((surface, shown)), Some(spot)) = (shown, self.spot(Place::Main)) else {
             return body;
@@ -2323,7 +2367,7 @@ mod tests {
                     }];
                     let program = fake.clone();
                     services.external.panel =
-                        Arc::new(move |_, _| Some(Box::new(Handle(program.clone()))));
+                        Arc::new(move |_, _, _| Some(Box::new(Handle(program.clone()))));
                     services.activation = Some(crate::ui::Activations {
                         load: Arc::new(|_| Default::default()),
                         set: Arc::new(|_, _, _| Ok(())),
@@ -2389,6 +2433,66 @@ mod tests {
 
     fn open(v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
         v.toggle_panel(Panel::Extension(0), w, cx);
+    }
+
+    #[test]
+    fn viewer_opens_only_matching_files_and_stops_on_close() {
+        let fake = Arc::new(Fake::default());
+        let (start, drawing, end) = (fake.clone(), fake.clone(), fake.clone());
+        with_panel(
+            &fake,
+            false,
+            vec![
+                once(move |v, _, cx| {
+                    let external = &mut Arc::get_mut(&mut v.services).unwrap().external;
+                    external.panels.clear();
+                    external.viewers.push(ViewerInfo {
+                        id: "demo".into(),
+                        name: "Models".into(),
+                        suffixes: vec![".glb".into()],
+                    });
+                    let program = start.clone();
+                    external.panel = Arc::new(move |_, _, file| {
+                        assert_eq!(file, Some(Path::new("models/car.glb")));
+                        Some(Box::new(Handle(program.clone())))
+                    });
+                    assert!(!v.open_viewer(Path::new("note.md"), cx));
+                    assert!(!v.open_viewer(Path::new("../car.glb"), cx));
+                    v.ext.activation.set("demo", Scope::Off);
+                    assert!(!v.open_viewer(Path::new("models/car.glb"), cx));
+                    v.ext.activation.set("demo", Scope::Project);
+                    v.browse("models/car.glb".into(), None, cx);
+                    assert!(v.draft_hidden());
+                }),
+                Box::new(|v, _, _| v.viewer_waiting("demo")),
+                once(move |v, _, cx| {
+                    assert!(drawing.woken.lock().unwrap().is_none());
+                    Arc::get_mut(&mut v.services).unwrap().external.allowed =
+                        Arc::new(|_| ["demo".to_owned()].into());
+                    v.surface_permitted("demo", cx);
+                    drawing.say(Update::Frame {
+                        width: 1,
+                        height: 1,
+                        bgra: vec![1, 2, 3, 255],
+                    });
+                }),
+                Box::new(|v, _, _| {
+                    v.surfaces
+                        .viewer
+                        .as_ref()
+                        .is_some_and(|view| view.image.is_some())
+                }),
+                once(|v, _, cx| {
+                    v.gesture(Action::Reset, cx);
+                    v.close_surface(cx);
+                    assert!(!v.surface_shown());
+                }),
+                Box::new(move |_, _, _| {
+                    assert_eq!(end.heard.lock().unwrap()[0].action, Action::Reset);
+                    *end.stopped.lock().unwrap() == 1
+                }),
+            ],
+        );
     }
 
     #[test]

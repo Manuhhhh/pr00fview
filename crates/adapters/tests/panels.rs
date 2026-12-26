@@ -495,3 +495,98 @@ fn a_panel_says_in_its_manifest_that_it_fills_the_header() {
         assert!(refused.to_string().contains("header"), "{refused}");
     }
 }
+
+const VIEWER: &str = r#"{"manifest":1,"protocol":1,"id":"model","name":"Model",
+    "category":"viewer","detect":{"file_suffixes":[".glb"]},"command":["run.sh"]}"#;
+
+#[test]
+fn viewer_requires_suffixes_and_is_not_a_linter_or_panel() {
+    let home = tempfile::tempdir().unwrap();
+    let source = folder(VIEWER, "");
+    let found = installed(source.path(), &home.path().join("extensions"));
+    assert!(!found.is_linter() && found.panel.is_none());
+    assert_eq!(found.suffixes(), [".glb"]);
+    let missing = folder(&VIEWER.replace(r#"[".glb"]"#, "[]"), "");
+    let error = external::install(missing.path(), home.path()).unwrap_err();
+    assert!(error.to_string().contains("file_suffixes"));
+}
+
+#[test]
+fn viewer_checks_grants_paths_and_exchanges_frames_and_gestures() {
+    let source = folder(
+        VIEWER,
+        r#"
+        read -r open
+        echo "$open" > opened
+        echo '{"type":"frame","width":1,"height":1,"bgra":"AQID/w=="}'
+        read -r event
+        echo "$event" > event
+        echo '{"type":"frame","width":1,"height":1,"bgra":"AQID"}'
+        read -r more
+    "#,
+    );
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let found = installed(source.path(), &root.join("extensions"));
+    let grant = external::digest(&found).unwrap();
+    let processes = ServerProcesses::default();
+    let bind =
+        |path: &str, grant| external::bind_viewer(&found, root, Path::new(path), grant, &processes);
+    assert!(bind("../a.glb", Some(&grant)).is_none());
+    assert!(bind("a.txt", Some(&grant)).is_none());
+    fs::create_dir(root.join("assets")).unwrap();
+    fs::write(root.join("assets/a.glb"), [255, 0]).unwrap();
+    std::os::unix::fs::symlink("/dev/null", root.join("link.glb")).unwrap();
+    assert!(
+        bind("link.glb", Some(&grant))
+            .unwrap()
+            .start("en", Box::new(|| {}))
+            .is_err()
+    );
+    assert!(
+        bind("assets/a.glb", None)
+            .unwrap()
+            .start("en", Box::new(|| {}))
+            .is_err()
+    );
+    assert!(!root.join("opened").exists());
+    let (wake, woken) = channel();
+    let session = bind("assets/a.glb", Some(&grant))
+        .unwrap()
+        .start(
+            "en",
+            Box::new(move || {
+                wake.send(()).ok();
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        updates(&*session, &woken, 1),
+        [Update::Frame {
+            width: 1,
+            height: 1,
+            bgra: vec![1, 2, 3, 255]
+        }]
+    );
+    let message = |name| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(name)).unwrap()).unwrap()
+    };
+    assert_eq!(message("opened")["path"], "assets/a.glb");
+    session
+        .send(Event {
+            place: Place::Main,
+            revision: 0,
+            id: "viewer".into(),
+            action: Action::Drag { dx: -2, dy: 5 },
+            fields: Default::default(),
+        })
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while session.problem().is_none() {
+        assert!(Instant::now() < until);
+        woken.recv_timeout(Duration::from_millis(100)).ok();
+    }
+    assert!(session.problem().unwrap().contains("wrong frame size"));
+    assert_eq!(message("event")["action"], "drag");
+    assert_eq!(message("event")["dx"], -2);
+}

@@ -22,7 +22,7 @@ Use when adding or changing a Pr00fview extension, installable or built in.
 
 Ask these one at a time, wait for each answer and skip those already answered. Write nothing until they are settled.
 
-1. What should the extension do? List tests or properties, lint, serve a language (LSP), run, check, test or lint commands, add a panel of its own to the side bar, color syntax, give files icons, or add a color palette.
+1. What should the extension do? List tests or properties, lint, serve a language (LSP), run, check, test or lint commands, add a panel of its own to the side bar, display files in a viewer, color syntax, give files icons, or add a color palette.
 2. Which files is it for? Suffixes or whole names, such as `.py` or `Makefile`. Skip it for a panel.
 3. Which tool does it rely on, if any, and is it installed? Programs only.
 4. Install it for yourself, share it on GitHub, or ship it built into Pr00fview?
@@ -39,6 +39,7 @@ Then summarize the kind, files and behavior and get a yes.
 |------|------|-------|-------------|
 | List tests or properties | Provider | manifest + executable | `providers/<id>/` |
 | Lint or language server | Provider | manifest + executable | `providers/<id>/` |
+| A file viewer | Provider | manifest with suffixes + executable | `providers/<id>/` |
 | A panel in the side bar | Provider | manifest with `icon` + executable | `providers/<id>/` |
 | Commands in the footer | Data | `actions.json` | `extensions/<folder>/` |
 | Colors, icons, palettes | Data | `*.sublime-syntax`, `*.tmTheme`, `icons.json`, `palettes.json` | `extensions/<folder>/` |
@@ -56,13 +57,14 @@ Running and testing are separate pieces:
 
 Without a checkout, the files named here are at `https://github.com/Manuhhhh/pr00fview`.
 
-1. Read the matching README section: "Installed providers", "Linters", "Language servers", "Panels" or "Extensions". It defines protocol, formats and limits.
+1. Read the matching README section: "Installed providers", "Linters", "Language servers", "File viewers", "Panels" or "Extensions". It defines protocol, formats and limits.
 2. Installable provider: copy `extensions/node-test/`, or `extensions/panel-example/` for a panel.
-   - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
+   - Manifest `pr00fview-extension.json`: `manifest: 1`, `protocol: 1`, `id` (`a-z0-9-`, not in `RESERVED`), `name`, `category` (`tests`, `properties`, `linter`, `lsp`, `panel`, `viewer`), `detect.file_suffixes`, `command`; `lsp` also needs `language`; `panel` needs `icon` and no suffixes.
    - Give it a logo: an `icons.json` with `{"logo": "logo.svg"}` and the file beside it, drawn for 32 pixels in the list and 64 in the install window. A label has room for two letters in a file icon; draw anything longer.
    - `command[0]` is an executable file of the folder. For Windows add a `.cmd` with the same name next to it: `@node "%~dp0provider.mjs" %*`.
    - A provider that runs tests gives one result per requested key and exits with 0 even when a test fails. Leave out a test whose result is unknown: never report it as passed. Say `"failed": true` when a hook or an unlisted test failed.
    - Paths in the messages use `/` on every system.
+   - Viewer: read the workspace-relative path from `open`, send bounded BGRA frames and respond to drag, scroll and reset. Keep protocol output on stdout and diagnostics on stderr.
    - Panel: the program stays running and draws by sending blocks, one JSON message per line.
      - To add files to the right-click menu of the explorer, declare `creates` in the manifest and answer the action `create`, giving back its `revision`, which is of no view: do not drop it as an old event. Never replace a file that exists.
      - stdout is only protocol: write logs to stderr and flush each line. One invalid message stops it.

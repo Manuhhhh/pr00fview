@@ -158,6 +158,7 @@ fn offered(folder: &Path) -> io::Result<OfferedExtension> {
     let brings = match found.category {
         Some(Category::Tests) => "tests",
         Some(_) => "properties",
+        None if found.viewer => "viewer",
         None if found.panel.is_some() => "panel",
         None if found.language.is_some() => "lsp",
         None => "linter",
@@ -393,6 +394,29 @@ pub(crate) mod tests {
     fn offer(files: &[(&str, &str)], folder: &str) -> io::Result<Offer> {
         let from = repository(files);
         fetch_from(from.path().to_str().unwrap(), "file", link(None, folder))?.offer()
+    }
+
+    #[test]
+    fn a_viewer_is_offered_as_an_executable_viewer() {
+        let viewer = r#"{"manifest":1,"protocol":1,"id":"models","name":"Models","category":"viewer",
+            "detect":{"file_suffixes":[".glb"]},"command":["run.sh"]}"#;
+        let from = repository(&[
+            ("viewer/pr00fview-extension.json", viewer),
+            ("viewer/run.sh", ""),
+            ("viewer/run.cmd", ""),
+        ]);
+        git(
+            from.path(),
+            &["update-index", "--chmod=+x", "viewer/run.sh"],
+        );
+        git(from.path(), &["commit", "-qm", "mode"]);
+        let url = from.path().to_str().unwrap();
+        let offer = fetch_from(url, "file", link(None, ""))
+            .unwrap()
+            .offer()
+            .unwrap();
+        assert_eq!(offer.extensions[0].brings, ["viewer"]);
+        assert!(offer.extensions[0].runs);
     }
 
     #[test]

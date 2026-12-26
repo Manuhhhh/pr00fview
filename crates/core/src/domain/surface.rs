@@ -1,4 +1,4 @@
-//! What an extension shows in a panel of its own, as blocks the app draws, and what the
+//! What an extension shows in a panel or a file viewer, and what the
 //! user does there. Pure: no I/O. Nothing here is ever verification evidence.
 use std::{collections::BTreeMap, path::Path};
 
@@ -236,6 +236,12 @@ pub struct View {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
+    /// A complete viewer image in row order, blue, green, red, straight alpha.
+    Frame {
+        width: u32,
+        height: u32,
+        bgra: Vec<u8>,
+    },
     /// `None` leaves the place empty: the code comes back.
     Show(Place, Option<View>),
     /// A brief message.
@@ -256,6 +262,13 @@ pub enum Value {
 /// What the user did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    /// Viewer gestures, in logical pixels.
+    Drag {
+        dx: i32,
+        dy: i32,
+    },
+    Scroll(i32),
+    Reset,
     Press,
     /// Enter in a single-line input, or Ctrl+Enter in any.
     Submit,

@@ -5867,6 +5867,7 @@ name = "verify-core"
 version = "0.12.0"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
  "image",
  "libc",
  "oo7",
