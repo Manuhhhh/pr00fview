@@ -293,7 +293,8 @@ impl ReviewView {
         let view = cx.entity().downgrade();
         let painter = Painter {
             view: self,
-            page,
+            colors: &page.colors,
+            images: &page.images,
             at,
             texts: Cell::new(0),
             follow: Arc::new(move |link, _, cx| {
@@ -345,10 +346,30 @@ impl ReviewView {
 
 type Follow = Arc<dyn Fn(&str, &mut Window, &mut App)>;
 
+/// The blocks of a text that is not a file, such as what an agent said. Its web links open;
+/// nothing else of it is followed or loaded.
+pub(super) fn message(view: &ReviewView, at: usize, blocks: &[Block]) -> Div {
+    let (colors, images) = (HashMap::new(), HashMap::new());
+    let painter = Painter {
+        view,
+        colors: &colors,
+        images: &images,
+        at,
+        texts: Cell::new(0),
+        follow: Arc::new(|link, _, cx| {
+            if let Some(Destination::Web(address)) = destination(link, Path::new("")) {
+                cx.open_url(&address);
+            }
+        }),
+    };
+    painter.blocks(blocks)
+}
+
 /// Draws one top-level block with all it holds.
 struct Painter<'a> {
     view: &'a ReviewView,
-    page: &'a Page,
+    colors: &'a HashMap<(String, String), Highlights>,
+    images: &'a HashMap<String, Arc<RenderImage>>,
     at: usize,
     /// Texts drawn so far: each needs an identity of its own.
     texts: Cell<usize>,
@@ -388,7 +409,7 @@ impl Painter<'_> {
             }
             Block::Paragraph(text) => self.prose(text),
             Block::Code { language, text } => {
-                let colors = self.page.colors.get(&(language.clone(), text.clone()));
+                let colors = self.colors.get(&(language.clone(), text.clone()));
                 let size = theme::text_size(13.);
                 div()
                     .w_full()
@@ -468,7 +489,7 @@ impl Painter<'_> {
                     }))
                     .into_any_element()
             }
-            Block::Image { alt, source } => match self.page.images.get(source) {
+            Block::Image { alt, source } => match self.images.get(source) {
                 Some(image) => {
                     let width = i32::from(image.size(0).width) as f32;
                     div()
