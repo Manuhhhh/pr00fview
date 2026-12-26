@@ -8,6 +8,7 @@ mod git;
 mod git_tests;
 mod history;
 mod layout;
+mod other_files;
 mod pulls;
 #[cfg(all(test, target_os = "linux"))]
 mod search_tests;
@@ -214,6 +215,8 @@ pub(super) struct Navigator {
     pub(super) has_lean: bool,
     targets: HashMap<PathBuf, usize>,
     tree: Tree,
+    /// The files of the worktree of the shown terminal, when it is not the open one.
+    other: other_files::OtherFiles,
     expanded: HashSet<PathBuf>,
     rows: Vec<Row>,
     tree_list: ListState,
@@ -285,7 +288,11 @@ impl Navigator {
             cx.subscribe(&input, move |view, input, _: &editor::TextChanged, cx| {
                 let query = input.read(cx).text().to_string();
                 match field {
-                    Field::Files => view.nav.rebuild(&query, true),
+                    Field::Files => {
+                        view.nav.rebuild(&query, true);
+                        view.nav.other.rebuild(&query);
+                        cx.notify();
+                    }
                     Field::Changes | Field::Commit | Field::Settings | Field::Terminals => {
                         cx.notify()
                     }
@@ -337,6 +344,7 @@ impl Navigator {
             has_lean: false,
             targets: HashMap::new(),
             tree: Tree::default(),
+            other: Default::default(),
             expanded: HashSet::new(),
             rows: vec![],
             tree_list: list_state(),

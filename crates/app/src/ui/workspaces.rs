@@ -181,7 +181,7 @@ impl ReviewView {
     }
 
     /// The folder of the terminal on screen; `None` with the code on screen.
-    fn terminal_folder(&self) -> Option<&Path> {
+    pub(super) fn terminal_folder(&self) -> Option<&Path> {
         let id = self.terminals.selected.filter(|_| self.terminals.shown)?;
         self.terminals.sessions.get(id).map(|s| s.cwd.as_path())
     }
@@ -211,8 +211,16 @@ impl ReviewView {
         self.selector.trees.get(at).map(Self::tree_name)
     }
 
+    /// The branch or name of the listed worktree that holds `folder`.
+    pub(super) fn branch_of(&self, folder: &Path) -> Option<String> {
+        let selector = &self.selector;
+        let listed = selector.trees.iter().map(|tree| &tree.folder);
+        let at = deepest(folder, listed).or_else(|| deepest(folder, selector.real.iter()))?;
+        selector.trees.get(at).map(Self::tree_name)
+    }
+
     /// The branch of a worktree, or else the name of its folder.
-    fn tree_name(tree: &Worktree) -> String {
+    pub(super) fn tree_name(tree: &Worktree) -> String {
         match &tree.branch {
             Some(branch) => short(branch).to_owned(),
             None => tree

@@ -377,6 +377,7 @@ impl ReviewView {
         else {
             return;
         };
+        self.load_other_files(cx);
         // The Git panel lists these too for a terminal of another worktree.
         let listed = self.nav.shows(Panel::Git) && self.other_tree().is_some();
         let diff = &mut self.terminals.diff;

@@ -719,7 +719,7 @@ impl ReviewView {
             WindowRef::Tab(keep) => {
                 let others: Vec<u64> = self
                     .terminals
-                    .selected
+                    .session_of(keep)
                     .and_then(|id| self.terminals.sessions.get(id))
                     .into_iter()
                     .flat_map(|s| &s.tabs)

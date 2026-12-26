@@ -233,7 +233,32 @@ impl ReviewView {
         ))
     }
 
-    /// The tabs of the selected terminal, shown over the code and over the terminal.
+    /// What the bar calls a tab. With workers in it, each entry starts with its branch or
+    /// worker: the orchestrator's branch, a worker's name, which is its branch.
+    pub(in crate::ui) fn bar_label(&self, session: u64, tab: u64) -> String {
+        let sessions = &self.terminals.sessions;
+        let Some(found) = sessions.get(session) else {
+            return "Terminal".into();
+        };
+        let named = found.tab_name(tab);
+        if sessions.family(session).len() < 2 {
+            return named.unwrap_or("Terminal").to_string();
+        }
+        let branch = sessions
+            .orchestrator(session)
+            .is_none()
+            .then(|| self.branch_of(&found.cwd));
+        let place = branch.flatten().unwrap_or_else(|| found.name.clone());
+        let own = found.tabs.iter().find(|t| t.id == tab);
+        match (named, own) {
+            (Some(name), _) => format!("{place} · {name}"),
+            (None, Some(own)) if found.tabs.len() > 1 => format!("{place} · {}", own.number),
+            _ => place,
+        }
+    }
+
+    /// The tabs of the selected terminal and of its workers, shown over the code and over
+    /// the terminal.
     pub(in crate::ui) fn terminal_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let session = self
             .terminals
@@ -241,12 +266,11 @@ impl ReviewView {
             .and_then(|id| self.terminals.sessions.get(id))?;
         let active = session.active_tab().id;
         let mut strip = windows::strip("terminal-tabs", &self.windows.tabs_scroll);
-        for (place, tab) in session.tabs.iter().enumerate() {
-            let id = tab.id;
+        for (place, (owner, id)) in self.bar_tabs().into_iter().enumerate() {
             let pinned = self.pinned(&WindowRef::Tab(id));
             let dragged = windows::DraggedTab {
                 window: WindowRef::Tab(id),
-                name: session.tab_name(id).unwrap_or("Terminal").to_string(),
+                name: self.bar_label(owner, id),
                 grabbed: Default::default(),
             };
             strip = strip.child(
@@ -304,12 +328,11 @@ impl ReviewView {
                         .child(self.terminals.rename.clone())
                         .into_any_element()
                 } else {
-                    let name = session.tab_name(id).map(str::to_string);
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(name.unwrap_or_else(|| "Terminal".into()))
+                        .child(self.bar_label(owner, id))
                         .into_any_element()
                 })
                 .children(self.terminals.agent(id).map(agent_label))

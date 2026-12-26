@@ -146,6 +146,7 @@ impl ReviewView {
             Some(Panel::Projects) => self.load_projects(cx),
             Some(Panel::Terminals) => self.place_terminals(cx),
             Some(Panel::Git) => self.open_git(cx),
+            Some(Panel::Files) => self.load_other_files(cx),
             Some(Panel::Extension(at)) => self.open_surface(at, cx),
             Some(Panel::Search) => {
                 window.focus(&self.nav.field(Field::Code).focus_handle(cx), cx);
@@ -479,6 +480,9 @@ impl ReviewView {
     }
 
     fn file_tree(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(at) = self.other_tree() {
+            return self.other_files(at, cx);
+        }
         let verdicts = self
             .evidence
             .visible(self.activity, self.draft_modified(cx), self.review_outdated)
