@@ -535,6 +535,16 @@ impl Service {
     }
 }
 
+impl Service {
+    /// Who judges a command that `list`'s terminal `tab` asked for: whoever spawned it, or
+    /// itself.
+    pub(super) fn judge(&self, list: &str, tab: u64) -> Name {
+        let spawned = |s: &&Spawned| s.list == list && s.tab == Some(tab);
+        let tab = self.spawned.iter().find(spawned).map_or(tab, |s| s.spawner);
+        (list.to_owned(), tab)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,15 +570,5 @@ mod tests {
         assert!(spawned.line.is_some());
         spawned.give_up(asked + START_WITHIN + Duration::from_secs(1));
         assert!(spawned.line.is_none());
-    }
-}
-
-impl Service {
-    /// Who judges a command that `list`'s terminal `tab` asked for: whoever spawned it, or
-    /// itself.
-    pub(super) fn judge(&self, list: &str, tab: u64) -> Name {
-        let spawned = |s: &&Spawned| s.list == list && s.tab == Some(tab);
-        let tab = self.spawned.iter().find(spawned).map_or(tab, |s| s.spawner);
-        (list.to_owned(), tab)
     }
 }
