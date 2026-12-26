@@ -2366,7 +2366,7 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
             Ok("/state/1.md".into())
         };
         services.read_disk = Arc::new(|_| Ok("one\ntwo\n".into()));
-        let view = cx.new(|cx| test_view(services, Path::new("/w/only"), vec![], cx));
+        let view = cx.new(|cx| test_view(services, &std::env::temp_dir(), vec![], cx));
         let shown = view.clone();
         let open = cx.open_window(Default::default(), move |_, _| shown);
         cx.spawn(async move |cx| {
@@ -2444,6 +2444,81 @@ fn only_ai_starts_a_session_on_what_was_written_and_reads_files_over_it() {
                     v.open_terminal(id, window, cx);
                     assert!(!v.chat_in_settings() && v.terminals.shown);
                     crate::ui::welcome::set_stored(None, None);
+                })
+                .unwrap();
+            ran.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
+}
+
+#[test]
+fn only_ai_keeps_in_the_box_what_no_session_was_started_on() {
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ran = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.save_prompt = |_| Ok("/state/2.md".into());
+        let root = std::env::temp_dir();
+        let view = cx.new(|cx| test_view(services, &root, vec![], cx));
+        let shown = view.clone();
+        let open = cx.open_window(Default::default(), move |_, _| shown);
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let executor = cx.background_executor().clone();
+            let pause = || executor.timer(Duration::from_millis(100));
+            let type_in = |v: &mut ReviewView, text: &str, cx: &mut Context<ReviewView>| {
+                v.chat
+                    .composer
+                    .update(cx, |input, cx| input.type_text(text, cx));
+            };
+
+            // The project folder is gone.
+            window
+                .update(cx, |v, window, cx| {
+                    v.connect_terminals(SavedList::default(), Box::new(FakeHost::default()), cx);
+                    v.terminals.link = Link::Connected;
+                    v.chat.project = Some("/pr00fview-no-such-folder".into());
+                    type_in(v, "first", cx);
+                    v.chat_send(window, cx);
+                })
+                .unwrap();
+            pause().await;
+            // The service is lost while the prompt is saved.
+            window
+                .update(cx, |v, window, cx| {
+                    assert!(v.terminals.sessions.all().is_empty());
+                    assert_eq!(v.chat.composer.read(cx).text(), "first");
+                    assert!(v.notice.take().is_some());
+                    v.chat.project = None;
+                    v.chat_send(window, cx);
+                    v.terminals.link = Link::Reconnecting;
+                })
+                .unwrap();
+            pause().await;
+            // Text typed while the prompt is saved.
+            window
+                .update(cx, |v, window, cx| {
+                    assert!(v.terminals.sessions.all().is_empty());
+                    assert_eq!(v.chat.composer.read(cx).text(), "first");
+                    assert!(v.notice.take().is_some());
+                    v.terminals.link = Link::Connected;
+                    v.chat_send(window, cx);
+                    type_in(v, " and more", cx);
+                })
+                .unwrap();
+            pause().await;
+            window
+                .update(cx, |v, _, cx| {
+                    assert_eq!(v.terminals.sessions.all().len(), 1);
+                    assert_eq!(v.chat.composer.read(cx).text(), "first and more");
                 })
                 .unwrap();
             ran.set(true);

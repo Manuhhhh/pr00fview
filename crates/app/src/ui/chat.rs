@@ -109,31 +109,36 @@ impl ReviewView {
             }
             return;
         };
-        // What is typed in a terminal without its service is lost: the text stays here.
-        if !matches!(self.terminals.link, Link::Idle | Link::Connected) {
-            if matches!(self.terminals.link, Link::Unavailable(_)) {
-                self.terminals.command(Command::Connect);
-            }
-            self.notice = Some(
-                tr(
-                    "El servicio de terminales no está conectado",
-                    "The terminal service is not connected",
-                )
-                .into(),
-            );
-            cx.notify();
+        if !self.chat_connected(cx) {
             return;
         }
         let (agent, folder) = (self.chat_agent(), self.chat_project());
         let save = self.services.save_prompt;
-        let kept = cx.background_executor().spawn(async move { save(&prompt) });
+        let there = folder.clone();
+        let kept = cx
+            .background_executor()
+            .spawn(async move { there.is_dir().then(|| save(&prompt)) });
         self.chat.sending = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let kept = kept.await;
             this.update_in(cx, |v, window, cx| {
                 v.chat.sending = false;
-                let line = kept.map_err(|e| e.to_string()).and_then(|file| {
+                // The service may have been lost while the prompt was saved.
+                if !v.chat_connected(cx) {
+                    return;
+                }
+                let kept = match kept {
+                    Some(kept) => kept.map_err(|e| e.to_string()),
+                    None => {
+                        let folder = folder.display();
+                        Err(localize!(
+                            "la carpeta del proyecto ya no existe: {folder}",
+                            "the project folder is gone: {folder}"
+                        ))
+                    }
+                };
+                let line = kept.and_then(|file| {
                     let line = file.to_str();
                     let line = line.and_then(|f| first_prompt_line(agent, f, cfg!(windows)));
                     line.ok_or_else(|| {
@@ -146,9 +151,12 @@ impl ReviewView {
                 });
                 match line {
                     Ok(line) => {
-                        v.chat
-                            .composer
-                            .update(cx, |input, cx| input.clear_query(cx));
+                        // What was typed meanwhile stays.
+                        v.chat.composer.update(cx, |input, cx| {
+                            if input.text() == written {
+                                input.clear_query(cx);
+                            }
+                        });
                         v.nav.settings = false;
                         let id = v.add_terminal_in(&folder, cx);
                         v.type_line(Typed {
@@ -169,6 +177,26 @@ impl ReviewView {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether a session can be typed into; says why not. What is typed in a terminal without
+    /// its service is lost, so the text stays in the box.
+    fn chat_connected(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.terminals.link, Link::Idle | Link::Connected) {
+            return true;
+        }
+        if matches!(self.terminals.link, Link::Unavailable(_)) {
+            self.terminals.command(Command::Connect);
+        }
+        self.notice = Some(
+            tr(
+                "El servicio de terminales no está conectado",
+                "The terminal service is not connected",
+            )
+            .into(),
+        );
+        cx.notify();
+        false
     }
 
     /// Opens a file to be read over the session, on the line named.
