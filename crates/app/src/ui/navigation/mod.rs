@@ -424,7 +424,7 @@ impl Navigator {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn folder_open(&self, folder: &Path) -> bool {
         self.expanded.contains(folder)
     }
