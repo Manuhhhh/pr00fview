@@ -171,7 +171,7 @@ impl ReviewView {
                 this.selector.here = here;
                 // The terminal on screen may turn out to be in another one.
                 if this.terminals.shown {
-                    this.load_terminal_diff(cx);
+                    this.follow_terminal_diff(cx);
                 }
                 cx.notify();
             })

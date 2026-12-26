@@ -1968,3 +1968,111 @@ fn the_explorer_lists_the_files_of_a_workers_worktree() {
     });
     assert!(done.get(), "the script did not finish");
 }
+
+/// Counts the patches asked of each folder, and answers what each one holds.
+#[derive(Clone, Default)]
+struct Folders(Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, &'static str>>>);
+
+impl pr00fview_core::ports::navigation::Navigation for Folders {
+    fn files(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(vec![])
+    }
+    fn search(
+        &self,
+        _: &Path,
+        _: &[PathBuf],
+        _: &str,
+    ) -> Vec<pr00fview_core::ports::navigation::Hit> {
+        vec![]
+    }
+    fn read(&self, _: &Path, _: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn changes(&self, _: &Path) -> io::Result<Vec<pr00fview_core::ports::navigation::Change>> {
+        Ok(vec![pr00fview_core::ports::navigation::Change {
+            path: "a.rs".into(),
+            status: 'M',
+        }])
+    }
+    fn diff(
+        &self,
+        root: &Path,
+        _: &pr00fview_core::ports::navigation::Change,
+    ) -> io::Result<String> {
+        let patches = self.0.lock().unwrap();
+        Ok(patches.get(root).copied().unwrap_or("+one\n").to_string())
+    }
+}
+
+#[test]
+fn the_diffs_of_the_session_are_preloaded_refreshed_and_dropped_with_their_terminals() {
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let patches = Folders::default();
+        let mut services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.navigation = Arc::new(patches.clone());
+        let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = prepared.clone();
+        services.highlight = Arc::new(move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![]
+        });
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        let host = FakeHost::default();
+        let (list, [(first, tab), _]) = stored();
+        let worker = PathBuf::from("/w/api-worktrees/feat-x");
+        let spawned = view.update(cx, |v, cx| {
+            v.adopt_terminals(list, Box::new(host.clone()), cx);
+            v.show_terminal(first, cx);
+            host.answer([Update::Spawn {
+                folder: worker.clone(),
+                name: "feat/x".into(),
+                spawner: Some(tab),
+            }]);
+            v.poll_terminals(cx);
+            v.terminals.window_active = true;
+            v.watch_git(cx);
+            v.terminals.sessions.all().last().unwrap().id
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let wait = async |ms| executor.timer(std::time::Duration::from_millis(ms)).await;
+            let asked = || prepared.load(std::sync::atomic::Ordering::SeqCst);
+            // The worker's folder is read without ever being on screen.
+            wait(1500).await;
+            let preloaded = asked();
+            view.update(cx, |v, cx| {
+                v.show_terminal(spawned, cx);
+                assert!(matches!(v.terminals.diff.status, Some(Ok(()))));
+                assert_eq!(v.terminals.diff.files[0].added, 1);
+            });
+            // Unchanged folders are not prepared again, on screen or off it.
+            wait(2500).await;
+            assert_eq!(asked(), preloaded);
+
+            // The one off screen changes: it is current before it is asked for.
+            patches
+                .0
+                .lock()
+                .unwrap()
+                .insert("/w/api".into(), "+one\n+two\n");
+            wait(1500).await;
+            view.update(cx, |v, cx| {
+                v.show_terminal(first, cx);
+                assert_eq!(v.terminals.diff.files[0].added, 2);
+                v.close_terminal(spawned, cx);
+                assert!(!v.terminals.diff.keeps(&worker));
+            });
+            finished.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}

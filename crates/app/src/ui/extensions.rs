@@ -696,6 +696,7 @@ impl ReviewView {
         self.reload_git(cx);
         // Both diffs keep the colors they were read with.
         self.git_recolor();
+        self.terminals.diff.forget_colors();
         self.load_terminal_diff(cx);
         self.cancel_lint();
         self.invalidate_execution();
