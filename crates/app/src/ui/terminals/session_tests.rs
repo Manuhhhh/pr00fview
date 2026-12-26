@@ -3030,3 +3030,88 @@ fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
         assert!(v.file_bar(None, cx).is_some());
     });
 }
+
+#[test]
+fn pressing_a_task_under_way_shows_the_terminal_of_its_worker() {
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let (host, ids) = connected(v, cx);
+        let tab = agent_tab(v, &host, ids[1].0, Activity::Working, cx);
+        let project = PathBuf::from("/w/api");
+        let mut list = TaskList::default();
+        list.add("builds", Some("1"), Some("feat/x"));
+        list.add("waits", Some("1"), None);
+        v.assume_tasks(&[at("/w/api", "/w/web", "feat/x")], &project, list);
+        v.show_terminal(ids[0].0, cx);
+
+        // A task nobody works on has no terminal to show.
+        assert!(!v.show_task_worker(&project, 2, cx));
+        assert_eq!(v.terminals.selected, Some(ids[0].0));
+
+        assert!(v.show_task_worker(&project, 1, cx));
+        assert_eq!(v.terminals.selected, Some(ids[1].0));
+        let session = v.terminals.sessions.get(ids[1].0).unwrap();
+        assert_eq!(session.active_tab().id, tab);
+    });
+}
+
+#[test]
+fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
+    use crate::ui::settings::BesideView;
+    use pr00fview_core::domain::task_list::TaskList;
+    with_view(|v, cx| {
+        let (host, ids) = connected(v, cx);
+        let project = PathBuf::from("/w/api");
+        let places = [
+            at("/w/api", "/w/web", "feat/x"),
+            at("/w/api", "/w/api", "main"),
+        ];
+        let mut list = TaskList::default();
+        list.add("waits", Some("1"), None);
+        v.assume_tasks(&places, &project, list.clone());
+        v.show_terminal(ids[0].0, cx);
+        v.terminals.diff.open = true;
+        let mut entry = CommandEntry {
+            declaration: Declaration {
+                id: 1,
+                folder: "terminals".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                approved: true,
+                longest: None,
+                last: None,
+            },
+            run: None,
+            log: None,
+        };
+        let told = |v: &mut ReviewView, entry: &CommandEntry, cx: &mut Context<ReviewView>| {
+            host.answer([Update::Commands(vec![entry.clone()], Limit::default())]);
+            v.poll_terminals(cx);
+            v.note_beside();
+        };
+        let dots = |v: &ReviewView| {
+            [BesideView::Diff, BesideView::Tasks, BesideView::Commands].map(|view| v.dotted(view))
+        };
+        // What is there first is not news.
+        told(v, &entry, cx);
+        assert_eq!(dots(v), [false; 3]);
+
+        list.add("new", Some("1"), None);
+        v.assume_tasks(&places, &project, list.clone());
+        entry.declaration.last = Some(Outcome::Passed(Default::default()));
+        told(v, &entry, cx);
+        assert_eq!(dots(v), [false, true, true]);
+
+        v.choose_beside_view(BesideView::Tasks, cx);
+        v.note_beside();
+        assert_eq!(dots(v), [false, false, true]);
+        // What changes on screen is seen.
+        list.add("more", Some("1"), None);
+        v.assume_tasks(&places, &project, list);
+        v.note_beside();
+        v.choose_beside_view(BesideView::Diff, cx);
+        v.note_beside();
+        assert_eq!(dots(v), [false, false, true]);
+    });
+}

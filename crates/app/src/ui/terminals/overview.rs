@@ -84,6 +84,8 @@ pub(in crate::ui) struct Overview {
     places: HashMap<PathBuf, Place>,
     /// The task list of each project, by its main folder, as last read.
     tasks: BTreeMap<PathBuf, TaskList>,
+    /// Projects whose list has been read, empty or not.
+    read: HashSet<PathBuf>,
     /// Projects whose list could not be read, and folders whose worktrees could not be
     /// listed, so that each is said once.
     unreadable: HashSet<PathBuf>,
@@ -295,6 +297,41 @@ impl ReviewView {
         Some(worker_state(tabs.collect::<Vec<_>>()))
     }
 
+    /// The tab of the agent working on `branch`: the one that waits on the user before
+    /// any other, then a spawned one.
+    fn branch_tab(&self, project: &Path, branch: &str) -> Option<u64> {
+        let tabs = self.branch_sessions(project, branch).flat_map(|session| {
+            let spawned = self.terminals.sessions.orchestrator(session.id).is_some();
+            session.tabs.iter().map(move |tab| (spawned, tab))
+        });
+        tabs.filter(|(_, tab)| matches!(tab.state, TabState::Starting | TabState::Live))
+            .max_by_key(|(spawned, tab)| {
+                let agent = self.terminals.agent(tab.id);
+                let activity = agent.map(|a| a.activity);
+                let waits = activity.is_some_and(|a| worker_state([a]) == WorkerState::NeedsYou);
+                (waits, agent.is_some(), *spawned)
+            })
+            .map(|(_, tab)| tab.id)
+    }
+
+    /// Shows the terminal of the worker of a task that is under way. False, changing
+    /// nothing, for any other task.
+    pub(in crate::ui) fn show_task_worker(
+        &mut self,
+        project: &Path,
+        id: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let list = self.terminals.overview.tasks.get(project);
+        let task = list.and_then(|list| list.tasks.iter().find(|t| t.id == id && !t.done));
+        let branch = task.and_then(|t| t.branch.as_deref());
+        let Some(tab) = branch.and_then(|branch| self.branch_tab(project, branch)) else {
+            return false;
+        };
+        self.select_tab_of(tab, cx);
+        true
+    }
+
     fn branch_running(&self, project: &Path, branch: &str) -> Option<Running> {
         let mut found = None;
         for session in self.branch_sessions(project, branch) {
@@ -402,6 +439,7 @@ impl ReviewView {
         let places = places.iter().map(|at| (at.worktree.clone(), at.clone()));
         self.terminals.overview.places = places.collect();
         self.terminals.overview.tasks = BTreeMap::from([(project.to_path_buf(), list)]);
+        self.terminals.overview.read.insert(project.to_path_buf());
     }
 
     /// Reads the task list of every project the panel knows, off the GPUI thread.
@@ -424,6 +462,7 @@ impl ReviewView {
                     match read {
                         Ok(list) => {
                             overview.unreadable.remove(&project);
+                            overview.read.insert(project.clone());
                             if !list.tasks.is_empty() {
                                 tasks.insert(project, list);
                             }
@@ -464,13 +503,34 @@ impl ReviewView {
         self.terminals.shown && self.terminals.diff.open && self.tasks_view()
     }
 
+    /// The project of the terminal on screen, once read.
+    fn selected_project(&self) -> Option<&PathBuf> {
+        let selected = self.terminals.selected;
+        let session = selected.and_then(|id| self.terminals.sessions.get(id))?;
+        let at = self.terminals.overview.places.get(&session.cwd)?;
+        Some(&at.project)
+    }
+
+    /// What the Tasks view shows, apart from what each task runs; `None` before its list
+    /// was read.
+    pub(in crate::ui) fn tasks_digest(&self) -> Option<(u64, u64)> {
+        let project = self.selected_project()?;
+        if !self.terminals.overview.read.contains(project) {
+            return None;
+        }
+        let mut rows = self.task_rows(project);
+        for row in &mut rows {
+            if let TaskRow::Task { running, .. } = row {
+                *running = None;
+            }
+        }
+        use crate::ui::terminal_diff::digest;
+        Some((digest(project), digest(format!("{rows:?}"))))
+    }
+
     /// The tasks of the project of the terminal on screen.
     pub(in crate::ui) fn project_tasks(&self, cx: &mut Context<Self>) -> Div {
-        let selected = self.terminals.selected;
-        let session = selected.and_then(|id| self.terminals.sessions.get(id));
-        let project = session
-            .and_then(|s| self.terminals.overview.places.get(&s.cwd))
-            .map(|at| &at.project);
+        let project = self.selected_project();
         let note = |text: &'static str| {
             div()
                 .p(zpx(12.))
@@ -517,7 +577,7 @@ impl ReviewView {
             loop {
                 cx.background_executor().timer(TASK_POLL).await;
                 let looked = this.update(cx, |v, cx| {
-                    if v.tasks_listed() {
+                    if v.terminals.shown && v.terminals.diff.open {
                         v.load_tasks(cx);
                     }
                 });
@@ -627,7 +687,8 @@ impl ReviewView {
         batches
     }
 
-    /// One task: its state at a glance, and pressed, what it runs.
+    /// One task: its state at a glance. Pressed, it shows the terminal of its worker, or
+    /// without one what it runs, which its second line always opens.
     fn task_card(
         &self,
         project: &Path,
@@ -663,6 +724,7 @@ impl ReviewView {
                 .text_color(rgb(ink::blue()))
                 .child(localize!("Comandos: {count}", "Commands: {count}"))
         });
+        let (press, toggle) = (key.clone(), key);
         let title = div()
             .flex_1()
             .min_w_0()
@@ -680,7 +742,13 @@ impl ReviewView {
                 .border_color(rgb(color))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::hover_soft())))
-                .on_click(cx.listener(move |v, _, _, cx| v.toggle_task(key.clone(), cx)))
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    if v.show_task_worker(&press.0, press.1, cx) {
+                        window.focus(&v.terminals.focus, cx);
+                    } else {
+                        v.toggle_task(press.clone(), cx);
+                    }
+                }))
                 .child(
                     row()
                         .gap(zpx(6.))
@@ -701,6 +769,14 @@ impl ReviewView {
                 )
                 .child(
                     row()
+                        .id(element("details"))
+                        .rounded(zpx(4.))
+                        .hover(|s| s.bg(rgb(ink::hover_strong())))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            // Not also a press on the card.
+                            cx.stop_propagation();
+                            v.toggle_task(toggle.clone(), cx);
+                        }))
                         .gap(zpx(6.))
                         .pl(zpx(18.))
                         .text_size(zpx(11.))

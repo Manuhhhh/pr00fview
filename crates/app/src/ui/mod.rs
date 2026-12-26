@@ -2939,6 +2939,7 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_beside();
         if std::mem::take(&mut self.refocus) {
             let chat = self.only_ai().then(|| self.chat_focus(cx));
             window.focus(
