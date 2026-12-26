@@ -22,6 +22,10 @@ const EVENTS: [&str; 3] = [
 const HOOKS: &str = r"^hook\..*\.event$";
 /// Commits named one by one.
 const NAMED: &str = "--max-count=100";
+/// Folders at the top of a worktree where tools keep what they can make again.
+const TOOL_FOLDERS: [&str; 2] = [".atl/", ".codegraph/"];
+/// The link to a shared toolchain. A real folder of this name is not a leftover.
+const TOOL_LINK: &str = ".flint-local";
 
 /// Every entry Git lists, and whether it is a bare repository, which has no files.
 fn entries(root: &Path) -> io::Result<Vec<(Worktree, bool)>> {
@@ -165,6 +169,11 @@ fn walk(
     hasher: &mut DefaultHasher,
     repositories: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
+    // A bare repository has no `.git` to tell it by.
+    let head = folder.join("HEAD").symlink_metadata().is_ok();
+    if head && folder.join("objects").is_dir() && !folder.ends_with(".git") {
+        repositories.push(folder.to_owned());
+    }
     let mut entries = std::fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -236,8 +245,8 @@ fn run_hook(plan: &Plan) -> Option<String> {
     Some(format!("post-checkout: {}", said.trim()))
 }
 
-/// Changed and ignored files of a worktree, each sorted.
-fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+/// Changed and ignored files of a worktree, each sorted, and the changed ones Git tracks.
+fn contents(folder: &Path) -> io::Result<[Vec<PathBuf>; 3]> {
     let out = raw(git(folder).args([
         "status",
         "--porcelain",
@@ -248,8 +257,12 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         "--ignore-submodules=dirty",
     ]))?;
     let (mut changed, mut ignored) = (Vec::new(), Vec::new());
+    let mut tracked = Vec::new();
     for record in records(&out).filter(|r| r.len() > 3) {
         let path = path_of(&record[3..]);
+        if !matches!(&record[..2], b"??" | b"!!") {
+            tracked.push(path.clone());
+        }
         match &record[..2] {
             b"!!" => ignored.push(path),
             _ => changed.push(path),
@@ -275,7 +288,7 @@ fn contents(folder: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     changed.sort();
     changed.dedup();
     ignored.sort();
-    Ok((changed, ignored))
+    Ok([changed, ignored, tracked])
 }
 
 /// Files Git was told to take as unchanged, whatever they hold, that are there.
@@ -287,6 +300,32 @@ fn unwatched(folder: &Path) -> io::Result<Vec<PathBuf>> {
         .map(|record| path_of(&record[2..]))
         .filter(|path| folder.join(path).symlink_metadata().is_ok())
         .collect())
+}
+
+/// Whether the untracked `entry`, as Git lists it, is only what a tool leaves behind: nothing
+/// else, and no repository of its own, whose work may be nowhere else.
+fn leftover(folder: &Path, entry: &Path) -> io::Result<bool> {
+    let name = entry.as_os_str();
+    let path = folder.join(entry);
+    if name == TOOL_LINK {
+        return Ok(path.symlink_metadata()?.is_symlink());
+    }
+    // Git ends a folder with `/`: a file or a link of that name is listed without it.
+    if !TOOL_FOLDERS.iter().any(|tool| name == *tool) {
+        return Ok(false);
+    }
+    let mut repositories = Vec::new();
+    walk(&path, &mut DefaultHasher::new(), &mut repositories)?;
+    Ok(repositories.is_empty())
+}
+
+/// Deletes a leftover itself: a link is never followed.
+fn discard(path: &Path) -> io::Result<()> {
+    if path.symlink_metadata()?.is_symlink() {
+        std::fs::remove_file(path)
+    } else {
+        std::fs::remove_dir_all(path)
+    }
 }
 
 /// The entry of `folder`, when it is one that may be removed from `root`.
@@ -320,7 +359,15 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
     if unfinished(folder).map_err(failed)? {
         return Err(RemoveError::Unfinished);
     }
-    let (changed, ignored) = contents(folder).map_err(failed)?;
+    let [listed, ignored, tracked] = contents(folder).map_err(failed)?;
+    let (mut changed, mut leftovers) = (Vec::new(), Vec::new());
+    for path in listed {
+        // What Git tracks or has staged is never one.
+        match !tracked.contains(&path) && leftover(folder, &path).map_err(failed)? {
+            true => leftovers.push(path),
+            false => changed.push(path),
+        }
+    }
     let mut hasher = DefaultHasher::new();
     let mut repositories = Vec::new();
     for path in &ignored {
@@ -355,6 +402,7 @@ fn look(root: &Path, folder: &Path) -> Result<Loss, RemoveError> {
         branch: found.branch,
         head: found.head,
         changed,
+        leftovers,
         ignored,
         repositories: repositories.into_iter().map(within).collect(),
         contents: hasher.finish(),
@@ -482,6 +530,14 @@ impl Worktrees for Project {
         }
         if now.branch.is_none() && !now.commits.is_empty() {
             return Err(RemoveError::Unreachable(now.commits));
+        }
+        for (done, entry) in now.leftovers.iter().enumerate() {
+            // Without the `/` of a folder, which would follow a link put there meanwhile.
+            let path: PathBuf = folder.join(entry).components().collect();
+            discard(&path).map_err(|e| {
+                let (name, gone) = (entry.display(), &now.leftovers[..done]);
+                RemoveError::Git(format!("{name}: {e}; already discarded: {gone:?}"))
+            })?;
         }
         let mut cmd = quiet(root, false);
         // Git looks once more, and it would take the user's word to hide untracked files.

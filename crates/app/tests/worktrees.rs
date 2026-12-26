@@ -423,3 +423,82 @@ fn a_branch_that_is_also_a_folder_of_another_worktree_removes_neither() {
     succeeded(&sandbox.remove("./twice"));
     assert!(named.exists() && !below.exists());
 }
+
+#[test]
+fn what_tools_leave_behind_is_discarded_with_the_worktree() {
+    let mut sandbox = Sandbox::new("left");
+    sandbox.inside();
+    let done = sandbox.worktree("done");
+    fs::create_dir_all(done.join(".atl")).unwrap();
+    fs::write(done.join(".atl/registry.md"), "x").unwrap();
+    fs::create_dir(done.join(".codegraph")).unwrap();
+    fs::write(done.join(".codegraph/index"), "x").unwrap();
+    // What the links point at, outside the worktree, stays.
+    let shared = sandbox.root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("flint"), "x").unwrap();
+    std::os::unix::fs::symlink(&shared, done.join(".flint-local")).unwrap();
+    std::os::unix::fs::symlink(&shared, done.join(".atl/link")).unwrap();
+
+    let listed = succeeded(&sandbox.run(&sandbox.main(), &["worktree", "list"]));
+    assert!(listed.contains("[done]: unused"), "{listed}");
+    assert!(
+        done.join(".flint-local").exists(),
+        "listing removes nothing"
+    );
+
+    let said = succeeded(&sandbox.remove("done"));
+    assert!(
+        said.contains("Discarded tool leftovers: .atl/, .codegraph/, .flint-local\n"),
+        "{said}"
+    );
+    assert!(!done.exists());
+    assert_eq!(fs::read_to_string(shared.join("flint")).unwrap(), "x");
+}
+
+#[test]
+fn only_exact_tool_leftovers_are_discarded() {
+    let mut sandbox = Sandbox::new("strict");
+    sandbox.inside();
+    let outside = sandbox.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+
+    // A real folder is not the link the tools leave.
+    let real = sandbox.worktree("real");
+    fs::create_dir(real.join(".flint-local")).unwrap();
+    fs::write(real.join(".flint-local/flint"), "x").unwrap();
+    sandbox.kept(&real, "uncommitted or untracked files: .flint-local/");
+    assert!(real.join(".flint-local/flint").exists());
+
+    // Anything else still refuses, and nothing is discarded then.
+    let mixed = sandbox.worktree("mixed");
+    fs::create_dir(mixed.join(".atl")).unwrap();
+    fs::write(mixed.join(".atl/x"), "x").unwrap();
+    fs::write(mixed.join("mine.txt"), "mine").unwrap();
+    sandbox.kept(&mixed, "uncommitted or untracked files: mine.txt");
+    assert!(mixed.join(".atl/x").exists());
+
+    let file = sandbox.worktree("file");
+    fs::write(file.join(".codegraph"), "x").unwrap();
+    sandbox.kept(&file, "uncommitted or untracked files: .codegraph");
+
+    let link = sandbox.worktree("link");
+    std::os::unix::fs::symlink(&outside, link.join(".atl")).unwrap();
+    sandbox.kept(&link, "uncommitted or untracked files: .atl");
+
+    // Work of its own may be nowhere else.
+    let repo = sandbox.worktree("nested");
+    fs::create_dir_all(repo.join(".atl/own")).unwrap();
+    git(&repo.join(".atl/own"), &["init", "-q"]);
+    sandbox.kept(&repo, "uncommitted or untracked files: .atl/");
+
+    // What Git tracks there is no leftover.
+    let tracked = sandbox.worktree("tracked");
+    fs::create_dir(tracked.join(".atl")).unwrap();
+    fs::write(tracked.join(".atl/kept"), "a").unwrap();
+    git(&tracked, &["add", ".atl"]);
+    git(&tracked, &["commit", "-qm", "atl"]);
+    git(&sandbox.main(), &["merge", "-q", "tracked"]);
+    fs::write(tracked.join(".atl/kept"), "changed").unwrap();
+    sandbox.kept(&tracked, "uncommitted or untracked files: .atl/kept");
+}

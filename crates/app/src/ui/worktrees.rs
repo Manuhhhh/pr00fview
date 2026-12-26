@@ -592,8 +592,10 @@ impl ReviewView {
                 };
                 sheet.busy = false;
                 match loss {
-                    Ok(loss) if !loss.changed.is_empty() => {
-                        sheet.error = Some(why_not_removed(RemoveError::Modified(loss.changed)));
+                    // The window does not show what it would discard: these keep the folder.
+                    Ok(loss) if !loss.changed.is_empty() || !loss.leftovers.is_empty() => {
+                        let files = [loss.changed, loss.leftovers].concat();
+                        sheet.error = Some(why_not_removed(RemoveError::Modified(files)));
                     }
                     Ok(loss) if loss.branch.is_none() && !loss.commits.is_empty() => {
                         sheet.error = Some(why_not_removed(RemoveError::Unreachable(loss.commits)));

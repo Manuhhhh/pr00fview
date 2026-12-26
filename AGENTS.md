@@ -11,7 +11,7 @@ Pr00fview helps people review code in any language beside what checks it: tests,
 
 ## Running commands under Pr00fview
 
-In a Pr00fview terminal, run a [declared command](README.md#commands-agents-declare) with `pr00fview --agents command run <label>` (`command list` shows them) instead of typing its line: the queue runs one at a time, measures it and shows the result. Declare a new one with `command set` only if it will be reused; run one-off things outside it. An orchestrator keeps spawning pending work while it reviews a report.
+In a Pr00fview terminal, run a [declared command](README.md#commands-agents-declare) with `pr00fview --agents command run <label>` (`command list` shows them) instead of typing its line: the queue runs one at a time, measures it and shows the result. Declare a new one with `command set` only if it will be reused; run one-off things outside it. An orchestrator keeps spawning pending work while it reviews a report. Delete worktrees only with `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or `git worktree remove`.
 
 ## Branches
 
