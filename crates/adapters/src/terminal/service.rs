@@ -646,9 +646,14 @@ impl Service {
             let moved = activity != before;
             // A new turn takes what was submitted. One that only resumes after a question, or
             // starts by itself over an unsent draft, leaves the prompt as it was.
+            // The end of a turn releases an Enter pressed during it: the agent may take what
+            // it queued without starting another one.
+            let began = activity == Some(Activity::Working)
+                && before != Some(Activity::AwaitingReply);
+            let ended = matches!(activity, Some(Activity::Done | Activity::Error))
+                && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
             if moved
-                && activity == Some(Activity::Working)
-                && before != Some(Activity::AwaitingReply)
+                && (began || ended)
                 && terminal.draft == Some(Draft::Submitted)
             {
                 terminal.draft = None;
@@ -778,10 +783,18 @@ impl Service {
         // With a modifier, Enter only breaks the line.
         let plain = !(press.shift || press.alt || press.control);
         let draft = match press.key.as_str() {
-            "enter" if plain => Draft::Submitted,
-            _ => Draft::Unsent,
+            "enter" if plain => Some(Draft::Submitted),
+            // These move or erase: they leave nothing in a prompt that was empty.
+            "left" | "home" | "end" | "pageup" | "pagedown" | "down" | "backspace" | "delete" => {
+                None
+            }
+            // Cycles the mode of an agent; a plain Tab may complete a command.
+            "tab" if press.shift => None,
+            _ => Some(Draft::Unsent),
         };
-        self.wrote(name.as_ref(), draft);
+        if let Some(draft) = draft {
+            self.wrote(name.as_ref(), draft);
+        }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
     }
 

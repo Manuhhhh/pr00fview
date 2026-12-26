@@ -1537,7 +1537,15 @@ impl Orchestrator {
 
     /// One whose agent also writes `setup` to its terminal when it starts.
     fn printing(sandbox: &mut Sandbox, setup: &str) -> Self {
-        let (host, mut seen, inside) = boss(sandbox, "#!/bin/sh\nsleep 30\n");
+        Self::with_worker(sandbox, setup, "sleep 30")
+    }
+
+    /// One whose worker runs `steps`, as those of [`worker`].
+    fn with_worker(sandbox: &mut Sandbox, setup: &str, steps: &str) -> Self {
+        let (host, mut seen, inside) = boss(sandbox, &worker_script(steps));
+        // A worker of Codex is another Codex.
+        let bin = sandbox.root.path().join("bin");
+        fs::copy(bin.join("claude"), bin.join("codex")).unwrap();
         let work = sandbox.work();
         let script = work.join("codex");
         fs::write(
@@ -1643,6 +1651,47 @@ fn a_report_waits_while_the_user_has_an_unsent_draft() {
 }
 
 #[test]
+fn an_enter_pressed_during_a_turn_is_released_when_that_turn_ends() {
+    for end in ["done", "error"] {
+        let mut sandbox = Sandbox::new();
+        let mut it = Orchestrator::new(&mut sandbox);
+        it.says("working", Activity::Working);
+        press(&it.host, "x", false);
+        // The agent takes it within the turn it is in: no other one starts.
+        press(&it.host, "enter", false);
+        agents::report(&it.worker, "done").unwrap();
+        it.holds("x\r");
+        if end == "error" {
+            it.says("error", Activity::Error);
+            it.holds("x\r");
+        }
+        it.says("done", Activity::Done);
+        it.holds(&format!("x\r{}", it.told()));
+    }
+}
+
+#[test]
+fn keys_that_write_nothing_do_not_hold_a_report_back() {
+    let mut sandbox = Sandbox::new();
+    let mut it = Orchestrator::new(&mut sandbox);
+    it.says("working", Activity::Working);
+    it.says("done", Activity::Done);
+    for key in ["left", "home", "end", "pageup", "pagedown", "down", "delete"] {
+        press(&it.host, key, false);
+    }
+    press(&it.host, "backspace", false);
+    it.host.send(Command::Key(KeyPress {
+        key: "tab".into(),
+        shift: true,
+        ..KeyPress::default()
+    }));
+    let keys = "\x1b[D\x1b[H\x1b[F\x1b[5~\x1b[6~\x1b[B\x1b[3~\x7f\x1b[Z";
+    it.holds(keys);
+    agents::report(&it.worker, "done").unwrap();
+    it.holds(&format!("{keys}{}", it.told()));
+}
+
+#[test]
 fn a_report_waits_while_what_was_typed_at_a_question_may_be_unsent() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
@@ -1738,14 +1787,17 @@ fn a_report_already_read_is_not_told() {
     it.holds("");
 }
 
+fn worker_script(steps: &str) -> String {
+    format!(
+        "#!/bin/sh\nsay() {{ printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }}\n\
+         after() {{ while [ ! -e \"$1\" ]; do sleep 0.05; done; }}\n{steps}\n"
+    )
+}
+
 /// A worker in tab 2 whose agent runs `steps`: `say` reports a state and `after` waits for a
 /// file of its folder to exist. Its shell stays once the script ends.
 fn worker(sandbox: &mut Sandbox, steps: &str) -> (Host, Seen, impl Fn(u64) -> Env, PathBuf) {
-    let script = format!(
-        "#!/bin/sh\nsay() {{ printf '\\033]7501;state=%s\\033\\\\' \"$1\"; }}\n\
-         after() {{ while [ ! -e \"$1\" ]; do sleep 0.05; done; }}\n{steps}\n"
-    );
-    let (host, seen, inside) = boss(sandbox, &script);
+    let (host, seen, inside) = boss(sandbox, &worker_script(steps));
     let folder = sandbox.work().join("feature");
     fs::create_dir(&folder).unwrap();
     agents::spawn(&inside(1), &folder, &sandbox.work().join("task.md")).unwrap();
