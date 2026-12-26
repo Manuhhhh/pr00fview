@@ -2011,6 +2011,7 @@ fn an_empty_input_line_takes_the_report_however_the_keys_went() {
 
 #[test]
 fn nothing_is_submitted_soon_after_a_key_however_empty_the_input_looks() {
+    let quiet = Duration::from_secs(3);
     let press = |key: &str, control| KeyPress {
         key: key.into(),
         control,
@@ -2026,14 +2027,21 @@ fn nothing_is_submitted_soon_after_a_key_however_empty_the_input_looks() {
         let mut sandbox = Sandbox::new();
         sandbox
             .env
-            .insert("PR00FVIEW_PROMPT_QUIET_MS".into(), "60000".into());
+            .insert("PR00FVIEW_PROMPT_QUIET_MS".into(), "3000".into());
         let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
         it.done_showing(&empty(Agent::ClaudeCode));
+        // Taken before the key is sent: a busy machine can only make the line later.
+        let pressed = Instant::now();
         it.host.send(Command::Key(key));
         it.holds(sent);
         it.writes(&empty(Agent::ClaudeCode));
         agents::report(&it.worker, "done").unwrap();
-        it.stays(sent);
+        it.holds(&format!("{sent}{}", it.told()));
+        assert!(
+            pressed.elapsed() >= quiet,
+            "submitted {:?} after a key",
+            pressed.elapsed()
+        );
     }
 }
 
