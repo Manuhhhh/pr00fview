@@ -64,6 +64,7 @@ Decisions (2026-12-25, user):
 - **S49.** "run a la derecha del todo, build a su izquierda, tests a la izquierda, check a la izquierda, lint a la izquierda, esas prioridades".
 - **S50.** "Hace que cuando creas worktrees o eliminas te recuerde los worktrees que existen para que los borres." So the output of `--agents spawn` and `worktree remove` lists the existing worktrees and which can be removed.
 - **S51.** "que se use una funcion propia de pr00fview para remover los worktrees con mas seguridad, solo para asegurar que un rm -rf mal redactado no borre nada importante".
+- **S52.** "reemplaza los iconos", after "esos logos no estan bien, reemplazalos por SVG fieles a los originales". So the agent icons of S47 are the vendors' own marks, tinted by state.
 
 ## Tasks
 
@@ -104,6 +105,7 @@ Wave A (independent):
 - T41 (S48) done, in develop
 - T42 (S49) done inline
 - T43 (S51) worker. running on feat/safe-worktree-remove
+- T44 (S52) worker. running on feat/agent-logos
 
 Wave B:
 - T4 (S4) done, in develop
@@ -166,3 +168,4 @@ Wave C:
 - 2026-12-26 (user, verbatim): the request quoted in S48.
 - 2026-12-26 (user, verbatim): the requests quoted in S49 and S50.
 - 2026-12-26 (user, verbatim): the request quoted in S51.
+- 2026-12-26 (user, verbatim): "reemplaza los iconos".
