@@ -187,9 +187,9 @@ impl Terminal {
     }
 
     /// What runs below its agent. Read when asked, sent to who asked and not kept.
-    fn commands(&self) -> agents::Commands {
+    fn commands(&self, table: &pty::Table) -> agents::Commands {
         match self.front() {
-            Some(front) => pty::commands(&self.master, &self.leader, front),
+            Some(front) => pty::commands(table, &self.master, &self.leader, front),
             None => agents::Commands::NoAgent,
         }
     }
@@ -414,11 +414,12 @@ impl Service {
             // Command lines may hold what only the user should read, as `status` gives an
             // orchestrator its own workers only.
             Command::Processes(tabs) if window => {
+                let table = pty::Table::default();
                 let found = tabs
                     .into_iter()
                     .filter_map(|tab| {
                         let terminal = self.terminals.get(&(list.clone(), tab))?;
-                        Some((tab, terminal.commands()))
+                        Some((tab, terminal.commands(&table)))
                     })
                     .collect();
                 if let Some(answer) = wire::encode_update(&Update::Processes(found)) {

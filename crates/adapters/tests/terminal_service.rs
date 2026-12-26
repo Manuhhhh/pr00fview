@@ -16,11 +16,12 @@ use pr00fview_core::{
     },
 };
 use std::{
+    ffi::OsStr,
     fs,
     io::{Read, Write},
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
-        net::UnixListener,
+        net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -32,6 +33,23 @@ use verify_core::terminal::{
 };
 
 const SERVICE_FLAG: &str = "PR00FVIEW_TEST_SERVICE";
+
+fn frame(out: &mut UnixStream, message: &str) {
+    out.write_all(&(message.len() as u32).to_le_bytes())
+        .unwrap();
+    out.write_all(message.as_bytes()).unwrap();
+}
+
+/// The next message, or nothing when none came in time.
+fn read_reply(from: &mut UnixStream) -> String {
+    let mut head = [0; 4];
+    if from.read_exact(&mut head).is_err() {
+        return String::new();
+    }
+    let mut body = vec![0; u32::from_le_bytes(head) as usize];
+    from.read_exact(&mut body).unwrap();
+    String::from_utf8(body).unwrap()
+}
 
 /// Not a test by itself: the process the other tests start.
 #[test]
@@ -2159,7 +2177,10 @@ fn worker_script(steps: &str) -> String {
 
 /// A worker in tab 2 whose agent runs `steps`: `say` reports a state and `after` waits for a
 /// file of its folder to exist. Its shell stays once the script ends.
-fn worker(sandbox: &mut Sandbox, steps: &str) -> (Host, Seen, impl Fn(u64) -> Env, PathBuf) {
+fn worker(
+    sandbox: &mut Sandbox,
+    steps: &str,
+) -> (Host, Seen, impl Fn(u64) -> Env + use<>, PathBuf) {
     let (host, seen, inside) = boss(sandbox, &worker_script(steps));
     let folder = sandbox.work().join("feature");
     fs::create_dir(&folder).unwrap();
@@ -2421,6 +2442,39 @@ fn status_tells_what_a_worker_runs_without_its_helpers_and_takes_no_news() {
         &found[0].1,
         agents::Commands::Running { list, .. } if list.iter().any(|p| p.command == "sleep 43")
     ));
+    // Command lines may hold secrets: a client that is not a window is told nothing of them.
+    let terminal = inside(1)[OsStr::new(TERMINAL_VARIABLE)].clone();
+    let list = terminal
+        .to_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let ask = r#"{"do":"processes","tabs":[2]}"#;
+    let mut client = UnixStream::connect(sandbox.socket()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    frame(&mut client, &format!(r#"{{"hello":2,"list":"{list}"}}"#));
+    assert!(read_reply(&mut client).contains("welcome"));
+    frame(&mut client, ask);
+    let answered = |client: &mut UnixStream| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let reply = read_reply(client);
+            if reply.is_empty() || reply.contains("\"processes\"") {
+                return reply;
+            }
+        }
+        String::new()
+    };
+    assert_eq!(answered(&mut client), "");
+    // The same question, once it is a window, is answered: the message was a good one.
+    frame(&mut client, r#"{"do":"list"}"#);
+    frame(&mut client, ask);
+    let reply = answered(&mut client);
+    assert!(reply.contains("sleep 43"), "{reply}");
     for tab in [1, 2] {
         host.send(Command::Close { tab });
     }

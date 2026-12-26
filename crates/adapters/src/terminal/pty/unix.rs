@@ -6,6 +6,8 @@ use super::super::{
 };
 use pr00fview_core::domain::agent::{Agent, ProcessFacts, clean, recognize, script_of};
 use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
     fs::File,
     io::{self, Read},
     os::{
@@ -123,6 +125,7 @@ const WITH_THE_AGENT: Duration = Duration::from_secs(5);
 const MAX_COMMAND: usize = 120;
 
 /// What `/proc/<pid>/stat` tells of a running process.
+#[derive(Clone, Copy)]
 struct Stat {
     parent: libc::pid_t,
     /// Processor time of it and of its children that ended, in ticks.
@@ -147,8 +150,26 @@ fn stat(pid: libc::pid_t) -> Option<Stat> {
     })
 }
 
+/// The processes of the system, read at the first use and kept, so that a question about
+/// many terminals reads `/proc` once.
+#[derive(Default)]
+pub struct Table(OnceCell<Option<BTreeMap<libc::pid_t, Stat>>>);
+
+impl Table {
+    fn all(&self) -> Option<&BTreeMap<libc::pid_t, Stat>> {
+        let read = || {
+            let all = std::fs::read_dir("/proc")
+                .ok()?
+                .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+                .filter_map(|pid| Some((pid, stat(pid)?)));
+            Some(all.collect())
+        };
+        self.0.get_or_init(read).as_ref()
+    }
+}
+
 /// The processes below the agent in front, read from `/proc`.
-pub fn commands(_: &Master, shell: &Leader, front: Front) -> Commands {
+pub fn commands(table: &Table, _: &Master, shell: &Leader, front: Front) -> Commands {
     let Some((agent, _)) = agent_process(shell, front) else {
         return Commands::NoAgent;
     };
@@ -159,17 +180,15 @@ pub fn commands(_: &Master, shell: &Leader, front: Front) -> Commands {
     let uptime = std::fs::read_to_string("/proc/uptime")
         .ok()
         .and_then(|u| u.split(' ').next()?.parse::<f64>().ok());
-    let (Some(ticks), Some(uptime), Some(root), Ok(entries)) =
-        (ticks, uptime, stat(agent), std::fs::read_dir("/proc"))
-    else {
+    let (Some(ticks), Some(uptime), Some(all)) = (ticks, uptime, table.all()) else {
         return Commands::Unavailable;
     };
-    let all: std::collections::BTreeMap<libc::pid_t, Stat> = entries
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter_map(|pid| Some((pid, stat(pid)?)))
-        .collect();
+    // One that started after the table was read has nothing below it there.
+    let Some(root) = all.get(&agent).copied().or_else(|| stat(agent)) else {
+        return Commands::Unavailable;
+    };
     let mut children: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>> = Default::default();
-    for (pid, found) in &all {
+    for (pid, found) in all {
         children.entry(found.parent).or_default().push(*pid);
     }
     for siblings in children.values_mut() {
@@ -198,8 +217,8 @@ pub fn commands(_: &Master, shell: &Leader, front: Front) -> Commands {
     }
 }
 
-struct Tree {
-    all: std::collections::BTreeMap<libc::pid_t, Stat>,
+struct Tree<'a> {
+    all: &'a BTreeMap<libc::pid_t, Stat>,
     children: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>>,
     /// What started before this tick came with the agent.
     with_agent: u64,
@@ -207,7 +226,7 @@ struct Tree {
     ticks: u64,
 }
 
-impl Tree {
+impl Tree<'_> {
     fn time(&self, ticks: u64) -> Duration {
         Duration::from_millis(ticks.saturating_mul(1000) / self.ticks)
     }
@@ -255,14 +274,11 @@ pub fn cpu_time(pid: u32) -> Option<Duration> {
         .ok()
         .filter(|t| *t > 0)?;
     let root = libc::pid_t::try_from(pid).ok()?;
-    let all: std::collections::BTreeMap<libc::pid_t, Stat> = std::fs::read_dir("/proc")
-        .ok()?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter_map(|pid| Some((pid, stat(pid)?)))
-        .collect();
+    let table = Table::default();
+    let all = table.all()?;
     all.contains_key(&root).then_some(())?;
     let mut children: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>> = Default::default();
-    for (pid, found) in &all {
+    for (pid, found) in all {
         children.entry(found.parent).or_default().push(*pid);
     }
     let tree = Tree {
@@ -449,4 +465,23 @@ pub fn spawn(env: &Env, terminal: &str, cwd: &Path, columns: u16, rows: u16) -> 
         child: command.spawn()?,
         master: File::from(master),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_reads_the_processes_once() {
+        let table = Table::default();
+        assert!(table.all().is_some());
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let again = table.all().unwrap().contains_key(&pid);
+        let fresh = Table::default().all().unwrap().contains_key(&pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!again, "the table was read again");
+        assert!(fresh);
+    }
 }
