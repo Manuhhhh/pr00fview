@@ -123,20 +123,6 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// A new session tab with the integrated agent, in the selected session.
-    pub(in crate::ui) fn open_agent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.terminals.selected else {
-            return;
-        };
-        self.open_terminal(id, window, cx);
-        if let Some(tab) = self.terminals.sessions.open_tab(id) {
-            self.terminals.sessions.set_integrated(tab);
-            self.launch(id, tab);
-            self.sync_terminals();
-            cx.notify();
-        }
-    }
-
     fn permission(&self, tab: u64, ask: &Ask, cx: &mut Context<Self>) -> Div {
         let id = ask.id;
         let choices = ask.choices.iter().enumerate().map(|(place, choice)| {

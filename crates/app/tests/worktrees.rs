@@ -502,3 +502,59 @@ fn only_exact_tool_leftovers_are_discarded() {
     fs::write(tracked.join(".atl/kept"), "changed").unwrap();
     sandbox.kept(&tracked, "uncommitted or untracked files: .atl/kept");
 }
+
+#[test]
+fn tasks_are_listed_and_spawn_links_one_and_tells_what_is_open() {
+    let mut sandbox = Sandbox::new("spawn");
+    let done = sandbox.worktree("done");
+    sandbox.inside();
+    let main = sandbox.main();
+    let agents = |args: &[&str]| succeeded(&sandbox.run(&main, args));
+
+    assert!(agents(&["task", "list"]).contains("No task in this project."));
+    agents(&["task", "add", "Fix it", "--batch", "one"]);
+    agents(&["task", "add", "Write it", "--batch", "two"]);
+    let listed = agents(&["task", "list"]);
+    assert!(
+        listed.contains("Batch one (0 of 1 done):\n- 1 [pending] Fix it\n"),
+        "{listed}"
+    );
+    assert!(listed.contains("Batch two (0 of 1 done):"), "{listed}");
+
+    let unknown = sandbox.run(&main, &["spawn", "nope", "do it", "--task", "9"]);
+    refused(&unknown, "no task 9");
+    assert!(!sandbox.root.join("w/repo-worktrees/nope").exists());
+
+    let said = agents(&["spawn", "topic", "do it", "--task", "2"]);
+    assert!(said.contains("Task 2 is linked to branch topic."), "{said}");
+    // The caller is left out; the worker yet to start counts as at work.
+    assert!(
+        said.contains("Other terminals: 1 open, 1 working."),
+        "{said}"
+    );
+    assert!(said.contains("pr00fview --agents task list"), "{said}");
+    assert!(
+        said.contains(&format!(
+            "{} [done]: unused, can be removed",
+            done.display()
+        )),
+        "{said}"
+    );
+    assert!(said.contains("[topic]: kept, a terminal is open"), "{said}");
+    let listed = agents(&["task", "list"]);
+    assert!(
+        listed.contains("- 2 [in progress, topic] Write it"),
+        "{listed}"
+    );
+
+    let other = sandbox.worktree("other");
+    let said = succeeded(&sandbox.remove("done"));
+    assert!(
+        said.contains(&format!(
+            "{} [other]: unused, can be removed",
+            other.display()
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("[done]:"), "{said}");
+}

@@ -574,11 +574,7 @@ impl ReviewView {
                             v.press_plus(Plus::Tab, e.position(), w, cx)
                         }),
                     ),
-                ))
-                .children(crate::ui::ai::enabled(AiFeature::Agents).then(|| {
-                    small_button("new-agent-tab", "+ OpenCode".into(), true)
-                        .on_click(cx.listener(|v, _, w, cx| v.open_agent_tab(w, cx)))
-                })),
+                )),
         )
     }
 

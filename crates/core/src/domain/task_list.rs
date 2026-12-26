@@ -93,6 +93,17 @@ impl TaskList {
         found.map(|task| task.done = true).is_some()
     }
 
+    /// A worker on `branch` takes task `id`. False when there is no such task left to do.
+    pub fn link(&mut self, id: u64, branch: &str) -> bool {
+        let found = self.tasks.iter_mut().find(|t| t.id == id && !t.done);
+        found
+            .map(|task| {
+                task.branch = Some(branch.to_owned());
+                task.reported = false;
+            })
+            .is_some()
+    }
+
     /// The worker of `branch` reported. True when a task changed.
     pub fn report(&mut self, branch: &str) -> bool {
         let mut changed = false;
@@ -165,6 +176,19 @@ mod tests {
         assert_eq!(list.add(" \n", None, None), None);
         assert_eq!(list.add("x", Some(" "), None), None);
         assert_eq!(list.tasks.len(), 2);
+    }
+
+    #[test]
+    fn a_task_is_linked_to_the_branch_of_its_worker_and_waits_for_a_new_report() {
+        let mut list = TaskList::default();
+        list.add("a", None, Some("feat/old"));
+        assert!(list.report("feat/old"));
+        assert!(list.link(1, "feat/new"));
+        assert_eq!(list.tasks[0].branch.as_deref(), Some("feat/new"));
+        assert!(!list.tasks[0].reported);
+        assert!(!list.link(2, "feat/new"));
+        assert!(list.finish(1));
+        assert!(!list.link(1, "feat/other"), "a finished task has no worker");
     }
 
     #[test]

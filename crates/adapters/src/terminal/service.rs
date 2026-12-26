@@ -584,7 +584,7 @@ impl Service {
             }
             agents::Question::Spawn { from, folder, task } => {
                 let done = self.spawn_worker(list, from, folder, &task);
-                agents::encode_refused("spawned", done)
+                agents::encode_spawned(done.map(|()| self.others(list, from)))
             }
             agents::Question::Report { from, text } => {
                 agents::encode_refused("reported", self.report(list, from, &text))

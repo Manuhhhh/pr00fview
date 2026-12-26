@@ -6,7 +6,8 @@ use pr00fview_core::{
     domain::{
         agent::{Activity, AiFeature, possibly_stuck},
         commands::Outcome,
-        terminal_overview::{Place, Tree, place},
+        task_list::{TaskList, TaskState},
+        terminal_overview::{Place, Tree, WorkerState as WorkerAt, place, worker_state},
     },
     ports::{
         git::{GitRead, Status},
@@ -15,6 +16,7 @@ use pr00fview_core::{
     },
 };
 use std::{
+    collections::HashMap,
     fmt::Write,
     io,
     path::{Path, PathBuf},
@@ -95,6 +97,10 @@ const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents comm
 /// What an orchestrator is told besides the news.
 const KEEP_SPAWNING: &str = "Keep spawning the pending work while you review a report.";
 
+/// How agents are told to keep the task list.
+const READ_TASKS: &str = "Before adding a task, read the list with `pr00fview --agents task list` \
+    to choose its batch and not add it twice.";
+
 /// What a worker is told besides its task.
 fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     let mut brief = format!(
@@ -104,7 +110,7 @@ fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
          - Always finish by reporting, also when you failed or could not go on. Before you end \
          your last turn, run:\n  \
          `pr00fview --agents report \"<what you did, the commit, what you checked, what is left>\"`\n\
-         - {USE_COMMANDS}\n"
+         - {USE_COMMANDS}\n- {READ_TASKS}\n"
     );
     if let Some(instructions) = instructions {
         brief.push_str("\n## From the user, for every worker\n\n");
@@ -114,12 +120,17 @@ fn brief(task: &str, branch: &str, instructions: Option<&str>) -> String {
     brief
 }
 
-pub fn spawn(branch: &str, task: &str) -> i32 {
+pub fn spawn(branch: &str, task: &str, id: Option<u64>) -> i32 {
     let env = std::env::vars_os().collect();
     // Also refused by the service; asked here for one still running from an earlier version.
     if let Some(off) = switched_off(AiFeature::Spawn, Refused::SpawnOff) {
         return fail(&off);
     }
+    // Asked first: nothing is opened for a task that is not there to do.
+    let project = match id.map(open_task).transpose() {
+        Ok(project) => project,
+        Err(code) => return code,
+    };
     // Not opened without what the user tells every worker.
     let instructions = match agents::instructions_to_send() {
         Ok(instructions) => instructions,
@@ -133,42 +144,80 @@ pub fn spawn(branch: &str, task: &str) -> i32 {
         Ok(saved) => saved,
         Err(e) => return fail(&Error::Io(e)),
     };
-    let code = open(&env, branch, &saved);
-    if code != 0 {
-        // No worker will read it.
-        let _ = std::fs::remove_file(&saved);
+    let branch = match open(&env, branch, &saved) {
+        Ok(branch) => branch,
+        Err(code) => {
+            // No worker will read it.
+            let _ = std::fs::remove_file(&saved);
+            return code;
+        }
+    };
+    if let Some((id, project)) = id.zip(project) {
+        link_task(&project, id, &branch);
     }
-    code
+    print_worktrees();
+    0
 }
 
-/// Creates the worktree of `branch` and opens a worker in it on the task of `saved`.
-fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> i32 {
+/// The project of task `id`, which is left to do. `Err` with the exit code once it said why
+/// no worker can take it.
+fn open_task(id: u64) -> Result<PathBuf, i32> {
+    let found = here().and_then(|at| {
+        let tasks = task_list::load(&at.project)?;
+        let open = tasks.tasks.iter().any(|t| t.id == id && !t.done);
+        Ok(open.then_some(at.project))
+    });
+    match found {
+        Ok(Some(project)) => Ok(project),
+        Ok(None) => {
+            eprintln!("pr00fview: this project has no task {id} left to do; nothing was opened");
+            Err(1)
+        }
+        Err(e) => Err(unusable_list(&e)),
+    }
+}
+
+/// The worker is open already: a list that cannot be written only warns.
+fn link_task(project: &Path, id: u64, branch: &str) {
+    match task_list::change(project, |list| list.link(id, branch)) {
+        Ok(true) => println!("Task {id} is linked to branch {branch}."),
+        Ok(false) => eprintln!("pr00fview: task {id} is gone or done; it was not linked"),
+        Err(e) => eprintln!("pr00fview: the task list was not updated: {e}"),
+    }
+}
+
+/// Creates the worktree of `branch` and opens a worker in it on the task of `saved`. Gives
+/// the branch it is on, or the exit code once it said why there is none.
+fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> Result<String, i32> {
     // Asked first: nothing is created for a terminal that could not be opened.
     if let Err(e) = agents::ready(env, saved) {
-        return fail(&e);
+        return Err(fail(&e));
     }
     let git = verify_core::navigation::Project;
     let root = match std::env::current_dir() {
         Ok(root) => root,
-        Err(e) => return fail(&Error::Io(e)),
+        Err(e) => return Err(fail(&Error::Io(e))),
     };
     let plan = match git.plan(&root, branch, None) {
         Ok(plan) => plan,
-        Err(e) => return not_created(&e),
+        Err(e) => return Err(not_created(&e)),
     };
     // Its hooks are programs of the repository: the window asks before running them.
     if let Err(e) = git.create(&root, &plan, false) {
-        return not_created(&e);
+        return Err(not_created(&e));
     }
     let folder = plan.folder.display();
     match agents::spawn(env, &plan.folder, saved) {
-        Ok(()) => {
+        Ok(counts) => {
             println!(
                 "Opened a worker on branch {} in {folder}. Run pr00fview --agents wait to \
-                 hear from it. {KEEP_SPAWNING}\n{USE_COMMANDS}",
+                 hear from it. {KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}",
                 plan.branch
             );
-            0
+            if let Some(counts) = counts {
+                println!("{counts}");
+            }
+            Ok(plan.branch)
         }
         Err(e) => {
             eprintln!(
@@ -176,7 +225,7 @@ fn open(env: &verify_core::terminal::Env, branch: &str, saved: &Path) -> i32 {
                  again, remove it first: {}",
                 recovery(&plan.folder.to_string_lossy(), &plan.branch)
             );
-            fail(&e)
+            Err(fail(&e))
         }
     }
 }
@@ -239,20 +288,24 @@ pub fn report(text: &str) -> i32 {
 /// A folder outside Git is a project of its own.
 fn here() -> io::Result<Place> {
     let folder = std::env::current_dir()?;
-    let listed = match verify_core::navigation::Project.list(&folder) {
+    Ok(place(&folder, &trees(&folder)?))
+}
+
+/// The worktrees of the repository of `folder`; none outside Git.
+fn trees(folder: &Path) -> io::Result<Vec<Tree>> {
+    let listed = match verify_core::navigation::Project.list(folder) {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => Vec::new(),
         // Its tasks must not be filed under a folder that only looks outside Git.
         listed => listed?,
     };
-    let trees: Vec<Tree> = listed
+    Ok(listed
         .into_iter()
         .map(|t| Tree {
             folder: t.folder,
             branch: t.branch,
             main: t.main,
         })
-        .collect();
-    Ok(place(&folder, &trees))
+        .collect())
 }
 
 /// The tasks of the branch a worker reports from show it.
@@ -290,6 +343,81 @@ pub fn task_add(title: &str, batch: Option<&str>, branch: Option<&str>) -> i32 {
         }
         Err(e) => unusable_list(&e),
     }
+}
+
+pub fn task_list() -> i32 {
+    let at = match here() {
+        Ok(at) => at,
+        Err(e) => return unusable_list(&e),
+    };
+    let tasks = match task_list::load(&at.project) {
+        Ok(tasks) => tasks,
+        Err(e) => return unusable_list(&e),
+    };
+    let workers = branch_workers();
+    if workers.is_none() && !tasks.tasks.is_empty() {
+        println!("No terminal can be asked from here: states are only what was recorded.");
+    }
+    print!("{}", task_lines(&tasks, &workers.unwrap_or_default()));
+    0
+}
+
+/// How the workers of each branch are, as far as this terminal can ask: the caller, the
+/// other agents and the workers it spawned. `None` outside a Pr00fview terminal.
+fn branch_workers() -> Option<HashMap<String, WorkerAt>> {
+    let env = std::env::vars_os().collect();
+    let agents = agents::list(&env).ok()?;
+    let spawned = agents::status(&env, None).unwrap_or_default();
+    let folder = std::env::current_dir().ok()?;
+    let trees = trees(&folder).ok()?;
+    let others = agents
+        .others
+        .into_iter()
+        .filter_map(|p| Some((p.folder?, p.presence.activity)));
+    let spawned = spawned.into_iter().filter_map(|w| match w.state {
+        WorkerState::Running(activity) => Some((w.folder, activity)),
+        WorkerState::Starting => Some((w.folder, Some(Activity::Working))),
+        WorkerState::Left | WorkerState::Gone => None,
+    });
+    let mut found: HashMap<String, Vec<Option<Activity>>> = HashMap::new();
+    let own = (folder.clone(), Some(Activity::Working));
+    for (folder, activity) in others.chain(spawned).chain([own]) {
+        if let Some(branch) = place(&resolved(folder), &trees).branch {
+            found.entry(branch).or_default().push(activity);
+        }
+    }
+    let states = found.into_iter();
+    Some(states.map(|(b, all)| (b, worker_state(all))).collect())
+}
+
+fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>) -> String {
+    if list.tasks.is_empty() {
+        return "No task in this project.\n".into();
+    }
+    let mut out = String::new();
+    for batch in list.batches() {
+        let done = batch.tasks.iter().filter(|t| t.done).count();
+        let _ = writeln!(
+            out,
+            "Batch {} ({done} of {} done):",
+            batch.name,
+            batch.tasks.len()
+        );
+        for task in batch.tasks {
+            let branch = task.branch.as_deref();
+            let worker = branch.and_then(|b| workers.get(b).copied());
+            let state = match task.state(worker) {
+                TaskState::Pending => "pending",
+                TaskState::InProgress => "in progress",
+                TaskState::NeedsYou => "needs you",
+                TaskState::Reported => "reported",
+                TaskState::Done => "done",
+            };
+            let branch = branch.map(|b| format!(", {b}")).unwrap_or_default();
+            let _ = writeln!(out, "- {} [{state}{branch}] {}", task.id, task.title);
+        }
+    }
+    out
 }
 
 pub fn task_done(id: u64) -> i32 {
@@ -375,17 +503,40 @@ pub fn worktree_list() -> i32 {
         Ok(found) => found,
         Err(code) => return code,
     };
+    print!("{}", worktree_lines(&root, listed, &terminals));
+    0
+}
+
+/// Each worktree, and whether it is unused.
+fn worktree_lines(root: &Path, listed: Vec<Worktree>, terminals: &[PathBuf]) -> String {
     let git = verify_core::navigation::Project;
+    let mut out = String::new();
     for worktree in listed {
         let folder = resolved(worktree.folder);
         let branch = worktree.branch.as_deref().unwrap_or("no branch");
-        let verdict = match unused(&git, &root, &folder, || Ok(terminals.clone())) {
+        let verdict = match unused(&git, root, &folder, || Ok(terminals.to_vec())) {
             Ok(_) => "unused, can be removed".into(),
             Err(why) => format!("kept, {}", reason(&why)),
         };
-        println!("- {} [{branch}]: {verdict}", folder.display());
+        let _ = writeln!(out, "- {} [{branch}]: {verdict}", folder.display());
     }
-    0
+    out
+}
+
+/// Reminds whoever created or removed a worktree of those there are. That is done already:
+/// when they cannot be read, it is only said.
+fn print_worktrees() {
+    let Ok((root, listed, terminals)) = surroundings() else {
+        return;
+    };
+    let hint = match switched_off(AiFeature::Close, Refused::CloseOff) {
+        None => {
+            " (remove the unused ones with `pr00fview --agents worktree remove <branch or folder>`)"
+        }
+        Some(_) => "",
+    };
+    println!("Worktrees{hint}:");
+    print!("{}", worktree_lines(&root, listed, &terminals));
 }
 
 pub fn worktree_remove(target: &str) -> i32 {
@@ -428,6 +579,7 @@ pub fn worktree_remove(target: &str) -> i32 {
             if !loss.ignored.is_empty() {
                 println!("Its ignored files went with it: {}", named(&loss.ignored));
             }
+            print_worktrees();
             0
         }
         Err(why) => {
@@ -731,7 +883,7 @@ fn tidings(news: &News) -> String {
         out.push('\n');
     }
     if !news.reports.is_empty() || !news.silent.is_empty() {
-        let _ = writeln!(out, "{KEEP_SPAWNING}\n{USE_COMMANDS}\n");
+        let _ = writeln!(out, "{KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}\n");
     }
     if news.workers.is_empty() {
         out.push_str("No worker is open.\n");
@@ -1095,6 +1247,7 @@ mod orchestration_tests {
         assert!(told.contains("Always finish by reporting, also when you failed"));
         assert!(told.contains("pr00fview --agents report"));
         assert!(told.contains("pr00fview --agents command run <label>"));
+        assert!(told.contains("Before adding a task, read the list"));
         assert!(told.contains("only if it will be reused; run one-off things outside"));
     }
 
@@ -1111,7 +1264,7 @@ mod orchestration_tests {
             told,
             format!(
                 "The worker in /w/a finished without a report: nothing says how it went.\n\n\
-                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n\nNo worker is open.\n"
+                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}\n\nNo worker is open.\n"
             )
         );
     }
@@ -1140,7 +1293,7 @@ mod orchestration_tests {
             told,
             format!(
                 "Report of the worker in /w/a (its claim, not proof: check it):\ndone\n\n\
-                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n\n\
+                 {KEEP_SPAWNING}\n{USE_COMMANDS}\n{READ_TASKS}\n\n\
                  - /w/a: waiting for the user: ask them to answer in its terminal\n\
                  - /w/b: its terminal ended\n\
                  - /w/c: its agent left, its shell is still open\n"

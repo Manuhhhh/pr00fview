@@ -34,7 +34,7 @@ Project
 ## From request to result
 
 1. You ask the orchestrator for something.
-2. `pr00fview --agents spawn <branch> "<task>"` creates the branch and worktree and starts a worker there. You approve each spawn.
+2. `pr00fview --agents spawn <branch> "<task>" [--task <number>]` creates the branch and worktree and starts a worker there. You approve each spawn.
 3. The worker works and commits on its branch.
 4. It runs `pr00fview --agents report "<summary>"`.
 5. Pr00fview submits a fixed line in the orchestrator's prompt, and `--agents wait` hands it the report. A worker that ends without running `report` is told too, once, as having finished without one. The line waits while the prompt holds something, during a turn and at a question, and is then submitted by itself.
@@ -63,6 +63,7 @@ A task is **pending** until a worker is on its branch, then **in progress** or *
 | `--agents` | Who is there, in which folder, with which changed files. |
 | `--agents send <terminal> "<text>"` | Leaves a message in that agent's prompt. You decide whether it is sent, except from an agent to its own worker: that one is submitted when the worker can take it. |
 | `--agents status [<branch or folder>]` | What each worker runs and for how long. It stops nothing. |
+| `--agents task list` | Batches, tasks and states. Read it before adding a task. |
 | `--agents task done <n>` | Marks a task done. |
 | `--agents worktree list\|remove <branch or folder>` | Tells which worktrees are unused and deletes one that is: merged, clean and with no open terminal. |
 | `--agents command set\|run\|list\|stop` | Declares, queues, lists and stops [commands](../README.md#commands-agents-declare). |

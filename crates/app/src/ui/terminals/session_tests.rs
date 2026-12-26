@@ -2650,7 +2650,7 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                     v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
                     let id = v.add_terminal(cx);
                     v.open_terminal(id, w, cx);
-                    v.open_agent_tab(w, cx);
+                    v.open_tab_with(Some(Starter::Integrated), w, cx);
                     v.terminals.current_tab().unwrap().id
                 })
                 .unwrap();

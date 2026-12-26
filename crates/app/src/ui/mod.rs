@@ -3397,6 +3397,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                             | Mode::Report(_)
                             | Mode::TaskAdd { .. }
                             | Mode::TaskDone(_)
+                            | Mode::TaskList
                             | Mode::Worktrees
                             | Mode::RemoveWorktree(_)
                             | Mode::Command(_)
