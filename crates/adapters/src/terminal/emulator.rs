@@ -146,37 +146,6 @@ impl Emulator {
         Some(self.shows_empty_input(glyph, own_cursor))
     }
 
-    /// Whether the input of `agent` shows something written: between the rule above the
-    /// cursor and the one below, anything but its glyph and a placeholder. That takes in a
-    /// draft of several rows, and the other glyph of a shell command.
-    pub fn shows_input_text(&self, agent: Agent) -> bool {
-        let (glyph, own_cursor) = match agent {
-            Agent::ClaudeCode => ('\u{276f}', true),
-            Agent::Codex => ('\u{203a}', false),
-            _ => return false,
-        };
-        let grid = self.term.grid();
-        let cursor = grid.cursor.point.line.0;
-        if self.term.columns() < 3 {
-            return false;
-        }
-        let rule = |line: &i32| (0..2).all(|c| grid[Line(*line)][Column(c)].c == '\u{2500}');
-        let above = (0..cursor).rev().find(rule);
-        let below = (cursor + 1..self.term.screen_lines() as i32).find(rule);
-        let (Some(above), Some(below)) = (above, below) else {
-            return false;
-        };
-        (above + 1..below).any(|line| {
-            (0..self.term.columns()).any(|column| {
-                let cell = &grid[Line(line)][Column(column)];
-                !(matches!(cell.c, ' ' | '\u{a0}')
-                    || column == 0 && cell.c == glyph
-                    || cell.flags.contains(Flags::DIM)
-                    || own_cursor && cell.flags.contains(Flags::INVERSE))
-            })
-        })
-    }
-
     /// The one shape that is empty: between two rules, a row with the glyph, a blank, the
     /// cursor and at most a dim placeholder. A draft of more rows has no rule right below,
     /// and a dialog or a panel writes something that is not dim.

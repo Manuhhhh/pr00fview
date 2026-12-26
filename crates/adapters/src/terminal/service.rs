@@ -51,6 +51,9 @@ const PENDING_WORK: usize = 64;
 const PROBE: Duration = Duration::from_millis(500);
 /// How long after something was typed a shell can be told to be waiting.
 const SETTLED: Duration = Duration::from_millis(300);
+/// How long nothing may have been typed for the screen of an agent to be believed: what it
+/// has not drawn yet would be submitted with the line. `PR00FVIEW_PROMPT_QUIET_MS` changes it.
+const QUIET: Duration = Duration::from_secs(10);
 
 enum Work {
     Connected(u64, Stream),
@@ -139,9 +142,6 @@ struct Terminal {
     /// An Enter may have sent nothing, so only a new turn takes it: an `@` may have opened
     /// a completion, or an edit may have left the cursor after a `\`.
     doubtful: bool,
-    /// Text went to its agent that has not been seen in the input line: until it is, or a
-    /// turn begins, a line that looks empty may only be one not drawn yet.
-    undrawn: bool,
 }
 
 impl Terminal {
@@ -172,10 +172,14 @@ impl Terminal {
 
     /// Whether a paste and Enter would send the paste alone. The screen of an agent whose
     /// prompt is known says so, however the keys went; of others, only what was typed does.
-    fn prompt_free(&self) -> bool {
+    fn prompt_free(&self, quiet: Duration) -> bool {
         let agent = self.presence.map(|p| p.agent);
         match agent.and_then(|agent| self.emulator.input_is_empty(agent)) {
-            Some(empty) => empty && !self.undrawn,
+            Some(empty) => {
+                // One that printed nothing since may be stalled: it gets three times as long.
+                let answered = self.printed >= self.typed;
+                empty && self.typed.elapsed() >= if answered { quiet } else { quiet * 3 }
+            }
             None => self.draft.is_none() && !self.answering,
         }
     }
@@ -246,6 +250,8 @@ struct Service {
     /// connects, or it would keep their rows.
     dismissed: Vec<Name>,
     commands: commands::Commands,
+    /// [`QUIET`], or what the environment says.
+    quiet: Duration,
 }
 
 /// Writes a window's mail until it is closed.
@@ -591,7 +597,6 @@ impl Service {
             .map_err(|_| Refusal::NotReady)?;
         terminal.wrote(Draft::Unsent);
         terminal.typed_text(message);
-        terminal.undrawn = true;
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
@@ -664,7 +669,6 @@ impl Service {
             escaped: false,
             backslash: false,
             doubtful: false,
-            undrawn: false,
         })
     }
 
@@ -687,9 +691,6 @@ impl Service {
                 activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
             let ended = matches!(activity, Some(Activity::Done | Activity::Error))
                 && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
-            if began {
-                terminal.undrawn = false;
-            }
             if moved
                 && (began || ended && !terminal.doubtful)
                 && terminal.draft == Some(Draft::Submitted)
@@ -859,15 +860,6 @@ impl Service {
             let text = if press.key == "enter" { "" } else { text };
             if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
                 terminal.typed_text(text);
-                // Ctrl+V attaches what the clipboard holds. A blank is nothing to lose, and
-                // what answers a question never reaches the prompt.
-                let writes = !(press.control || press.alt)
-                    && text.chars().count() == 1
-                    && !text.trim().is_empty();
-                let asked =
-                    terminal.presence.and_then(|p| p.activity) == Some(Activity::AwaitingReply);
-                let attaches = press.control && press.key == "v";
-                terminal.undrawn |= !asked && press.key != "space" && (writes || attaches);
             }
         }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
@@ -881,7 +873,6 @@ impl Service {
         self.wrote(name.as_ref(), Draft::Unsent);
         if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
             terminal.typed_text(text);
-            terminal.undrawn = true;
         }
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
@@ -947,13 +938,6 @@ impl Service {
         };
         terminal.printed = Instant::now();
         let reports = terminal.emulator.feed(bytes);
-        if terminal.undrawn
-            && terminal
-                .presence
-                .is_some_and(|p| terminal.emulator.shows_input_text(p.agent))
-        {
-            terminal.undrawn = false;
-        }
         let replies = terminal.emulator.take_replies();
         if !replies.is_empty() {
             let _ = terminal.input.try_send(replies);
@@ -1112,7 +1096,12 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
     let (work, received) = sync_channel(PENDING_WORK);
     let accepting = work.clone();
     thread::spawn(move || accept(listener, accepting));
+    let quiet = env
+        .get(std::ffi::OsStr::new("PR00FVIEW_PROMPT_QUIET_MS"))
+        .and_then(|ms| ms.to_str()?.parse().ok())
+        .map_or(QUIET, Duration::from_millis);
     let service = Service {
+        quiet,
         env,
         work,
         clients: HashMap::new(),
