@@ -7,3 +7,4 @@ pub mod standing;
 pub mod statements;
 pub mod verify;
 pub mod workspace;
+pub mod worktree_cleanup;

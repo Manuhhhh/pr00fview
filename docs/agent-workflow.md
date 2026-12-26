@@ -39,8 +39,9 @@ Project
 4. It runs `pr00fview --agents report "<summary>"`.
 5. Pr00fview submits a fixed line in the orchestrator's prompt, and `--agents wait` hands it the report. A worker that ends without running `report` is told too, once, as having finished without one; while a line is held, the orchestrator's row shows it with a **Deliver** button.
 6. The orchestrator checks the work, integrates it and runs `--agents close` on the workers it no longer needs. Branches and worktrees stay.
+7. Once a branch is merged, `--agents worktree remove <branch>` deletes its worktree if it is unused. The branch stays.
 
-Pr00fview itself merges, pushes and removes nothing. **A report is what an agent says, not proof**: only the checks it names, run again, show that something holds.
+Pr00fview merges and pushes nothing, and removes a folder only when asked, as above. **A report is what an agent says, not proof**: only the checks it names, run again, show that something holds.
 
 ## States
 
@@ -63,6 +64,7 @@ A task is **pending** until a worker is on its branch, then **in progress** or *
 | `--agents send <terminal> "<text>"` | Leaves a message in that agent's prompt. You decide whether it is sent. |
 | `--agents status [<branch or folder>]` | What each worker runs and for how long. It stops nothing. |
 | `--agents task done <n>` | Marks a task done. |
+| `--agents worktree list\|remove <branch or folder>` | Tells which worktrees are unused and deletes one that is: merged, clean and with no open terminal. |
 | `--agents command set\|run\|list\|stop` | Declares, queues, lists and stops [commands](../README.md#commands-agents-declare). |
 
-**Settings → AI** turns spawning, closing, report notices, the instructions for workers and declared commands on and off.
+**Settings → AI** turns spawning, closing (and removing worktrees), report notices, the instructions for workers and declared commands on and off.

@@ -107,6 +107,10 @@ pub trait Worktrees: Send + Sync {
     fn loss(&self, root: &Path, folder: &Path) -> Result<Loss, RemoveError>;
     /// Removes the folder if it still is what `seen` says; its branch stays. Never forces.
     fn remove(&self, root: &Path, folder: &Path, seen: &Loss) -> Result<(), RemoveError>;
+    /// Whether what is checked out at `root` has the commit `commit`.
+    fn merged(&self, root: &Path, commit: &str) -> io::Result<bool>;
+    /// Files of the worktree `folder` that are there and Git was told to take as unchanged.
+    fn unwatched(&self, folder: &Path) -> io::Result<Vec<PathBuf>>;
     /// Ignored files, such as `.env`, that a new folder would not have. Not those inside a
     /// folder that is ignored whole.
     fn private_files(&self, root: &Path) -> io::Result<Vec<PathBuf>>;

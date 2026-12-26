@@ -193,6 +193,8 @@ fn main() {
             | cli::Mode::TaskAdd { .. }
             | cli::Mode::TaskDone(_)
             | cli::Mode::Command(_)
+            | cli::Mode::Worktrees
+            | cli::Mode::RemoveWorktree(_)
     );
     if asks_agents && let Some(code) = agents::refused_without_ai() {
         process::exit(code);
@@ -204,6 +206,8 @@ fn main() {
         cli::Mode::Report(text) => process::exit(agents::report(text)),
         cli::Mode::Wait => process::exit(agents::wait()),
         cli::Mode::Status(target) => process::exit(agents::status(target.as_deref())),
+        cli::Mode::Worktrees => process::exit(agents::worktree_list()),
+        cli::Mode::RemoveWorktree(target) => process::exit(agents::worktree_remove(target)),
         cli::Mode::Close(target) => process::exit(agents::close(target.as_deref())),
         cli::Mode::TaskAdd {
             title,
