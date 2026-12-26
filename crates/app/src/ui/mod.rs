@@ -2931,6 +2931,7 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_beside();
         if std::mem::take(&mut self.refocus) {
             window.focus(
                 if self.terminals.shown {

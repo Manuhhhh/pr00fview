@@ -1,5 +1,7 @@
 //! The changes of the visible terminal's folder, beside it. Read only. The list of files and
 //! the diffs scroll on their own, under totals that stay put.
+mod dots;
+pub(super) use dots::digest;
 mod preload;
 
 use super::navigation::{Panel, git_missing_text};
@@ -118,6 +120,7 @@ impl Shown {
 }
 
 pub(super) struct DiffPanel {
+    dots: dots::Dots,
     pub(super) open: bool,
     /// The panel is on its way in or out: the terminal keeps its size until it arrives.
     pub(super) sliding: bool,
@@ -166,6 +169,7 @@ pub(super) struct DiffPanel {
 impl Default for DiffPanel {
     fn default() -> Self {
         Self {
+            dots: Default::default(),
             open: true,
             sliding: false,
             slides: 0,
@@ -723,6 +727,10 @@ impl ReviewView {
                 .justify_center()
                 .gap(zpx(6.))
                 .on_click(cx.listener(move |v, _, _, cx| v.choose_beside_view(view, cx)))
+                .when(self.dotted(view), |el| {
+                    let dot = div().flex_none().size(zpx(6.)).rounded_full();
+                    el.child(row().child(dot.bg(rgb(ink::amber()))))
+                })
         };
         let mut buttons = vec![button("beside-diff", "Diff", BesideView::Diff)];
         if tasks {

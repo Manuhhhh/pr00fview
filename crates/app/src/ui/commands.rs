@@ -256,6 +256,30 @@ impl ReviewView {
         self.mark_of(|_| true)
     }
 
+    /// What the Commands view shows, apart from the time passing; `None` before the service
+    /// told.
+    pub(super) fn commands_digest(&self) -> Option<(u64, u64)> {
+        let shown = self.terminals.commands.iter().map(|e| {
+            let declared = &e.declaration;
+            let run = e.run.map(|run| (run.running, run.overdue));
+            format!(
+                "{:?}",
+                (
+                    declared.id,
+                    &declared.label,
+                    &declared.command,
+                    declared.approved,
+                    run,
+                    declared.last
+                )
+            )
+        });
+        let shown = shown.collect::<Vec<_>>();
+        self.terminals
+            .commands_heard
+            .then(|| (0, super::terminal_diff::digest(shown)))
+    }
+
     /// With the feature off the list stays only while something runs, to stop it.
     pub(super) fn commands_viewable(&self) -> bool {
         super::ai::enabled(AiFeature::Commands)
