@@ -1698,11 +1698,11 @@ fn an_enter_pressed_during_a_turn_is_released_when_that_turn_ends() {
         press(&it.host, "enter", false);
         agents::report(&it.worker, "done").unwrap();
         it.holds("x\r");
-        if end == "error" {
-            it.says("error", Activity::Error);
-            it.holds("x\r");
-        }
-        it.says("done", Activity::Done);
+        let activity = match end {
+            "done" => Activity::Done,
+            _ => Activity::Error,
+        };
+        it.says(end, activity);
         it.holds(&format!("x\r{}", it.told()));
     }
 }
@@ -1779,6 +1779,32 @@ fn an_edited_prompt_without_a_backslash_is_released_when_the_turn_ends() {
     agents::report(&it.worker, "done").unwrap();
     it.says("done", Activity::Done);
     it.holds(&format!("xy\x7f\x1b[D\x1b[F\r{}", it.told()));
+}
+
+#[test]
+fn a_typed_key_the_agent_never_drew_is_not_submitted_over() {
+    for agent in KNOWN {
+        let mut sandbox = Sandbox::new();
+        let mut it = drawing(&mut sandbox, agent);
+        it.done_showing(&empty(agent));
+        press(&it.host, "x", false);
+        until("x", || it.got() == "x");
+        // Something else is redrawn, with the key still not on screen.
+        it.writes(&empty(agent));
+        agents::report(&it.worker, "done").unwrap();
+        it.stays("x");
+    }
+}
+
+#[test]
+fn a_report_is_submitted_after_a_turn_that_ends_in_error() {
+    let mut sandbox = Sandbox::new();
+    let mut it = drawing(&mut sandbox, Agent::ClaudeCode);
+    it.says("working", Activity::Working);
+    it.writes(&empty(Agent::ClaudeCode));
+    it.says("error", Activity::Error);
+    agents::report(&it.worker, "done").unwrap();
+    it.holds(&it.told());
 }
 
 #[test]
@@ -1997,7 +2023,10 @@ fn an_empty_input_line_takes_the_report_however_the_keys_went() {
         let mut it = drawing(&mut sandbox, agent);
         it.done_showing(&empty(agent));
         // None of these is followed by a turn, and the prompt ends up empty.
-        for key in ["@", "backspace", "escape", "up"] {
+        press(&it.host, "@", false);
+        it.holds("@");
+        it.writes(&screen(agent, &["@"], 3));
+        for key in ["backspace", "escape", "up"] {
             press(&it.host, key, false);
         }
         let keys = "@\x7f\x1b\x1b[A";

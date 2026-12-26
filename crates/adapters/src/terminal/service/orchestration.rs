@@ -400,6 +400,7 @@ impl Service {
         }
         // Until the agent shows it or its turn starts, another line would land on this one.
         terminal.draft = Some(Draft::Submitted);
+        terminal.undrawn = true;
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
@@ -411,7 +412,10 @@ impl Service {
     pub(super) fn idle(&self, name: &Name) -> bool {
         self.terminals.get(name).is_some_and(|t| {
             t.state == TabState::Live
-                && t.presence.and_then(|p| p.activity) == Some(Activity::Done)
+                && matches!(
+                    t.presence.and_then(|p| p.activity),
+                    Some(Activity::Done | Activity::Error)
+                )
                 && t.emulator.bracketed_paste()
                 && t.prompt_free()
         })

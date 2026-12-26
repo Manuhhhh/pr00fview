@@ -51,11 +51,6 @@ const PENDING_WORK: usize = 64;
 const PROBE: Duration = Duration::from_millis(500);
 /// How long after something was typed a shell can be told to be waiting.
 const SETTLED: Duration = Duration::from_millis(300);
-/// What an agent has to draw what was typed, and to say that a turn began, before its
-/// screen is believed.
-const SHOWN: Duration = Duration::from_secs(2);
-/// The same when it printed nothing since: a key that changes nothing is not answered.
-const UNANSWERED: Duration = Duration::from_secs(5);
 
 enum Work {
     Connected(u64, Stream),
@@ -144,6 +139,9 @@ struct Terminal {
     /// An Enter may have sent nothing, so only a new turn takes it: an `@` may have opened
     /// a completion, or an edit may have left the cursor after a `\`.
     doubtful: bool,
+    /// Text went to its agent that has not been seen in the input line: until it is, or a
+    /// turn begins, a line that looks empty may only be one not drawn yet.
+    undrawn: bool,
 }
 
 impl Terminal {
@@ -177,10 +175,7 @@ impl Terminal {
     fn prompt_free(&self) -> bool {
         let agent = self.presence.map(|p| p.agent);
         match agent.and_then(|agent| self.emulator.input_is_empty(agent)) {
-            Some(empty) => {
-                let answered = self.printed >= self.typed;
-                empty && self.typed.elapsed() >= if answered { SHOWN } else { UNANSWERED }
-            }
+            Some(empty) => empty && !self.undrawn,
             None => self.draft.is_none() && !self.answering,
         }
     }
@@ -596,6 +591,7 @@ impl Service {
             .map_err(|_| Refusal::NotReady)?;
         terminal.wrote(Draft::Unsent);
         terminal.typed_text(message);
+        terminal.undrawn = true;
         terminal.typed = Instant::now();
         if terminal.emulator.follow_input() {
             self.redraw(name);
@@ -668,6 +664,7 @@ impl Service {
             escaped: false,
             backslash: false,
             doubtful: false,
+            undrawn: false,
         })
     }
 
@@ -690,6 +687,9 @@ impl Service {
                 activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
             let ended = matches!(activity, Some(Activity::Done | Activity::Error))
                 && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
+            if began {
+                terminal.undrawn = false;
+            }
             if moved
                 && (began || ended && !terminal.doubtful)
                 && terminal.draft == Some(Draft::Submitted)
@@ -859,6 +859,10 @@ impl Service {
             let text = if press.key == "enter" { "" } else { text };
             if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
                 terminal.typed_text(text);
+                // Ctrl+V attaches what the clipboard holds.
+                let writes = !(press.control || press.alt) && text.chars().count() == 1;
+                terminal.undrawn |=
+                    writes || press.key == "space" || press.control && press.key == "v";
             }
         }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
@@ -872,6 +876,7 @@ impl Service {
         self.wrote(name.as_ref(), Draft::Unsent);
         if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
             terminal.typed_text(text);
+            terminal.undrawn = true;
         }
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
@@ -937,6 +942,13 @@ impl Service {
         };
         terminal.printed = Instant::now();
         let reports = terminal.emulator.feed(bytes);
+        if terminal.undrawn
+            && terminal
+                .presence
+                .is_some_and(|p| terminal.emulator.shows_input_text(p.agent))
+        {
+            terminal.undrawn = false;
+        }
         let replies = terminal.emulator.take_replies();
         if !replies.is_empty() {
             let _ = terminal.input.try_send(replies);
