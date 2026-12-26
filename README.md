@@ -960,6 +960,48 @@ workspace or grant the permission again. A request has 10 seconds (the handshake
 document 4 MiB, a message 8 MiB, a file 1,000 diagnostics and a hover 4,000 characters.
 A diagnostic is never verification evidence.
 
+### File viewers
+
+A `viewer` program displays a project file over the editor. The extension reads the file
+from disk, draws it and sends complete images. The editor keeps its draft underneath.
+For example, a viewer for glTF can declare this manifest in `pr00fview-extension.json`.
+
+    {"manifest":1,"protocol":1,"id":"model-viewer","name":"Model Viewer",
+     "category":"viewer","detect":{"file_suffixes":[".glb",".gltf"]},"command":["viewer.mjs"]}
+
+Install the folder as an [installed provider](#installed-providers), enable it in **Extensions**
+and open a matching file in the explorer or **Go to file**. The first enabled match in
+extension id order wins. Suffixes are case sensitive. A jump to a line still opens the text.
+**Allow** grants the program your permissions in that project, including after updates.
+There is no sandbox. Only allow trusted code. Esc or the close button stops the viewer.
+Opening another file, disabling the extension or revoking access also ends the session.
+
+The process runs in the workspace. Read one JSON object per line on stdin. The first
+message gives the file relative to that workspace, with `/` separators.
+
+    {"protocol":1,"type":"open","workspace":"/work","language":"en","path":"models/car.glb",
+     "features":["frame","drag","scroll","reset"]}
+
+Write one JSON object per line to stdout. This example draws a single opaque red pixel.
+
+    {"type":"frame","width":1,"height":1,"bgra":"AAD//w=="}
+
+`bgra` is standard padded Base64 of exactly four bytes per pixel (blue, green, red, straight
+alpha), left to right from the top row. Both dimensions must be integers from 1 to 4096.
+Each line including its newline must fit in 8 MiB. Pr00fview fits the image to the available
+space, preserving its aspect ratio. Only the most recent pending frame is kept. A viewer
+can also send `{"type":"notice","text":"…"}`. Invalid output ends the session. Write
+diagnostics to stderr. Stay running for gestures and stop on EOF.
+
+    {"type":"event","place":"main","revision":0,"id":"viewer","action":"drag","dx":4,"dy":-2,"fields":{}}
+    {"type":"event","place":"main","revision":0,"id":"viewer","action":"scroll","dy":16,"fields":{}}
+    {"type":"event","place":"main","revision":0,"id":"viewer","action":"reset","fields":{}}
+
+Left-button drag deltas are in logical pixels, positive to the right and down. Scroll
+sends the vertical wheel delta in logical pixels. The reset button requests the initial
+view. The program decides how to interpret gestures and when to redraw. Frames and
+notices never contribute verification evidence.
+
 ### Panels
 
 A folder whose manifest says `"category": "panel"` adds a button to the left bar with a panel of

@@ -40,7 +40,7 @@ pub use reloading::{ExtensionSource, LoadedExtensions};
 pub use settings::set_coloring;
 pub use settings::{colored, read_as};
 pub use style::set_file_icons;
-pub use surface::PanelInfo;
+pub use surface::{PanelInfo, ViewerInfo};
 pub use theme::set_palettes;
 pub use update::Updates;
 mod navigation;
@@ -2630,7 +2630,7 @@ impl ReviewView {
     /// The Rust / Both / Lean choice; it goes back to the code.
     fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.leave_terminal(cx);
-        self.surface_behind();
+        self.surface_behind(cx);
         if self.git_view_shown() {
             self.close_git_view(cx);
         }

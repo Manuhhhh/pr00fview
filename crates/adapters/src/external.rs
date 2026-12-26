@@ -84,12 +84,14 @@ const RESERVED: [&str; 21] = [
 pub struct Installed {
     pub id: String,
     pub name: String,
-    /// The panel a provider feeds; `None` is a linter, a language server or a panel.
+    /// The panel a provider feeds; `None` is a linter, a language server, a viewer or a panel.
     pub category: Option<Category>,
     /// The LSP language id of a language server; `None` for everything else.
     pub language: Option<String>,
     /// The drawing of an extension that has a panel of its own; `None` for everything else.
     pub panel: Option<Strokes>,
+    /// A file viewer starts for a single matching project file.
+    pub viewer: bool,
     /// The kinds of file a panel offers to create in the explorer.
     pub creates: Vec<Creation>,
     /// Whether a panel fills part of the header, for which it starts with the project.
@@ -108,7 +110,7 @@ impl Installed {
     }
 
     pub fn is_linter(&self) -> bool {
-        self.category.is_none() && self.language.is_none() && self.panel.is_none()
+        !self.viewer && self.category.is_none() && self.language.is_none() && self.panel.is_none()
     }
 }
 
@@ -257,10 +259,10 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
     let category = match value["category"].as_str() {
         Some("tests") => Some(Category::Tests),
         Some("properties") => Some(Category::Properties),
-        Some("linter" | "lsp" | "panel") => None,
+        Some("linter" | "lsp" | "panel" | "viewer") => None,
         _ => {
             return Err(refuse(
-                "category must be \"tests\", \"properties\", \"linter\", \"lsp\" or \"panel\"",
+                "category must be \"tests\", \"properties\", \"linter\", \"lsp\", \"panel\" or \"viewer\"",
             ));
         }
     };
@@ -315,6 +317,7 @@ pub(crate) fn manifest(folder: &Path) -> io::Result<Installed> {
         (None, None) => return Err(refuse("detect.file_suffixes is missing")),
     };
     Ok(Installed {
+        viewer: value["category"] == "viewer",
         name: text(&value["name"]).ok_or_else(|| refuse("name is missing"))?,
         suffixes,
         panel,
@@ -757,13 +760,38 @@ pub fn bind_panel(
 ) -> Option<Box<dyn PanelProgram>> {
     installed.panel.is_some().then(|| {
         Box::new(ExternalPanel {
+            file: None,
             program: Program::new(installed, workspace, grant),
             processes: processes.clone(),
         }) as Box<dyn PanelProgram>
     })
 }
 
+/// Binds one viewer to one matching workspace-relative path. Checks permission and
+/// the actual file on the worker when starting it.
+pub fn bind_viewer(
+    installed: &Installed,
+    workspace: &Path,
+    file: &Path,
+    grant: Option<&str>,
+    processes: &ServerProcesses,
+) -> Option<Box<dyn PanelProgram>> {
+    let program = Program::new(installed, workspace, grant);
+    if !installed.viewer
+        || !program.handles(file)
+        || !pr00fview_core::domain::explorer::is_inside(file)
+    {
+        return None;
+    }
+    Some(Box::new(ExternalPanel {
+        file: Some(file.to_owned()),
+        program,
+        processes: processes.clone(),
+    }))
+}
+
 struct ExternalPanel {
+    file: Option<PathBuf>,
     program: Program,
     processes: ServerProcesses,
 }
@@ -776,7 +804,21 @@ impl PanelProgram for ExternalPanel {
     fn start(&self, language: &str, woken: Woken) -> Result<Box<dyn PanelSession>, String> {
         self.program.permitted()?;
         let installed = &self.program.installed;
+        let file = self
+            .file
+            .as_deref()
+            .map(|file| {
+                let root = &self.program.workspace;
+                let full = crate::navigation::checked(root, file).map_err(|e| e.to_string())?;
+                if !full.is_file() {
+                    return Err("expected a file inside the project".to_owned());
+                }
+                let path = file.to_str().ok_or("expected a UTF-8 file name")?;
+                Ok(path.replace(std::path::MAIN_SEPARATOR, "/"))
+            })
+            .transpose()?;
         let launch = panels::Launch {
+            file,
             name: installed.name.clone(),
             program: installed.folder.join(&installed.command[0]),
             args: installed.command[1..].to_vec(),

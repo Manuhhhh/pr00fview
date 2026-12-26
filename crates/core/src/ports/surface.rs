@@ -1,4 +1,4 @@
-//! Port: the program behind an extension's own panel, alive while its project is open.
+//! Port: the program behind a panel or a single file viewer.
 use crate::domain::surface::{Event, Update};
 
 pub type Woken = Box<dyn Fn() + Send + Sync>;

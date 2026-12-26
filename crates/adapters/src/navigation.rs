@@ -64,7 +64,7 @@ fn ascii_occurrences(line: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
 
 pub(crate) const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
 
-fn checked(root: &Path, path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn checked(root: &Path, path: &Path) -> io::Result<PathBuf> {
     let mut full = root.to_owned();
     for part in path.components() {
         let Component::Normal(name) = part else {

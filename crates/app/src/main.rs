@@ -656,6 +656,15 @@ fn external_services(
             suffixes: i.suffixes().to_vec(),
         })
         .collect();
+    let viewers = installed
+        .iter()
+        .filter(|i| i.viewer)
+        .map(|i| ui::ViewerInfo {
+            id: i.id.clone(),
+            name: i.name.clone(),
+            suffixes: i.suffixes().to_vec(),
+        })
+        .collect();
     let shipped = external::natives().into_iter();
     let shipped = shipped.filter_map(|n| Some((n.id, n.name, n.panel?, Vec::new(), (false, true))));
     let added = installed.iter();
@@ -743,14 +752,18 @@ fn external_services(
                 .collect()
         }),
         panels,
-        panel: Arc::new(move |root, id| {
+        viewers,
+        panel: Arc::new(move |root, id, file| {
             if id == verify_core::sql::ID {
                 return verify_core::sql::program(root);
             }
             let (root, found) = (root?, opening.iter().find(|i| i.id == id)?);
             let grants = external::grants(root);
             let grant = grants.get(id).map(String::as_str);
-            external::bind_panel(found, root, grant, &started)
+            match file {
+                Some(path) => external::bind_viewer(found, root, path, grant, &started),
+                None => external::bind_panel(found, root, grant, &started),
+            }
         }),
         kill_servers: Arc::new(move || killing.kill_all()),
         lint: Arc::new(move |root| {

@@ -53,6 +53,7 @@ pub(super) enum Runs {
     Linter,
     Server,
     Panel,
+    Viewer,
 }
 
 /// An integration that ships with Pr00fview, as its manifest declares it.
@@ -142,6 +143,7 @@ pub struct External {
     pub serve: BindServers,
     /// The extensions with a panel of their own, in the order of their buttons.
     pub panels: Vec<PanelInfo>,
+    pub viewers: Vec<super::surface::ViewerInfo>,
     pub panel: BindPanel,
     /// Kills every server and panel process before returning, and lets no other one start.
     pub kill_servers: Arc<dyn Fn() + Send + Sync>,
@@ -174,7 +176,8 @@ impl Default for External {
             servers: Vec::new(),
             serve: Arc::new(|_| Vec::new()),
             panels: Vec::new(),
-            panel: Arc::new(|_, _| None),
+            viewers: Vec::new(),
+            panel: Arc::new(|_, _, _| None),
             kill_servers: Arc::new(|| {}),
         }
     }
@@ -838,7 +841,9 @@ impl ReviewView {
         self.ext.cancel.store(true, Ordering::Relaxed);
         self.cancel_lint();
         self.lsp_block(id, cx);
-        self.stop_surface(id, cx);
+        if !allow || !self.viewer_waiting(id) {
+            self.stop_surface(id, cx);
+        }
         self.gathered = Default::default();
         let (store, id) = (self.services.external.allow.clone(), id.to_owned());
         let server = id.clone();
@@ -905,6 +910,10 @@ impl ReviewView {
                     Runs::Server => tr(
                         "Correrá con tus permisos al abrir un archivo suyo, sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación, y puede ejecutar código del proyecto (scripts de compilación, macros); no es un sandbox",
                         "It will run with your permissions once you open a file it serves, keeps running until you switch projects, revoke it or quit, and may execute code of the project (build scripts, macros); it is not a sandbox",
+                    ),
+                    Runs::Viewer => tr(
+                        "Se ejecutará con tus permisos al abrir un archivo compatible. No está aislado.",
+                        "It will run with your permissions when you open a matching file. It is not sandboxed.",
                     ),
                     Runs::Panel if self.starts_with_project(id) => tr(
                         "Correrá con tus permisos cada vez que abras este proyecto, porque agrega opciones a la barra de arriba, y sigue corriendo hasta que cambies de proyecto, le quites el permiso o cierres la aplicación; no es un sandbox",
@@ -1140,6 +1149,10 @@ impl ReviewView {
             .servers
             .iter()
             .map(|s| program(&s.id, &s.name, "LSP", &s.suffixes, Runs::Server));
+        let viewers = external
+            .viewers
+            .iter()
+            .map(|v| program(&v.id, &v.name, "Viewer", &v.suffixes, Runs::Viewer));
         let panels = external.panels.iter().filter(|p| !p.built_in);
         let panels = panels.map(|p| Listed {
             description: tr("Panel en la barra lateral", "Panel in the side bar").into(),
@@ -1202,6 +1215,7 @@ impl ReviewView {
         let all = rows
             .chain(linters)
             .chain(servers)
+            .chain(viewers)
             .chain(panels)
             .chain(natives)
             .chain(packs)

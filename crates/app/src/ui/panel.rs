@@ -766,6 +766,7 @@ impl ReviewView {
             && external.names.is_empty()
             && external.linters.is_empty()
             && external.servers.is_empty()
+            && external.viewers.is_empty()
         {
             self.gathered = Gathered::default();
             return;

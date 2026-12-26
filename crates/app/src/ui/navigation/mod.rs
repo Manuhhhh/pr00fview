@@ -890,6 +890,9 @@ impl ReviewView {
         self.leave_terminal(cx);
         self.refocus = true;
         cx.notify();
+        if line.is_none() && self.open_viewer(&path, cx) {
+            return;
+        }
         let Some(&index) = self.nav.targets.get(&path) else {
             let Some(root) = self.root.as_ref() else {
                 return;
