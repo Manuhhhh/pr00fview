@@ -1135,7 +1135,7 @@ Test extensions are **On** or **Off**, and on unless switched off.
 
 rust-analyzer, TypeScript Language Server (`.ts`, `.tsx`) and the Lean server (`lake serve`) are built-in language servers. Pr00fview ships none of them: it uses the one in the project's `node_modules/.bin` (TypeScript), in `PATH`, in `~/.local/share/pr00fview/tools` or in Mason's `bin`, and each needs **Allow…** per project before it runs. The permission is for the exact content of that program: after an update, allow it again. Until the folder is trusted, its `rust-toolchain.toml` is ignored when looking for rust-analyzer, and looking never downloads a toolchain. A missing one can be installed from its gear, after a second press, with `rustup component add rust-analyzer` or `npm install --prefix ~/.local/share/pr00fview/tools typescript-language-server typescript`, which changes nothing global; Lean comes with elan.
 
-What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring, the monochrome palette and the Ocean and Blood themes. These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
+What ships with Pr00fview is declared the same way, in `extensions/native/<id>/pr00fview-extension.json`: Vitest, TLA-ts, the native Lean catalog, Aeneas + Lean contracts, Rust coloring, the monochrome palette and the Ocean, Blood, Ember, Moss, Plum, Glacier, Espresso, Paper and Linen themes (Paper and Linen are light). These are compiled in and listed in **Settings → Extensions** as built-in. The declaration names them and nothing more: it has no command, grants no permission or evidence, and a copy of one cannot be installed.
 
 The **Extensions** button of the activity bar opens the same list in the side panel. Aeneas + Lean contracts can be switched off for a project and Rust coloring for every project; diffs already on screen keep their colors until they are read again. Installed extensions of data (palettes, icons, grammars or commands) are on in every project until you drag them to **Project** or **Disabled**: then their colors, icons and commands count only there. Uninstalling one deletes its folder after a second press. The built-in palettes are always on.
 
@@ -1229,8 +1229,9 @@ Settings under «Palette»; the monochrome one stays the default:
     { "palettes": { "Ocean": { "ui.page": "0b1e2d", "ui.text": "d6e4f0",
                                "editor.syntax.keyword": "7fdbca" } } }
 
-The built-in **Themes** extension ships two, **Ocean** and **Blood** (black and dark red with
-white text); an installed palette with the same name replaces it.
+The built-in **Themes** extension ships **Ocean**, **Blood** (black and dark red with
+white text), **Ember**, **Moss**, **Plum**, **Glacier**, **Espresso** and the light **Paper** and
+**Linen**; an installed palette with the same name replaces it.
 
 Keys are `ui.<role>` for the interface, `ui.variable1` to `ui.variable8` for the variables
 of a statement, and the editor, syntax and terminal colors by their stored names
