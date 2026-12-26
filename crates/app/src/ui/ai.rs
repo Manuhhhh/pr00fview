@@ -1,18 +1,39 @@
 //! Settings of what agents may do through Pr00fview. The window only stores the choices:
 //! the service and `pr00fview --agents` are what obey them.
 use super::editor::{Editor, TextChanged};
+use super::preferences_view::{segment, segments};
 use super::settings::zpx;
 use super::style::{row, switch};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{Div, Entity, Focusable, div, prelude::*, rgb};
 pub(super) use pr00fview_core::domain::agent::{AI_PREFERENCE, INSTRUCTIONS_FILE};
-use pr00fview_core::domain::agent::{AiFeature, Experience, MAX_INSTRUCTIONS};
-use std::cell::RefCell;
+use pr00fview_core::domain::agent::{Agent, AiFeature, Experience, MAX_INSTRUCTIONS};
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     /// The stored choices. Read and written on the GPUI thread only.
     static STORED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Name under which the agent a new session starts is stored, by its command.
+pub(super) const DEFAULT_AGENT: &str = "default-agent";
+
+thread_local! {
+    static CHOSEN_AGENT: Cell<Option<Agent>> = const { Cell::new(None) };
+}
+
+/// Anything that is not the command of an agent leaves the shell alone.
+pub(super) fn set_default_agent(stored: &str) {
+    let chosen = Agent::ALL
+        .into_iter()
+        .find(|a| a.command() == stored.trim());
+    CHOSEN_AGENT.set(chosen);
+}
+
+/// The agent a new session starts, none with AI off.
+pub(super) fn default_agent() -> Option<Agent> {
+    CHOSEN_AGENT.get().filter(|_| enabled(AiFeature::Agents))
 }
 
 pub(super) fn set_stored(stored: &str) {
@@ -53,6 +74,30 @@ impl ReviewView {
             switch(id.into(), on)
                 .on_click(cx.listener(move |v, _, _, cx| v.toggle_feature(feature, cx))),
         )
+    }
+
+    /// The buttons that choose the agent a new session starts, or none.
+    pub(super) fn default_agent_choice(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = default_agent();
+        let agents = std::iter::once(None).chain(Agent::ALL.into_iter().map(Some));
+        let segments = segments(
+            agents
+                .map(|agent| {
+                    let id = agent.map_or("default-shell", Agent::command);
+                    let name = agent.map_or(tr("Ninguno", "None"), Agent::name);
+                    segment(id, name, chosen == agent)
+                        .on_click(cx.listener(move |v, _, _, cx| v.choose_default_agent(agent, cx)))
+                })
+                .collect(),
+        );
+        div().flex().child(segments.flex_wrap())
+    }
+
+    fn choose_default_agent(&mut self, agent: Option<Agent>, cx: &mut Context<Self>) {
+        let stored = agent.map_or("", Agent::command);
+        set_default_agent(stored);
+        self.persist(DEFAULT_AGENT, stored.into(), cx);
+        cx.notify();
     }
 
     pub(super) fn toggle_feature(&mut self, feature: AiFeature, cx: &mut Context<Self>) {

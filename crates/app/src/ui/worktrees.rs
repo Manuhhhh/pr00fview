@@ -191,7 +191,7 @@ impl ReviewView {
             starts: Vec::new(),
             start: None,
             choosing: false,
-            agent: None,
+            agent: super::ai::default_agent(),
             private: Vec::new(),
             plan: None,
             plans: 0,
@@ -542,6 +542,7 @@ impl ReviewView {
             Some(id) => id,
             None => {
                 let id = self.add_terminal_in(&tree.folder, cx);
+                self.start_default_agent();
                 if let Some(branch) = &tree.branch {
                     self.terminals.sessions.rename(id, branch);
                 }

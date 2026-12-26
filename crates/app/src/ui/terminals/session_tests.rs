@@ -103,6 +103,44 @@ fn reopening_shows_the_list_at_once_and_returns_to_a_live_terminal_without_launc
 }
 
 #[test]
+fn a_new_session_opens_the_default_agent_first() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        let pasted = |host: &FakeHost| -> Vec<String> {
+            let asked = host.asked().into_iter();
+            asked
+                .filter_map(|c| match c {
+                    Command::Paste(line) => Some(line),
+                    _ => None,
+                })
+                .collect()
+        };
+        let load = |agent: &'static str, ai: &'static str| {
+            crate::ui::load_preferences(move |name| match name {
+                "default-agent" => Ok(agent.into()),
+                "ai" => Ok(ai.into()),
+                _ => Err(io::ErrorKind::NotFound.into()),
+            });
+        };
+        // Nothing chosen: only the shell, as before.
+        v.add_terminal(cx);
+        assert_eq!(pasted(&host), [""; 0]);
+
+        load("codex", "");
+        let id = v.add_terminal(cx);
+        assert_eq!(pasted(&host), ["codex"]);
+        // Another tab of the session is a plain shell.
+        v.terminals.sessions.open_tab(id);
+        assert_eq!(pasted(&host), [""; 0]);
+
+        load("codex", "agents=off");
+        v.add_terminal(cx);
+        assert_eq!(pasted(&host), [""; 0]);
+    });
+}
+
+#[test]
 fn the_closed_side_bar_lists_each_terminal_workspace_with_what_waits_on_the_user() {
     with_view(|v, cx| {
         let (list, [(first_id, first), (second_id, _)]) = stored();
