@@ -37,7 +37,7 @@ Project
 2. `pr00fview --agents spawn <branch> "<task>"` creates the branch and worktree and starts a worker there. You approve each spawn.
 3. The worker works and commits on its branch.
 4. It runs `pr00fview --agents report "<summary>"`.
-5. Pr00fview submits a fixed line in the orchestrator's prompt, and `--agents wait` hands it the report.
+5. Pr00fview submits a fixed line in the orchestrator's prompt, and `--agents wait` hands it the report. A worker that ends without running `report` is told too, once, as having finished without one; while a line is held, the orchestrator's row shows it with a **Deliver** button.
 6. The orchestrator checks the work, integrates it and runs `--agents close` on the workers it no longer needs. Branches and worktrees stay.
 
 Pr00fview itself merges, pushes and removes nothing. **A report is what an agent says, not proof**: only the checks it names, run again, show that something holds.

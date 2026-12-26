@@ -132,6 +132,10 @@ struct Terminal {
     /// Something but Enter was typed at a question. It may have been typed after the answer,
     /// with the agent yet to report it, so until the next Enter it may be in the prompt.
     answering: bool,
+    /// What was last typed ends in `\`, so an Enter only breaks the line.
+    escaped: bool,
+    /// An `@` was typed, so an Enter may only have picked a completion.
+    mention: bool,
 }
 
 impl Terminal {
@@ -144,6 +148,12 @@ impl Terminal {
         if !asked && !empty {
             self.draft = Some(draft);
         }
+    }
+
+    /// Notes what was typed, for what a later Enter may do with it.
+    fn typed_text(&mut self, text: &str) {
+        self.escaped = text.ends_with('\\');
+        self.mention |= text.contains('@');
     }
 
     /// Where the shell waits for a command, once what was typed had time to start.
@@ -215,6 +225,8 @@ struct Service {
     probed: Instant,
     spawned: Vec<orchestration::Spawned>,
     reports: Vec<orchestration::Report>,
+    /// How many reports the windows were last told wait for each terminal.
+    held: HashMap<Name, usize>,
     /// Workers that were closed. A window that was not there to hear of it is told when it
     /// connects, or it would keep their rows.
     dismissed: Vec<Name>,
@@ -374,6 +386,9 @@ impl Service {
             // any program of the user can say so, so this is not a sandbox.
             Command::Commands(action) if window => self.command_action(action),
             Command::Commands(_) => {}
+            // The user's click: no program may stand in for it.
+            Command::Deliver { tab } if window => self.deliver_held(&(list, tab)),
+            Command::Deliver { .. } => {}
             Command::Connect => {
                 client.window = true;
                 let records = self
@@ -393,6 +408,7 @@ impl Service {
                     self.send(id, &Update::Dismiss(tab));
                 }
                 self.send_commands(id);
+                self.send_held(id, &list);
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -563,6 +579,7 @@ impl Service {
             .try_send(encode_paste(message, true))
             .map_err(|_| Refusal::NotReady)?;
         terminal.wrote(Draft::Unsent);
+        terminal.typed_text(message);
         if terminal.emulator.follow_input() {
             self.redraw(name);
         }
@@ -631,6 +648,8 @@ impl Service {
             since: Instant::now(),
             printed: Instant::now(),
             answering: false,
+            escaped: false,
+            mention: false,
         })
     }
 
@@ -647,12 +666,24 @@ impl Service {
             let moved = activity != before;
             // A new turn takes what was submitted. One that only resumes after a question, or
             // starts by itself over an unsent draft, leaves the prompt as it was.
+            // The end of a turn releases an Enter pressed during it: the agent may take what
+            // it queued without starting another one.
+            let began =
+                activity == Some(Activity::Working) && before != Some(Activity::AwaitingReply);
+            let ended = matches!(activity, Some(Activity::Done | Activity::Error))
+                && matches!(before, Some(Activity::Working | Activity::AwaitingReply));
             if moved
-                && activity == Some(Activity::Working)
-                && before != Some(Activity::AwaitingReply)
+                && (began || ended && !terminal.mention)
                 && terminal.draft == Some(Draft::Submitted)
             {
                 terminal.draft = None;
+                terminal.mention = false;
+            }
+            // A question may be what took that Enter, pressed before the agent said it was
+            // asking: the draft may still be in the prompt, so no end of turn releases it.
+            if activity == Some(Activity::AwaitingReply) && terminal.draft == Some(Draft::Submitted)
+            {
+                terminal.draft = Some(Draft::Unsent);
             }
             if moved || presence.map(|p| p.agent) != terminal.presence.map(|p| p.agent) {
                 terminal.since = Instant::now();
@@ -733,6 +764,9 @@ impl Service {
         let Some(terminal) = self.terminals.remove(name) else {
             return;
         };
+        if terminal.presence.is_some() {
+            self.note_silent(name);
+        }
         if let Some((leader, deadline)) = self.processes.get_mut(&terminal.serial) {
             pty::hang_up(leader);
             *deadline = Some(Instant::now() + HANG_UP);
@@ -779,10 +813,35 @@ impl Service {
         // With a modifier, Enter only breaks the line.
         let plain = !(press.shift || press.alt || press.control);
         let draft = match press.key.as_str() {
-            "enter" if plain => Draft::Submitted,
-            _ => Draft::Unsent,
+            "enter" if plain => {
+                let escaped = name.as_ref().and_then(|n| self.terminals.get(n));
+                Some(match escaped.is_some_and(|t| t.escaped) {
+                    true => Draft::Unsent,
+                    false => Draft::Submitted,
+                })
+            }
+            // These move or erase: they leave nothing in a prompt that was empty.
+            "left" | "home" | "end" | "pageup" | "pagedown" | "down" | "backspace" | "delete" => {
+                None
+            }
+            // Cycles the mode of an agent; a plain Tab may complete a command.
+            "tab" if press.shift => None,
+            _ => Some(Draft::Unsent),
         };
-        self.wrote(name.as_ref(), draft);
+        // Moving or erasing may leave the cursor after a `\`, which nothing here can see.
+        if draft.is_none()
+            && let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n))
+        {
+            terminal.escaped |= terminal.draft.is_some();
+        }
+        if let Some(draft) = draft {
+            self.wrote(name.as_ref(), draft);
+            let text = press.text.as_deref().unwrap_or(&press.key);
+            let text = if press.key == "enter" { "" } else { text };
+            if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
+                terminal.typed_text(text);
+            }
+        }
         self.input(name, |emulator| encode_key(press, emulator.app_cursor()));
     }
 
@@ -792,6 +851,9 @@ impl Service {
             return;
         }
         self.wrote(name.as_ref(), Draft::Unsent);
+        if let Some(terminal) = name.as_ref().and_then(|n| self.terminals.get_mut(n)) {
+            terminal.typed_text(text);
+        }
         self.input(name, |emulator| {
             Some(encode_paste(text, emulator.bracketed_paste()))
         });
@@ -925,6 +987,7 @@ impl Service {
             }
         }
         self.tell_reports();
+        self.tell_held();
         self.watch_commands();
         for client in self.clients.values_mut() {
             let Some(tab) = client.shown else {
@@ -1023,6 +1086,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         probed: Instant::now(),
         spawned: Vec::new(),
         reports: Vec::new(),
+        held: HashMap::new(),
         dismissed: Vec::new(),
         commands: commands::Commands::load(),
     };

@@ -144,6 +144,8 @@ pub struct WorkerStatus {
 pub struct News {
     /// The folder of each worker that reported, with what it said.
     pub reports: Vec<(PathBuf, String)>,
+    /// The folders of the workers that ended without reporting, not yet heard of.
+    pub silent: Vec<PathBuf>,
     pub workers: Vec<Worker>,
     /// How many of its workers [`close`] would close without being named.
     pub closable: usize,
@@ -214,7 +216,8 @@ pub(crate) fn encode_news(news: &News) -> Value {
         .collect();
     let overdue = encode_entries("overdue", &news.overdue, Limit::default());
     json!({
-        "is": "news", "reports": reports, "workers": workers, "closable": news.closable,
+        "is": "news", "reports": reports,
+        "silent": news.silent.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>(), "workers": workers, "closable": news.closable,
         "overdue": overdue["entries"],
     })
 }
@@ -359,6 +362,10 @@ pub fn news(env: &Env) -> Result<News, Error> {
         .iter()
         .filter_map(|r| Some((r[0].as_str()?.into(), r[1].as_str()?.into())))
         .collect();
+    let silent = list("silent")
+        .iter()
+        .filter_map(|f| Some(f.as_str()?.into()))
+        .collect();
     let workers = list("workers")
         .iter()
         .filter_map(|w| {
@@ -374,6 +381,7 @@ pub fn news(env: &Env) -> Result<News, Error> {
     let closable = answer["closable"].as_u64().unwrap_or(0) as usize;
     Ok(News {
         reports,
+        silent,
         workers,
         closable,
         overdue: decode_entries(&answer["overdue"]),

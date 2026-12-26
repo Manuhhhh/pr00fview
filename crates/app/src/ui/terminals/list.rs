@@ -227,6 +227,63 @@ impl ReviewView {
             .collect()
     }
 
+    /// The tabs of `session` with reports held, and how many there are in all.
+    fn held(&self, session: &Session) -> (Vec<u64>, usize) {
+        let held = |id: u64| Some((id, *self.terminals.held.get(&id)?));
+        let found = session.tabs.iter().filter_map(|t| held(t.id));
+        let (tabs, counts): (Vec<u64>, Vec<usize>) = found.unzip();
+        (tabs, counts.into_iter().sum())
+    }
+
+    /// The user's click: the service types what is held, where that is safe.
+    pub(in crate::ui) fn deliver_reports(&mut self, id: u64) {
+        let Some(session) = self.terminals.sessions.get(id) else {
+            return;
+        };
+        for tab in self.held(session).0 {
+            self.terminals.command(Command::Deliver { tab });
+        }
+    }
+
+    /// Says that reports wait for the agent of a row, with a button that delivers them.
+    fn held_line(&self, session: &Session, cx: &mut Context<Self>) -> Option<Div> {
+        let id = session.id;
+        let count = self.held(session).1;
+        if count == 0 {
+            return None;
+        }
+        let text = match count {
+            1 => localize!("{} reporte retenido", "{} report held", count),
+            _ => localize!("{} reportes retenidos", "{} reports held", count),
+        };
+        let asked = self
+            .terminals
+            .session_agent(session)
+            .is_some_and(|a| a.activity == Some(Activity::AwaitingReply));
+        Some(
+            row()
+                .flex_wrap()
+                .gap_x(zpx(6.))
+                .text_size(zpx(11.))
+                .text_color(rgb(ink::amber()))
+                .child(text)
+                // Nothing is typed at a question.
+                .children((!asked).then(|| {
+                    div()
+                        .id(("deliver", id as usize))
+                        .px(zpx(5.))
+                        .rounded(zpx(4.))
+                        .bg(rgb(ink::hover_strong()))
+                        .text_color(rgb(ink::white()))
+                        .child(tr("Entregar", "Deliver"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.deliver_reports(id);
+                        }))
+                })),
+        )
+    }
+
     /// One for each session: a terminal nobody spawned, with its workers in it.
     pub(in crate::ui) fn terminal_marks(&self) -> Vec<Mark> {
         let terminals = &self.terminals;
@@ -621,6 +678,7 @@ impl ReviewView {
                             .child(spinner(("working", id as usize)))
                     })),
             )
+            .children(self.held_line(session, cx))
             // Wraps instead of cutting a count off in a narrow list.
             .children(workers.get(&id).map(|parts| {
                 row()

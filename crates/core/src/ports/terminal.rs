@@ -130,6 +130,11 @@ pub enum Command {
     },
     Copy,
     Commands(CommandAction),
+    /// The user clicked to deliver the reports held for the agent in `tab`. It is submitted
+    /// only where nothing may be in its prompt, else left there unsent.
+    Deliver {
+        tab: u64,
+    },
     /// Leave the user's notes in the prompt of the agent in `tab`, on screen or not. Answered
     /// with the same `id`, but by a service from before it was added, which says nothing.
     Notes {
@@ -208,6 +213,9 @@ pub enum Update {
     },
     /// An agent closed the worker it had in this tab: the window drops it from its list.
     Dismiss(u64),
+    /// How many reports of its workers wait for the agent in a tab, not yet told. A service
+    /// from before it was added never says.
+    Held(u64, usize),
     Screen(u64, Arc<Screen>),
     /// The agent in a tab's foreground, sent when it changes, on screen or not.
     Agent(u64, Option<Presence>),
