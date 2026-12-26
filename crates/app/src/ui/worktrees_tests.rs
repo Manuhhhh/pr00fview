@@ -264,6 +264,59 @@ fn a_worktree_opens_with_its_terminal_its_files_and_its_agent() {
     );
 }
 
+#[test]
+fn the_default_agent_is_preselected_and_started_by_every_way_to_a_new_session() {
+    let (repo, host) = (Arc::new(Repo::default()), Host::default());
+    let asked = host.clone();
+    let pasted = move || {
+        let sent = std::mem::take(&mut *asked.0.lock().unwrap());
+        let lines = sent.into_iter().filter_map(|c| match c {
+            Command::Paste(line) => Some(line),
+            _ => None,
+        });
+        lines.collect::<Vec<_>>()
+    };
+    let (first, second, third) = (pasted.clone(), pasted.clone(), pasted);
+    run(
+        repo,
+        host,
+        vec![
+            step(|_, _, _| {
+                crate::ui::load_preferences(|name| match name {
+                    "default-agent" => Ok("pi".into()),
+                    _ => Err(io::ErrorKind::NotFound.into()),
+                });
+            }),
+            step(move |v, w, cx| {
+                // The panel under the code, with no session chosen, makes one.
+                v.terminals.selected = None;
+                v.open_dock(w, cx);
+                assert_eq!(first(), ["pi"]);
+                v.close_dock(w, cx);
+                v.open_dock(w, cx);
+                assert_eq!(first(), [""; 0]);
+            }),
+            name("fix"),
+            step(move |v, _, _| {
+                assert_eq!(sheet(v).agent, Some(Agent::Pi));
+                assert_eq!(second(), [""; 0]);
+            }),
+            step(move |v, w, cx| {
+                // A worktree without a session gets one; going back to it starts nothing.
+                let Some(Ok(rows)) = &sheet(v).rows else {
+                    panic!("no list");
+                };
+                let mut tree = rows[0].tree.clone();
+                tree.folder = "/w/web-worktrees/bare".into();
+                v.visit_worktree(&tree, w, cx);
+                assert_eq!(third(), ["pi"]);
+                v.visit_worktree(&tree, w, cx);
+                assert_eq!(third(), [""; 0]);
+            }),
+        ],
+    );
+}
+
 /// The keys of the form are its own, and the others reach nothing behind it.
 fn asked_nothing_behind(v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
     assert!(!v.worktrees_key("a", w, cx));

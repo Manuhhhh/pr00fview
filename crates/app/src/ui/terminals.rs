@@ -409,7 +409,19 @@ impl ReviewView {
     }
 
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
-        self.add_terminal_in(&self.new_session_folder(), cx)
+        let id = self.add_terminal_in(&self.new_session_folder(), cx);
+        self.start_default_agent();
+        id
+    }
+
+    /// Types the default agent in the session just made, once it is the one shown.
+    pub(super) fn start_default_agent(&self) {
+        if let Some(agent) = super::ai::default_agent() {
+            self.type_line(dock::Typed {
+                line: agent.command().into(),
+                reused: false,
+            });
+        }
     }
 
     pub(super) fn add_terminal_in(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {

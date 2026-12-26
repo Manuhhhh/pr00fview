@@ -50,7 +50,7 @@ pub(in crate::ui) struct Typed {
 impl ReviewView {
     /// Shows the panel with the terminal chosen for it, or with a new one.
     pub(in crate::ui) fn open_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_dock_tab(cx);
+        let created = self.choose_dock_tab(cx);
         self.terminal_asked();
         self.terminals.docked = true;
         if matches!(self.terminals.link, Link::Unavailable(_)) {
@@ -58,16 +58,21 @@ impl ReviewView {
         }
         window.focus(&self.terminals.focus, cx);
         self.sync_terminals();
+        if created {
+            self.start_default_agent();
+        }
         cx.notify();
     }
 
-    /// Keeps the chosen tab; without one, a new shell is listed and chosen.
-    pub(in crate::ui) fn choose_dock_tab(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the chosen tab; without one, a new shell is listed and chosen. Says whether
+    /// that made a session.
+    pub(in crate::ui) fn choose_dock_tab(&mut self, cx: &mut Context<Self>) -> bool {
         let chosen = self.terminals.dock_tab;
         if chosen.is_some_and(|tab| self.terminals.sessions.tab(tab).is_some()) {
-            return;
+            return false;
         }
         let selected = self.terminals.selected;
+        let mut created = false;
         let id = match selected.filter(|&id| self.terminals.sessions.get(id).is_some()) {
             Some(id) => {
                 if let Some(tab) = self.terminals.sessions.open_tab(id) {
@@ -75,11 +80,15 @@ impl ReviewView {
                 }
                 id
             }
-            None => self.create_terminal(&self.new_session_folder(), cx),
+            None => {
+                created = true;
+                self.create_terminal(&self.new_session_folder(), cx)
+            }
         };
         self.terminals.selected = Some(id);
         let session = self.terminals.sessions.get(id);
         self.terminals.dock_tab = session.map(|s| s.active_tab().id);
+        created
     }
 
     pub(in crate::ui) fn close_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
