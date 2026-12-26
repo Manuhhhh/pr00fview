@@ -2,6 +2,7 @@
 //! `[length u32 LE][JSON]`. The greeting must stay readable across versions.
 
 pub(super) mod commands;
+mod session;
 pub(super) use commands::{decode_entries, encode_entries};
 
 use super::agents::{read_refusal, refusal_code};
@@ -57,7 +58,8 @@ pub fn hello(list: &str) -> Value {
 }
 
 pub fn welcome() -> Value {
-    json!({"welcome": VERSION})
+    // Added later: a window asks a service from before for no integrated agent.
+    json!({"welcome": VERSION, "acp": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {
@@ -116,6 +118,7 @@ pub fn encode_command(command: &Command) -> Option<Value> {
         Command::Copy => json!({"do": "copy"}),
         Command::Commands(action) => commands::encode_action(action)?,
         Command::Processes(tabs) => json!({"do": "processes", "tabs": tabs}),
+        Command::Agent(action) => session::encode_action(action)?,
         Command::Notes { id, tab, text } => {
             json!({"do": "notes", "id": id, "tab": tab, "text": text})
         }
@@ -151,6 +154,7 @@ pub fn decode_command(value: &Value) -> Option<Command> {
                 .filter_map(Value::as_u64)
                 .collect(),
         ),
+        "agent" => Command::Agent(session::decode_action(value)?),
         "launch" => Command::Launch {
             tab: tab()?,
             cwd: value["cwd"].as_str()?.into(),
@@ -354,6 +358,7 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             "is": "free", "tab": tab,
             "folder": folder.as_ref().map(|f| f.to_string_lossy()),
         }),
+        Update::Conversation(tab, conversation) => session::encode_conversation(*tab, conversation),
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
         Update::Processes(tabs) => {
@@ -375,6 +380,10 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             json!({"is": "failed", "folder": path.to_string_lossy()})
         }
         Update::Failed(Fault::PasteTooLarge) => json!({"is": "failed", "paste": true}),
+        Update::Failed(Fault::NoIntegratedAgents) => return None,
+        Update::Failed(Fault::AgentNotStarted { tab, why }) => {
+            json!({"is": "failed", "agent": tab, "why": why})
+        }
         Update::Failed(Fault::Service(why)) => json!({"is": "failed", "why": why}),
     })
 }
@@ -431,6 +440,10 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             number(&value["tab"])?,
             value["folder"].as_str().map(Into::into),
         ),
+        "conversation" => Update::Conversation(
+            number(&value["tab"])?,
+            Arc::new(session::decode_conversation(value)?),
+        ),
         "copied" => Update::Copied(value["text"].as_str()?.into()),
         "notes" => Update::Notes(
             number(&value["id"])?,
@@ -444,6 +457,11 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             Fault::MissingFolder(folder.into())
         } else if value["paste"] == true {
             Fault::PasteTooLarge
+        } else if let Some(tab) = number(&value["agent"]) {
+            Fault::AgentNotStarted {
+                tab,
+                why: value["why"].as_str()?.into(),
+            }
         } else {
             Fault::Service(value["why"].as_str()?.into())
         }),

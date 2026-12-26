@@ -758,11 +758,15 @@ impl ReviewView {
     }
 
     /// Every running agent, those in `folder` first: its tab, its name and its state.
-    fn note_agents(&self, folder: &Path) -> Vec<(u64, String)> {
+    pub(in crate::ui) fn note_agents(&self, folder: &Path) -> Vec<(u64, String)> {
         let mut agents = Vec::new();
         for session in self.terminals.sessions.all() {
             for tab in &session.tabs {
-                let Some(presence) = self.terminals.agent(tab.id) else {
+                // An integrated one takes no text left in a terminal.
+                let listed = self.terminals.agent(tab.id);
+                let Some(presence) =
+                    listed.filter(|_| !self.terminals.sessions.is_integrated(tab.id))
+                else {
                     continue;
                 };
                 let name = presence.agent.name();

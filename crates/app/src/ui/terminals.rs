@@ -1,7 +1,8 @@
 //! The terminals: the list the user owns, its keys and its actions. The processes live in
 //! the terminal service; this controller outlives project changes, unlike the `Navigator`.
+mod agent_view;
 mod dock;
-pub(in crate::ui) use dock::{Typed, footer_button, quoted};
+pub(in crate::ui) use dock::{footer_button, quoted};
 mod energy;
 mod grid;
 mod host;
@@ -15,6 +16,7 @@ pub(in crate::ui) use overview::TaskRow;
 mod screen;
 mod view;
 
+use super::ai::Starter;
 use super::keys;
 use super::navigation::Panel;
 use super::windows;
@@ -33,7 +35,7 @@ use pr00fview_core::{
             needs_confirmation,
         },
     },
-    ports::terminal::{Command, Link, SavedList, TerminalHost},
+    ports::terminal::{AgentCommand, Command, Link, SavedList, TerminalHost},
 };
 use std::collections::HashMap;
 
@@ -44,6 +46,8 @@ pub(super) enum KeyTarget {
     Terminal,
     Filter,
     Rename,
+    /// The box for the next prompt of an integrated agent.
+    Prompt,
     Elsewhere,
 }
 
@@ -57,6 +61,8 @@ pub(super) enum TerminalKey {
     Move(isize),
     /// Text for the focused input: the review shortcuts must not see it.
     Type,
+    /// Send what is in the prompt.
+    Submit,
     /// Not the terminals' key.
     Pass,
 }
@@ -65,6 +71,8 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
     match (target, key) {
         (KeyTarget::Elsewhere, _) => TerminalKey::Pass,
         (KeyTarget::Terminal, _) => TerminalKey::Send,
+        (KeyTarget::Prompt, "enter") if !modified => TerminalKey::Submit,
+        (KeyTarget::Prompt, _) => TerminalKey::Type,
         (_, "escape") if !modified => TerminalKey::Cancel,
         (KeyTarget::Filter, "enter") if !modified => TerminalKey::Open,
         (KeyTarget::Rename, "enter") if !modified => TerminalKey::Commit,
@@ -202,7 +210,7 @@ pub(super) struct Terminals {
     host: Option<Box<dyn TerminalHost>>,
     pub(super) link: Link,
     /// The last thing the service refused.
-    problem: Option<pr00fview_core::ports::terminal::Fault>,
+    pub(super) problem: Option<pr00fview_core::ports::terminal::Fault>,
     /// The screen of the visible tab.
     screen: Option<(u64, Arc<Screen>)>,
     /// The agent in each tab's foreground. Never stored: only the service knows it.
@@ -222,6 +230,7 @@ pub(super) struct Terminals {
     pub(super) closing_choice: CloseAnswer,
     surface: screen::Surface,
     pub(super) links: links::Links,
+    pub(super) talks: agent_view::Talks,
 }
 
 impl Terminals {
@@ -278,6 +287,7 @@ impl Terminals {
             closing_choice: CloseAnswer::Cancel,
             surface: Default::default(),
             links: Default::default(),
+            talks: Default::default(),
         }
     }
 
@@ -372,9 +382,13 @@ impl Terminals {
         working(session.tabs.iter().filter_map(|t| self.agent(t.id)))
     }
 
-    /// Input reaches a process only over a live connection to a running tab.
+    /// Input reaches a process only over a live connection to a running tab. An integrated
+    /// agent takes no keys.
     pub(in crate::ui) fn writable(&self) -> bool {
-        self.link == Link::Connected && self.current_tab().map(|t| t.state) == Some(TabState::Live)
+        self.link == Link::Connected
+            && self
+                .current_tab()
+                .is_some_and(|t| t.state == TabState::Live && !self.sessions.is_integrated(t.id))
     }
 
     /// The agent in the foreground of `tab`.
@@ -400,8 +414,8 @@ impl ReviewView {
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
-    /// Asks for the user's shell in the session's folder.
-    fn launch(&mut self, session: u64, tab: u64) {
+    /// Asks for the tab's shell, or its integrated agent, in the session's folder.
+    pub(super) fn launch(&mut self, session: u64, tab: u64) {
         if let Some(cwd) = self.terminals.sessions.get(session).map(|s| s.cwd.clone()) {
             self.launch_in(tab, cwd);
         }
@@ -409,8 +423,16 @@ impl ReviewView {
 
     fn launch_in(&mut self, tab: u64, cwd: PathBuf) {
         self.terminals.problem = None;
+        // With AI agents off, no agent is started: the tab gets a shell.
+        if !super::ai::enabled(AiFeature::Agents) {
+            self.terminals.sessions.set_shell(tab);
+        }
         self.terminals.sessions.set_state(tab, TabState::Starting);
-        self.terminals.command(Command::Launch { tab, cwd });
+        self.terminals
+            .command(match self.terminals.sessions.is_integrated(tab) {
+                true => Command::Agent(AgentCommand::Start { tab, cwd }),
+                false => Command::Launch { tab, cwd },
+            });
     }
 
     pub(super) fn bar_tabs(&self) -> Vec<(u64, u64)> {
@@ -418,14 +440,16 @@ impl ReviewView {
     }
 
     pub(super) fn add_terminal(&mut self, cx: &mut Context<Self>) -> u64 {
-        let id = self.add_terminal_in(&self.new_session_folder(), cx);
-        self.start_default_agent();
+        let starter = super::ai::default_agent();
+        let id = self.add_session(&self.new_session_folder(), starter, cx);
+        self.start_agent(starter);
         id
     }
 
-    /// Types the default agent in the session just made, once it is the one shown.
-    pub(super) fn start_default_agent(&self) {
-        if let Some(agent) = super::ai::default_agent() {
+    /// Types the agent in the session just made, once it is the one shown. An integrated one
+    /// started with the session.
+    pub(super) fn start_agent(&self, starter: Option<Starter>) {
+        if let Some(Starter::Terminal(agent)) = starter {
             self.type_line(dock::Typed {
                 line: agent.command().into(),
                 reused: false,
@@ -433,17 +457,36 @@ impl ReviewView {
         }
     }
 
+    /// A new shell session on screen.
     pub(super) fn add_terminal_in(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
-        let id = self.create_terminal(folder, cx);
+        self.add_session(folder, None, cx)
+    }
+
+    /// A new session on screen, for `starter` to open in it.
+    pub(super) fn add_session(
+        &mut self,
+        folder: &Path,
+        starter: Option<Starter>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.create_terminal(folder, starter, cx);
         self.show_terminal(id, cx);
         self.reveal_terminal(cx);
         id
     }
 
-    /// A new session with its shell, not yet on screen.
-    fn create_terminal(&mut self, folder: &Path, cx: &mut Context<Self>) -> u64 {
+    /// A new session with its shell, or its integrated agent, not yet on screen.
+    fn create_terminal(
+        &mut self,
+        folder: &Path,
+        starter: Option<Starter>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = self.list_terminal(folder, cx);
         if let Some(tab) = self.terminals.sessions.get(id).map(|s| s.active_tab().id) {
+            if starter == Some(Starter::Integrated) {
+                self.terminals.sessions.set_integrated(tab);
+            }
             self.launch(id, tab);
         }
         id
@@ -1019,7 +1062,12 @@ impl ReviewView {
             None => {}
         }
         let target = self.terminals.target(window, cx);
+        let target = match target {
+            KeyTarget::Elsewhere if self.prompting(window, cx) => KeyTarget::Prompt,
+            target => target,
+        };
         match route_terminal_key(target, &key.key, key.modifiers.modified()) {
+            TerminalKey::Submit => self.send_prompt(cx),
             TerminalKey::Pass => return None,
             TerminalKey::Type => return Some(false),
             TerminalKey::Send => {

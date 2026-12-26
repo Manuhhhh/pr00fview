@@ -103,3 +103,15 @@ fn a_dead_key_waits_for_the_letter_it_accents() {
     };
     assert!(matches!(terminal_input(&composed), TerminalInput::Key(_)));
 }
+
+#[test]
+fn enter_sends_the_prompt_of_an_agent_and_other_keys_write_in_it() {
+    use KeyTarget::Prompt;
+    assert_eq!(
+        route_terminal_key(Prompt, "enter", false),
+        TerminalKey::Submit
+    );
+    for (key, modified) in [("enter", true), ("a", false), ("escape", false)] {
+        assert_eq!(route_terminal_key(Prompt, key, modified), TerminalKey::Type);
+    }
+}

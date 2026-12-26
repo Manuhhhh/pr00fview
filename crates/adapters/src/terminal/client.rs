@@ -9,7 +9,9 @@ use super::{
     wire,
 };
 use pr00fview_core::domain::terminal::TabState;
-use pr00fview_core::ports::terminal::{Command, Fault, Link, Unavailable, Undelivered, Update};
+use pr00fview_core::ports::terminal::{
+    AgentCommand, Command, Fault, Link, Unavailable, Undelivered, Update,
+};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -48,6 +50,8 @@ pub(super) struct Client {
     /// Shells asked for on this connection and not answered yet: a snapshot taken before
     /// the service read the request does not list them, and they are not gone.
     launching: HashSet<u64>,
+    /// The connected service holds integrated agents.
+    acp: bool,
 }
 
 /// Starts the service apart, so closing the window or its terminal spares it.
@@ -106,6 +110,7 @@ impl Client {
             size: None,
             generation: 0,
             launching: HashSet::new(),
+            acp: false,
         }
     }
 
@@ -194,6 +199,7 @@ impl Client {
             // Its terminals are left alone; they end when their programs do.
             other => return Err(Unavailable::Incompatible(other.unwrap_or_default())),
         }
+        self.acp = welcome["acp"] == true;
         stream.set_read_timeout(None).map_err(failed)?;
         Ok(stream)
     }
@@ -273,10 +279,18 @@ impl Client {
             }
             Command::Show(tab) => self.shown = *tab,
             Command::Resize { columns, rows } => self.size = Some((*columns, *rows)),
-            Command::Launch { tab, .. } => {
+            Command::Launch { tab, .. } | Command::Agent(AgentCommand::Start { tab, .. }) => {
                 let tab = *tab;
                 if matches!(self.connection, Connection::Idle | Connection::Unavailable) {
                     self.connect();
+                }
+                if matches!(command, Command::Agent(_))
+                    && matches!(self.connection, Connection::Up { .. })
+                    && !self.acp
+                {
+                    self.push(Update::Failed(Fault::NoIntegratedAgents));
+                    self.push(Update::State(tab, TabState::Interrupted));
+                    return;
                 }
                 if matches!(self.connection, Connection::Up { .. }) {
                     self.launching.insert(tab);

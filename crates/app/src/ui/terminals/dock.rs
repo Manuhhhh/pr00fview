@@ -59,7 +59,7 @@ impl ReviewView {
         window.focus(&self.terminals.focus, cx);
         self.sync_terminals();
         if created {
-            self.start_default_agent();
+            self.start_agent(super::super::ai::default_agent());
         }
         cx.notify();
     }
@@ -82,7 +82,8 @@ impl ReviewView {
             }
             None => {
                 created = true;
-                self.create_terminal(&self.new_session_folder(), cx)
+                let starter = super::super::ai::default_agent();
+                self.create_terminal(&self.new_session_folder(), starter, cx)
             }
         };
         self.terminals.selected = Some(id);

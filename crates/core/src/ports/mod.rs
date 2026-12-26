@@ -15,6 +15,7 @@ pub mod notes;
 pub mod picture;
 pub mod pull_request;
 pub mod recent;
+pub mod session;
 pub mod sound;
 pub mod statements;
 pub mod surface;

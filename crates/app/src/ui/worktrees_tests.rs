@@ -1,7 +1,9 @@
 //! The worktrees sheet, against a fake repository and a fake terminal service.
 use super::*;
+use crate::ui::ai::Starter;
 use crate::ui::editor_regressions::{services_with, test_view};
 use gpui::WindowHandle;
+use pr00fview_core::domain::agent::Agent;
 use pr00fview_core::{
     domain::terminal::{Sessions, TabState},
     ports::{
@@ -237,7 +239,7 @@ fn a_worktree_opens_with_its_terminal_its_files_and_its_agent() {
                 assert!(done.done().is_empty());
                 let open = v.worktrees.open.as_mut().unwrap();
                 open.private[0].1 = true;
-                open.agent = Some(Agent::ClaudeCode);
+                open.agent = Some(Starter::Terminal(Agent::ClaudeCode));
                 v.start_worktree_at(Some("refs/remotes/origin/x".into()), cx);
                 // The start changed: what was planned before is not what gets created.
                 v.create_worktree(w, cx);
@@ -298,7 +300,7 @@ fn the_default_agent_is_preselected_and_started_by_every_way_to_a_new_session() 
             }),
             name("fix"),
             step(move |v, _, _| {
-                assert_eq!(sheet(v).agent, Some(Agent::Pi));
+                assert_eq!(sheet(v).agent, Some(Starter::Terminal(Agent::Pi)));
                 assert_eq!(second(), [""; 0]);
             }),
             step(move |v, w, cx| {

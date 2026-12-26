@@ -1,11 +1,12 @@
 //! How the worktrees of a repository are drawn: the list, the form and the question before
 //! removing one.
+use super::ai::Starter;
 use super::style::*;
 use super::theme::ink;
 use super::worktrees::{Removal, Row, Sheet, left_behind, short, some_of};
 use super::*;
 use gpui::{Div, FontWeight, SharedString, Stateful};
-use pr00fview_core::domain::agent::{Agent, AiFeature};
+use pr00fview_core::domain::agent::AiFeature;
 
 /// Branches shown at once: typing leaves fewer.
 const STARTS: usize = 8;
@@ -26,9 +27,9 @@ fn choice(id: impl Into<gpui::ElementId>, label: String, on: bool) -> Stateful<D
 }
 
 /// What a new worktree may start: nothing but the shell with AI off.
-pub(super) fn offered_agents() -> Vec<Option<Agent>> {
+pub(super) fn offered_agents() -> Vec<Option<Starter>> {
     let on = super::ai::enabled(AiFeature::Agents);
-    let agents = Agent::ALL.into_iter().filter(|_| on).map(Some);
+    let agents = Starter::all().filter(|_| on).map(Some);
     std::iter::once(None).chain(agents).collect()
 }
 
@@ -194,7 +195,7 @@ impl ReviewView {
         let start = localize!("Empieza en: {start}", "Starts at: {start}");
         let agents = offered_agents().into_iter();
         let agents = agents.enumerate().map(|(at, agent)| {
-            let label = agent.map_or(tr("Sin agente", "No agent"), Agent::name);
+            let label = agent.map_or(tr("Sin agente", "No agent"), Starter::name);
             choice(("worktree-agent", at), label.into(), sheet.agent == agent).on_click(
                 cx.listener(move |v, _, _, cx| {
                     if let Some(sheet) = &mut v.worktrees.open {

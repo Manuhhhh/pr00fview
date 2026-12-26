@@ -2,7 +2,7 @@
 use super::*;
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::agent::{Role, chime};
-use pr00fview_core::ports::terminal::Update;
+use pr00fview_core::ports::terminal::{Fault, Update};
 use std::path::Path;
 
 impl ReviewView {
@@ -139,14 +139,29 @@ impl ReviewView {
                     self.find_links(cx);
                 }
             }
+            Update::Conversation(tab, conversation) => {
+                self.take_conversation(tab, conversation, cx);
+            }
             Update::Copied(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, limit) => self.hear_commands(entries, limit, cx),
             Update::Processes(found) => self.terminals.processes = found.into_iter().collect(),
+            Update::Failed(Fault::AgentNotStarted { tab, why }) => self.shell_instead(tab, why, cx),
             Update::Failed(why) => self.terminals.problem = Some(why),
         }
+    }
+
+    /// The tab's agent cannot run: it gets a shell, and the reason is shown.
+    fn shell_instead(&mut self, tab: u64, why: String, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminals.session_of(tab) {
+            self.terminals.sessions.set_shell(tab);
+            self.launch(id, tab);
+            self.sync_terminals();
+            cx.notify();
+        }
+        self.terminals.problem = Some(Fault::Service(why));
     }
 
     /// A terminal an agent asked for: listed and started, while what is on screen stays.
@@ -237,6 +252,9 @@ impl ReviewView {
             terminals.streaming = visible_tab;
             if terminals.screen.as_ref().map(|s| s.0) != visible_tab {
                 terminals.screen = None;
+            }
+            if terminals.talks.shown.as_ref().map(|s| s.0) != visible_tab {
+                terminals.talks.shown = None;
             }
             terminals.command(Command::Show(visible_tab));
         }

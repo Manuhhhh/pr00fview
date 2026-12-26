@@ -1,10 +1,10 @@
 //! The worktrees of a repository: creating one with its branch and a terminal in it, going to
 //! one and removing it without losing work.
+use super::ai::Starter;
 use super::navigation::git_error;
-use super::terminals::Typed;
 use super::*;
 use pr00fview_core::{
-    domain::agent::{Agent, AiFeature},
+    domain::agent::AiFeature,
     ports::worktree::{CreateError, Left, Loss, Plan, RemoveError, Worktree},
 };
 use std::time::Duration;
@@ -46,7 +46,7 @@ pub(super) struct Sheet {
     /// Full name of the branch to start from; the current commit when `None`.
     pub(super) start: Option<String>,
     pub(super) choosing: bool,
-    pub(super) agent: Option<Agent>,
+    pub(super) agent: Option<Starter>,
     /// Ignored files, and whether each one is to be copied.
     pub(super) private: Vec<(PathBuf, bool)>,
     pub(super) plan: Option<Result<Plan, String>>,
@@ -465,22 +465,17 @@ impl ReviewView {
     fn enter_worktree(
         &mut self,
         plan: &Plan,
-        agent: Option<Agent>,
+        agent: Option<Starter>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.add_terminal_in(&plan.folder, cx);
+        // Chosen before AI was switched off, it is not started either.
+        let agent = agent.filter(|_| super::ai::enabled(AiFeature::Agents));
+        let id = self.add_session(&plan.folder, agent, cx);
         self.terminals.sessions.rename(id, &plan.branch);
         self.terminals.diff.open = true;
         self.open_terminal(id, window, cx);
-        // Chosen before AI was switched off, it is not started either.
-        let agent = agent.filter(|_| super::ai::enabled(AiFeature::Agents));
-        if let Some(agent) = agent {
-            self.type_line(Typed {
-                line: agent.command().into(),
-                reused: false,
-            });
-        }
+        self.start_agent(agent);
     }
 
     /// Tells what failed when its sheet is closed, and keeps what was left for the next one.
@@ -541,8 +536,9 @@ impl ReviewView {
         let id = match all.iter().find(|s| s.cwd == tree.folder).map(|s| s.id) {
             Some(id) => id,
             None => {
-                let id = self.add_terminal_in(&tree.folder, cx);
-                self.start_default_agent();
+                let starter = super::ai::default_agent();
+                let id = self.add_session(&tree.folder, starter, cx);
+                self.start_agent(starter);
                 if let Some(branch) = &tree.branch {
                     self.terminals.sessions.rename(id, branch);
                 }

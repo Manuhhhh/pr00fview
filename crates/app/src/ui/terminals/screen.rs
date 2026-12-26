@@ -448,6 +448,9 @@ impl ReviewView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        if let Some(tab) = self.integrated_tab() {
+            return self.agent_view(tab, window, cx);
+        }
         let family = theme::family(Face::Terminal, self.mono);
         let text = window.text_system();
         let cell_width = text

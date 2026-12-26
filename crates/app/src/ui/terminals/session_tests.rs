@@ -3,14 +3,15 @@ use super::*;
 use crate::ui::{navigation::Panel, windows::WindowRef};
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
 use pr00fview_core::{
+    domain::session::{Ask, Choice, Conversation, Entry, Phase, ToolState},
     domain::{
         agent::{Activity, Agent, Presence},
         screen::{Run, Screen, Style},
         terminal::{CloseAnswer, Sessions, TabState},
     },
     ports::terminal::{
-        Command, CommandAction, CommandEntry, Link, Process, Processes, Progress, SavedList,
-        TerminalHost, Update,
+        AgentCommand, Command, CommandAction, CommandEntry, Fault, Link, Process, Processes,
+        Progress, SavedList, TerminalHost, Update,
     },
 };
 use std::sync::Mutex;
@@ -2436,5 +2437,219 @@ fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
         v.choose_beside_view(BesideView::Commands, cx);
         v.run_declared("terminals".into(), "test".into(), cx);
         assert!(!v.terminals.commands_open);
+    });
+}
+
+#[test]
+fn an_integrated_default_opens_no_shell_and_takes_no_keys() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        crate::ui::load_preferences(|name| match name {
+            "default-agent" => Ok("opencode-acp".into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        let asked = host.asked();
+        assert!(asked.iter().any(|c| matches!(
+            c,
+            Command::Agent(AgentCommand::Start { tab: started, .. }) if *started == tab
+        )));
+        assert!(
+            !asked
+                .iter()
+                .any(|c| matches!(c, Command::Launch { .. } | Command::Paste(_))),
+            "{asked:?}"
+        );
+        // It stays an agent's tab after a restart of the window.
+        assert!(v.terminals.saved.sessions.is_integrated(tab));
+        host.answer([
+            Update::Link(Link::Connected),
+            Update::State(tab, TabState::Live),
+        ]);
+        v.poll_terminals(cx);
+        assert!(!v.terminals.writable());
+        // Asked for again, it is started again as an agent.
+        v.launch(id, tab);
+        assert!(matches!(
+            host.asked().as_slice(),
+            [Command::Agent(AgentCommand::Start { .. })]
+        ));
+    });
+}
+
+#[test]
+fn an_integrated_tab_falls_back_to_a_shell_when_it_cannot_or_may_not_have_its_agent() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        let load = |ai: &'static str| {
+            crate::ui::load_preferences(move |name| match name {
+                "default-agent" => Ok("opencode-acp".into()),
+                "ai" => Ok(ai.into()),
+                _ => Err(io::ErrorKind::NotFound.into()),
+            });
+        };
+        let launched = |tab| {
+            let asked = host.asked();
+            let shell = |c: &Command| matches!(c, Command::Launch { tab: t, .. } if *t == tab);
+            assert!(asked.iter().any(shell), "{asked:?}");
+            assert!(
+                !asked.iter().any(|c| matches!(c, Command::Agent(_))),
+                "{asked:?}"
+            );
+        };
+        load("");
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.asked();
+        let why = "opencode could not start";
+        host.answer([Update::Failed(Fault::AgentNotStarted {
+            tab,
+            why: why.into(),
+        })]);
+        v.poll_terminals(cx);
+        launched(tab);
+        assert!(!v.terminals.saved.sessions.is_integrated(tab));
+        assert!(matches!(&v.terminals.problem, Some(Fault::Service(shown)) if shown == why));
+
+        // A stored agent's tab, started again with AI agents off.
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.asked();
+        load("agents=off");
+        v.launch(id, tab);
+        launched(tab);
+    });
+}
+
+#[test]
+fn notes_are_not_offered_to_an_integrated_agent() {
+    with_view(|v, cx| {
+        let host = FakeHost::default();
+        v.adopt_terminals(SavedList::default(), Box::new(host.clone()), cx);
+        crate::ui::load_preferences(|name| match name {
+            "default-agent" => Ok("opencode-acp".into()),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        });
+        let id = v.add_terminal(cx);
+        let tab = v.terminals.sessions.get(id).unwrap().active_tab().id;
+        host.answer([Update::Agent(
+            tab,
+            Some(Presence {
+                agent: Agent::OpenCode,
+                activity: None,
+            }),
+        )]);
+        v.poll_terminals(cx);
+        assert!(v.note_agents(Path::new("/w")).is_empty());
+    });
+}
+
+#[test]
+fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it() {
+    let host = FakeHost::default();
+    let asked = host.clone();
+    let prompts = move || {
+        let found = asked.asked().into_iter().filter_map(|c| match c {
+            Command::Agent(AgentCommand::Prompt { text, .. }) => Some(text),
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let conversation = |phase, asks| {
+        Arc::new(Conversation {
+            entries: vec![
+                Entry::Prompt("go".into()),
+                Entry::Message {
+                    id: "m".into(),
+                    text: "Working on it".into(),
+                },
+                Entry::Tool {
+                    id: "t".into(),
+                    title: "write /w/notes".into(),
+                    state: ToolState::Running,
+                },
+                Entry::Notice("Stopped".into()),
+            ],
+            phase,
+            asks,
+            ..Conversation::default()
+        })
+    };
+    let ask = Ask {
+        id: 1,
+        title: "write /w/notes".into(),
+        choices: vec![Choice {
+            id: "once".into(),
+            name: "Allow once".into(),
+            allows: true,
+        }],
+    };
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_agent_tab(w, cx);
+                    v.terminals.current_tab().unwrap().id
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+                Update::Conversation(tab, conversation(Phase::Working, vec![ask])),
+            ]);
+            window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+            // Drawn with its question, then the keys are in the prompt.
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            window
+                .update(cx, |v, w, cx| {
+                    assert!(v.prompting(w, cx));
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("next", cx));
+                    v.send_prompt(cx);
+                    assert_eq!(input.read(cx).text(), "next");
+                })
+                .unwrap();
+            assert_eq!(prompts(), [""; 0]);
+            answers.answer([Update::Conversation(
+                tab,
+                conversation(Phase::Ready, Vec::new()),
+            )]);
+            window
+                .update(cx, |v, _, cx| {
+                    v.poll_terminals(cx);
+                    v.send_prompt(cx);
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    assert_eq!(input.read(cx).text(), "");
+                })
+                .unwrap();
+            assert_eq!(prompts(), ["next"]);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
     });
 }

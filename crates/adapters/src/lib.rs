@@ -1,5 +1,6 @@
 //! Concrete adapters for pr00fview-core: Rust and Lean analysis, the Aeneas/Lean
 //! runner, and the filesystem. Depends on pr00fview-core; nothing depends on it except the app.
+pub mod acp;
 pub mod actions;
 pub mod activation;
 pub mod appearance;

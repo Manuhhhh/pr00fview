@@ -1,0 +1,251 @@
+//! Integrated agents: the service owns their processes and keeps their conversations, so
+//! they outlive the window as a terminal does. A permission is answered only by a window.
+
+use super::{Client, Name, Service, Work, ring};
+use crate::{
+    acp,
+    terminal::{agents::TERMINAL_VARIABLE, endpoint, wire},
+};
+use pr00fview_core::{
+    domain::{
+        agent::{Agent, Presence, chime},
+        session::{Conversation, Happened, Phase},
+        terminal::TabState,
+    },
+    ports::{
+        session::AgentSession,
+        terminal::{AgentCommand, Fault, Update},
+    },
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, PoisonError},
+    time::Instant,
+};
+
+/// The only agent spoken to so far; it speaks the protocol itself.
+const AGENT: Agent = Agent::OpenCode;
+
+pub(super) struct Integrated {
+    /// Tells its process apart from an earlier one of the same tab.
+    serial: u64,
+    cwd: PathBuf,
+    /// Dropped once over, which ends what the agent left running.
+    session: Option<acp::Session>,
+    conversation: Conversation,
+    state: TabState,
+}
+
+impl Integrated {
+    fn presence(&self) -> Option<Presence> {
+        (self.state == TabState::Live).then(|| Presence {
+            agent: AGENT,
+            activity: self.conversation.activity(),
+        })
+    }
+}
+
+/// Puts the conversation in the window's mail, once the previous picture left.
+pub(super) fn draw(client: &mut Client, tab: u64, held: &Integrated) {
+    let mut outbox = client.mail.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if outbox.screen.is_none() {
+        let update = Update::Conversation(tab, Arc::new(held.conversation.clone()));
+        outbox.screen = wire::encode_update(&update);
+        client.stale = false;
+        client.published = Instant::now();
+        drop(outbox);
+        client.mail.1.notify_one();
+    }
+}
+
+impl Service {
+    pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
+        match action {
+            AgentCommand::Start { tab, cwd } => self.start_agent(id, (list.into(), tab), &cwd),
+            AgentCommand::Prompt { tab, text } => {
+                self.act(&(list.into(), tab), |conversation, session| {
+                    if conversation.prompt(&text) {
+                        session.prompt(&text);
+                    }
+                });
+            }
+            AgentCommand::Answer { tab, ask, choice } => {
+                self.act(&(list.into(), tab), |conversation, session| {
+                    if conversation.answer(ask, &choice) {
+                        session.answer(ask, &choice);
+                    }
+                });
+            }
+            AgentCommand::Cancel { tab } => {
+                self.act(&(list.into(), tab), |conversation, session| {
+                    if conversation.cancel() {
+                        session.cancel();
+                    }
+                });
+            }
+        }
+    }
+
+    fn start_agent(&mut self, id: u64, name: Name, cwd: &Path) {
+        // A tab holds one process.
+        if let Some(held) = self.agents.get(&name)
+            && held.state == TabState::Live
+        {
+            self.send(id, &Update::State(name.1, TabState::Live));
+            return;
+        }
+        self.dismissed.retain(|gone| *gone != name);
+        self.close_agent(&name);
+        if !cwd.is_dir() {
+            self.send(id, &Update::Failed(Fault::MissingFolder(cwd.into())));
+            self.send(id, &Update::State(name.1, TabState::Interrupted));
+            return;
+        }
+        self.serial += 1;
+        let serial = self.serial;
+        let (tells, ends) = (self.work.clone(), self.work.clone());
+        let mut env = endpoint::shell_env(&self.env);
+        // It is in no terminal, so it can neither report nor write to other agents.
+        env.remove(std::ffi::OsStr::new(TERMINAL_VARIABLE));
+        let started = acp::start(
+            acp::Start {
+                program: AGENT.command().into(),
+                arguments: &["acp"],
+                env,
+                cwd,
+            },
+            move |happened| {
+                let _ = tells.send(Work::Agent(serial, happened));
+            },
+            move |code| {
+                let _ = ends.send(Work::AgentExited(serial, code));
+            },
+        );
+        match started {
+            Ok(session) => {
+                self.agents.insert(
+                    name.clone(),
+                    Integrated {
+                        serial,
+                        cwd: cwd.into(),
+                        session: Some(session),
+                        conversation: Conversation::default(),
+                        state: TabState::Live,
+                    },
+                );
+                self.announce(&name.0, &Update::State(name.1, TabState::Live));
+                self.changed(&name, None);
+            }
+            Err(error) => {
+                let why = format!("{} could not start: {error}", AGENT.command());
+                let tab = name.1;
+                self.send(id, &Update::Failed(Fault::AgentNotStarted { tab, why }));
+            }
+        }
+    }
+
+    /// Lets `act` change a conversation and tell its agent.
+    fn act(&mut self, name: &Name, act: impl FnOnce(&mut Conversation, &dyn AgentSession)) {
+        let Some(held) = self.agents.get_mut(name) else {
+            return;
+        };
+        let before = held.presence();
+        if let Some(session) = &held.session {
+            act(&mut held.conversation, session);
+        }
+        self.changed(name, before);
+    }
+
+    fn agent_name(&self, serial: u64) -> Option<Name> {
+        self.agents
+            .iter()
+            .find(|(_, held)| held.serial == serial)
+            .map(|(name, _)| name.clone())
+    }
+
+    pub(super) fn happened(&mut self, serial: u64, happened: Happened) {
+        let Some(name) = self.agent_name(serial) else {
+            return;
+        };
+        let Some(held) = self.agents.get_mut(&name) else {
+            return;
+        };
+        let before = held.presence();
+        held.conversation.apply(happened);
+        if held.conversation.phase == Phase::Over {
+            held.session = None;
+        }
+        self.changed(&name, before);
+    }
+
+    pub(super) fn agent_exited(&mut self, serial: u64, code: Option<i32>) {
+        let Some(name) = self.agent_name(serial) else {
+            return;
+        };
+        if let Some(held) = self.agents.get_mut(&name) {
+            let before = held.presence();
+            held.state = TabState::Ended(code);
+            held.session = None;
+            self.announce(&name.0, &Update::State(name.1, TabState::Ended(code)));
+            self.changed(&name, before);
+        }
+    }
+
+    /// Redraws a conversation and tells what its agent does now.
+    fn changed(&mut self, name: &Name, before: Option<Presence>) {
+        self.redraw(name);
+        let Some(presence) = self.agents.get(name).map(Integrated::presence) else {
+            return;
+        };
+        if presence == before {
+            return;
+        }
+        if !self.listened(&name.0)
+            && let Some(worth) = chime(before, presence)
+        {
+            ring(worth, self.role(name));
+        }
+        self.announce(&name.0, &Update::Agent(name.1, presence));
+    }
+
+    pub(super) fn close_agent(&mut self, name: &Name) {
+        if self.agents.remove(name).is_some() {
+            self.redraw(name);
+        }
+    }
+
+    pub(super) fn agent_records(&self, list: &str) -> Vec<(u64, TabState)> {
+        self.agents
+            .iter()
+            .filter(|(name, _)| name.0 == list)
+            .map(|(name, held)| (name.1, held.state))
+            .collect()
+    }
+
+    pub(super) fn send_agents(&mut self, id: u64, list: &str) {
+        let found: Vec<(u64, Presence)> = self
+            .agents
+            .iter()
+            .filter(|(name, _)| name.0 == list)
+            .filter_map(|(name, held)| Some((name.1, held.presence()?)))
+            .collect();
+        for (tab, presence) in found {
+            self.send(id, &Update::Agent(tab, Some(presence)));
+        }
+    }
+
+    /// Where an agent runs: such a folder is in use.
+    pub(super) fn agent_folders(&self) -> impl Iterator<Item = PathBuf> {
+        self.agents
+            .values()
+            .filter(|held| held.state == TabState::Live)
+            .map(|held| held.cwd.clone())
+    }
+
+    /// An agent keeps the service up with no window, like a program in a terminal.
+    pub(super) fn agent_running(&self) -> bool {
+        self.agents
+            .values()
+            .any(|held| held.state == TabState::Live)
+    }
+}

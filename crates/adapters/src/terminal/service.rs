@@ -9,11 +9,12 @@ use super::{
     endpoint::{self, Env, Listener, Stream},
     pty, wire,
 };
-use crate::{preferences, sound::LocalSounds};
+use crate::{acp, preferences, sound::LocalSounds};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, Chime, Presence, Records, Role, chime, clean, letter},
         keys::{KeyPress, encode_key, encode_paste},
+        session::Happened,
         terminal::TabState,
     },
     ports::{
@@ -61,6 +62,9 @@ enum Work {
     Gone(u64),
     Output(u64, Vec<u8>),
     Exited(u64, Option<i32>),
+    /// An integrated agent, told apart by its serial, reported something.
+    Agent(u64, Happened),
+    AgentExited(u64, Option<i32>),
 }
 
 /// What waits to be written to one window. Only the newest screen is kept.
@@ -234,6 +238,7 @@ fn ring(chime: Chime, role: Role) {
 }
 
 mod commands;
+mod integrated;
 mod orchestration;
 
 struct Service {
@@ -241,6 +246,8 @@ struct Service {
     work: SyncSender<Work>,
     clients: HashMap<u64, Client>,
     terminals: HashMap<Name, Terminal>,
+    /// The integrated agents, each in a tab that holds no terminal.
+    agents: HashMap<Name, integrated::Integrated>,
     /// Sessions still running, and when to kill the ones that were hung up.
     processes: HashMap<u64, (pty::Leader, Option<Instant>)>,
     serial: u64,
@@ -426,6 +433,8 @@ impl Service {
                 }
             }
             Command::Processes(_) => {}
+            Command::Agent(action) if window => self.agent_action(id, &list, action),
+            Command::Agent(_) => {}
             Command::Connect => {
                 client.window = true;
                 let records = self
@@ -433,6 +442,7 @@ impl Service {
                     .iter()
                     .filter(|(name, _)| name.0 == list)
                     .map(|(name, t)| (name.1, t.state))
+                    .chain(self.agent_records(&list))
                     .collect();
                 self.send(id, &Update::Snapshot(records));
                 let gone: Vec<u64> = self
@@ -445,6 +455,7 @@ impl Service {
                     self.send(id, &Update::Dismiss(tab));
                 }
                 self.send_commands(id);
+                self.send_agents(id, &list);
                 // Nothing was looked at while no window was there.
                 let names: Vec<Name> = self
                     .terminals
@@ -463,7 +474,11 @@ impl Service {
                 }
             }
             Command::Launch { tab, cwd } => self.launch(id, (list, tab), &cwd),
-            Command::Close { tab } => self.close(&(list, tab)),
+            Command::Close { tab } => {
+                let name = (list, tab);
+                self.close_agent(&name);
+                self.close(&name);
+            }
             Command::Show(tab) => {
                 client.shown = tab;
                 client.stale = true;
@@ -590,7 +605,10 @@ impl Service {
                 .flatten();
             [Some(t.opened.clone()), t.cwd(), shell]
         });
-        let open = open.flatten().chain(self.awaited());
+        let open = open
+            .flatten()
+            .chain(self.awaited())
+            .chain(self.agent_folders());
         open.chain(self.commands.folders()).collect()
     }
 
@@ -803,6 +821,8 @@ impl Service {
             self.send(id, &Update::State(name.1, TabState::Live));
             return;
         }
+        // The tab is a terminal from here on, whether or not the shell starts.
+        self.close_agent(&name);
         let size = self.clients.get(&id).map_or((80, 24), |c| c.size);
         let started = if cwd.is_dir() {
             self.start(&name, cwd, size)
@@ -1026,6 +1046,8 @@ impl Service {
             }
             Work::Output(serial, bytes) => self.output(serial, &bytes),
             Work::Exited(serial, code) => self.exited(serial, code),
+            Work::Agent(serial, happened) => self.happened(serial, happened),
+            Work::AgentExited(serial, code) => self.agent_exited(serial, code),
         }
     }
 
@@ -1064,7 +1086,12 @@ impl Service {
             if !client.stale || client.published.elapsed() < FRAME {
                 continue;
             }
-            let Some(terminal) = self.terminals.get(&(client.list.clone(), tab)) else {
+            let name = (client.list.clone(), tab);
+            if let Some(held) = self.agents.get(&name) {
+                integrated::draw(client, tab, held);
+                continue;
+            }
+            let Some(terminal) = self.terminals.get(&name) else {
                 // Nothing to draw until it prints; a blank now would delay its prompt.
                 client.stale = false;
                 continue;
@@ -1085,7 +1112,11 @@ impl Service {
     }
 
     fn busy(&self) -> bool {
-        !self.clients.is_empty() || !self.processes.is_empty() || self.commands.running()
+        !self.clients.is_empty()
+            || !self.processes.is_empty()
+            || self.commands.running()
+            || self.agent_running()
+            || acp::ending()
     }
 
     fn next_wake(&self, grace: Duration) -> Duration {
@@ -1104,7 +1135,8 @@ impl Service {
             .min();
         let idle = (!self.busy()).then(|| self.idle_since + grace);
         let probe = self.watched().next().map(|_| self.probed + PROBE);
-        let command = self.commands.running().then(|| now + commands::LOOK);
+        // Nothing tells when the last group of an agent is gone, so it is looked at.
+        let command = (self.commands.running() || acp::ending()).then(|| now + commands::LOOK);
         [kill, frame, sync, idle, probe, command]
             .into_iter()
             .flatten()
@@ -1153,6 +1185,7 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         work,
         clients: HashMap::new(),
         terminals: HashMap::new(),
+        agents: HashMap::new(),
         processes: HashMap::new(),
         serial: 0,
         idle_since: Instant::now(),
