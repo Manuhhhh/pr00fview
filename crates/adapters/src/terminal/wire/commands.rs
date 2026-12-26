@@ -1,6 +1,6 @@
 //! The declared commands on the wire.
 use pr00fview_core::{
-    domain::commands::{Declaration, Limit, Outcome},
+    domain::commands::{Declaration, Kind, Limit, Outcome},
     ports::terminal::{CommandAction, CommandEntry, Progress},
 };
 use serde_json::{Value, json};
@@ -36,11 +36,16 @@ fn read_outcome(value: &Value) -> Option<Outcome> {
     })
 }
 
+/// The category written in `value`; one from before there were any has that of its label.
+pub(crate) fn read_kind(value: &Value, label: &str) -> Kind {
+    value.as_str().map_or_else(|| Kind::of(label), Kind::of)
+}
+
 /// Also how a declaration is stored.
 pub(crate) fn declaration_value(d: &Declaration) -> Value {
     json!({
         "id": d.id, "folder": text(&d.folder), "label": d.label, "command": d.command,
-        "overrides": d.overrides, "approved": d.approved,
+        "overrides": d.overrides, "kind": d.kind.name(), "approved": d.approved,
         "longest": d.longest.map(as_millis), "last": d.last.map(outcome_value),
     })
 }
@@ -52,6 +57,7 @@ pub(crate) fn read_declaration(value: &Value) -> Option<Declaration> {
         label: value["label"].as_str()?.into(),
         command: value["command"].as_str()?.into(),
         overrides: value["overrides"].as_bool()?,
+        kind: read_kind(&value["kind"], value["label"].as_str()?),
         approved: value["approved"].as_bool()?,
         longest: millis(&value["longest"]),
         last: read_outcome(&value["last"]),
@@ -125,9 +131,19 @@ pub(super) fn encode_action(action: &CommandAction) -> Option<Value> {
             label,
             command,
             overrides,
+            kind,
         } => json!({
             "do": "queue", "what": "approve", "folder": folder.to_str()?, "label": label,
-            "command": command, "overrides": overrides,
+            "command": command, "overrides": overrides, "kind": kind.name(),
+        }),
+        CommandAction::Add {
+            folder,
+            label,
+            command,
+            kind,
+        } => json!({
+            "do": "queue", "what": "add", "folder": folder.to_str()?, "label": label,
+            "command": command, "kind": kind.name(),
         }),
         CommandAction::Run { folder, label } => {
             json!({"do": "queue", "what": "run", "folder": folder.to_str()?, "label": label})
@@ -152,6 +168,13 @@ pub(super) fn decode_action(value: &Value) -> Option<CommandAction> {
             label: label()?,
             command: value["command"].as_str()?.into(),
             overrides: value["overrides"].as_bool()?,
+            kind: read_kind(&value["kind"], value["label"].as_str()?),
+        },
+        "add" => CommandAction::Add {
+            folder: folder()?,
+            label: label()?,
+            command: value["command"].as_str()?.into(),
+            kind: read_kind(&value["kind"], value["label"].as_str()?),
         },
         "run" => CommandAction::Run {
             folder: folder()?,

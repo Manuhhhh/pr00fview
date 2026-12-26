@@ -1977,6 +1977,34 @@ fn a_failed_worktree_listing_keeps_the_places_and_is_said_once() {
 }
 
 #[test]
+fn a_command_written_in_the_view_is_sent_approved_with_its_category() {
+    with_view(|v, cx| {
+        let (host, _) = connected(v, cx);
+        v.terminals.command_form = Some(Kind::Build);
+        // Both are needed.
+        v.terminals
+            .command_name
+            .update(cx, |input, cx| input.reset("docs", cx));
+        assert!(!v.add_written_command(cx));
+        v.terminals
+            .command_line
+            .update(cx, |input, cx| input.reset(" make docs ", cx));
+        host.asked();
+        assert!(v.add_written_command(cx));
+        assert_eq!(v.terminals.command_form, None);
+        assert_eq!(
+            host.asked(),
+            [Command::Commands(CommandAction::Add {
+                folder: "terminals".into(),
+                label: "docs".into(),
+                command: "make docs".into(),
+                kind: Kind::Build,
+            })]
+        );
+    });
+}
+
+#[test]
 fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown() {
     with_view(|v, cx| {
         let (host, _) = connected(v, cx);
@@ -1987,6 +2015,7 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: true,
+                kind: Kind::Test,
                 approved: false,
                 longest: None,
                 last: None,
@@ -1999,14 +2028,14 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
             v.poll_terminals(cx);
         };
         told(v, &entry, cx);
-        assert_eq!(v.declared_for(Kind::Test), None);
+        assert_eq!(v.declared_for(Kind::Test), [] as [&CommandEntry; 0]);
         // Yolo takes it as approved, while the service says it is on.
         host.answer([Update::Yolo(true)]);
         v.poll_terminals(cx);
-        assert_eq!(v.declared_for(Kind::Test), Some(&entry));
+        assert_eq!(v.declared_for(Kind::Test), [&entry]);
         host.answer([Update::Yolo(false)]);
         v.poll_terminals(cx);
-        assert_eq!(v.declared_for(Kind::Test), None);
+        assert_eq!(v.declared_for(Kind::Test), [] as [&CommandEntry; 0]);
         v.approve_command(&entry.declaration, cx);
         assert_eq!(
             host.asked(),
@@ -2015,22 +2044,23 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: true,
+                kind: Kind::Test,
             })]
         );
         entry.declaration.approved = true;
         told(v, &entry, cx);
-        assert_eq!(v.declared_for(Kind::Test), Some(&entry));
-        assert_eq!(v.declared_for(Kind::Build), None);
+        assert_eq!(v.declared_for(Kind::Test), [&entry]);
+        assert_eq!(v.declared_for(Kind::Build), [] as [&CommandEntry; 0]);
         // Another folder's command is not this project's button.
         entry.declaration.folder = "/elsewhere".into();
         told(v, &entry, cx);
-        assert_eq!(v.declared_for(Kind::Test), None);
+        assert_eq!(v.declared_for(Kind::Test), [] as [&CommandEntry; 0]);
         entry.declaration.folder = "terminals".into();
         told(v, &entry, cx);
         crate::ui::ai::set_stored("commands=off");
-        assert_eq!(v.declared_for(Kind::Test), None);
+        assert_eq!(v.declared_for(Kind::Test), [] as [&CommandEntry; 0]);
         crate::ui::ai::set_stored("agents=off");
-        assert_eq!(v.declared_for(Kind::Test), None);
+        assert_eq!(v.declared_for(Kind::Test), [] as [&CommandEntry; 0]);
         crate::ui::ai::set_stored("");
     });
 }
@@ -2366,8 +2396,9 @@ fn the_panel_beside_the_terminal_keeps_the_chosen_view_and_lists_the_tasks() {
         assert_eq!(settings::beside_view(), settings::BesideView::Diff);
         assert!(!v.tasks_view());
 
-        v.choose_beside_view(settings::BesideView::Commands, cx);
-        assert_eq!(v.beside_view(), settings::BesideView::Commands);
+        // What was left on the commands is now on the tasks that hold them.
+        settings::set_beside_view(Some("commands"));
+        assert_eq!(v.beside_view(), settings::BesideView::Tasks);
 
         crate::ui::load_preferences(|name| match name {
             settings::BESIDE_VIEW => Ok("tasks".into()),
@@ -2508,6 +2539,7 @@ fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: false,
+                kind: Kind::Test,
                 approved: true,
                 longest: None,
                 last: None,
@@ -2534,7 +2566,7 @@ fn a_command_that_ends_is_marked_and_running_from_the_view_opens_no_list() {
 
         v.show_terminal(ids[0].0, cx);
         v.terminals.diff.open = true;
-        v.choose_beside_view(BesideView::Commands, cx);
+        v.choose_beside_view(BesideView::Tasks, cx);
         v.run_declared("terminals".into(), "test".into(), cx);
         assert!(!v.terminals.commands_open);
     });
@@ -2953,6 +2985,7 @@ fn idle_command(id: u64, label: &str, last: Option<Outcome>) -> CommandEntry {
             label: label.into(),
             command: format!("make {label}"),
             overrides: false,
+            kind: Kind::of(label),
             approved: true,
             longest: None,
             last,
@@ -3273,6 +3306,7 @@ fn the_common_commands_are_in_the_bar_of_files_with_no_file_open() {
                 label: label.into(),
                 command: format!("make {label}"),
                 overrides: false,
+                kind: Kind::of(label),
                 approved: true,
                 longest: None,
                 last: None,
@@ -3341,6 +3375,7 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: false,
+                kind: Kind::Test,
                 approved: true,
                 longest: None,
                 last: None,
@@ -3353,29 +3388,28 @@ fn a_view_off_screen_is_dotted_when_it_changes_until_it_is_opened() {
             v.poll_terminals(cx);
             v.note_beside();
         };
-        let dots = |v: &ReviewView| {
-            [BesideView::Diff, BesideView::Tasks, BesideView::Commands].map(|view| v.dotted(view))
-        };
+        let dots =
+            |v: &ReviewView| [BesideView::Diff, BesideView::Tasks].map(|view| v.dotted(view));
         // What is there first is not news.
         told(v, &entry, cx);
-        assert_eq!(dots(v), [false; 3]);
+        assert_eq!(dots(v), [false; 2]);
 
         list.add("new", Some("1"), None);
         v.assume_tasks(&places, &project, list.clone());
         entry.declaration.last = Some(Outcome::Passed(Default::default()));
         told(v, &entry, cx);
-        assert_eq!(dots(v), [false, true, true]);
+        assert_eq!(dots(v), [false, true]);
 
         v.choose_beside_view(BesideView::Tasks, cx);
         v.note_beside();
-        assert_eq!(dots(v), [false, false, true]);
+        assert_eq!(dots(v), [false, false]);
         // What changes on screen is seen.
         list.add("more", Some("1"), None);
         v.assume_tasks(&places, &project, list);
         v.note_beside();
         v.choose_beside_view(BesideView::Diff, cx);
         v.note_beside();
-        assert_eq!(dots(v), [false, false, true]);
+        assert_eq!(dots(v), [false, false]);
     });
 }
 
@@ -3604,6 +3638,7 @@ fn blocking_script(v: &mut ReviewView, cx: &mut Context<ReviewView>) {
             label: format!("job{id}"),
             command: "make".into(),
             overrides: false,
+            kind: Kind::Custom,
             approved: true,
             longest: None,
             last: None,

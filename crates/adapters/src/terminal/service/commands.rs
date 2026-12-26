@@ -15,7 +15,7 @@ use crate::{
 use pr00fview_core::{
     domain::{
         agent::AiFeature,
-        commands::{Asker, Declaration, Grant, Limit, Outcome, Queue, Rejected},
+        commands::{Asker, Declaration, Grant, Kind, Limit, Outcome, Queue, Rejected},
     },
     ports::terminal::{CommandAction, CommandEntry, Fault, Progress, Update},
 };
@@ -228,6 +228,7 @@ impl Service {
                 label,
                 command,
                 overrides,
+                kind,
             } => {
                 // One way to write each folder: an approval is of that folder, not of a
                 // link that may point elsewhere later.
@@ -236,7 +237,7 @@ impl Service {
                 };
                 let queue = &mut self.commands.queue;
                 queue.make_room(|folder| !folder.exists());
-                let declared = queue.declare(&folder, &label, &command, overrides);
+                let declared = queue.declare_as(&folder, &label, &command, overrides, kind);
                 if declared.is_ok() {
                     if let Some(place) = repository_place::place(&folder) {
                         queue.cover(&folder, &label, &place);
@@ -278,10 +279,11 @@ impl Service {
                 label,
                 command,
                 overrides,
+                kind,
             } => {
                 let queue = &mut self.commands.queue;
                 if allowed(AiFeature::Commands)
-                    && queue.approve(&folder, &label, &command, overrides)
+                    && queue.approve(&folder, &label, &command, overrides, kind)
                 {
                     self.grant(&folder, &label);
                     self.save_commands();
@@ -289,6 +291,12 @@ impl Service {
                     self.announce_commands();
                 }
             }
+            CommandAction::Add {
+                folder,
+                label,
+                command,
+                kind,
+            } => self.add_command(&folder, &label, &command, kind),
             CommandAction::Run { folder, label } => {
                 if allowed(AiFeature::Commands) {
                     // Refused only when what was shown is over: the list says how it is.
@@ -308,6 +316,29 @@ impl Service {
                 }
                 self.announce_commands();
             }
+        }
+    }
+
+    /// What the user wrote in a window, approved for the repository like any other yes.
+    fn add_command(&mut self, folder: &Path, label: &str, command: &str, kind: Kind) {
+        if !allowed(AiFeature::Commands) {
+            return self.announce_commands();
+        }
+        // Written as the declarations of programs are: see `ask_commands`.
+        let Ok(folder) = platform::real_path(folder) else {
+            return self.commands_failed("the folder of the command cannot be read".into());
+        };
+        let queue = &mut self.commands.queue;
+        queue.make_room(|folder| !folder.exists());
+        match queue.add(&folder, label, command, kind) {
+            Ok(_) => {
+                self.grant(&folder, label);
+                self.save_commands();
+            }
+            Err(Rejected::Full) => self.commands_failed("no more commands can be added".into()),
+            Err(_) => self.commands_failed(
+                "a command needs a short name and one line of visible text".into(),
+            ),
         }
     }
 

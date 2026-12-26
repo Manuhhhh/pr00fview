@@ -338,8 +338,8 @@ pub fn set_env_hidden(on: bool) {
 pub enum BesideView {
     #[default]
     Diff,
+    /// The tasks, with the declared commands floating under them.
     Tasks,
-    Commands,
 }
 
 impl BesideView {
@@ -347,7 +347,6 @@ impl BesideView {
         match self {
             Self::Diff => "diff",
             Self::Tasks => "tasks",
-            Self::Commands => "commands",
         }
     }
 }
@@ -358,10 +357,12 @@ pub fn beside_view() -> BesideView {
 }
 
 pub fn set_beside_view(stored: Option<&str>) {
-    let found = [BesideView::Tasks, BesideView::Commands]
-        .into_iter()
-        .find(|view| stored.is_some_and(|code| code.trim() == view.code()));
-    BESIDE.set(found.unwrap_or_default());
+    // Commands had a view of their own, which is now part of the tasks.
+    let found = match stored.map(str::trim) {
+        Some("tasks" | "commands") => BesideView::Tasks,
+        _ => BesideView::Diff,
+    };
+    BESIDE.set(found);
 }
 
 pub fn sessions_view() -> SessionsView {

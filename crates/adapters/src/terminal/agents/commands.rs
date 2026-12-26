@@ -3,7 +3,7 @@
 //! program of the user.
 use super::{Env, Error, ask, done};
 use crate::terminal::wire::decode_entries;
-use pr00fview_core::ports::terminal::CommandEntry;
+use pr00fview_core::{domain::commands::Kind, ports::terminal::CommandEntry};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -28,10 +28,12 @@ pub fn declare(
     label: &str,
     line: &str,
     overrides: bool,
+    kind: Option<Kind>,
 ) -> Result<u64, Error> {
     let question = json!({
         "do": "command", "what": "declare", "folder": folder.to_string_lossy(),
         "label": label, "command": line, "overrides": overrides,
+        "kind": kind.map(Kind::name),
     });
     id(&command(env, question)?)
 }

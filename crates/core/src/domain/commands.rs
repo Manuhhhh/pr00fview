@@ -14,7 +14,7 @@ pub const MAX_DECLARATIONS: usize = 64;
 pub const MAX_LABEL: usize = 40;
 pub const MAX_COMMAND: usize = 300;
 
-/// What a label stands for. The first five have buttons of their own.
+/// The category of a command. The first five have buttons of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Build,
@@ -35,6 +35,18 @@ impl Kind {
             "check" => Self::Check,
             "test" => Self::Test,
             _ => Self::Custom,
+        }
+    }
+
+    /// How it is written where commands are stored and declared.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Run => "run",
+            Self::Lint => "lint",
+            Self::Check => "check",
+            Self::Test => "test",
+            Self::Custom => "custom",
         }
     }
 }
@@ -96,6 +108,8 @@ pub struct Declaration {
     pub command: String,
     /// Its footer button runs it in place of what an extension offers.
     pub overrides: bool,
+    /// The button that lists it, whatever its label.
+    pub kind: Kind,
     /// The user said yes to exactly what is above.
     pub approved: bool,
     /// The longest run that passed.
@@ -122,6 +136,7 @@ pub struct Grant {
     pub label: String,
     pub command: String,
     pub overrides: bool,
+    pub kind: Kind,
 }
 
 /// The terminal whose program asked for a run.
@@ -263,6 +278,7 @@ impl Queue {
             label: declared.label.clone(),
             command: declared.command.clone(),
             overrides: declared.overrides,
+            kind: declared.kind,
         };
         self.grants
             .retain(|g| g.place != grant.place || g.label != grant.label);
@@ -287,7 +303,7 @@ impl Queue {
         };
         if self.position(folder, &label).is_none()
             && self
-                .declare(folder, &label, &grant.command, grant.overrides)
+                .declare_as(folder, &label, &grant.command, grant.overrides, grant.kind)
                 .is_err()
         {
             return false;
@@ -298,7 +314,8 @@ impl Queue {
         };
         let covered = !declared.approved
             && declared.command == grant.command
-            && declared.overrides == grant.overrides;
+            && declared.overrides == grant.overrides
+            && declared.kind == grant.kind;
         declared.approved |= covered;
         covered
     }
@@ -391,8 +408,7 @@ impl Queue {
             .position(|d| d.folder == folder && d.label == label)
     }
 
-    /// Adds or changes what `label` is in `folder`. A change takes the approval, the times
-    /// measured and a queued run; a running one goes on.
+    /// [`Self::declare_as`] the category its label names.
     pub fn declare(
         &mut self,
         folder: &Path,
@@ -400,13 +416,42 @@ impl Queue {
         command: &str,
         overrides: bool,
     ) -> Result<u64, Rejected> {
+        self.declare_as(folder, label, command, overrides, Kind::of(label))
+    }
+
+    /// What the user wrote: declared, and approved by writing it.
+    pub fn add(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        kind: Kind,
+    ) -> Result<u64, Rejected> {
+        let id = self.declare_as(folder, label, command, false, kind)?;
+        self.approve(folder, label, command, false, kind);
+        Ok(id)
+    }
+
+    /// Adds or changes what `label` is in `folder`. A change takes the approval, the times
+    /// measured and a queued run; a running one goes on.
+    pub fn declare_as(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        overrides: bool,
+        kind: Kind,
+    ) -> Result<u64, Rejected> {
         if !showable(folder, label, command) {
             return Err(Rejected::Invalid);
         }
         if let Some(at) = self.position(folder, label) {
             let declared = &mut self.declarations[at];
             let id = declared.id;
-            if declared.command != command || declared.overrides != overrides {
+            let same = declared.command == command
+                && declared.overrides == overrides
+                && declared.kind == kind;
+            if !same {
                 self.runs.retain(|r| r.id != id || r.running);
                 for run in self.runs.iter_mut().filter(|r| r.id == id) {
                     run.replaced
@@ -414,6 +459,7 @@ impl Queue {
                 }
                 declared.command = command.into();
                 declared.overrides = overrides;
+                declared.kind = kind;
                 declared.approved = false;
                 declared.longest = None;
                 declared.last = None;
@@ -430,6 +476,7 @@ impl Queue {
             label: normal(label),
             command: command.into(),
             overrides,
+            kind,
             approved: false,
             longest: None,
             last: None,
@@ -438,12 +485,20 @@ impl Queue {
     }
 
     /// The user's yes to what they were shown. `false` when it changed since.
-    pub fn approve(&mut self, folder: &Path, label: &str, command: &str, overrides: bool) -> bool {
+    pub fn approve(
+        &mut self,
+        folder: &Path,
+        label: &str,
+        command: &str,
+        overrides: bool,
+        kind: Kind,
+    ) -> bool {
         let Some(at) = self.position(folder, label) else {
             return false;
         };
         let declared = &mut self.declarations[at];
-        let same = declared.command == command && declared.overrides == overrides;
+        let same =
+            declared.command == command && declared.overrides == overrides && declared.kind == kind;
         declared.approved |= same;
         same
     }
@@ -477,8 +532,7 @@ impl Queue {
     }
 
     fn kind(&self, id: u64) -> Kind {
-        self.declaration(id)
-            .map_or(Kind::Custom, |d| Kind::of(&d.label))
+        self.declaration(id).map_or(Kind::Custom, |d| d.kind)
     }
 
     /// Marks as running what may start now and gives their ids. A `run` command stays up, so

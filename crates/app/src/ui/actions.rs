@@ -219,24 +219,17 @@ fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> 
     whole.chain(file).chain(of_file).collect()
 }
 
-/// The ways of a button with the declared command of its label, and what a click on it does
-/// at once, if anything. One that overrides goes first and takes the click.
-fn with_declared(
-    mut ways: Vec<Way>,
-    declared: Option<Way>,
-    overrides: bool,
-) -> (Vec<Way>, Option<Way>) {
-    if let Some(declared) = declared {
-        if overrides {
-            ways.insert(0, declared.clone());
-            return (ways, Some(declared));
-        }
-        ways.push(declared);
-    }
-    let direct = match ways.as_slice() {
+/// The ways of a button with the commands declared for its category, and what a click on it
+/// does at once, if anything. Those that override go first, and the first takes the click.
+fn with_declared(mut ways: Vec<Way>, declared: Vec<(Way, bool)>) -> (Vec<Way>, Option<Way>) {
+    let (first, after): (Vec<_>, Vec<_>) = declared.into_iter().partition(|(_, over)| *over);
+    let click = first.first().map(|(way, _)| way.clone());
+    ways.splice(0..0, first.into_iter().map(|(way, _)| way));
+    ways.extend(after.into_iter().map(|(way, _)| way));
+    let direct = click.or_else(|| match ways.as_slice() {
         [only] if only.direct() => Some(only.clone()),
         _ => None,
-    };
+    });
     (ways, direct)
 }
 
@@ -414,14 +407,15 @@ impl ReviewView {
                     }
                     _ => typed.map(Way::Type).collect(),
                 };
-                let declared = self.declared_for(kind);
-                let overrides = declared.is_some_and(|e| e.declaration.overrides);
-                let declared = declared.map(|e| Way::Declared {
-                    folder: e.declaration.folder.clone(),
-                    label: e.declaration.label.clone(),
-                    command: e.declaration.command.clone(),
+                let declared = self.declared_for(kind).into_iter().map(|e| {
+                    let way = Way::Declared {
+                        folder: e.declaration.folder.clone(),
+                        label: e.declaration.label.clone(),
+                        command: e.declaration.command.clone(),
+                    };
+                    (way, e.declaration.overrides)
                 });
-                let (ways, direct) = with_declared(ways, declared, overrides);
+                let (ways, direct) = with_declared(ways, declared.collect());
                 if ways.is_empty() {
                     return None;
                 }
@@ -864,36 +858,45 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_command_takes_the_click_only_when_it_overrides_or_is_alone() {
-        let declared = Way::Declared {
+    fn declared_commands_take_the_click_only_when_one_overrides_or_is_alone() {
+        let declared = |label: &str| Way::Declared {
             folder: "/w".into(),
-            label: "test".into(),
-            command: "make test".into(),
+            label: label.into(),
+            command: format!("make {label}"),
         };
         let extension = || vec![Way::AllTests];
-        let with = |ways, overrides| with_declared(ways, Some(declared.clone()), overrides);
+        let (one, two) = (declared("unit"), declared("e2e"));
         assert_eq!(
-            with(extension(), true),
+            with_declared(extension(), vec![(one.clone(), true)]),
+            (vec![one.clone(), Way::AllTests], Some(one.clone()))
+        );
+        assert_eq!(
+            with_declared(extension(), vec![(one.clone(), false)]),
+            (vec![Way::AllTests, one.clone()], None)
+        );
+        assert_eq!(
+            with_declared(vec![], vec![(one.clone(), false)]),
+            (vec![one.clone()], Some(one.clone()))
+        );
+        // Several of one category are all listed, the one that overrides first.
+        assert_eq!(
+            with_declared(extension(), vec![(one.clone(), false), (two.clone(), true)]),
             (
-                vec![declared.clone(), Way::AllTests],
-                Some(declared.clone())
+                vec![two.clone(), Way::AllTests, one.clone()],
+                Some(two.clone())
             )
         );
         assert_eq!(
-            with(extension(), false),
-            (vec![Way::AllTests, declared.clone()], None)
-        );
-        assert_eq!(
-            with(vec![], false),
-            (vec![declared.clone()], Some(declared.clone()))
+            with_declared(vec![], vec![(one.clone(), false), (two.clone(), false)]),
+            (vec![one, two], None)
         );
         // Without one, a button does what it did.
         assert_eq!(
-            with_declared(extension(), None, false),
+            with_declared(extension(), vec![]),
             (extension(), Some(Way::AllTests))
         );
         assert_eq!(
-            with_declared(vec![Way::FileTests], None, false),
+            with_declared(vec![Way::FileTests], vec![]),
             (vec![Way::FileTests], None)
         );
     }

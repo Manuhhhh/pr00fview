@@ -10,7 +10,7 @@ use super::{
 };
 use pr00fview_core::domain::{agent::Agent, terminal::TabState};
 use pr00fview_core::ports::terminal::{
-    AgentCommand, Command, Fault, Link, Unavailable, Undelivered, Update,
+    AgentCommand, Command, CommandAction, Fault, Link, Unavailable, Undelivered, Update,
 };
 use serde_json::Value;
 use std::{
@@ -58,6 +58,7 @@ pub(super) struct Client {
     native_agents: Vec<Agent>,
     agent_restart: bool,
     agent_mode: bool,
+    command_kinds: bool,
     /// The connected service ends everything when asked.
     shutdown: bool,
     /// It was asked to, and has not left yet.
@@ -127,6 +128,7 @@ impl Client {
             native_agents: Vec::new(),
             agent_restart: false,
             agent_mode: false,
+            command_kinds: false,
             shutdown: false,
             stopping: false,
             ending: false,
@@ -237,6 +239,7 @@ impl Client {
         self.acp = welcome["acp"] == true;
         self.agent_restart = welcome["agent_restart"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
+        self.command_kinds = welcome["command_kinds"] == true;
         self.shutdown = welcome["shutdown"] == true;
         self.acp_profiles = welcome["acp_profiles"] == true;
         self.native_agents = welcome["native_agents"]
@@ -369,6 +372,15 @@ impl Client {
                 return;
             }
             Command::Agent(AgentCommand::Mode { .. }) if !self.agent_mode => {
+                self.push(Update::Failed(Fault::Service(
+                    "The terminal service is older than this window; restart it to use this."
+                        .into(),
+                )));
+                return;
+            }
+            Command::Commands(CommandAction::Add { .. })
+                if !self.command_kinds && matches!(self.connection, Connection::Up { .. }) =>
+            {
                 self.push(Update::Failed(Fault::Service(
                     "The terminal service is older than this window; restart it to use this."
                         .into(),

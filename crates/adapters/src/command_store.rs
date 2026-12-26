@@ -4,7 +4,7 @@ use crate::{
     per_folder::PerFolder,
     platform::{self, Folder},
     preferences,
-    terminal::{declaration_value, read_declaration},
+    terminal::{declaration_value, read_declaration, read_kind},
 };
 use pr00fview_core::domain::commands::{Declaration, Grant, Limit, Place};
 use serde_json::{Value, json};
@@ -48,6 +48,7 @@ fn grant_value(grant: &Grant) -> Value {
         "repository": grant.place.repository.to_string_lossy(),
         "within": grant.place.within.to_string_lossy(),
         "label": grant.label, "command": grant.command, "overrides": grant.overrides,
+        "kind": grant.kind.name(),
     })
 }
 
@@ -60,6 +61,7 @@ fn read_grant(value: &Value) -> Option<Grant> {
         label: value["label"].as_str()?.into(),
         command: value["command"].as_str()?.into(),
         overrides: value["overrides"].as_bool()?,
+        kind: read_kind(&value["kind"], value["label"].as_str()?),
     })
 }
 
@@ -120,4 +122,26 @@ pub(crate) fn trim_log(path: &Path) -> io::Result<()> {
         .append(true)
         .open(path)?
         .write_all(note.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pr00fview_core::domain::commands::Kind;
+
+    #[test]
+    fn what_was_stored_without_a_category_takes_that_of_its_label() {
+        let stored = br#"{"version": 1, "commands": [
+            {"id": 1, "folder": "/w", "label": "test", "command": "t", "overrides": false,
+             "approved": true, "longest": null, "last": null},
+            {"id": 2, "folder": "/w", "label": "dev", "command": "d", "overrides": false,
+             "approved": true, "kind": "run", "longest": null, "last": null}],
+            "grants": [{"repository": "/w", "within": "", "label": "lint", "command": "l",
+             "overrides": false}]}"#;
+        let (declarations, grants) = decode(stored).unwrap();
+        let kinds: Vec<_> = declarations.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, [Kind::Test, Kind::Run]);
+        assert!(declarations.iter().all(|d| d.approved));
+        assert_eq!(grants.unwrap()[0].kind, Kind::Lint);
+    }
 }

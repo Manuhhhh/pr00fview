@@ -5,13 +5,13 @@
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task list | task done <number> |
-//! command set <label> <command> [--overrides] | command run <label> | command stop <number> |
+//! command set <label> <command> [--overrides] [--kind <category>] | command run <label> | command stop <number> |
 //! command list | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
-use pr00fview_core::application::workspace::Target;
+use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -63,6 +63,8 @@ pub enum CommandMode {
         label: String,
         command: String,
         overrides: bool,
+        /// The button that lists it; `None`: the one its label names, if any.
+        kind: Option<Kind>,
     },
     Run(String),
     Stop(u64),
@@ -163,20 +165,30 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
     }
 }
 
+/// One of the categories that have a button, as written after `--kind`.
+fn category(name: &str) -> Option<Kind> {
+    Some(Kind::of(name)).filter(|kind| *kind != Kind::Custom && kind.name() == name)
+}
+
 /// What follows `--agents command`.
 fn command_mode(args: &[String]) -> Option<CommandMode> {
     let said = |text: &String| !text.trim().is_empty();
     match args {
         [set, label, command, flags @ ..] if set == "set" && said(label) && said(command) => {
-            let overrides = match flags {
-                [] => false,
-                [flag] if flag == "--overrides" => true,
-                _ => return None,
-            };
+            let (mut overrides, mut kind) = (false, None);
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
+                match flag.as_str() {
+                    "--overrides" if !overrides => overrides = true,
+                    "--kind" if kind.is_none() => kind = Some(category(flags.next()?)?),
+                    _ => return None,
+                }
+            }
             Some(CommandMode::Set {
                 label: label.clone(),
                 command: command.clone(),
                 overrides,
+                kind,
             })
         }
         [run, label] if run == "run" && said(label) => Some(CommandMode::Run(label.clone())),
@@ -427,6 +439,7 @@ mod tests {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides,
+                kind: None,
             })
         };
         let set = ["--agents", "command", "set", "test", "make test"];
@@ -435,6 +448,26 @@ mod tests {
             parsed(&[&set[..], &["--overrides"]].concat()),
             declared(true)
         );
+        for kind in ["build", "run", "lint", "check", "test"] {
+            let flags = ["--kind", kind, "--overrides"];
+            assert_eq!(
+                parsed(&[&set[..], &flags].concat()),
+                asked(CommandMode::Set {
+                    label: "test".into(),
+                    command: "make test".into(),
+                    overrides: true,
+                    kind: Some(Kind::of(kind)),
+                })
+            );
+        }
+        for flags in [
+            &["--kind"][..],
+            &["--kind", "custom"],
+            &["--kind", "deploy"],
+            &["--kind", "run", "--kind", "test"],
+        ] {
+            assert_eq!(parsed(&[&set[..], flags].concat()), None, "{flags:?}");
+        }
         assert_eq!(
             parsed(&["--agents", "command", "run", "test"]),
             asked(CommandMode::Run("test".into()))

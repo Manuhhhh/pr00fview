@@ -10,10 +10,12 @@ pub use commands::*;
 mod installed;
 pub use installed::installed;
 
+use super::read_kind;
 use super::{
     endpoint::{self, Env},
     wire,
 };
+use pr00fview_core::domain::commands::Kind;
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
@@ -94,6 +96,7 @@ pub(super) enum Ask {
         label: String,
         command: String,
         overrides: bool,
+        kind: Kind,
     },
     Run {
         folder: PathBuf,
@@ -112,6 +115,7 @@ fn decode_ask(value: &Value) -> Option<Ask> {
             label: label()?,
             command: value["command"].as_str()?.into(),
             overrides: value["overrides"].as_bool()?,
+            kind: read_kind(&value["kind"], value["label"].as_str()?),
         },
         "run" => Ask::Run {
             folder: folder()?,

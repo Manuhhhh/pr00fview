@@ -491,10 +491,11 @@ impl ReviewView {
         .detach();
     }
 
-    /// Whether the panel beside the terminal is on the tasks. With AI off there is no task
-    /// list, so it stays on the diff.
+    /// Whether the panel beside the terminal is on the tasks. With AI agents off there is
+    /// no task list, only the commands the view may still hold.
     pub(in crate::ui) fn tasks_view(&self) -> bool {
-        self.beside_view() == crate::ui::settings::BesideView::Tasks
+        crate::ui::ai::enabled(pr00fview_core::domain::agent::AiFeature::Agents)
+            && self.beside_view() == crate::ui::settings::BesideView::Tasks
     }
 
     /// Whether a task list is on screen: the Tasks view beside the terminal.

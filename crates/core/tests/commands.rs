@@ -14,7 +14,7 @@ fn secs(n: u64) -> Duration {
 fn approved(queue: &mut Queue, label: &str, command: &str) -> u64 {
     let folder = Path::new(W);
     let id = queue.declare(folder, label, command, false).unwrap();
-    assert!(queue.approve(folder, label, command, false));
+    assert!(queue.approve(folder, label, command, false, Kind::of(label)));
     id
 }
 
@@ -25,10 +25,10 @@ fn a_command_runs_only_once_the_user_approved_that_text_in_that_folder() {
     let id = queue.declare(w, "test", "make test", false).unwrap();
     assert_eq!(queue.request(w, "test", None), Err(Rejected::Unapproved));
     // What was shown is no longer what is declared, or it is another folder.
-    assert!(!queue.approve(w, "test", "make tests", false));
-    assert!(!queue.approve(w, "test", "make test", true));
-    assert!(!queue.approve(Path::new(X), "test", "make test", false));
-    assert!(queue.approve(w, "test", "make test", false));
+    assert!(!queue.approve(w, "test", "make tests", false, Kind::Test));
+    assert!(!queue.approve(w, "test", "make test", true, Kind::Test));
+    assert!(!queue.approve(Path::new(X), "test", "make test", false, Kind::Test));
+    assert!(queue.approve(w, "test", "make test", false, Kind::Test));
     assert_eq!(
         queue.request(Path::new(X), "test", None),
         Err(Rejected::Unknown)
@@ -53,7 +53,7 @@ fn a_changed_declaration_is_approved_again_and_loses_its_times_and_queued_run() 
         let now = &queue.declarations()[0];
         assert!(!now.approved && now.longest.is_none() && now.last.is_none());
         assert_eq!(queue.run(id), None);
-        queue.approve(w, "test", command, overrides);
+        queue.approve(w, "test", command, overrides, Kind::Test);
     }
 }
 
@@ -186,7 +186,7 @@ fn a_run_of_the_old_text_measures_nothing_for_the_new_one_even_once_approved() {
     queue.request(w, "test", None).unwrap();
     queue.start();
     queue.declare(w, "test", "make all", false).unwrap();
-    assert!(queue.approve(w, "test", "make all", false));
+    assert!(queue.approve(w, "test", "make all", false, Kind::Test));
     queue.finish(id, Outcome::Passed(secs(100)));
     let now = queue.declaration(id).unwrap();
     assert_eq!((now.longest, now.last), (None, None));
@@ -293,6 +293,7 @@ fn a_stored_list_keeps_one_declaration_per_number_and_label_and_no_more_than_all
         label: label.into(),
         command: command.into(),
         overrides: false,
+        kind: Kind::of(label),
         approved,
         longest: None,
         last: None,
@@ -405,4 +406,73 @@ fn a_full_list_forgets_a_removed_worktree_whose_yes_the_repository_keeps() {
     assert_eq!(queue.declaration(id), None);
     assert!(queue.declaration(other).is_some());
     assert!(queue.cover(Path::new(X), "test", &place()));
+}
+
+#[test]
+fn a_category_is_independent_of_the_label_and_several_commands_share_one() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    queue
+        .declare_as(w, "unit", "make unit", false, Kind::Test)
+        .unwrap();
+    queue
+        .declare_as(w, "e2e", "make e2e", false, Kind::Test)
+        .unwrap();
+    // Without one, the label says it.
+    queue.declare(w, "Build", "make", false).unwrap();
+    queue.declare(w, "deploy", "make deploy", false).unwrap();
+    let kinds: Vec<_> = queue.declarations().iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [Kind::Test, Kind::Test, Kind::Build, Kind::Custom]);
+}
+
+#[test]
+fn a_changed_category_is_approved_again_and_a_grant_keeps_it() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let id = queue
+        .declare_as(w, "dev", "make dev", false, Kind::Run)
+        .unwrap();
+    assert!(!queue.approve(w, "dev", "make dev", false, Kind::Custom));
+    assert!(queue.approve(w, "dev", "make dev", false, Kind::Run));
+    let place = Place {
+        repository: W.into(),
+        within: "".into(),
+    };
+    queue.grant(id, &place);
+    queue
+        .declare_as(w, "dev", "make dev", false, Kind::Build)
+        .unwrap();
+    assert!(!queue.declarations()[0].approved);
+    // The yes was to another category.
+    assert!(!queue.cover(w, "dev", &place));
+    // Another worktree gets it with the category it was given.
+    assert!(queue.cover(Path::new(X), "dev", &place));
+    assert_eq!(queue.declarations()[1].kind, Kind::Run);
+}
+
+#[test]
+fn the_category_decides_who_waits_and_who_has_a_limit() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let build = approved(&mut queue, "build", "b");
+    let dev = queue.declare_as(w, "dev", "d", false, Kind::Run).unwrap();
+    assert!(queue.approve(w, "dev", "d", false, Kind::Run));
+    queue.request(w, "build", None).unwrap();
+    queue.request(w, "dev", None).unwrap();
+    assert_eq!(queue.start(), [build, dev]);
+    assert_eq!(queue.limit(dev, Limit::default()), None);
+}
+
+#[test]
+fn what_the_user_writes_needs_no_further_approval() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let id = queue.add(w, "docs", "make docs", Kind::Build).unwrap();
+    let added = &queue.declarations()[0];
+    assert!(added.approved && added.kind == Kind::Build && !added.overrides);
+    assert_eq!(queue.request(w, "docs", None), Ok(id));
+    assert_eq!(
+        queue.add(w, "docs", "a\nb", Kind::Build),
+        Err(Rejected::Invalid)
+    );
 }

@@ -3,7 +3,7 @@
 
 use crate::domain::{
     agent::{Agent, Presence},
-    commands::{Declaration, Limit},
+    commands::{Declaration, Kind, Limit},
     keys::KeyPress,
     screen::Screen,
     session::Conversation,
@@ -40,6 +40,14 @@ pub enum CommandAction {
         label: String,
         command: String,
         overrides: bool,
+        kind: Kind,
+    },
+    /// A command the user wrote in a window: declared and approved at once.
+    Add {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        kind: Kind,
     },
     Run {
         folder: PathBuf,
