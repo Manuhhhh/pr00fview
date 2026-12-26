@@ -100,7 +100,7 @@ pub(super) struct Report {
 
 impl Report {
     /// What is typed to tell of it. Nothing a worker wrote is in it.
-    fn line(&self) -> String {
+    fn line(&self, others: agents::Counts) -> String {
         let folder = self.folder.display().to_string();
         let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
         let (what, to) = match self.text {
@@ -109,7 +109,8 @@ impl Report {
         };
         format!(
             "[Pr00fview] The worker in {folder} {what}. \
-             Run pr00fview --agents wait to {to} it. Keep spawning pending work meanwhile."
+             Run pr00fview --agents wait to {to} it. Keep spawning pending work meanwhile. \
+             {others}"
         )
     }
 }
@@ -390,11 +391,35 @@ impl Service {
             if !allowed(AiFeature::Notify) {
                 return;
             }
-            let line = self.reports[index].line();
+            let line = self.reports[index].line(self.others(&name.0, name.1));
             if self.submit(&name, &line, None) {
                 self.reports[index].told = true;
             }
         }
+    }
+
+    /// How many terminals of `list` other than `but` are open, and how many at work. A
+    /// worker yet to start counts as both: it has its task.
+    pub(super) fn others(&self, list: &str, but: u64) -> agents::Counts {
+        let waiting = self
+            .spawned
+            .iter()
+            .filter(|s| s.list == list && s.line.is_some())
+            .count();
+        let mut counts = agents::Counts {
+            open: waiting,
+            working: waiting,
+        };
+        let others = self
+            .terminals
+            .iter()
+            .filter(|(name, t)| name.0 == list && name.1 != but && t.state == TabState::Live);
+        for (_, terminal) in others {
+            counts.open += 1;
+            let activity = terminal.presence.and_then(|p| p.activity);
+            counts.working += usize::from(activity == Some(Activity::Working));
+        }
+        counts
     }
 
     /// Whether `from` spawned the terminal of `name` and its agent is yet to leave.

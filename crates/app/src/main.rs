@@ -203,7 +203,7 @@ fn main() {
     match &mode {
         cli::Mode::Agents => process::exit(agents::list()),
         cli::Mode::Tell(to, text) => process::exit(agents::tell(*to, text)),
-        cli::Mode::Spawn(branch, task) => process::exit(agents::spawn(branch, task)),
+        cli::Mode::Spawn(branch, task, id) => process::exit(agents::spawn(branch, task, *id)),
         cli::Mode::Report(text) => process::exit(agents::report(text)),
         cli::Mode::Wait => process::exit(agents::wait()),
         cli::Mode::Status(target) => process::exit(agents::status(target.as_deref())),
@@ -215,6 +215,7 @@ fn main() {
             batch,
             branch,
         } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
+        cli::Mode::TaskList => process::exit(agents::task_list()),
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         cli::Mode::Command(command) => process::exit(match command {
             cli::CommandMode::Set {

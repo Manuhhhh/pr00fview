@@ -1689,7 +1689,8 @@ impl Orchestrator {
     fn told(&self) -> String {
         format!(
             "\x1b[200~[Pr00fview] The worker in {} reported. \
-             Run pr00fview --agents wait to read it. Keep spawning pending work meanwhile.\x1b[201~\r",
+             Run pr00fview --agents wait to read it. Keep spawning pending work meanwhile. \
+             Other terminals: 1 open, 0 working.\x1b[201~\r",
             self.folder.display()
         )
     }
@@ -1858,10 +1859,11 @@ fn keys_that_write_nothing_do_not_hold_a_report_back() {
 }
 
 /// The line that tells of a worker that ended without a report, submitted.
-fn silent(folder: &Path) -> String {
+fn silent(folder: &Path, open: usize) -> String {
     format!(
         "\x1b[200~[Pr00fview] The worker in {} finished without a report. \
-         Run pr00fview --agents wait to check it. Keep spawning pending work meanwhile.\x1b[201~\r",
+         Run pr00fview --agents wait to check it. Keep spawning pending work meanwhile. \
+         Other terminals: {open} open, 0 working.\x1b[201~\r",
         folder.display()
     )
 }
@@ -1881,7 +1883,7 @@ fn a_worker_that_ends_a_turn_without_a_report_is_told_once() {
         it.says("done", Activity::Done);
         it.holds("");
         fs::write(it.folder.join("go"), "").unwrap();
-        it.holds(&silent(&it.folder));
+        it.holds(&silent(&it.folder, 1));
         let news = agents::news(&it.boss).unwrap();
         // What the line sent it to read: no report, only that there was none.
         assert_eq!(
@@ -1894,7 +1896,7 @@ fn a_worker_that_ends_a_turn_without_a_report_is_told_once() {
         fs::write(it.folder.join("again"), "").unwrap();
         it.seen
             .says(&it.host, 2, Agent::ClaudeCode, Some(Activity::Done));
-        it.holds(&silent(&it.folder));
+        it.holds(&silent(&it.folder, 1));
     }
 }
 
@@ -1914,7 +1916,8 @@ fn a_worker_that_leaves_without_a_report_is_told_once() {
             // The user closes its terminal.
             it.host.send(Command::Close { tab: 2 });
         }
-        it.holds(&silent(&it.folder));
+        // An agent that leaves keeps its shell open; a closed terminal is gone.
+        it.holds(&silent(&it.folder, usize::from(leave == "exit 1")));
     }
 }
 
@@ -2297,7 +2300,7 @@ fn an_orchestrator_is_refused_what_the_user_turned_off() {
     switched_off(&sandbox, "spawn=off\n");
     for refused in [
         agents::ready(&inside(1), &task),
-        agents::spawn(&inside(1), &folder, &task),
+        agents::spawn(&inside(1), &folder, &task).map(drop),
     ] {
         assert!(
             matches!(
@@ -2915,7 +2918,7 @@ fn a_message_between_any_agents_is_submitted() {
     it.holds("");
     it.says("done", Activity::Done);
     // Pr00fview's own line goes first: the worker ended its turn without a report.
-    let notice = silent(&it.folder);
+    let notice = silent(&it.folder, 1);
     it.holds(&notice);
     it.says("working", Activity::Working);
     it.says("done", Activity::Done);

@@ -197,6 +197,38 @@ pub(crate) fn encode_news(news: &News) -> Value {
     })
 }
 
+/// The terminals of a list other than the one asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub open: usize,
+    /// Those whose agent is in a turn, or is about to start.
+    pub working: usize,
+}
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { open, working } = self;
+        write!(f, "Other terminals: {open} open, {working} working.")
+    }
+}
+
+pub(crate) fn encode_spawned(done: Result<Counts, Refused>) -> Value {
+    let counts = match done {
+        Ok(counts) => counts,
+        Err(why) => return encode_refused("spawned", Err(why)),
+    };
+    json!({"is": "spawned", "refused": null, "open": counts.open, "working": counts.working})
+}
+
+/// `None` from a service that did not count them.
+fn read_counts(answer: &Value) -> Option<Counts> {
+    let count = |name: &str| Some(answer[name].as_u64()? as usize);
+    Some(Counts {
+        open: count("open")?,
+        working: count("working")?,
+    })
+}
+
 pub(crate) fn encode_closed(done: Result<Closed, Refused>) -> Value {
     match done {
         Ok(closed) => {
@@ -312,7 +344,7 @@ pub fn ready(env: &Env, task: &Path) -> Result<(), Error> {
 }
 
 /// Opens a worker in `folder`, started on the task written in `task`.
-pub fn spawn(env: &Env, folder: &Path, task: &Path) -> Result<(), Error> {
+pub fn spawn(env: &Env, folder: &Path, task: &Path) -> Result<Option<Counts>, Error> {
     let question = |from| {
         json!({
             "do": "spawn", "from": from,
@@ -320,7 +352,8 @@ pub fn spawn(env: &Env, folder: &Path, task: &Path) -> Result<(), Error> {
         })
     };
     let (_, answer) = ask(env, question, "spawned")?;
-    done(&answer)
+    done(&answer)?;
+    Ok(read_counts(&answer))
 }
 
 pub fn report(env: &Env, text: &str) -> Result<(), Error> {

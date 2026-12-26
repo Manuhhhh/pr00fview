@@ -1,16 +1,17 @@
 //! Command line: `pr00fview [<workspace>]`, `pr00fview <file.rs> <file.lean> <aeneas-module>`,
 //! `pr00fview <file>…`,
 //! `pr00fview --install <extension-folder or GitHub link>` or
-//! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait |
+//! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] |
+//! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
-//! [--branch <branch>] | task done <number> |
+//! [--branch <branch>] | task list | task done <number> |
 //! command set <label> <command> [--overrides] | command run <label> | command stop <number> |
 //! command list | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::application::workspace::Target;
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -27,8 +28,9 @@ pub enum Mode {
     Agents,
     /// Leave a message in the prompt of the agent in a terminal and exit.
     Tell(u64, String),
-    /// Open a worker on a new branch, with its task, and exit.
-    Spawn(String, String),
+    /// Open a worker on a new branch, with its task, and exit. The number is that of the
+    /// task of the list it works on.
+    Spawn(String, String, Option<u64>),
     /// Tell whoever spawned this terminal and exit.
     Report(String),
     /// Wait for news of the workers and exit.
@@ -43,6 +45,8 @@ pub enum Mode {
         batch: Option<String>,
         branch: Option<String>,
     },
+    /// List the batches of this project, with their tasks and states, and exit.
+    TaskList,
     /// Mark a task of this project done and exit.
     TaskDone(u64),
     /// List the worktrees, telling which are unused, and exit.
@@ -102,7 +106,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
                 Some(Mode::Tell(to.parse().ok()?, text.clone()))
             }
             [_, spawn, branch, task] if spawn == "spawn" && !task.trim().is_empty() => {
-                Some(Mode::Spawn(branch.clone(), task.clone()))
+                Some(Mode::Spawn(branch.clone(), task.clone(), None))
+            }
+            [_, spawn, branch, task, flag, id]
+                if spawn == "spawn" && !task.trim().is_empty() && flag == "--task" =>
+            {
+                let id = id.parse().ok()?;
+                Some(Mode::Spawn(branch.clone(), task.clone(), Some(id)))
             }
             [_, report, text] if report == "report" && !text.trim().is_empty() => {
                 Some(Mode::Report(text.clone()))
@@ -121,6 +131,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
             {
                 task_add(title, options)
             }
+            [_, task, list] if task == "task" && list == "list" => Some(Mode::TaskList),
             [_, task, done, id] if task == "task" && done == "done" => {
                 Some(Mode::TaskDone(id.parse().ok()?))
             }
@@ -260,6 +271,26 @@ mod tests {
     }
 
     #[test]
+    fn tasks_are_listed_and_a_spawn_names_the_task_it_works_on() {
+        let parsed = |items: &[&str]| parse(argv(items));
+        assert_eq!(parsed(&["--agents", "task", "list"]), Some(Mode::TaskList));
+        assert_eq!(parsed(&["--agents", "task", "list", "x"]), None);
+        let spawn = |task| Some(Mode::Spawn("topic".into(), "do it".into(), task));
+        let base = ["--agents", "spawn", "topic", "do it"];
+        assert_eq!(parsed(&base), spawn(None));
+        let with = |rest: &[&str]| parsed(&[&base[..], rest].concat());
+        assert_eq!(with(&["--task", "3"]), spawn(Some(3)));
+        for wrong in [
+            &["--task"][..],
+            &["--task", "x"],
+            &["--branch", "3"],
+            &["--task", "3", "x"],
+        ] {
+            assert_eq!(with(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
     fn arguments_that_all_name_files_are_files_to_open() {
         let exists = |name: &str| name.starts_with('/') || name.ends_with(".rs");
         let asked = |items: &[&str]| files(&argv(items), exists);
@@ -342,7 +373,7 @@ mod tests {
         let parsed = |items: &[&str]| parse(argv(items));
         assert_eq!(
             parsed(&["--agents", "spawn", "feat/x", "Add x"]),
-            Some(Mode::Spawn("feat/x".into(), "Add x".into()))
+            Some(Mode::Spawn("feat/x".into(), "Add x".into(), None))
         );
         assert_eq!(
             parsed(&["--agents", "report", "done"]),
