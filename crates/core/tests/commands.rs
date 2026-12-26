@@ -126,9 +126,15 @@ fn the_limit_is_the_longest_passing_run_and_a_margin_with_a_floor() {
         queue.start();
         queue.finish(id, outcome);
     };
-    assert_eq!(queue.limit(id, limit), None);
+    // With no passing run to measure by, ten minutes, or the floor when it is longer.
+    assert_eq!(queue.limit(id, limit), Some(secs(600)));
     ran(&mut queue, Outcome::Failed(Some(1), secs(500)));
-    assert_eq!(queue.limit(id, limit), None);
+    assert_eq!(queue.limit(id, limit), Some(secs(600)));
+    let long = Limit {
+        margin: 20,
+        floor: secs(900),
+    };
+    assert_eq!(queue.limit(id, long), Some(secs(900)));
     ran(&mut queue, Outcome::Passed(secs(10)));
     assert_eq!(queue.limit(id, limit), Some(secs(30)));
     ran(&mut queue, Outcome::Passed(secs(100)));
@@ -274,7 +280,8 @@ fn a_running_line_and_its_limit_stay_with_the_run_while_the_new_one_waits() {
     assert!(queue.overdue(id, secs(121), limit));
     queue.finish(id, Outcome::Passed(secs(200)));
     assert_eq!(queue.replaced(id), None);
-    assert_eq!(queue.limit(id, limit), None);
+    // The new line never passed: what the old one measured says nothing about it.
+    assert_eq!(queue.limit(id, limit), Some(secs(600)));
 }
 
 /// A file edited by hand must not make one line run under another's approval.

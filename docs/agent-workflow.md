@@ -22,7 +22,7 @@ How coding agents work together inside Pr00fview, and what each word means. The 
 | **Declared command** | A line an agent declared for a folder, added with `--agents command set`. It runs only once you approve it. |
 | **Label** | The name of a declared command. `build`, `run`, `lint`, `check` and `test` have footer buttons; the others are listed under **Commands**. |
 | **Queue** | Where Pr00fview runs approved commands, one at a time, outside every terminal. `run` commands do not wait. |
-| **Limit** | The longest successful run of a command plus a margin, with a floor. Passing it warns and stops nothing. |
+| **Limit** | The longest successful run of a command plus a margin, with a floor; ten minutes before any successful run. Passing it warns and stops nothing. |
 
 ```text
 Project

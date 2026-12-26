@@ -136,8 +136,11 @@ pub enum Rejected {
     Busy,
 }
 
+/// How long a command that never passed may run before it is judged.
+pub const FIRST_RUN: Duration = Duration::from_secs(600);
+
 /// When a running command is taken to be hung: the longest run that passed plus `margin`
-/// percent, and never before `floor`.
+/// percent, and never before `floor`. Without one, [`FIRST_RUN`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limit {
     pub margin: u32,
@@ -397,13 +400,14 @@ impl Queue {
         self.declarations.len() != before
     }
 
-    /// The longest `id` is expected to take. None before a passing run, and none for `run`.
+    /// The longest `id` is expected to take. None for `run`.
     pub fn limit(&self, id: u64, limit: Limit) -> Option<Duration> {
         if self.kind(id) == Kind::Run {
             return None;
         }
         let running = self.replaced(id).or_else(|| self.declaration(id))?;
-        Some(limit.after(running.longest?))
+        let first = FIRST_RUN.max(limit.floor);
+        Some(running.longest.map_or(first, |took| limit.after(took)))
     }
 
     /// Whether `id`, running for `elapsed`, has just passed its limit. Said once; it does not

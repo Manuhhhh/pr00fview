@@ -431,12 +431,14 @@ impl Service {
             let longest = queue
                 .replaced(id)
                 .or_else(|| queue.declaration(id))
-                .and_then(|d| d.longest)
-                .map_or_else(String::new, span);
+                .and_then(|d| d.longest);
+            let past = longest.map_or_else(
+                || "the time given to a command that never passed".into(),
+                |took| format!("its longest passing run of {}", span(took)),
+            );
             let cpu = run.cpu.map_or_else(|| "an unknown".into(), span);
             let line = format!(
-                "[Pr00fview] Command {id} has run {}, past its longest passing run of \
-                 {longest}, with {cpu} of processor time. It goes on. Run pr00fview --agents \
+                "[Pr00fview] Command {id} has run {}, past {past}, with {cpu} of processor time. It goes on. Run pr00fview --agents \
                  command list to judge it, and pr00fview --agents command stop {id} only if \
                  it is hung.",
                 span(run.elapsed)
