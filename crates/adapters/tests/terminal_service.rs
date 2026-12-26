@@ -1726,6 +1726,8 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(draft.contains("pr00fview --agents worktree remove <branch or folder>"));
     assert!(draft.contains("never rm or git worktree remove"));
     assert!(draft.contains("never git worktree add"));
+    assert!(draft.contains("run pr00fview --agents and pr00fview --agents worktree list"));
+    assert!(draft.contains("A folder where an agent you did not spawn works is taken"));
     assert!(draft.contains("read its diff"));
     assert!(draft.contains("pr00fview --agents close <branch>"));
     assert!(draft.contains("git branch -d <branch>, never -D"));

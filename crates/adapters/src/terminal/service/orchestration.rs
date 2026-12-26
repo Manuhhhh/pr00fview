@@ -156,6 +156,11 @@ pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel pl
     For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \
     with pr00fview --agents spawn <branch> \"<scope, checks and reporting>\" --task <number>. \
     Parallelize through these workers and never git worktree add, so the user sees them. \
+    Other orchestrators may share this repository. Before using or spawning into a worktree, \
+    or switching or merging branches in a folder, run pr00fview --agents and \
+    pr00fview --agents worktree list. A folder where an agent you did not spawn works is taken: do not edit, \
+    switch, merge or spawn there; choose another branch and worktree. If it is your own folder, \
+    leave edits to workers in new worktrees and ask the user before switching or merging. \
     Each worktree holds one worker's branch. Before merging one, read its diff and run its \
     checks. Once it is merged and verified, leave no leftovers: \
     pr00fview --agents close <branch>, then \
