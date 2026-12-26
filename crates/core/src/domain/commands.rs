@@ -103,6 +103,27 @@ pub struct Declaration {
     pub last: Option<Outcome>,
 }
 
+/// Grants kept at once; the oldest go first.
+const MAX_GRANTS: usize = 256;
+
+/// A folder as part of a repository: the same in every worktree of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// What the worktrees of one repository share.
+    pub repository: PathBuf,
+    /// The folder inside its worktree.
+    pub within: PathBuf,
+}
+
+/// The user's yes to a line, for every worktree of a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub place: Place,
+    pub label: String,
+    pub command: String,
+    pub overrides: bool,
+}
+
 /// The terminal whose program asked for a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asker {
@@ -193,6 +214,10 @@ pub struct Queue {
     declarations: Vec<Declaration>,
     /// In the order they were asked for.
     runs: Vec<Run>,
+    /// One per place and label, the oldest first.
+    grants: Vec<Grant>,
+    /// Every declared command is taken as approved.
+    yolo: bool,
 }
 
 impl Queue {
@@ -216,6 +241,120 @@ impl Queue {
             }
         }
         queue
+    }
+
+    /// What was granted before, as it was stored.
+    pub fn with_grants(mut self, grants: Vec<Grant>) -> Self {
+        self.grants = grants;
+        self
+    }
+
+    pub fn grants(&self) -> &[Grant] {
+        &self.grants
+    }
+
+    /// Makes the yes to `id`, whose folder is at `place`, one for its repository.
+    pub fn grant(&mut self, id: u64, place: &Place) {
+        let Some(declared) = self.declarations.iter().find(|d| d.id == id && d.approved) else {
+            return;
+        };
+        let grant = Grant {
+            place: place.clone(),
+            label: declared.label.clone(),
+            command: declared.command.clone(),
+            overrides: declared.overrides,
+        };
+        self.grants
+            .retain(|g| g.place != grant.place || g.label != grant.label);
+        self.grants.push(grant);
+        if self.grants.len() > MAX_GRANTS {
+            self.grants.remove(0);
+        }
+    }
+
+    /// Applies what the repository of `folder`, at `place`, was granted: approves the same
+    /// line declared there, or declares it when the folder has no such label. Whether
+    /// anything changed.
+    pub fn cover(&mut self, folder: &Path, label: &str, place: &Place) -> bool {
+        let label = normal(label);
+        let Some(grant) = self
+            .grants
+            .iter()
+            .find(|g| g.place == *place && g.label == label)
+            .cloned()
+        else {
+            return false;
+        };
+        if self.position(folder, &label).is_none()
+            && self
+                .declare(folder, &label, &grant.command, grant.overrides)
+                .is_err()
+        {
+            return false;
+        }
+        let at = self.position(folder, &label);
+        let Some(declared) = at.map(|at| &mut self.declarations[at]) else {
+            return false;
+        };
+        let covered = !declared.approved
+            && declared.command == grant.command
+            && declared.overrides == grant.overrides;
+        declared.approved |= covered;
+        covered
+    }
+
+    /// Takes back the yes to this line at `place`.
+    pub fn revoke(&mut self, place: &Place, label: &str, command: &str, overrides: bool) {
+        self.grants.retain(|g| {
+            g.place != *place
+                || g.label != label
+                || g.command != command
+                || g.overrides != overrides
+        });
+    }
+
+    /// Takes the approval of `id` back, with a queued run of it.
+    pub fn unapprove(&mut self, id: u64) {
+        if let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) {
+            declared.approved = false;
+            self.cancel(id);
+        }
+    }
+
+    /// Takes back every grant of this line, wherever it was: for a folder that is gone, whose
+    /// repository cannot be told any more.
+    pub fn revoke_everywhere(&mut self, label: &str, command: &str, overrides: bool) {
+        self.grants
+            .retain(|g| g.label != label || g.command != command || g.overrides != overrides);
+    }
+
+    /// When no more declarations fit, forgets those whose folder is `gone`, such as a removed
+    /// worktree, and whose yes is kept for its repository.
+    pub fn make_room(&mut self, gone: impl Fn(&Path) -> bool) {
+        if self.declarations.len() < MAX_DECLARATIONS {
+            return;
+        }
+        let (runs, grants) = (&self.runs, &self.grants);
+        self.declarations.retain(|d| {
+            let kept = grants.iter().any(|g| {
+                g.label == d.label && g.command == d.command && g.overrides == d.overrides
+            });
+            !(d.approved && kept && gone(&d.folder)) || runs.iter().any(|r| r.id == d.id)
+        });
+    }
+
+    pub fn yolo(&self) -> bool {
+        self.yolo
+    }
+
+    /// Turning it off drops the queued runs it alone allowed; running ones go on.
+    pub fn set_yolo(&mut self, on: bool) {
+        self.yolo = on;
+        if !on {
+            let declarations = &self.declarations;
+            self.runs
+                .retain(|r| r.running || declarations.iter().any(|d| d.id == r.id && d.approved));
+        }
     }
 
     pub fn declarations(&self) -> &[Declaration] {
@@ -320,7 +459,7 @@ impl Queue {
             .position(folder, label)
             .map(|at| &self.declarations[at])
             .ok_or(Rejected::Unknown)?;
-        if !declared.approved {
+        if !declared.approved && !self.yolo {
             return Err(Rejected::Unapproved);
         }
         let id = declared.id;
@@ -371,8 +510,8 @@ impl Queue {
         let Some(declared) = self.declarations.iter_mut().find(|d| d.id == id) else {
             return;
         };
-        // A change took the approval: what just ended is not what is declared now.
-        if !declared.approved || stale {
+        // What just ended is not what is declared now.
+        if stale {
             return;
         }
         declared.last = Some(outcome);

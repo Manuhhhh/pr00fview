@@ -3289,3 +3289,100 @@ fn a_service_from_before_integrated_agents_is_asked_for_none() {
     drop(host);
     assert!(older.join().unwrap().iter().all(|m| !m.contains("agent")));
 }
+
+/// A repository at `work` with a second worktree of it.
+fn two_worktrees(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
+    let work = sandbox.work().canonicalize().unwrap();
+    let other = work.parent().unwrap().join("other-worktree");
+    let git = |arguments: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&work)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "core.hooksPath=/nowhere"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        other.to_str().unwrap(),
+        "-b",
+        "other",
+    ]);
+    (work, other)
+}
+
+#[test]
+fn one_approval_covers_every_worktree_until_the_line_changes_or_it_is_removed() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let (work, other) = two_worktrees(&sandbox);
+
+    let id = agents::declare(&me, &work, "test", "touch ran", false).unwrap();
+    seen.until(&host, "the declaration", |s| commands(s).len() == 1);
+    approve(&host, &commands(&seen)[0]);
+    seen.until(&host, "the approval", |s| {
+        commands(s)[0].declaration.approved
+    });
+    // Never declared in the other worktree: it runs there, in its own folder.
+    let there = agents::run_command(&me, &other, "test").unwrap();
+    assert_ne!(there, id);
+    until("the run", || other.join("ran").exists());
+    assert!(!work.join("ran").exists());
+
+    for (line, overrides) in [("touch changed", false), ("touch ran", true)] {
+        agents::declare(&me, &other, "test", line, overrides).unwrap();
+        refused(
+            agents::run_command(&me, &other, "test"),
+            agents::Refused::NotApproved,
+        );
+    }
+    agents::declare(&me, &other, "test", "touch ran", false).unwrap();
+    until("the run to be over", || {
+        agents::listed(&me).unwrap().iter().all(|e| e.run.is_none())
+    });
+    agents::run_command(&me, &other, "test").unwrap();
+    until("it to end", || {
+        agents::listed(&me).unwrap().iter().all(|e| e.run.is_none())
+    });
+
+    host.send(Command::Commands(CommandAction::Remove(id)));
+    seen.until(&host, "the removal", |s| {
+        commands(s).len() == 1 && !commands(s)[0].declaration.approved
+    });
+    refused(
+        agents::run_command(&me, &other, "test"),
+        agents::Refused::NotApproved,
+    );
+}
+
+#[test]
+fn yolo_is_turned_on_by_a_window_alone_and_ends_with_it() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let work = sandbox.work().canonicalize().unwrap();
+    agents::declare(&me, &work, "test", "touch ran", false).unwrap();
+    host.send(Command::Commands(CommandAction::Yolo(true)));
+    seen.until(&host, "yolo", |s| {
+        s.updates.iter().any(|u| matches!(u, Update::Yolo(true)))
+    });
+    agents::run_command(&me, &work, "test").unwrap();
+    until("the run", || work.join("ran").exists());
+    assert!(!agents::listed(&me).unwrap()[0].declaration.approved);
+
+    drop(host);
+    until("yolo to end with its window", || {
+        matches!(
+            agents::run_command(&me, &work, "test"),
+            Err(agents::Error::Spawn(agents::Refused::NotApproved))
+        )
+    });
+}

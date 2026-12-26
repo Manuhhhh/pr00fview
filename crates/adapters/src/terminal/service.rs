@@ -1049,6 +1049,7 @@ impl Service {
             Work::Agent(serial, happened) => self.happened(serial, happened),
             Work::AgentExited(serial, code) => self.agent_exited(serial, code),
         }
+        self.end_unseen_yolo();
     }
 
     fn tick(&mut self) {

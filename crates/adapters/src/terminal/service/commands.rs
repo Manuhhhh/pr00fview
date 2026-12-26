@@ -9,13 +9,13 @@ use super::{
     orchestration::allowed,
 };
 use crate::{
-    command_store, platform,
+    command_store, platform, repository_place,
     terminal::{endpoint, wire::encode_entries},
 };
 use pr00fview_core::{
     domain::{
         agent::AiFeature,
-        commands::{Asker, Limit, Outcome, Queue, Rejected},
+        commands::{Asker, Declaration, Grant, Limit, Outcome, Queue, Rejected},
         terminal::TabState,
     },
     ports::terminal::{CommandAction, CommandEntry, Fault, Progress, Update},
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -63,16 +63,16 @@ pub(super) struct Commands {
 
 impl Commands {
     pub(super) fn load() -> Self {
-        let (stored, unreadable) = match command_store::load() {
+        let ((stored, grants), unreadable) = match command_store::load() {
             Ok(stored) => (stored, None),
-            Err(e) => (Vec::new(), Some(e)),
+            Err(e) => ((Vec::new(), None), Some(e)),
         };
         // A damaged file was set aside, so writing a new one loses nothing.
         let unreadable = unreadable
             .filter(|e| e.kind() != io::ErrorKind::InvalidData)
             .map(|e| format!("cannot read the declared commands: {e}"));
         Self {
-            queue: Queue::stored(stored),
+            queue: queue(stored, grants),
             processes: HashMap::new(),
             limit: command_store::limit(),
             warnings: Vec::new(),
@@ -126,6 +126,26 @@ impl Commands {
         }
         entries
     }
+}
+
+/// The queue as stored. A list from before there were grants makes one of each approval it
+/// holds, so what was approved covers the other worktrees too.
+fn queue(stored: Vec<Declaration>, grants: Option<Vec<Grant>>) -> Queue {
+    let migrate = grants.is_none();
+    let mut queue = Queue::stored(stored).with_grants(grants.unwrap_or_default());
+    if migrate {
+        for (id, folder) in folders(&queue) {
+            if let Some(place) = repository_place::place(&folder) {
+                queue.grant(id, &place);
+            }
+        }
+    }
+    queue
+}
+
+fn folders(queue: &Queue) -> Vec<(u64, PathBuf)> {
+    let all = queue.declarations().iter();
+    all.map(|d| (d.id, d.folder.clone())).collect()
 }
 
 /// Starts `line` in `folder` through the user's shell, writing what it prints to `log`.
@@ -216,11 +236,13 @@ impl Service {
                 let Some(folder) = platform::real_path(&folder).ok().filter(|f| f.is_dir()) else {
                     return done(Err(Refused::InvalidCommand));
                 };
-                let declared = self
-                    .commands
-                    .queue
-                    .declare(&folder, &label, &command, overrides);
+                let queue = &mut self.commands.queue;
+                queue.make_room(|folder| !folder.exists());
+                let declared = queue.declare(&folder, &label, &command, overrides);
                 if declared.is_ok() {
+                    if let Some(place) = repository_place::place(&folder) {
+                        queue.cover(&folder, &label, &place);
+                    }
                     self.save_commands();
                 }
                 done(declared.map_err(refused))
@@ -231,6 +253,7 @@ impl Service {
                     tab: from,
                 };
                 let folder = platform::known_path(&folder);
+                self.cover(&folder, &label);
                 done(self.enqueue(&folder, &label, Some(by)).map_err(refused))
             }
             Ask::Stop(id) => {
@@ -262,6 +285,7 @@ impl Service {
                 if allowed(AiFeature::Commands)
                     && queue.approve(&folder, &label, &command, overrides)
                 {
+                    self.grant(&folder, &label);
                     self.save_commands();
                 } else {
                     self.announce_commands();
@@ -275,11 +299,8 @@ impl Service {
                 self.announce_commands();
             }
             CommandAction::Stop(id) => self.stop_command(id),
-            CommandAction::Remove(id) => {
-                if self.commands.queue.remove(id) {
-                    self.save_commands();
-                }
-            }
+            CommandAction::Remove(id) => self.remove_command(id),
+            CommandAction::Yolo(on) => self.set_yolo(on && allowed(AiFeature::Commands)),
             CommandAction::Limit(limit) => {
                 let limit = Limit::from_stored(&limit.stored());
                 match command_store::save_limit(limit) {
@@ -288,6 +309,83 @@ impl Service {
                 }
                 self.announce_commands();
             }
+        }
+    }
+
+    /// Takes along what the repository of `folder` was granted for `label`.
+    fn cover(&mut self, folder: &Path, label: &str) {
+        let Some(place) = repository_place::place(folder) else {
+            return;
+        };
+        let queue = &mut self.commands.queue;
+        queue.make_room(|folder| !folder.exists());
+        if queue.cover(folder, label, &place) {
+            self.save_commands();
+        }
+    }
+
+    /// Makes the yes just given in `folder` one for its repository, also for what is already
+    /// declared in other worktrees.
+    fn grant(&mut self, folder: &Path, label: &str) {
+        let Some(place) = repository_place::place(folder) else {
+            return;
+        };
+        let queue = &mut self.commands.queue;
+        let found = queue
+            .declarations()
+            .iter()
+            .find(|d| d.folder == folder && d.label.eq_ignore_ascii_case(label));
+        let Some(id) = found.map(|d| d.id) else {
+            return;
+        };
+        queue.grant(id, &place);
+        for (_, other) in folders(queue) {
+            if repository_place::place(&other).as_ref() == Some(&place) {
+                queue.cover(&other, label, &place);
+            }
+        }
+    }
+
+    /// Forgets a declaration, and takes its yes back in every worktree of its repository.
+    fn remove_command(&mut self, id: u64) {
+        let queue = &mut self.commands.queue;
+        let Some(gone) = queue.declaration(id).cloned() else {
+            return;
+        };
+        if !queue.remove(id) {
+            return;
+        }
+        let (label, command) = (&gone.label, &gone.command);
+        match repository_place::place(&gone.folder) {
+            _ if !gone.approved => {}
+            Some(place) => {
+                queue.revoke(&place, label, command, gone.overrides);
+                for (other, folder) in folders(queue) {
+                    let same = queue.declaration(other).is_some_and(|d| {
+                        d.label == *label && d.command == *command && d.overrides == gone.overrides
+                    });
+                    if same && repository_place::place(&folder).as_ref() == Some(&place) {
+                        queue.unapprove(other);
+                    }
+                }
+            }
+            None => queue.revoke_everywhere(label, command, gone.overrides),
+        }
+        self.save_commands();
+    }
+
+    fn set_yolo(&mut self, on: bool) {
+        self.commands.queue.set_yolo(on);
+        for id in self.windows() {
+            self.send(id, &Update::Yolo(on));
+        }
+        self.announce_commands();
+    }
+
+    /// Yolo is on only while there is a window that shows it.
+    pub(super) fn end_unseen_yolo(&mut self) {
+        if self.commands.queue.yolo() && self.windows().is_empty() {
+            self.set_yolo(false);
         }
     }
 
@@ -467,8 +565,11 @@ impl Service {
     fn save_commands(&mut self) {
         let saved = match &self.commands.unreadable {
             Some(why) => Err(why.clone()),
-            None => command_store::save(self.commands.queue.declarations())
-                .map_err(|e| format!("cannot save the declared commands: {e}")),
+            None => command_store::save(
+                self.commands.queue.declarations(),
+                self.commands.queue.grants(),
+            )
+            .map_err(|e| format!("cannot save the declared commands: {e}")),
         };
         if let Err(why) = saved {
             self.commands_failed(why);
@@ -490,6 +591,7 @@ impl Service {
     pub(super) fn send_commands(&mut self, client: u64) {
         let update = Update::Commands(self.commands.entries(), self.commands.limit);
         self.send(client, &update);
+        self.send(client, &Update::Yolo(self.commands.queue.yolo()));
         if let Some(why) = self.commands.unreadable.clone() {
             self.send(client, &Update::Failed(Fault::Service(why)));
         }

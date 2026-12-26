@@ -1944,6 +1944,13 @@ fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown
         };
         told(v, &entry, cx);
         assert_eq!(v.declared_for(Kind::Test), None);
+        // Yolo takes it as approved, while the service says it is on.
+        host.answer([Update::Yolo(true)]);
+        v.poll_terminals(cx);
+        assert_eq!(v.declared_for(Kind::Test), Some(&entry));
+        host.answer([Update::Yolo(false)]);
+        v.poll_terminals(cx);
+        assert_eq!(v.declared_for(Kind::Test), None);
         v.approve_command(&entry.declaration, cx);
         assert_eq!(
             host.asked(),

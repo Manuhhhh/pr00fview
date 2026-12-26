@@ -1,5 +1,5 @@
 //! The command queue: nothing runs unapproved, and a limit only warns.
-use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome, Queue, Rejected};
+use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome, Place, Queue, Rejected};
 use std::{path::Path, time::Duration};
 
 /// Absolute on the system the tests run on: a declaration takes no other folder.
@@ -315,4 +315,94 @@ fn a_stored_list_keeps_one_declaration_per_number_and_label_and_no_more_than_all
         queue.request(Path::new(W), "test", None),
         Err(Rejected::Unapproved)
     );
+}
+
+fn place() -> Place {
+    Place {
+        repository: "/repo/.git".into(),
+        within: "".into(),
+    }
+}
+
+/// A queue with `make test` approved in `/w`, for the repository too.
+fn granted(queue: &mut Queue) -> u64 {
+    let id = approved(queue, "test", "make test");
+    queue.grant(id, &place());
+    id
+}
+
+#[test]
+fn a_yes_covers_the_same_line_in_the_same_place_of_a_repository_only() {
+    let mut queue = Queue::default();
+    let x = Path::new(X);
+    granted(&mut queue);
+    let elsewhere = Place {
+        within: "sub".into(),
+        ..place()
+    };
+    assert!(!queue.cover(x, "test", &elsewhere));
+    assert!(!queue.cover(x, "lint", &place()));
+    assert_eq!(queue.request(x, "test", None), Err(Rejected::Unknown));
+    // Never declared there: the approved line is taken along.
+    assert!(queue.cover(x, "Test", &place()));
+    let id = queue.request(x, "test", None).unwrap();
+    assert_eq!(queue.declaration(id).unwrap().command, "make test");
+
+    // A changed line or choice of button is asked again, and takes nothing from the others.
+    let y = Path::new(if cfg!(windows) { r"C:\y" } else { "/y" });
+    for (command, overrides) in [("make all", false), ("make test", true)] {
+        queue.declare(y, "test", command, overrides).unwrap();
+        assert!(!queue.cover(y, "test", &place()));
+        assert_eq!(queue.request(y, "test", None), Err(Rejected::Unapproved));
+    }
+    queue.declare(y, "test", "make test", false).unwrap();
+    assert!(queue.cover(y, "test", &place()));
+}
+
+#[test]
+fn removing_a_command_takes_the_yes_of_its_repository_back() {
+    let mut queue = Queue::default();
+    let id = granted(&mut queue);
+    assert!(queue.remove(id));
+    queue.revoke(&place(), "test", "make test", false);
+    assert!(!queue.cover(Path::new(X), "test", &place()));
+    assert!(queue.grants().is_empty());
+}
+
+#[test]
+fn yolo_runs_what_was_not_approved_only_while_it_is_on() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let build = queue.declare(w, "build", "b", false).unwrap();
+    let test = queue.declare(w, "test", "t", false).unwrap();
+    assert!(!queue.yolo());
+    queue.set_yolo(true);
+    queue.request(w, "build", None).unwrap();
+    queue.request(w, "test", None).unwrap();
+    assert_eq!(queue.start(), [build]);
+    queue.set_yolo(false);
+    // What waited is dropped, what runs goes on and is measured, and nothing was approved.
+    assert_eq!(queue.run(test), None);
+    queue.finish(build, Outcome::Passed(secs(3)));
+    let ran = queue.declaration(build).unwrap();
+    assert_eq!(ran.last, Some(Outcome::Passed(secs(3))));
+    assert!(!ran.approved);
+    assert_eq!(queue.request(w, "build", None), Err(Rejected::Unapproved));
+}
+
+#[test]
+fn a_full_list_forgets_a_removed_worktree_whose_yes_the_repository_keeps() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let id = granted(&mut queue);
+    let other = queue.declare(w, "lint", "never approved", false).unwrap();
+    for n in 0..62 {
+        queue.declare(w, &format!("c{n}"), "ls", false).unwrap();
+    }
+    queue.make_room(|_| false);
+    assert!(queue.declaration(id).is_some());
+    queue.make_room(|folder| folder == w);
+    assert_eq!(queue.declaration(id), None);
+    assert!(queue.declaration(other).is_some());
+    assert!(queue.cover(Path::new(X), "test", &place()));
 }

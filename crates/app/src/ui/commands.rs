@@ -144,8 +144,13 @@ impl ReviewView {
         }
         self.terminals.commands.iter().find(|entry| {
             let declared = &entry.declaration;
-            declared.approved && declared.folder == *root && Kind::of(&declared.label) == kind
+            self.may_run(declared) && declared.folder == *root && Kind::of(&declared.label) == kind
         })
+    }
+
+    /// Approved by its line or repository, or by yolo mode.
+    fn may_run(&self, declared: &Declaration) -> bool {
+        declared.approved || self.terminals.yolo
     }
 
     fn ask_commands(&mut self, action: CommandAction, cx: &mut Context<Self>) {
@@ -310,7 +315,7 @@ impl ReviewView {
             }
         }
         if all.is_empty() {
-            return div().flex_1().min_h_0().child(
+            return div().flex_1().min_h_0().child(self.yolo_row(cx)).child(
                 div()
                     .p(zpx(12.))
                     .text_color(rgb(ink::muted()))
@@ -322,7 +327,7 @@ impl ReviewView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(list.child(self.limit_row(cx)))
+            .child(list.child(self.yolo_row(cx)).child(self.limit_row(cx)))
     }
 
     /// Shown once something was declared. With the feature off it stays only while something
@@ -331,7 +336,8 @@ impl ReviewView {
         let entries = &self.terminals.commands;
         let on = super::ai::enabled(AiFeature::Commands);
         let running = entries.iter().filter(|e| e.run.is_some()).count();
-        if entries.is_empty() || (!on && running == 0) {
+        let yolo = self.terminals.yolo;
+        if !yolo && (entries.is_empty() || (!on && running == 0)) {
             return None;
         }
         let waiting = entries.iter().filter(|e| on && !e.declaration.approved);
@@ -357,7 +363,13 @@ impl ReviewView {
                 color,
             ))
         })
-        .when(waiting > 0, |el| {
+        .when(yolo, |el| {
+            el.border_color(rgb(ink::red())).child(note(
+                tr("YOLO: todo aprobado", "YOLO: all approved").into(),
+                ink::red(),
+            ))
+        })
+        .when(waiting > 0 && !yolo, |el| {
             el.child(note(
                 localize!("{waiting} por aprobar", "{waiting} to approve"),
                 ink::amber(),
@@ -398,6 +410,7 @@ impl ReviewView {
             }
         }
         let panel = panel
+            .child(self.yolo_row(cx))
             .child(self.limit_row(cx))
             .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
                 // The button opens and closes by itself.
@@ -453,7 +466,7 @@ impl ReviewView {
             .commands
             .iter()
             .any(|e| e.declaration.id == id && e.run.is_some());
-        let run = (on && declared.approved && !busy).then(|| {
+        let run = (on && self.may_run(&declared) && !busy).then(|| {
             let (folder, label) = (declared.folder.clone(), declared.label.clone());
             small("run", tr("Ejecutar", "Run")).on_click(
                 cx.listener(move |v, _, _, cx| v.run_declared(folder.clone(), label.clone(), cx)),
@@ -509,6 +522,40 @@ impl ReviewView {
                     .children(stop)
                     .children(remove),
             )
+    }
+
+    /// The only switch of yolo mode, marked while it is on.
+    fn yolo_row(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.terminals.yolo;
+        let (said, color, label) = match on {
+            true => (
+                tr(
+                    "Modo YOLO: todo comando declarado corre sin aprobación",
+                    "YOLO mode: every declared command runs without approval",
+                ),
+                ink::red(),
+                tr("Apagar", "Turn off"),
+            ),
+            false => (
+                tr("Modo YOLO: apagado", "YOLO mode: off"),
+                ink::muted(),
+                tr("Aprobar todo", "Approve everything"),
+            ),
+        };
+        let allowed = on || super::ai::enabled(AiFeature::Commands);
+        row()
+            .flex_none()
+            .gap(zpx(6.))
+            .px(zpx(14.))
+            .pt(zpx(8.))
+            .text_size(zpx(11.))
+            .text_color(rgb(color))
+            .child(div().flex_1().child(said))
+            .children(allowed.then(|| {
+                small_button("yolo", label.into(), true).on_click(
+                    cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Yolo(!on), cx)),
+                )
+            }))
     }
 
     /// The margin and the floor of the warning, to be changed here.

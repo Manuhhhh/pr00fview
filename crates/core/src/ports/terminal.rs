@@ -48,6 +48,8 @@ pub enum CommandAction {
     Stop(u64),
     Remove(u64),
     Limit(Limit),
+    /// Takes every declared command as approved, until turned off or the last window is gone.
+    Yolo(bool),
 }
 
 /// The list as it is stored between runs. It holds no input, output or environment.
@@ -257,6 +259,9 @@ pub enum Update {
     /// Every declared command, sent when something changes. A service from before it was
     /// added never says.
     Commands(Vec<CommandEntry>, Limit),
+    /// Whether every declared command is taken as approved, sent to a window when it
+    /// connects and on every change.
+    Yolo(bool),
     /// What runs below the agent of each tab asked about that still has a terminal.
     Processes(Vec<(u64, Processes)>),
     /// What became of the notes sent with this `id`.

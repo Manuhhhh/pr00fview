@@ -6,7 +6,7 @@ use crate::{
     preferences,
     terminal::{declaration_value, read_declaration},
 };
-use pr00fview_core::domain::commands::{Declaration, Limit};
+use pr00fview_core::domain::commands::{Declaration, Grant, Limit, Place};
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -26,31 +26,61 @@ fn store() -> (PerFolder, &'static Path) {
     (PerFolder::for_user("commands"), Path::new("all"))
 }
 
-pub(crate) fn load() -> io::Result<Vec<Declaration>> {
+/// The declarations and the grants; `None` for a list stored before there were grants.
+pub(crate) type Stored = (Vec<Declaration>, Option<Vec<Grant>>);
+
+pub(crate) fn load() -> io::Result<Stored> {
     let (store, key) = store();
-    store.load(key, "commands", decode)
+    let read = store.load(key, "commands", |bytes| decode(bytes).map(|all| vec![all]))?;
+    Ok(read.into_iter().next().unwrap_or_default())
 }
 
-pub(crate) fn save(declarations: &[Declaration]) -> io::Result<()> {
+pub(crate) fn save(declarations: &[Declaration], grants: &[Grant]) -> io::Result<()> {
     let (store, key) = store();
     let declarations: Vec<Value> = declarations.iter().map(declaration_value).collect();
-    let text = json!({"version": 1, "commands": declarations}).to_string();
+    let grants: Vec<Value> = grants.iter().map(grant_value).collect();
+    let text = json!({"version": 1, "commands": declarations, "grants": grants}).to_string();
     store.save(key, Some(text.as_bytes()))
 }
 
-fn decode(bytes: &[u8]) -> Option<Vec<Declaration>> {
+fn grant_value(grant: &Grant) -> Value {
+    json!({
+        "repository": grant.place.repository.to_string_lossy(),
+        "within": grant.place.within.to_string_lossy(),
+        "label": grant.label, "command": grant.command, "overrides": grant.overrides,
+    })
+}
+
+fn read_grant(value: &Value) -> Option<Grant> {
+    Some(Grant {
+        place: Place {
+            repository: value["repository"].as_str()?.into(),
+            within: value["within"].as_str()?.into(),
+        },
+        label: value["label"].as_str()?.into(),
+        command: value["command"].as_str()?.into(),
+        overrides: value["overrides"].as_bool()?,
+    })
+}
+
+fn decode(bytes: &[u8]) -> Option<Stored> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     if value["version"] != 1 {
         return None;
     }
     let commands = value["commands"].as_array()?.iter();
-    commands.map(read_declaration).collect()
+    let declarations = commands.map(read_declaration).collect::<Option<_>>()?;
+    let grants = match value["grants"].as_array() {
+        Some(all) => Some(all.iter().map(read_grant).collect::<Option<_>>()?),
+        None => None,
+    };
+    Some((declarations, grants))
 }
 
 /// Whether any command was declared: a window then asks the service for them, as their buttons
 /// would otherwise be missing until a terminal is opened.
 pub fn any() -> bool {
-    load().is_ok_and(|all| !all.is_empty())
+    load().is_ok_and(|(all, _)| !all.is_empty())
 }
 
 pub(crate) fn limit() -> Limit {
