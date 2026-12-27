@@ -1,4 +1,4 @@
-//! The run, check, test and lint buttons of the footer. They act on the whole workspace,
+//! The run, check, test, lint, build and debug buttons of the footer. They act on the whole workspace,
 //! whatever file is open; what can be done with that file alone is listed after it. A button
 //! with one way does it at once; with more, with a command that did not come with the app or
 //! with one for the file only, it lists them first.
@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use super::commands::{Mark, mark_view};
 use super::extensions::{FLINT, Programs};
-use super::settings::{HIDDEN_COMMANDS, command_hidden, toggle_hidden_command, zpx};
+use super::settings::{
+    HIDDEN_COMMANDS, PINNED_COMMANDS, command_hidden, command_pinned, toggle_hidden_command,
+    toggle_pinned_command, zpx,
+};
 use super::style::*;
 use super::terminals::{quoted, tool_button};
 use super::theme::ink;
@@ -188,6 +191,17 @@ enum Way {
 }
 
 impl Way {
+    /// What it is pinned by.
+    fn key(&self) -> String {
+        match self {
+            Way::Type(offer) => offer.key.clone(),
+            Way::AllTests => "panel\tall-tests".into(),
+            Way::FileTests => "panel\tfile-tests".into(),
+            Way::Linters => "panel\tlinters".into(),
+            Way::Declared { label, .. } => format!("declared\t{label}"),
+        }
+    }
+
     /// Whether it leaves the rest of the workspace out.
     fn of_file(&self) -> bool {
         match self {
@@ -237,6 +251,13 @@ fn with_declared(mut ways: Vec<Way>, declared: Vec<(Way, bool)>) -> (Vec<Way>, O
         _ => None,
     });
     (ways, direct)
+}
+
+/// The pinned ways, then the others, each group in the order it had.
+fn pinned_first(ways: Vec<Way>, pinned: impl Fn(&str) -> bool) -> Vec<Way> {
+    let (mut first, after): (Vec<_>, Vec<_>) = ways.into_iter().partition(|w| pinned(&w.key()));
+    first.extend(after);
+    first
 }
 
 impl ReviewView {
@@ -328,13 +349,16 @@ impl ReviewView {
                         line: offer.line.clone(),
                     };
                     if self.trusted_for(then, cx) {
-                        self.run_line(&folder, offer.line, window, cx);
+                        match offer.kind {
+                            ActionKind::Debug => self.debug_line(&folder, offer.line, window, cx),
+                            _ => self.run_line(&folder, offer.line, window, cx),
+                        }
                     }
                 }
             }
             Way::AllTests => self.run_all_tests(cx),
             Way::FileTests => self.run_file_tests(cx),
-            Way::Declared { folder, label, .. } => self.run_declared(folder, label, cx),
+            Way::Declared { folder, label, .. } => self.run_listed(folder, label, window, cx),
             Way::Linters => {
                 // The findings are under the code, so it comes back on screen.
                 self.leave_terminal(cx);
@@ -352,7 +376,21 @@ impl ReviewView {
         }
     }
 
-    /// Lint, Check, Tests, Build and Run, as far as each can be done: the square buttons of
+    /// Pins a command of the open project to the top of its button's list, or lets it go.
+    pub(super) fn toggle_command_pin(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            let stored = toggle_pinned_command(root, key);
+            self.persist(PINNED_COMMANDS, stored, cx);
+        }
+    }
+
+    fn is_command_pinned(&self, key: &str) -> bool {
+        self.root
+            .as_deref()
+            .is_some_and(|root| command_pinned(root, key))
+    }
+
+    /// Lint, Check, Tests, Build, Debug and Run, as far as each can be done: the square buttons of
     /// the bar of open files.
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let offered = self.offered(cx);
@@ -394,6 +432,14 @@ impl ReviewView {
                 ink::amber(),
             ),
             (
+                Kind::Debug,
+                Some(ActionKind::Debug),
+                "footer-debug",
+                Icon::Bug,
+                tr("Depurar", "Debug"),
+                ink::red(),
+            ),
+            (
                 Kind::Run,
                 Some(ActionKind::Run),
                 "footer-run",
@@ -432,12 +478,15 @@ impl ReviewView {
                     (way, e.declaration.overrides)
                 });
                 let (ways, direct) = with_declared(ways, declared.collect());
+                // Only the order of the list changes: the click stays what it was.
+                let ways = pinned_first(ways, |key| self.is_command_pinned(key));
                 // With everything hidden the button stays, to show it again.
                 if ways.is_empty() && hidden.is_empty() {
                     return None;
                 }
                 // A button that acts at once opens its list with the other button.
-                let listable = !hidden.is_empty() || ways.iter().any(|w| matches!(w, Way::Type(_)));
+                // Each way can be pinned there.
+                let listable = !hidden.is_empty() || !ways.is_empty();
                 let open = self.terminals.actions_menu == Some(kind);
                 let listed = ways.len() > 1;
                 let toggle = move |v: &mut Self, cx: &mut Context<Self>| {
@@ -451,6 +500,7 @@ impl ReviewView {
                 let busy = match kind {
                     Kind::Lint => self.lint.report.as_ref().is_some_and(|r| r.running),
                     Kind::Test => self.tests_running(),
+                    Kind::Debug => self.debugging(),
                     _ => false,
                 };
                 let state = busy.then_some(Mark::Running);
@@ -561,6 +611,20 @@ impl ReviewView {
                         .text_color(rgb(ink::muted()))
                         .child(line)
                 }));
+            let key = way.key();
+            let name = match self.is_command_pinned(&key) {
+                true => tr("Desfijar", "Unpin"),
+                false => tr("Fijar", "Pin"),
+            };
+            let pin = small_button(
+                SharedString::from(format!("pin-way-{at}")),
+                name.into(),
+                true,
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.toggle_command_pin(&key, cx);
+            }));
             row()
                 .id(SharedString::from(format!("way-{at}")))
                 .flex_none()
@@ -570,6 +634,7 @@ impl ReviewView {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::selected())))
                 .child(text)
+                .child(pin)
                 .children(hide)
                 .on_click(cx.listener(move |v, _, w, cx| v.take_way(way.clone(), w, cx)))
         });
@@ -972,5 +1037,31 @@ mod tests {
             with_declared(vec![Way::FileTests], vec![]),
             (vec![Way::FileTests], None)
         );
+    }
+
+    #[test]
+    fn pinned_ways_go_first_and_the_others_keep_their_order() {
+        let declared = |label: &str| Way::Declared {
+            folder: "/w".into(),
+            label: label.into(),
+            command: format!("make {label}"),
+        };
+        let ways = vec![
+            Way::AllTests,
+            declared("unit"),
+            Way::FileTests,
+            declared("e2e"),
+        ];
+        let pinned = [declared("e2e").key(), Way::FileTests.key()];
+        assert_eq!(
+            pinned_first(ways.clone(), |key| pinned.iter().any(|p| p == key)),
+            [
+                Way::FileTests,
+                declared("e2e"),
+                Way::AllTests,
+                declared("unit")
+            ]
+        );
+        assert_eq!(pinned_first(ways.clone(), |_| false), ways);
     }
 }

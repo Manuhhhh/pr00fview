@@ -1,4 +1,4 @@
-//! The commands an extension offers for a file: run, check, test and lint, each possibly
+//! The commands an extension offers for a file: run, check, test, lint and debug, each possibly
 //! in several ways. Pure data; whoever shows them types the chosen line into a terminal.
 
 use std::path::Path;
@@ -12,6 +12,7 @@ pub enum ActionKind {
     Check,
     Test,
     Lint,
+    Debug,
 }
 
 /// One way of doing it.

@@ -93,7 +93,7 @@ const USE_COMMANDS: &str = "Builds, tests, lint, installs, benchmarks and anythi
     about 30 s go through the command queue, which runs them in turn to spare the machine and shows \
     them in Commands; quick things stay in your shell. First check `pr00fview --agents command \
     list`, declare what is missing with `pr00fview --agents command set`, adding `--kind \
-    build|run|lint|check|test` so that the button of that category lists it, then run \
+    build|run|lint|check|test|debug` so that the button of that category lists it, then run \
     `pr00fview --agents command run <label> --wait`: it waits its turn and until it ends, prints \
     the outcome and the last log lines and exits with the command's exit code. It may take long, \
     so give it a long tool timeout or run it in the background; ending the wait does not end the \

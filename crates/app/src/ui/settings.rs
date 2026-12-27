@@ -400,36 +400,63 @@ pub const UNLISTED: &str = "hidden-extensions";
 /// project and what tells the command apart.
 pub const HIDDEN_COMMANDS: &str = "hidden-commands";
 
+/// The same for the commands pinned to the top of their button's list.
+pub const PINNED_COMMANDS: &str = "pinned-commands";
+
+thread_local! {
+    static PINNED_COMMAND_LINES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
 thread_local! {
     static HIDDEN_COMMAND_LINES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-pub fn set_hidden_commands(stored: &str) {
+fn command_lines(stored: &str) -> BTreeSet<String> {
     let lines = stored.lines().filter(|line| !line.is_empty());
-    HIDDEN_COMMAND_LINES.set(lines.map(str::to_owned).collect());
+    lines.map(str::to_owned).collect()
 }
 
-fn hidden_line(root: &std::path::Path, command: &str) -> String {
+pub fn set_hidden_commands(stored: &str) {
+    HIDDEN_COMMAND_LINES.set(command_lines(stored));
+}
+
+pub fn set_pinned_commands(stored: &str) {
+    PINNED_COMMAND_LINES.set(command_lines(stored));
+}
+
+fn project_line(root: &std::path::Path, command: &str) -> String {
     format!("{}\t{command}", root.display())
 }
 
 pub fn command_hidden(root: &std::path::Path, command: &str) -> bool {
-    HIDDEN_COMMAND_LINES.with_borrow(|lines| lines.contains(&hidden_line(root, command)))
+    HIDDEN_COMMAND_LINES.with_borrow(|lines| lines.contains(&project_line(root, command)))
 }
 
 /// Hides a command of the project at `root` or shows it again, and returns what to store.
 pub(super) fn toggle_hidden_command(root: &std::path::Path, command: &str) -> String {
-    let line = hidden_line(root, command);
-    HIDDEN_COMMAND_LINES.with_borrow_mut(|lines| {
-        if !lines.remove(&line) {
-            lines.insert(line);
-        }
-        lines
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
+    let line = project_line(root, command);
+    HIDDEN_COMMAND_LINES.with_borrow_mut(|lines| toggle_line(lines, line))
+}
+
+pub fn command_pinned(root: &std::path::Path, command: &str) -> bool {
+    PINNED_COMMAND_LINES.with_borrow(|lines| lines.contains(&project_line(root, command)))
+}
+
+/// As `toggle_hidden_command`, for the pinned ones.
+pub(super) fn toggle_pinned_command(root: &std::path::Path, command: &str) -> String {
+    let line = project_line(root, command);
+    PINNED_COMMAND_LINES.with_borrow_mut(|lines| toggle_line(lines, line))
+}
+
+fn toggle_line(lines: &mut BTreeSet<String>, line: String) -> String {
+    if !lines.remove(&line) {
+        lines.insert(line);
+    }
+    lines
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whether the extension `id` is only shown in Settings. It works the same.
