@@ -1960,7 +1960,7 @@ fn a_batch_disappears_only_when_complete_and_returns_with_new_work() {
         let mut list = TaskList::default();
         list.add("first", Some("A"), None);
         list.add("second", Some("A"), Some("feat/x"));
-        assert!(list.finish(1));
+        assert!(list.finish(1).is_some());
         assert!(list.report("feat/x"));
         v.assume_tasks(&[], project, list.clone());
         assert!(matches!(
@@ -1978,7 +1978,7 @@ fn a_batch_disappears_only_when_complete_and_returns_with_new_work() {
             ]
         ));
 
-        assert!(list.finish(2));
+        assert!(list.finish(2).is_some());
         v.assume_tasks(&[], project, list.clone());
         assert!(v.task_rows(project).is_empty());
 

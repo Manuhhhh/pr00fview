@@ -216,7 +216,13 @@ fn main() {
             title,
             batch,
             branch,
-        } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
+            after,
+        } => process::exit(agents::task_add(
+            title,
+            batch.as_deref(),
+            branch.as_deref(),
+            after,
+        )),
         cli::Mode::TaskList(view) => process::exit(agents::task_list(view)),
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         cli::Mode::Command(command) => process::exit(match command {
