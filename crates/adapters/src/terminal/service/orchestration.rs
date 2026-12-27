@@ -118,15 +118,11 @@ impl Report {
     fn line(&self, others: agents::Counts) -> String {
         let folder = self.folder.display().to_string();
         let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
-        let (what, to) = match self.text {
-            Some(_) => ("reported", "read"),
-            None => ("finished without a report", "check"),
+        let what = match self.text {
+            Some(_) => "reported",
+            None => "finished without a report",
         };
-        format!(
-            "[Pr00fview] The worker in {folder} {what}. \
-             Run pr00fview --agents wait to {to} it. Keep spawning pending work meanwhile. \
-             {others}"
-        )
+        format!("[Pr00fview] Worker in {folder} {what}. Run pr00fview --agents wait. {others}")
     }
 }
 
@@ -162,37 +158,31 @@ fn task_prompt(file: &Path) -> String {
 }
 
 // Fixed text only. No project data or terminal output is pasted as an instruction.
-pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is turned off, \
-    first run pr00fview --agents task list and pr00fview --agents status. \
-    Keep Tasks current even when using internal subagents. Reuse existing tasks. \
-    Send builds, tests, lint, installs, benchmarks and anything heavy or over about 30 s \
-    through the command queue, which runs them in turn to spare the machine: check \
-    pr00fview --agents command list, declare what is missing with \
-    pr00fview --agents command set, then pr00fview --agents command run <label> --wait, with a \
-    long tool timeout or in the background. Respect user approval. Quick things stay in your \
-    shell. Split substantial work into independent tasks with disjoint files, \
-    clear deliverables and checks. Record dependencies by task number in titles and group \
-    parallel waves with pr00fview --agents task add \"<title>\" --batch <wave>. \
-    For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \
-    with pr00fview --agents spawn <branch> \"<scope, checks and reporting>\" --task <number>. \
-    Parallelize through these workers and never git worktree add, so the user sees them. \
-    Other orchestrators may share this repository. Before using or spawning into a worktree, \
-    or switching or merging branches in a folder, run pr00fview --agents and \
-    pr00fview --agents worktree list. A folder where an agent you did not spawn works is taken: do not edit, \
-    switch, merge or spawn there; choose another branch and worktree. If it is your own folder, \
-    leave edits to workers in new worktrees and ask the user before switching or merging. \
-    Each worktree holds one worker's branch. Before merging one, read its diff and run its \
-    checks. Once it is merged and verified, leave no leftovers: \
-    pr00fview --agents close <branch>, then \
-    pr00fview --agents worktree remove <branch or folder>, never rm or git worktree remove, \
-    then git branch -d <branch>, never -D. Keep a worktree still in use or holding unmerged \
-    work. Before reporting the goal done, check pr00fview --agents worktree list and \
-    git branch --merged, clean what this goal left, and tell the user what you kept and why. \
-    Respect approvals and limits. Avoid nested workers. Review reports with pr00fview --agents wait, \
-    verify results before pr00fview --agents task done <number> and start newly unblocked work. \
-    Keep simple or conflicting work sequential. Wait for a user goal. ";
-const STOP_PLANNING: &str = " [Pr00fview] Parallel planning is off. Stop applying the standing \
-    parallel planning instruction. Leave current workers and tasks intact. ";
+pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is off, \
+    first run P task list and P status (expand P to pr00fview --agents before running). \
+    Respect approvals and limits. Reuse tasks. Keep Tasks current even for internal subagents. \
+    Queue builds, tests, lint, installs, benchmarks and anything heavy or over ~30 s. \
+    P command list, P command set for missing commands, then P command run <label> --wait \
+    with long timeout or in background. Quick work stays in shell. \
+    Keep simple or conflicting work sequential. Split substantial work into independent tasks \
+    with disjoint files, clear deliverables and checks. Put dependency numbers in titles. \
+    Group parallel tasks via P task add \"<title>\" --batch <wave>. Avoid nested workers. \
+    For approved work launch ready unclaimed tasks concurrently, one branch and worktree each, \
+    via P spawn <branch> \"<scope, checks and reporting>\" --task <number>, never git worktree \
+    add. Other orchestrators may share this repo. Before using a worktree, spawning, switching \
+    or merging, run pr00fview --agents and P worktree list. A folder where an agent you did not \
+    spawn works is taken. Never edit, switch, merge or spawn there. Pick another branch and \
+    worktree. In your own folder, delegate edits to new worktrees and ask the user before \
+    switching or merging. Review reports via P wait. On each, check P task list and launch newly \
+    unblocked work. Verify results before P task done <number>. Before merging a branch read its \
+    diff and run its checks. Keep worktrees in use or with unmerged work. Once merged and \
+    verified run P close <branch>, then P worktree remove <branch or folder> (never rm or git \
+    worktree remove), then git branch -d <branch>, never -D. Before reporting completion check P \
+    worktree list and git branch --merged, clean up this goal's leftovers and explain what you \
+    kept and why. \
+    Wait for a user goal. ";
+const STOP_PLANNING: &str = " [Pr00fview] Parallel planning is off. Drop the standing \
+    planning instruction. Leave workers and tasks intact. ";
 
 /// A change of planning as it is written to the agent: turning it on carries what the user
 /// wrote for orchestrators, on one line like the rest, so the chat folds all of it away.
@@ -675,12 +665,7 @@ impl Service {
             if !allowed(AiFeature::Notify) {
                 return;
             }
-            let mut line = self.reports[index].line(self.others(&name.0, name.1));
-            if self.planning_on(&name) {
-                line.push_str(
-                    " Check pr00fview --agents task list for newly unblocked independent tasks.",
-                );
-            }
+            let line = self.reports[index].line(self.others(&name.0, name.1));
             let told = self.reports[index].told.clone();
             if self.agents.contains_key(&name) {
                 self.notify_chat(&name, line, told, !self.reports[index].waited);

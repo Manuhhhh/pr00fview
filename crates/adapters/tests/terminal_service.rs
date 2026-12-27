@@ -1723,8 +1723,8 @@ impl Orchestrator {
     /// The line that tells of a report, submitted.
     fn told(&self) -> String {
         format!(
-            "\x1b[200~[Pr00fview] The worker in {} reported. \
-             Run pr00fview --agents wait to read it. Keep spawning pending work meanwhile. \
+            "\x1b[200~[Pr00fview] Worker in {} reported. \
+             Run pr00fview --agents wait. \
              Other terminals: 1 open, 0 working.\x1b[201~\r",
             self.folder.display()
         )
@@ -1755,6 +1755,9 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     it.says("done", Activity::Done);
     until("the plan", || it.got().ends_with("\x1b[201~"));
     let draft = it.got();
+    assert!(draft.contains("expand P to pr00fview --agents before running"));
+    let draft = draft.replace("P ", "pr00fview --agents ");
+    assert!(draft.contains("check pr00fview --agents task list and launch newly unblocked work"));
     assert!(draft.contains("task add") && draft.contains("--batch") && draft.contains("--task"));
     assert!(draft.contains("pr00fview --agents command list"));
     assert!(draft.contains("pr00fview --agents command run <label>"));
@@ -1763,6 +1766,10 @@ fn parallel_planning_turned_on_at_work_reaches_the_draft_once_idle() {
     assert!(draft.contains("never git worktree add"));
     assert!(draft.contains("run pr00fview --agents and pr00fview --agents worktree list"));
     assert!(draft.contains("A folder where an agent you did not spawn works is taken"));
+    assert!(draft.contains(
+        "In your own folder, delegate edits to new worktrees and ask the user before \
+         switching or merging"
+    ));
     assert!(draft.contains("read its diff"));
     assert!(draft.contains("pr00fview --agents close <branch>"));
     assert!(draft.contains("git branch -d <branch>, never -D"));
@@ -1818,7 +1825,7 @@ fn what_is_pasted_waits_while_the_user_is_writing() {
 }
 
 #[test]
-fn parallel_planning_survives_reconnecting_and_reminds_on_a_report() {
+fn parallel_planning_survives_reconnecting_without_repeating_the_plan_on_reports() {
     let mut sandbox = Sandbox::new();
     let mut it = Orchestrator::new(&mut sandbox);
     it.says("done", Activity::Done);
@@ -1839,10 +1846,7 @@ fn parallel_planning_survives_reconnecting_and_reminds_on_a_report() {
     it.says("working", Activity::Working);
     agents::report(&it.worker, "done").unwrap();
     it.says("done", Activity::Done);
-    let line = it.told().replace(
-        "\x1b[201~",
-        " Check pr00fview --agents task list for newly unblocked independent tasks.\x1b[201~",
-    );
+    let line = it.told();
     it.holds(&format!("{draft}\r{line}"));
 }
 
@@ -2004,8 +2008,8 @@ fn keys_that_write_nothing_do_not_hold_a_report_back() {
 /// The line that tells of a worker that ended without a report, submitted.
 fn silent(folder: &Path, open: usize) -> String {
     format!(
-        "\x1b[200~[Pr00fview] The worker in {} finished without a report. \
-         Run pr00fview --agents wait to check it. Keep spawning pending work meanwhile. \
+        "\x1b[200~[Pr00fview] Worker in {} finished without a report. \
+         Run pr00fview --agents wait. \
          Other terminals: {open} open, 0 working.\x1b[201~\r",
         folder.display()
     )
