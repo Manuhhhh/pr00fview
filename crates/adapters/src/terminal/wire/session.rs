@@ -239,6 +239,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "is": "conversation", "tab": tab,
         "phase": code(&PHASES, conversation.phase),
         "ran": conversation.ran, "failed": conversation.failed,
+        "dropped": conversation.dropped,
         "entries": conversation.entries.iter().map(entry).collect::<Vec<_>>(),
         "asks": asks,
         "session": conversation.session,
@@ -296,6 +297,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         phase: read_code(&PHASES, &value["phase"])?,
         ran: value["ran"].as_bool()?,
         failed: value["failed"].as_bool()?,
+        dropped: usize::try_from(value["dropped"].as_u64().unwrap_or(0)).ok()?,
         entries: value["entries"]
             .as_array()?
             .iter()
@@ -439,6 +441,7 @@ mod tests {
             effort: Some("low".into()),
             queued: vec!["next".into()],
             reclaimed: vec!["back".into()],
+            dropped: 7,
             reclaims: 2,
             checkpoints: vec![(0, "before".into())],
             prompted: None,
@@ -513,6 +516,9 @@ mod tests {
                 }],
             }],
         };
+        let mut sent = encode_conversation(4, &conversation);
+        sent.as_object_mut().unwrap().remove("dropped");
+        assert_eq!(decode_conversation(&sent).unwrap().dropped, 0);
         let sent = encode_conversation(4, &conversation);
         assert_eq!(decode_conversation(&sent), Some(conversation));
     }
