@@ -191,6 +191,7 @@ fn every_built_in_declaration_reads_whole() {
             "dotenv",
             "docker",
             "markdown",
+            "media",
             "sql",
             "flint",
         ]

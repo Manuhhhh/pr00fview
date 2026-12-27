@@ -38,6 +38,84 @@ impl pr00fview_core::ports::sound::Sounds for NoSounds {
     }
 }
 
+/// Images and videos without files or programs. A playback counts itself as running until
+/// it is dropped.
+#[derive(Default)]
+pub(super) struct FakeMedia {
+    pub(super) running: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct FakePlayback(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for FakePlayback {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl pr00fview_core::ports::media::Playback for FakePlayback {
+    fn poll(&mut self) -> pr00fview_core::ports::media::Progress {
+        pr00fview_core::ports::media::Progress {
+            picture: None,
+            millis: 100,
+            ended: false,
+            silent: None,
+            failed: None,
+        }
+    }
+}
+
+fn dot() -> pr00fview_core::ports::picture::Picture {
+    pr00fview_core::ports::picture::Picture {
+        width: 1,
+        height: 1,
+        bgra: vec![0; 4],
+    }
+}
+
+impl pr00fview_core::ports::media::MediaFiles for FakeMedia {
+    fn image(&self, _: &Path) -> io::Result<pr00fview_core::ports::media::Image> {
+        Ok(pr00fview_core::ports::media::Image {
+            frames: vec![pr00fview_core::ports::media::Still {
+                picture: dot(),
+                delay: Default::default(),
+            }],
+            cut: false,
+        })
+    }
+
+    fn probe(&self, _: &Path) -> io::Result<pr00fview_core::ports::media::Video> {
+        Ok(pr00fview_core::ports::media::Video {
+            width: 1,
+            height: 1,
+            fps: 10.,
+            millis: 5_000,
+            start_millis: 0,
+            audio: true,
+        })
+    }
+
+    fn still(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::media::Video,
+        _: u64,
+    ) -> io::Result<pr00fview_core::ports::picture::Picture> {
+        Ok(dot())
+    }
+
+    fn play(
+        &self,
+        _: &Path,
+        _: &pr00fview_core::ports::media::Video,
+        _: u64,
+    ) -> io::Result<Box<dyn pr00fview_core::ports::media::Playback>> {
+        self.running
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(FakePlayback(self.running.clone())))
+    }
+}
+
 /// Statement services for tests that do not look at statements.
 struct NoPictures;
 
@@ -145,6 +223,7 @@ pub(super) fn test_view(
         env_shown: false,
         surfaces: Default::default(),
         markdown: Default::default(),
+        media: Default::default(),
         evidence: Evidence::default(),
         invalidated_evidence: HashMap::new(),
         states: ReviewStates::default(),
@@ -514,6 +593,7 @@ pub(super) fn services_with(
         tasks: |_| Ok(Default::default()),
         ai_choices: |_| Ok(String::new()),
         installed: |_| false,
+        media: Arc::new(FakeMedia::default()),
         pictures: Arc::new(NoPictures),
         sounds: Arc::new(NoSounds),
         recent: Arc::new(workspace_selector::FakeRecent::default()),
@@ -795,6 +875,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             tasks: |_| Ok(Default::default()),
             ai_choices: |_| Ok(String::new()),
             installed: |_| false,
+            media: Arc::new(FakeMedia::default()),
             pictures: Arc::new(NoPictures),
             sounds: Arc::new(NoSounds),
             recent: Arc::new(workspace_selector::FakeRecent::default()),
@@ -884,6 +965,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
                 env_shown: false,
                 surfaces: Default::default(),
                 markdown: Default::default(),
+                media: Default::default(),
                 evidence,
                 invalidated_evidence: HashMap::new(),
                 states: ReviewStates::default(),

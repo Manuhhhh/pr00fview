@@ -55,7 +55,8 @@ pub(crate) const MAX_MESSAGE_CHARS: usize = 2_000;
 const RUN_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// A server may index the project before it answers the handshake.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
-const RESERVED: [&str; 21] = [
+const RESERVED: [&str; 22] = [
+    "media",
     "react",
     "angular",
     "sql",
@@ -215,6 +216,7 @@ pub fn natives() -> Vec<Native> {
         "dotenv",
         "docker",
         "markdown",
+        "media",
         "sql",
         "file-icons",
         "monochrome",

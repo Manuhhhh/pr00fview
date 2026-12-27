@@ -30,6 +30,7 @@ mod keys;
 mod lint;
 mod lsp;
 mod markdown;
+mod media;
 mod menubar;
 pub use extensions::{AppearanceInfo, External, NativeInfo, Prefs};
 pub use external_open::Instance;
@@ -155,6 +156,8 @@ pub struct Services {
         fn(Option<(pr00fview_core::domain::agent::AiFeature, bool)>) -> io::Result<String>,
     /// Whether a program of this name can be run here. Blocking.
     pub installed: fn(&str) -> bool,
+    /// Images and videos for the media viewer. Blocking; never called on the GPUI thread.
+    pub media: Arc<dyn pr00fview_core::ports::media::MediaFiles>,
     /// Decodes the background images. Blocking; never called on the GPUI thread.
     pub pictures: Arc<dyn pr00fview_core::ports::picture::Pictures>,
     /// The workspaces opened before. Blocking; never called on the GPUI thread.
@@ -782,6 +785,8 @@ struct ReviewView {
     env_shown: bool,
     /// The Markdown file on screen as its reader sees it, while asked for.
     markdown: markdown::Reader,
+    /// The image or video on screen, the drawing of an SVG, and full screen.
+    media: media::Screen,
     /// A draft discard or a trusted run waiting for the modal's answer.
     discard: Option<Pending>,
     /// Bumped by every text change so only the last debounced recolor runs.
@@ -1559,6 +1564,7 @@ impl ReviewView {
         self.current = None;
         self.stop_servers(cx);
         self.stop_surfaces(cx);
+        self.close_media(cx);
         self.review = empty_review();
         self.review_outdated = false;
         // Never leave a previous root's draft editable in the new workspace.
@@ -2517,6 +2523,10 @@ impl ReviewView {
             return;
         }
         let key = event.keystroke.key.as_str();
+        let plain = !event.keystroke.modifiers.modified();
+        if self.discard.is_none() && plain && self.media_key(key, window, cx) {
+            return;
+        }
         if std::mem::take(&mut self.confirm_clear) {
             cx.notify();
         }
@@ -2995,6 +3005,7 @@ impl Render for ReviewView {
         self.git_scrolled(cx);
         self.git_prepare(f32::from(width) - layout_left(widths.side), window, cx);
         self.prepare_markdown(cx);
+        self.prepare_media(window, cx);
         let dirty = self.draft_modified(cx);
         let verdicts = self
             .evidence
@@ -3033,6 +3044,7 @@ impl Render for ReviewView {
                 gpui::MouseButton::Left,
                 cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
                     v.release_drag(e.position, cx);
+                    v.release_seek(cx);
                     v.settle_switch(cx);
                     v.release_slider(cx);
                     v.release_frame(cx);
@@ -3060,6 +3072,9 @@ impl Render for ReviewView {
             .map(|el| {
                 if self.only_ai() {
                     return el.child(self.chat_view(window, cx));
+                }
+                if self.full_screen_shown() {
+                    return el.child(self.full_screen_view(cx));
                 }
                 el.child(self.toolbar(cx))
                     .child(
@@ -3100,6 +3115,8 @@ impl Render for ReviewView {
                                             .child(self.settings_view(cx))
                                     } else if self.git_view_shown() {
                                         self.git_diff(cx)
+                                    } else if self.media_shown() {
+                                        self.media_view(cx)
                                     } else if self.surface_shown() {
                                         self.surface_view(cx)
                                     } else {
@@ -3326,6 +3343,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
                         env_shown: false,
                         surfaces: Default::default(),
                         markdown: Default::default(),
+                        media: Default::default(),
                         evidence: Evidence::default(),
                         invalidated_evidence: HashMap::new(),
                         states: ReviewStates::default(),

@@ -30,6 +30,7 @@ pub mod lean;
 pub mod link;
 mod lsp;
 pub mod markdown;
+pub mod media;
 pub mod native_lsp;
 pub mod navigation;
 pub mod notes;

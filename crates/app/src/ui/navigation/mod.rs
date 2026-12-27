@@ -245,7 +245,7 @@ pub(super) struct Navigator {
     quick_list: ListState,
     chosen: usize,
     preview: Option<Preview>,
-    space: Option<bool>,
+    pub(super) space: Option<bool>,
     search_epoch: u64,
     preview_epoch: u64,
     /// The face whose font list is open in Settings.
@@ -897,7 +897,7 @@ impl ReviewView {
         self.leave_terminal(cx);
         self.refocus = true;
         cx.notify();
-        if line.is_none() && self.open_viewer(&path, cx) {
+        if line.is_none() && (self.open_viewer(&path, cx) || self.open_media(&path, cx)) {
             return;
         }
         let Some(&index) = self.nav.targets.get(&path) else {
@@ -985,10 +985,11 @@ impl ReviewView {
     }
 
     pub(super) fn release_space(&mut self, cx: &mut Context<Self>) {
-        if self.nav.space.take() == Some(true)
-            && let Some(d) = &self.editor
-        {
-            d.editor.update(cx, |ed, cx| ed.type_text(" ", cx));
+        match (self.nav.space.take(), &self.editor) {
+            (Some(true), Some(d)) => d.editor.update(cx, |ed, cx| ed.type_text(" ", cx)),
+            // Tapped outside the text: it plays and pauses a video.
+            (Some(false), _) => self.media_space(cx),
+            _ => {}
         }
     }
 

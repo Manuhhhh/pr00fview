@@ -1126,6 +1126,17 @@ sends the vertical wheel delta in logical pixels. The reset button requests the 
 view. The program decides how to interpret gestures and when to redraw. Frames and
 notices never contribute verification evidence.
 
+### Media viewer
+
+The built-in **Media** extension is off until you turn it on in Extensions. With it on:
+
+- Images (png, jpg, jpeg, gif, webp, bmp) and videos (mp4, webm, mkv, mov, avi) open in the code pane; animated images move. `Esc` closes them.
+- Videos open paused. They have play and pause (also `Space` or a click on the picture) and a seek bar. They need [FFmpeg](https://ffmpeg.org) on `PATH`: `ffprobe` and `ffmpeg` for the picture, `ffplay` for the sound. The pane names the program that is missing. These programs read local files only, and end on pause, close, opening another file, switching the extension off and quitting.
+- A `.svg` still opens as text. Its drawing takes the place of the checks and follows what you type; an SVG that cannot be read says why.
+- **Full screen** shows the image, video or drawing alone. `Esc` leaves it.
+
+Images up to 32 MB and 8192 px a side are read. A very large animation shows only its beginning, and says so. Video is decoded to at most 1280×720 and 30 frames a second.
+
 ### Panels
 
 A folder whose manifest says `"category": "panel"` adds a button to the left bar with a panel of

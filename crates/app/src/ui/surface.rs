@@ -482,7 +482,7 @@ impl ReviewView {
 
     /// Something else covers the code: its shortcuts and its bars are not on screen.
     pub(super) fn code_covered(&self) -> bool {
-        self.git_view_shown() || self.surface_shown()
+        self.git_view_shown() || self.surface_shown() || self.media_shown()
     }
 
     /// The draft is not on screen: nothing typed or saved may reach it.
@@ -492,6 +492,7 @@ impl ReviewView {
 
     /// The code comes back. The panel stays, and what it showed too.
     pub(super) fn surface_behind(&mut self, cx: &mut Context<Self>) {
+        self.close_media(cx);
         self.close_viewer(cx);
         self.surfaces.front = false;
     }
@@ -531,6 +532,7 @@ impl ReviewView {
 
     /// Its panel was opened: the program starts, unless it already runs.
     pub(super) fn open_surface(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.close_media(cx);
         self.close_viewer(cx);
         self.surfaces.front = true;
         let Some(info) = self.panel_info(at).cloned() else {
@@ -752,6 +754,7 @@ impl ReviewView {
         }
         // The answer to what was done in the panel shows itself over the code.
         if arrived && shown && !self.surfaces.front {
+            self.close_media(cx);
             self.close_viewer(cx);
             self.surfaces.front = true;
         }

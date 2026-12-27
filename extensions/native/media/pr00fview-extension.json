@@ -1,0 +1,23 @@
+{
+  "manifest": 1,
+  "protocol": 1,
+  "id": "media",
+  "name": "Media",
+  "category": "viewer",
+  "detect": {
+    "file_suffixes": [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".gif",
+      ".webp",
+      ".bmp",
+      ".mp4",
+      ".webm",
+      ".mkv",
+      ".mov",
+      ".avi",
+      ".svg"
+    ]
+  }
+}

@@ -21,9 +21,14 @@ impl ReviewView {
         self.panel_offered() || (self.editor.is_none() && self.checks_enabled())
     }
 
+    /// Whether something goes beside the code: its checks, or the drawing of an SVG.
+    fn beside_offered(&self) -> bool {
+        self.svg_shown() || self.checks_offered()
+    }
+
     /// The view on show. Without something beside the code it is only the code.
     pub(super) fn shown_view(&self) -> View {
-        if self.checks_offered() {
+        if self.beside_offered() {
             self.view
         } else {
             View::Rust
@@ -63,7 +68,7 @@ impl ReviewView {
         let open = view == View::Both;
         // Still there while they slide out.
         let beside =
-            !stacked && !alone && self.checks_offered() && (open || self.layout.checks.sliding);
+            !stacked && !alone && self.beside_offered() && (open || self.layout.checks.sliding);
         div()
             .flex()
             .flex_1()
@@ -78,7 +83,7 @@ impl ReviewView {
             })
             // Before the handle, which covers the divider's line where they meet.
             .when(beside, |el| el.child(self.divider(Divider::Lean, cx)))
-            .when(!alone && self.checks_offered(), |el| {
+            .when(!alone && self.beside_offered(), |el| {
                 let toggle = |v: &mut Self, cx: &mut Context<Self>| v.toggle_checks(cx);
                 el.child(self.side_handle("toggle-checks", open, beside, stacked, toggle, cx))
             })
@@ -109,6 +114,9 @@ impl ReviewView {
     }
 
     fn checks(&self, stacked: bool, width: f32, cx: &mut Context<Self>) -> Div {
+        if self.svg_shown() {
+            return self.svg_panel(stacked, width, cx);
+        }
         if self.editor.is_some() || self.has_theorems() || self.current_category().is_some() {
             return self.lean(stacked, width, cx);
         }
