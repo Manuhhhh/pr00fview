@@ -412,14 +412,15 @@ impl ReviewView {
     pub(super) fn lsp_offer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (id, name, command, server) = self.lsp_offered()?;
         let installing = self.ext.installing.contains(id);
-        let button = |key: &'static str, label: &'static str| {
+        let button = |key: &'static str, label: &'static str, reply: Reply| {
             div()
                 .id(key)
                 .px(zpx(12.))
                 .line_height(zpx(26.))
                 .rounded(zpx(4.))
                 .border_1()
-                .border_color(rgb(ink::line()))
+                .text_color(rgb(reply.color()))
+                .border_color(rgb(reply.color()))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::selected())))
                 .child(label)
@@ -462,21 +463,25 @@ impl ReviewView {
                     false => row()
                         .gap(zpx(8.))
                         .child(
-                            button("lsp-offer-install", tr("Instalar", "Install")).on_click(
-                                cx.listener(move |v, _, _, cx| {
+                            button(
+                                "lsp-offer-install",
+                                tr("Instalar", "Install"),
+                                Reply::Accept,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
                                     // The command was on screen: this press is the second.
                                     v.ext.confirming = Some(yes.clone());
                                     v.install_tool(&yes, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
-                            button("lsp-offer-later", tr("Ahora no", "Not now")).on_click(
-                                cx.listener(move |v, _, _, cx| {
+                            button("lsp-offer-later", tr("Ahora no", "Not now"), Reply::Cancel)
+                                .on_click(cx.listener(move |v, _, _, cx| {
                                     v.lsp.declined.insert(no.clone());
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         ),
                 }),
         )

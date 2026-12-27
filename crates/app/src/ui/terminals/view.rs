@@ -347,16 +347,18 @@ impl ReviewView {
                     CloseAnswer::Cancel => (
                         "close-terminal-cancel",
                         tr("Cancelar", "Cancel"),
-                        ink::blue(),
+                        Reply::Cancel.color(),
                     ),
                     CloseAnswer::DontAskAgain => (
                         "close-terminal-always",
                         tr("No mostrar de nuevo", "Don't show again"),
                         ink::amber(),
                     ),
-                    CloseAnswer::Accept => {
-                        ("close-terminal-accept", tr("Aceptar", "Accept"), ink::red())
-                    }
+                    CloseAnswer::Accept => (
+                        "close-terminal-accept",
+                        tr("Aceptar", "Accept"),
+                        Reply::Accept.color(),
+                    ),
                 };
                 colored_button(id, label, color, self.close_place() == place)
                     .on_click(cx.listener(move |v, _, _, cx| v.answer_close(answer, cx)))

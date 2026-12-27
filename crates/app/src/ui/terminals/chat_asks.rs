@@ -234,9 +234,9 @@ impl ReviewView {
             let choices = ask.choices.iter().enumerate().map(|(place, choice)| {
                 let choice_id = choice.id.clone();
                 let color = if choice.allows {
-                    ink::amber()
+                    Reply::Accept.color()
                 } else {
-                    ink::blue()
+                    Reply::Cancel.color()
                 };
                 option(place, choice.name.clone(), "", color)
                     .on_click(cx.listener(move |v, _, _, _| v.answer(tab, id, choice_id.clone())))

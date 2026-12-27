@@ -1007,7 +1007,7 @@ impl ReviewView {
             "pr-cancel",
             Icon::Close,
             tr("Cancelar", "Cancel"),
-            ink::white(),
+            Reply::Cancel.color(),
             true,
         )
         .on_click(cx.listener(|v, _, _, cx| v.close_pull_form(cx)));
