@@ -163,6 +163,8 @@ pub struct Services {
     pub profiles: fn() -> io::Result<Vec<pr00fview_core::domain::profile::Profile>>,
     /// The file that holds them, written with examples when there is none. Blocking.
     pub profiles_file: fn() -> io::Result<PathBuf>,
+    /// The default profile as stored, empty for none.
+    pub default_profile: fn() -> io::Result<String>,
     /// Makes an edit of the profiles and saves it. Blocking.
     pub edit_profiles: fn(&pr00fview_core::domain::profile::Change) -> Edited,
     /// The models an agent announced last; empty when it never did. Blocking.

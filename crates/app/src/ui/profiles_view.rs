@@ -85,6 +85,8 @@ pub(super) struct Sheet {
     /// The name of the profile on the right; kept among those listed.
     chosen: String,
     pub(super) error: Option<String>,
+    /// Why the last edit failed, shown once the list is read again.
+    unsaved: Option<String>,
     loading: bool,
     /// An edit is being saved: another would be made from a stale list.
     busy: bool,
@@ -114,7 +116,7 @@ impl Sheet {
 }
 
 /// Whether the profile is listed for what was typed and the agent chosen to filter by.
-fn matches_search(profile: &Profile, typed: &str, agent: Option<Agent>) -> bool {
+pub(super) fn matches_search(profile: &Profile, typed: &str, agent: Option<Agent>) -> bool {
     if agent.is_some_and(|agent| profile.orchestrator.agent != agent) {
         return false;
     }
@@ -200,18 +202,46 @@ fn muted(text: impl Into<SharedString>) -> Div {
 }
 
 fn badge() -> Div {
-    div()
+    row()
         .flex_none()
+        .gap(zpx(4.))
         .px(zpx(6.))
         .rounded(zpx(4.))
         .border_1()
         .border_color(rgb(ink::blue()))
         .text_size(zpx(10.))
         .text_color(rgb(ink::blue()))
+        .child(sized_icon(Icon::Pin, ink::blue(), 0.7))
         .child(tr("predeterminado", "default"))
 }
 
-fn field(input: &Entity<Editor>) -> Div {
+/// The color that tells an agent apart, wherever a profile names it.
+pub(super) fn agent_color(agent: Agent) -> u32 {
+    match agent {
+        Agent::ClaudeCode => ink::amber(),
+        Agent::Codex => ink::green(),
+        Agent::OpenCode => ink::blue(),
+        Agent::Antigravity => ink::red(),
+        Agent::Pi => ink::slate(),
+    }
+}
+
+/// The mark of an agent in its color.
+pub(super) fn agent_mark(agent: Agent) -> AnyElement {
+    sized_icon(agent_icon(agent), agent_color(agent), 1.)
+}
+
+/// A button that shows what it does with an icon.
+fn marked(button: Stateful<Div>, mark: Icon, color: u32) -> Stateful<Div> {
+    button
+        .flex()
+        .items_center()
+        .gap(zpx(5.))
+        .flex_row_reverse()
+        .child(sized_icon(mark, color, 0.8))
+}
+
+pub(super) fn field(input: &Entity<Editor>) -> Div {
     div()
         .h(zpx(26.))
         .px(zpx(6.))
@@ -222,13 +252,16 @@ fn field(input: &Entity<Editor>) -> Div {
 }
 
 impl ReviewView {
+    /// A one-line field of the profile lists, which redraws as it is written.
+    pub(super) fn profile_input(cx: &mut Context<Self>) -> Entity<Editor> {
+        let input = cx.new(Editor::search_input);
+        cx.subscribe(&input, |_, _, _: &TextChanged, cx| cx.notify())
+            .detach();
+        input
+    }
+
     fn new_sheet(&mut self, cx: &mut Context<Self>) -> Sheet {
-        let input = |cx: &mut Context<Self>| {
-            let input = cx.new(Editor::search_input);
-            cx.subscribe(&input, |_, _, _: &TextChanged, cx| cx.notify())
-                .detach();
-            input
-        };
+        let input = |cx: &mut Context<Self>| Self::profile_input(cx);
         thread_local! {
             static OPENED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         }
@@ -238,6 +271,7 @@ impl ReviewView {
             profiles: Vec::new(),
             chosen: self.profile_in_use(),
             error: None,
+            unsaved: None,
             loading: true,
             busy: false,
             models: Vec::new(),
@@ -276,6 +310,7 @@ impl ReviewView {
             return;
         };
         sheet.loading = true;
+        let default = self.services.default_profile;
         let number = sheet.number;
         let (load, models) = (self.services.profiles, self.services.agent_models);
         let job = cx.background_executor().spawn(async move {
@@ -283,11 +318,14 @@ impl ReviewView {
             let models = Agent::ALL
                 .map(|agent| (agent, models(agent).unwrap_or_default()))
                 .to_vec();
-            (load(), models)
+            (load(), models, default())
         });
         cx.spawn(async move |this, cx| {
-            let (read, models) = job.await;
+            let (read, models, default) = job.await;
             this.update(cx, |v, cx| {
+                if let Ok(default) = default {
+                    set_stored(&default);
+                }
                 // Closed meanwhile.
                 if let Some(sheet) = &mut v.terminals.manage
                     && sheet.number == number
@@ -311,7 +349,7 @@ impl ReviewView {
         match read {
             Ok(profiles) => {
                 sheet.profiles = profiles;
-                sheet.error = None;
+                sheet.error = sheet.unsaved.take();
             }
             Err(e) => {
                 sheet.profiles.clear();
@@ -386,12 +424,18 @@ impl ReviewView {
         let (profiles, default) = match edited {
             Ok(edited) => edited,
             Err(failure) => {
+                // Part of it may be on disk: what is listed is read again.
+                let partly = matches!(failure, EditFailure::Io(_));
                 let why = match failure {
                     EditFailure::Refused(why) => refusal(why),
                     EditFailure::Io(e) => {
                         localize!("No se pudo guardar: {e}", "Could not save: {e}")
                     }
                 };
+                if partly && let Some(sheet) = &mut self.terminals.manage {
+                    sheet.unsaved = Some(why.clone());
+                    self.reload_profiles(cx);
+                }
                 match &mut self.terminals.manage {
                     Some(sheet) => sheet.error = Some(why),
                     None => self.notice = Some(why),
@@ -564,10 +608,14 @@ impl ReviewView {
             .child(muted(tr("En esta computadora", "On this computer")))
             .child(div().flex_1())
             .child(
-                small_button(
-                    "profiles-new",
-                    tr("+ Nuevo perfil", "+ New profile").into(),
-                    true,
+                marked(
+                    small_button(
+                        "profiles-new",
+                        tr("Nuevo perfil", "New profile").into(),
+                        true,
+                    ),
+                    Icon::Plus,
+                    ink::blue(),
                 )
                 .on_click(cx.listener(|v, _, window, cx| {
                     v.start_profile_name(Naming::New, window, cx);
@@ -635,12 +683,16 @@ impl ReviewView {
             let count = of_agent.filter(|p| p.orchestrator.agent == agent).count();
             let on = sheet.filter == Some(agent);
             (count > 0).then(|| {
-                small_button(
-                    SharedString::from(format!("profiles-filter-{}", agent.command())),
-                    format!("{} {count}", agent.name()),
-                    true,
+                marked(
+                    small_button(
+                        SharedString::from(format!("profiles-filter-{}", agent.command())),
+                        format!("{} {count}", agent.name()),
+                        true,
+                    ),
+                    agent_icon(agent),
+                    agent_color(agent),
                 )
-                .when(on, |el| el.border_color(rgb(ink::blue())))
+                .when(on, |el| el.border_color(rgb(agent_color(agent))))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(sheet) = &mut v.terminals.manage {
                         sheet.filter = (!on).then_some(agent);
@@ -660,6 +712,7 @@ impl ReviewView {
         let mut entry = |(at, profile): (usize, &Profile)| {
             let name = profile.name.clone();
             let model = profile.orchestrator.tuning.model.clone();
+            let (leads, works) = (profile.orchestrator.agent, profile.workers.agent);
             row()
                 .id(("profiles-entry", at))
                 .flex_none()
@@ -670,6 +723,8 @@ impl ReviewView {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(ink::hover())))
                 .when(sheet.chosen == name, |el| el.bg(rgb(ink::selected())))
+                .child(agent_mark(leads))
+                .children((works != leads).then(|| agent_mark(works)))
                 .child(
                     div()
                         .flex_1()
@@ -754,10 +809,14 @@ impl ReviewView {
         let on_screen = self.session_tab().is_some();
         let usable = on_screen && self.profile_in_use() != name;
         let used = name.clone();
-        let use_here = small_button(
-            "profile-use",
-            tr("Usar en esta sesión", "Use in this session").into(),
-            usable,
+        let use_here = marked(
+            small_button(
+                "profile-use",
+                tr("Usar en esta sesión", "Use in this session").into(),
+                usable,
+            ),
+            Icon::Check,
+            if usable { ink::blue() } else { ink::disabled() },
         )
         .when(usable, |el| {
             el.border_color(rgb(ink::blue()))
@@ -784,12 +843,13 @@ impl ReviewView {
             )
             .children(default.then(badge))
             .child(div().flex_1())
+            .child(self.default_button(&name, default, cx))
             .child(use_here)
             .child(
                 div().relative().child(more).children(
                     sheet
                         .more
-                        .then(|| dropdown(self.profile_actions(&name, default, cx))),
+                        .then(|| dropdown(self.profile_actions(&name, cx))),
                 ),
             );
         detail
@@ -798,50 +858,72 @@ impl ReviewView {
             .children(ROLES.map(|role| self.role_box(sheet, profile, role, cx)))
     }
 
-    fn profile_actions(&self, name: &str, default: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let renamed = name.to_owned();
-        let copied = name.to_owned();
+    fn default_button(&self, name: &str, default: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let chosen = (!default).then(|| name.to_owned());
-        let set_default = match default {
+        let label = match default {
             true => tr("Quitar como predeterminado", "Remove as default"),
             false => tr("Usar como predeterminado", "Set as default"),
         };
+        marked(
+            small_button("profile-default", label.into(), true),
+            Icon::Pin,
+            ink::amber(),
+        )
+        .on_click(
+            cx.listener(move |v, _, _, cx| v.edit_listed(Change::SetDefault(chosen.clone()), cx)),
+        )
+    }
+
+    fn profile_actions(&self, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let renamed = name.to_owned();
+        let copied = name.to_owned();
+        let entry = |id: &'static str, label: &'static str, mark: Icon, color: u32| {
+            menu_entry(id, label, true)
+                .flex()
+                .flex_row_reverse()
+                .items_center()
+                .justify_end()
+                .gap(zpx(8.))
+                .child(sized_icon(mark, color, 0.8))
+        };
         menu_panel("profile-actions")
             .child(
-                menu_entry("profile-rename", tr("Renombrar", "Rename"), true).on_click(
-                    cx.listener(move |v, _, window, cx| {
-                        v.start_profile_name(Naming::Rename(renamed.clone()), window, cx);
-                    }),
-                ),
+                entry(
+                    "profile-rename",
+                    tr("Renombrar", "Rename"),
+                    Icon::Edit,
+                    ink::blue(),
+                )
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    v.start_profile_name(Naming::Rename(renamed.clone()), window, cx);
+                })),
             )
             .child(
-                menu_entry("profile-duplicate", tr("Duplicar", "Duplicate"), true).on_click(
-                    cx.listener(move |v, _, window, cx| {
-                        v.start_profile_name(Naming::Duplicate(copied.clone()), window, cx);
-                    }),
-                ),
+                entry(
+                    "profile-duplicate",
+                    tr("Duplicar", "Duplicate"),
+                    Icon::Plus,
+                    ink::green(),
+                )
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    v.start_profile_name(Naming::Duplicate(copied.clone()), window, cx);
+                })),
             )
             .child(
-                menu_entry("profile-delete", tr("Eliminar", "Delete"), true).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        if let Some(sheet) = &mut v.terminals.manage {
-                            sheet.more = false;
-                            sheet.naming = None;
-                            sheet.deleting = true;
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
-            .child(
-                menu_entry("profile-default", set_default, true).on_click(cx.listener(
-                    move |v, _, _, cx| {
-                        if let Some(sheet) = &mut v.terminals.manage {
-                            sheet.more = false;
-                        }
-                        v.edit_listed(Change::SetDefault(chosen.clone()), cx);
-                    },
-                )),
+                entry(
+                    "profile-delete",
+                    tr("Eliminar", "Delete"),
+                    Icon::Trash,
+                    ink::red(),
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    if let Some(sheet) = &mut v.terminals.manage {
+                        sheet.more = false;
+                        sheet.naming = None;
+                        sheet.deleting = true;
+                        cx.notify();
+                    }
+                })),
             )
     }
 
@@ -954,7 +1036,14 @@ impl ReviewView {
             .rounded(zpx(6.))
             .border_1()
             .border_color(rgb(ink::line()))
-            .child(div().text_color(rgb(ink::white())).child(role.name()))
+            .border_l_2()
+            .border_color(rgb(agent_color(setup.agent)))
+            .child(
+                row()
+                    .gap(zpx(8.))
+                    .child(agent_mark(setup.agent))
+                    .child(div().text_color(rgb(ink::white())).child(role.name())),
+            )
             .child(line(tr("Agente", "Agent"), agent))
             .child(line(tr("Modelo", "Model"), model_part))
             .child(line(tr("Esfuerzo", "Effort"), effort_part))

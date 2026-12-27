@@ -354,6 +354,7 @@ fn main() {
         installed: verify_core::terminal::agents::installed,
         profiles: verify_core::profiles::load,
         profiles_file: verify_core::profiles::file,
+        default_profile: verify_core::profiles::default_name,
         edit_profiles: |change| {
             use verify_core::profiles::Failed;
             match verify_core::profiles::edit(change) {

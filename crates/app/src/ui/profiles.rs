@@ -2,11 +2,15 @@
 //! are read through the services; the window only remembers which one is selected.
 use std::cell::RefCell;
 
-use gpui::{Div, MouseButton, Pixels, Point, Window, div, prelude::*, rgb};
+use gpui::{
+    Div, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point, Window, div, prelude::*, rgb,
+};
 use pr00fview_core::domain::agent::{Agent, AiFeature};
 use pr00fview_core::domain::profile::{self, Profile, Setup};
 
 use super::ai::{self, Starter};
+use super::editor::Editor;
+use super::profiles_view::{agent_mark, field, matches_search};
 use super::settings::zpx;
 use super::style::*;
 use super::terminals::footer_button;
@@ -44,6 +48,18 @@ pub(super) fn stored() -> String {
 pub(super) struct Menu {
     at: Point<Pixels>,
     profiles: Vec<Profile>,
+    search: Entity<Editor>,
+    /// Where the keyboard goes back to.
+    back: Option<FocusHandle>,
+}
+
+impl Menu {
+    /// The profiles listed for what was written, with their place in the file.
+    fn listed(&self, cx: &gpui::App) -> impl Iterator<Item = (usize, &Profile)> {
+        let typed = self.search.read(cx).text().to_owned();
+        let profiles = self.profiles.iter().enumerate();
+        profiles.filter(move |(_, profile)| matches_search(profile, &typed, None))
+    }
 }
 
 /// Who orchestrates: the selected profile's, else the default agent, else Claude Code.
@@ -72,12 +88,20 @@ impl ReviewView {
         then: impl FnOnce(&mut Self, std::io::Result<Vec<Profile>>, &mut Window, &mut Context<Self>)
         + 'static,
     ) {
-        let load = self.services.profiles;
-        let job = cx.background_executor().spawn(async move { load() });
+        let (load, default) = (self.services.profiles, self.services.default_profile);
+        let job = cx
+            .background_executor()
+            .spawn(async move { (load(), default()) });
         cx.spawn_in(window, async move |this, cx| {
-            let read = job.await;
-            this.update_in(cx, |v, window, cx| then(v, read, window, cx))
-                .ok();
+            let (read, default) = job.await;
+            this.update_in(cx, |v, window, cx| {
+                // Another window may have renamed or changed it.
+                if let Ok(default) = default {
+                    set_stored(&default);
+                }
+                then(v, read, window, cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -164,6 +188,43 @@ impl ReviewView {
         .detach();
     }
 
+    pub(super) fn close_profile_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(back) = self
+            .terminals
+            .profile_menu
+            .take()
+            .and_then(|menu| menu.back)
+        {
+            window.focus(&back, cx);
+        }
+        cx.notify();
+    }
+
+    /// The keys while the list is open. `false` leaves the key to what is being searched.
+    pub(super) fn profile_menu_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(menu) = &self.terminals.profile_menu else {
+            return false;
+        };
+        let searching = menu.search.focus_handle(cx).is_focused(window);
+        match key {
+            "escape" => self.close_profile_menu(window, cx),
+            "enter" => {
+                let first = menu.listed(cx).next().map(|(_, p)| p.name.clone());
+                if let Some(name) = first {
+                    self.close_profile_menu(window, cx);
+                    self.select_profile(&name, cx);
+                }
+            }
+            _ => return !searching,
+        }
+        true
+    }
+
     /// The footer entry naming the selected profile; none with AI agents off.
     pub(super) fn profile_button(
         &self,
@@ -183,13 +244,21 @@ impl ReviewView {
             cx.listener(|v, event: &gpui::MouseDownEvent, window, cx| {
                 window.prevent_default();
                 let at = event.position;
-                v.with_profiles(window, cx, move |v, read, _, cx| {
+                v.with_profiles(window, cx, move |v, read, window, cx| {
                     // The menu opens anyway: it is where the file is fixed or left.
                     let profiles = read.unwrap_or_else(|e| {
                         v.profile_problem(e, cx);
                         Vec::new()
                     });
-                    v.terminals.profile_menu = Some(Menu { at, profiles });
+                    let search = Self::profile_input(cx);
+                    let back = window.focused(cx);
+                    window.focus(&search.focus_handle(cx), cx);
+                    v.terminals.profile_menu = Some(Menu {
+                        at,
+                        profiles,
+                        search,
+                        back,
+                    });
                     cx.notify();
                 });
             }),
@@ -201,44 +270,86 @@ impl ReviewView {
         let in_use = self.profile_in_use();
         let selected = profile::selected(&menu.profiles, &in_use).map(|p| p.name.clone());
         let entry = |entry: gpui::Stateful<Div>, on: bool| {
-            entry.flex_none().when(on, |el| el.bg(rgb(ink::selected())))
+            // The marks go before the name.
+            entry
+                .flex()
+                .flex_row_reverse()
+                .justify_end()
+                .items_center()
+                .gap(zpx(8.))
+                .flex_none()
+                .when(on, |el| el.bg(rgb(ink::selected())))
         };
         let none = entry(
             menu_entry("profile-none", tr("Sin perfil", "No profile"), true),
             selected.is_none(),
         )
-        .on_click(cx.listener(|v, _, _, cx| v.select_profile("", cx)));
-        let profiles = menu.profiles.iter().enumerate().map(|(at, profile)| {
+        .on_click(cx.listener(|v, _, window, cx| {
+            v.close_profile_menu(window, cx);
+            v.select_profile("", cx);
+        }));
+        let default = stored();
+        let profiles = menu.listed(cx).map(|(at, profile)| {
             let name = profile.name.clone();
             let chosen = selected.as_ref() == Some(&name);
-            entry(menu_entry(("profile", at), name.clone(), true), chosen)
-                .on_click(cx.listener(move |v, _, _, cx| v.select_profile(&name, cx)))
+            let (leads, works) = (profile.orchestrator.agent, profile.workers.agent);
+            let label = match name == default {
+                true => localize!("{name} (predeterminado)", "{name} (default)"),
+                false => name.clone(),
+            };
+            entry(menu_entry(("profile", at), label, true), chosen)
+                .children((works != leads).then(|| agent_mark(works)))
+                .child(agent_mark(leads))
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    v.close_profile_menu(window, cx);
+                    v.select_profile(&name, cx);
+                }))
         });
+        let profiles: Vec<_> = profiles.collect();
         let key = keys::hint(Command::NewOrchestrator);
-        let open = menu_entry(
-            "profile-open",
-            localize!("Nuevo orquestador{key}", "New orchestrator{key}"),
-            true,
+        let open = entry(
+            menu_entry(
+                "profile-open",
+                localize!("Nuevo orquestador{key}", "New orchestrator{key}"),
+                true,
+            ),
+            false,
         )
+        .child(sized_icon(Icon::Plus, ink::green(), 0.8))
         .on_click(cx.listener(|v, _, window, cx| {
-            v.terminals.profile_menu = None;
+            v.close_profile_menu(window, cx);
             v.open_orchestrator(window, cx);
         }));
-        let manage = menu_entry(
-            "profile-manage",
-            tr("Administrar perfiles…", "Manage profiles…"),
-            true,
+        let manage = entry(
+            menu_entry(
+                "profile-manage",
+                tr("Administrar perfiles…", "Manage profiles…"),
+                true,
+            ),
+            false,
         )
-        .on_click(cx.listener(|v, _, window, cx| v.open_manage_profiles(window, cx)));
+        .child(sized_icon(Icon::Settings, ink::blue(), 0.8))
+        .on_click(cx.listener(|v, _, window, cx| {
+            v.close_profile_menu(window, cx);
+            v.open_manage_profiles(window, cx);
+        }));
+        let search = row()
+            .flex_none()
+            .gap(zpx(8.))
+            .px(zpx(10.))
+            .pb(zpx(4.))
+            .child(sized_icon(Icon::Search, ink::muted(), 0.8))
+            .child(field(&menu.search).flex_1());
         let panel = menu_panel("profile-menu")
             .max_h(self.nav.look.window.height * 0.8)
             .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|v, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                v.terminals.profile_menu = None;
-                cx.notify();
+                v.close_profile_menu(window, cx);
             }))
+            .w(zpx(260.))
+            .child(search)
             .child(none)
             .children(profiles)
             .child(div().h(zpx(1.)).my(zpx(4.)).bg(rgb(ink::line())))

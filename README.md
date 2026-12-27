@@ -561,13 +561,15 @@ A profile says which agent, model and effort an orchestrator runs, and which its
 you can switch between, say, a cheap setup and a mixed one. The button at the left of the footer names
 the one in use (**Profile: …**, or **No profile**): press it to choose another, to open a **New
 orchestrator** (**Ctrl+Shift+O**), an integrated chat with the orchestrator of that profile, or to
-**Manage profiles…**. A choice applies to the session on screen; with none on screen it sets the default.
+**Manage profiles…**. Write in the box above the list to search by name, model or effort; **Enter**
+chooses the first one found. A choice applies to the session on screen; with none on screen it sets the default.
 
 **Manage profiles** lists the profiles of this computer, the one in use first, with a search over name,
 model and effort and a filter by the agent of the orchestrator. The one chosen shows the agent, model
 and effort of its orchestrator and of its workers, and each change is saved at once. **Use in this
-session** applies it to the session on screen; **⋯** renames, duplicates, deletes (after asking) or sets
-it as the default. Renaming a profile moves every session that had the old name to the new one.
+session** applies it to the session on screen; **Set as default** (or **Remove as default**) chooses
+what new sessions take; **⋯** renames, duplicates or deletes it (after asking). Each agent has its own
+icon and color. Renaming a profile moves every session that had the old name to the new one.
 
 Models and effort levels are those each agent announced last; when none is known, write the name and
 press **Enter** or **Save**. **Last chosen** leaves it unset. The profiles are kept in

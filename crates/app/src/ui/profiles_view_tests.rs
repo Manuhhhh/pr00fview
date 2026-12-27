@@ -235,3 +235,26 @@ fn choices_come_from_the_catalog_and_keep_what_is_stored() {
     );
     assert!(effort_choices(&[model("c", &[])], Some("c"), None).is_empty());
 }
+
+#[test]
+fn reading_the_list_takes_the_default_another_window_left() {
+    gpui_platform::headless().run(|cx| {
+        let mut services = services_with(
+            Arc::new(|_| Err(std::io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        services.default_profile = || Ok("Thrifty".into());
+        set_stored("Cheap");
+        let view = cx.new(|cx| test_view(services, Path::new("profiles"), vec![], cx));
+        view.update(cx, |v, cx| {
+            v.show_profiles(Ok(vec![profile("Cheap")]), cx);
+            v.reload_profiles(cx);
+        });
+        stop_after(cx, 200, move |_| {
+            let _alive = view;
+            assert_eq!(stored(), "Thrifty");
+        });
+    });
+}

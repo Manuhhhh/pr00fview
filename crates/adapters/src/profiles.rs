@@ -79,6 +79,16 @@ fn active_in(config: &Path) -> io::Result<Option<Profile>> {
         .map_err(|_| io::ErrorKind::NotFound.into())
 }
 
+/// The name of the default profile, empty for none. Another window may have changed it.
+/// Blocking.
+pub fn default_name() -> io::Result<String> {
+    match fs::read_to_string(config_dir()?.join("pr00fview").join(SELECTED)) {
+        Ok(stored) => Ok(stored.trim().to_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The file to edit, written with examples when there is none. Blocking.
 pub fn file() -> io::Result<PathBuf> {
     file_with_examples(&config_dir()?)
@@ -220,22 +230,40 @@ fn replace(file: &Path, text: &str) -> io::Result<()> {
 /// The folder, in the user's state folder, of the profile each session keeps.
 pub(crate) const SESSION_PROFILES: &str = "pr00fview/session-profiles";
 
-/// Gives every session that kept the profile `from` the name `to`, in every list.
+/// Gives every session that kept the profile `from` the name `to`, in every list. One that
+/// cannot be moved does not stop the others: the first failure is told once all were tried.
 fn rename_sessions_in(state: &Path, from: &str, to: &str) -> io::Result<()> {
     let lists = match fs::read_dir(state.join(SESSION_PROFILES)) {
         Ok(lists) => lists,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    let rename = |file: &Path| match fs::read_to_string(file) {
+        Ok(kept) if kept.trim() == from => write_private(file, to.as_bytes()),
+        // A tab closed meanwhile keeps nothing.
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let mut failed = None;
     for list in lists {
-        for session in fs::read_dir(list?.path())? {
-            let file = session?.path();
-            if fs::read_to_string(&file)?.trim() == from {
-                write_private(&file, to.as_bytes())?;
+        let list = list?.path();
+        if !list.is_dir() {
+            continue;
+        }
+        match fs::read_dir(&list) {
+            Ok(sessions) => {
+                for session in sessions {
+                    if let Err(e) = session.and_then(|s| rename(&s.path())) {
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+            Err(e) => {
+                failed.get_or_insert(e);
             }
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// Writes into `entry` what differs between `before` and `after`, leaving the rest.
@@ -348,6 +376,24 @@ mod tests {
         assert_eq!(kept("a", "1"), "Thrifty");
         assert_eq!(kept("a", "2"), "Other");
         assert_eq!(kept("b", "7"), "Thrifty");
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_moved_does_not_leave_the_others_behind() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join(SESSION_PROFILES);
+        for list in ["a", "b", "c"] {
+            fs::create_dir_all(root.join(list)).unwrap();
+            fs::write(root.join(list).join("1"), "Cheap").unwrap();
+        }
+        // Neither a folder where a session's file goes nor a stray file is a session.
+        fs::create_dir(root.join("b").join("2")).unwrap();
+        fs::write(root.join("stray"), "Cheap").unwrap();
+        assert!(rename_sessions_in(state.path(), "Cheap", "Thrifty").is_err());
+        for list in ["a", "b", "c"] {
+            let kept = fs::read_to_string(root.join(list).join("1")).unwrap();
+            assert_eq!(kept, "Thrifty", "{list}");
+        }
     }
 
     #[test]
