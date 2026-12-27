@@ -694,6 +694,7 @@ impl ReviewView {
         for id in settings::COLORED {
             settings::set_coloring(id, self.active(id));
         }
+        self.media_apply_activation(cx);
         self.reload_moved(cx);
         self.schedule_highlight_after(std::time::Duration::ZERO, cx);
         self.reload_git(cx);
@@ -1166,6 +1167,10 @@ impl ReviewView {
                 _ if n.id == DOTENV => tr(
                     "Archivos .env con sus valores ocultos",
                     ".env files with their values hidden",
+                ),
+                _ if n.id == super::media::EXTENSION => tr(
+                    "Imágenes y videos, y el dibujo de un SVG junto a su texto",
+                    "Images and videos, and the drawing of an SVG beside its text",
                 ),
                 "viewer" => tr(
                     "Archivos .md con formato, desde el pie",

@@ -142,6 +142,7 @@ pub fn built_in() -> Vec<(&'static str, IconSet)> {
         built_in!("dotenv", "file.svg"),
         built_in!("docker", "logo.svg"),
         built_in!("markdown", "logo.svg"),
+        built_in!("media", "logo.svg"),
         built_in!("sql", "logo.svg"),
         built_in!("lean"),
         built_in!("aeneas-lean"),

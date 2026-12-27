@@ -38,6 +38,12 @@ fn every_built_in_integration_is_declared_under_the_id_it_already_uses() {
         ("dotenv", ".env", "coloring", ".env"),
         ("docker", "Docker", "coloring", "Dockerfile"),
         ("markdown", "Markdown", "viewer", ".md .markdown"),
+        (
+            "media",
+            "Media",
+            "viewer",
+            ".png .jpg .jpeg .gif .webp .bmp .mp4 .webm .mkv .mov .avi .svg",
+        ),
         ("sql", "SQL", "panel", ""),
         ("file-icons", "File icons", "icons", ""),
         ("monochrome", "Monochrome", "palette", ""),
