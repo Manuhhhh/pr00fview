@@ -179,3 +179,36 @@ fn one_list_of_extensions_takes_the_room_and_gives_it_back() {
         assert_eq!(v.ext.expanded(), None);
     });
 }
+
+#[test]
+fn the_search_of_the_keys_finds_by_name_or_by_assigned_key() {
+    use Command::*;
+    with_window(|v, w, cx| {
+        let listed = keys::listed;
+        assert_eq!(listed("  "), Command::ALL);
+        assert_eq!(listed("key:"), Command::ALL);
+        let named = listed("TERMINAL");
+        assert!(named.contains(&NewTerminal) && named.contains(&TerminalCopy));
+        assert!(!named.contains(&Save));
+        assert!(listed("qwerty").is_empty());
+        assert!(!listed("key:ctrl+cmd+a").contains(&SelectAll));
+
+        for query in ["key:ctrl+shift+t", "Key: Ctrl-Shift-T", "key:shift ctrl t"] {
+            assert_eq!(listed(query), [NewTerminal], "{query}");
+        }
+        // A key is a whole one: the `t` of `ctrl` or `shift` is not it.
+        assert_eq!(listed("key:t"), [NewTab, NewTerminal]);
+        assert_eq!(listed("key:f12"), [GoToDefinition]);
+        assert!(listed("key:ctrl++").contains(&ZoomIn));
+        let third = listed("key:ctrl+3");
+        assert!(third.contains(&PickFile) && !third.contains(&PickTab));
+        assert!(listed("key:space+e").contains(&GoToFile));
+
+        // It follows what was chosen.
+        v.show_settings(cx);
+        v.await_keys(NewTerminal, w, cx);
+        press("ctrl-alt-j", v, w, cx);
+        assert_eq!(listed("key:ctrl+alt+j"), [NewTerminal]);
+        assert!(listed("key:ctrl+shift+t").is_empty());
+    });
+}
