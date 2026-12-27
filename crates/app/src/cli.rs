@@ -5,13 +5,13 @@
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> |
-//! command set <label> <command> [--overrides] [--kind <category>] | command run <label> [--wait] | command stop <number> |
+//! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait] [-- <args...>] | command stop <number> |
 //! command list [--all] | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test|debug] | command run <label> [--wait] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait] [-- <args...>] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -74,6 +74,7 @@ pub enum CommandMode {
         label: String,
         command: String,
         overrides: bool,
+        allow_args: bool,
         /// The button that lists it; `None`: the one its label names, if any.
         kind: Option<Kind>,
     },
@@ -81,6 +82,7 @@ pub enum CommandMode {
         label: String,
         /// Until the command ends.
         wait: bool,
+        args: Vec<String>,
     },
     Stop(u64),
     List {
@@ -207,10 +209,12 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
     let said = |text: &String| !text.trim().is_empty();
     match args {
         [set, label, command, flags @ ..] if set == "set" && said(label) && said(command) => {
+            let mut allow_args = false;
             let (mut overrides, mut kind) = (false, None);
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match flag.as_str() {
+                    "--allow-args" if !allow_args => allow_args = true,
                     "--overrides" if !overrides => overrides = true,
                     "--kind" if kind.is_none() => kind = Some(category(flags.next()?)?),
                     _ => return None,
@@ -220,17 +224,25 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
                 label: label.clone(),
                 command: command.clone(),
                 overrides,
+                allow_args,
                 kind,
             })
         }
         [run, label, flags @ ..] if run == "run" && said(label) => {
-            let wait = match flags {
-                [] => false,
-                [flag] if flag == "--wait" => true,
+            let (wait, rest) = match flags {
+                [flag, rest @ ..] if flag == "--wait" => (true, rest),
+                _ => (false, flags),
+            };
+            let args = match rest {
+                [] => Vec::new(),
+                [separator, args @ ..] if separator == "--" => args.to_vec(),
                 _ => return None,
             };
-            let label = label.clone();
-            Some(CommandMode::Run { label, wait })
+            Some(CommandMode::Run {
+                label: label.clone(),
+                wait,
+                args,
+            })
         }
         [stop, id] if stop == "stop" => Some(CommandMode::Stop(id.parse().ok()?)),
         [list] if list == "list" => Some(CommandMode::List { all: false }),
@@ -486,11 +498,40 @@ mod tests {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides,
+                allow_args: false,
                 kind: None,
             })
         };
         let set = ["--agents", "command", "set", "test", "make test"];
         assert_eq!(parsed(&set), declared(false));
+        assert_eq!(
+            parsed(&[&set[..], &["--allow-args"]].concat()),
+            asked(CommandMode::Set {
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                allow_args: true,
+                kind: None,
+            })
+        );
+        assert_eq!(
+            parsed(&[&set[..], &["--allow-args", "--allow-args"]].concat()),
+            None
+        );
+        assert_eq!(
+            parsed(&[
+                "--agents", "command", "run", "test", "--wait", "--", "--wait", "", "a b", "--"
+            ]),
+            asked(CommandMode::Run {
+                label: "test".into(),
+                wait: true,
+                args: argv(&["--wait", "", "a b", "--"])
+            })
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "run", "test", "extra"]),
+            None
+        );
         assert_eq!(
             parsed(&[&set[..], &["--overrides"]].concat()),
             declared(true)
@@ -503,6 +544,7 @@ mod tests {
                     label: "test".into(),
                     command: "make test".into(),
                     overrides: true,
+                    allow_args: false,
                     kind: Some(Kind::of(kind)),
                 })
             );
@@ -519,7 +561,8 @@ mod tests {
             parsed(&["--agents", "command", "run", "test"]),
             asked(CommandMode::Run {
                 label: "test".into(),
-                wait: false
+                wait: false,
+                args: vec![],
             })
         );
         assert_eq!(

@@ -53,6 +53,27 @@ pub enum CommandAction {
         folder: PathBuf,
         label: String,
     },
+    /// Approval includes permission to append arbitrary literal arguments.
+    ApproveWithArgs {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        overrides: bool,
+        kind: Kind,
+    },
+    /// A command the user wrote in a window: declared and approved at once.
+    AddWithArgs {
+        folder: PathBuf,
+        label: String,
+        command: String,
+        kind: Kind,
+    },
+    RunWithArgs {
+        command: String,
+        args: Vec<String>,
+        folder: PathBuf,
+        label: String,
+    },
     Stop(u64),
     Remove(u64),
     Limit(Limit),

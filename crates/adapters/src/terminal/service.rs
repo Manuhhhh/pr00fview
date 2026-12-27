@@ -91,6 +91,7 @@ struct Client {
     /// Capabilities of this particular window, absent in older greetings.
     confirm_worker: bool,
     command_kinds: bool,
+    command_args: bool,
     published: Instant,
 }
 
@@ -397,6 +398,7 @@ impl Service {
                 window: false,
                 confirm_worker: false,
                 command_kinds: false,
+                command_args: false,
                 published: Instant::now() - FRAME,
             },
         );
@@ -455,6 +457,7 @@ impl Service {
                     client.greeted = version == wire::VERSION;
                     client.list = list.to_string();
                     client.confirm_worker = message["confirm_worker"] == true;
+                    client.command_args = message["command_args"] == true;
                     client.command_kinds = message["command_kinds"] == true;
                     self.post(id, wire::welcome());
                 }
@@ -465,7 +468,7 @@ impl Service {
             return;
         }
         let list = client.list.clone();
-        if let Some(question) = agents::decode_question(message) {
+        if let Some(question) = agents::decode_question(message, client.command_args) {
             let answer = self.answer(&list, question);
             self.post(id, answer);
             return;
@@ -482,14 +485,27 @@ impl Service {
             // Only a client that said it is a window approves. Nothing checks that it is one:
             // any program of the user can say so, so this is not a sandbox.
             Command::Commands(action) if window => {
-                let legacy = !client.command_kinds && message.get("kind").is_none();
-                if let CommandAction::Approve { kind, .. } = &action
+                let supports_args = client.command_args;
+                if !supports_args
+                    && matches!(
+                        action,
+                        CommandAction::ApproveWithArgs { .. }
+                            | CommandAction::RunWithArgs { .. }
+                            | CommandAction::AddWithArgs { .. }
+                    )
+                {
+                    return;
+                }
+                let legacy =
+                    !client.command_kinds && message.get("kind").is_none() && !supports_args;
+                if let CommandAction::Approve { kind, .. }
+                | CommandAction::ApproveWithArgs { kind, .. } = &action
                     && !legacy
                     && message["kind"] != kind.name()
                 {
                     return;
                 }
-                self.command_action(action, legacy);
+                self.command_action(action, legacy, supports_args);
             }
             Command::Commands(_) => {}
             // Command lines may hold what only the user should read, as `status` gives an

@@ -807,11 +807,28 @@ fn plain(folder: PathBuf) -> PathBuf {
     }
 }
 
-pub fn command_set(label: &str, line: &str, overrides: bool, kind: Option<Kind>) -> i32 {
+pub fn command_set(
+    label: &str,
+    line: &str,
+    overrides: bool,
+    kind: Option<Kind>,
+    allow_args: bool,
+) -> i32 {
+    if allow_args && !pr00fview_core::domain::commands::accepts_args(line) {
+        eprintln!(
+            "pr00fview: --allow-args requires a simple executable and fixed words without shell syntax"
+        );
+        return 2;
+    }
+    let declare = if allow_args {
+        agents::declare_with_args
+    } else {
+        agents::declare
+    };
     let env = std::env::vars_os().collect();
     let done = command_folder()
         .map_err(Error::Io)
-        .and_then(|folder| agents::declare(&env, &folder, label, line, overrides, kind));
+        .and_then(|folder| declare(&env, &folder, label, line, overrides, kind));
     match done {
         Ok(id) => {
             println!(
@@ -825,7 +842,11 @@ pub fn command_set(label: &str, line: &str, overrides: bool, kind: Option<Kind>)
     }
 }
 
-pub fn command_run(label: &str, wait: bool) -> i32 {
+pub fn command_run(label: &str, wait: bool, args: &[String]) -> i32 {
+    if !pr00fview_core::domain::commands::valid_args(args) {
+        eprintln!("pr00fview: at most 128 visible single-line arguments and 1024 characters total");
+        return 2;
+    }
     let env = std::env::vars_os().collect();
     let done = command_folder().map_err(Error::Io).and_then(|folder| {
         // Looked at first: an earlier outcome is not that of this run.
@@ -833,7 +854,12 @@ pub fn command_run(label: &str, wait: bool) -> i32 {
             true => Before::of(agents::listed(&env)?),
             false => Before::default(),
         };
-        Ok((agents::run_command(&env, &folder, label)?, before))
+        let id = if args.is_empty() {
+            agents::run_command(&env, &folder, label)?
+        } else {
+            agents::run_command_with_args(&env, &folder, label, args)?
+        };
+        Ok((id, before))
     });
     match done {
         Ok((id, before)) if wait => wait_command(&env, id, &before),
@@ -940,6 +966,17 @@ fn listing(entries: &[CommandEntry]) -> String {
             declared.folder.display(),
             declared.command
         );
+        if declared.allow_args {
+            out.push_str("   accepts arguments after --\n");
+            if entry.run.is_some() || declared.last.is_some() {
+                let which = if entry.run.is_some() {
+                    "current"
+                } else {
+                    "last"
+                };
+                let _ = writeln!(out, "   {which} arguments: {:?}", declared.args);
+            }
+        }
         let approval = match declared.approved {
             true => "approved",
             false => "waits for the user to approve it in Pr00fview",
@@ -1231,7 +1268,7 @@ fn explain(error: &Error) -> String {
             }
             Refused::InvalidCommand => {
                 "a label is up to 40 characters and a command up to 300, each on one line with \
-                 nothing hidden in it"
+                 nothing hidden in it. Extra arguments require --allow-args"
             }
             Refused::TooManyCommands => {
                 "no more commands can be declared; the user removes them in Pr00fview"
@@ -1663,6 +1700,8 @@ mod brief_tests {
     fn entry(approved: bool, run: Option<Progress>) -> CommandEntry {
         CommandEntry {
             declaration: Declaration {
+                allow_args: false,
+                args: vec![],
                 id: 3,
                 folder: "/w/a".into(),
                 label: "test".into(),
