@@ -109,6 +109,8 @@ pub(super) struct Report {
     text: Option<String>,
     /// Its arrival reached whoever it waits for.
     told: super::integrated::Notice,
+    /// A question of the chat it is for held it back.
+    waited: bool,
 }
 
 impl Report {
@@ -617,6 +619,7 @@ impl Service {
             folder: worker.folder.clone(),
             text: None,
             told: Default::default(),
+            waited: false,
         });
     }
 
@@ -647,6 +650,7 @@ impl Service {
             folder,
             text: Some(clean(text)),
             told: Default::default(),
+            waited: false,
         });
         Ok(())
     }
@@ -664,6 +668,7 @@ impl Service {
             // A chat takes it during its turn too; a terminal only once it is over.
             let chat = self.agents.get(&name);
             if !chat.map_or_else(|| self.idle(&name), |held| held.accepts_notice()) {
+                self.reports[index].waited |= chat.is_some_and(|held| held.asks());
                 continue;
             }
             // Kept untold: turned on again, it is told.
@@ -678,7 +683,7 @@ impl Service {
             }
             let told = self.reports[index].told.clone();
             if self.agents.contains_key(&name) {
-                self.notify_chat(&name, line, told);
+                self.notify_chat(&name, line, told, !self.reports[index].waited);
             } else if self.submit(&name, &line, None) {
                 told.set(true);
             }

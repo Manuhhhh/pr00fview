@@ -4733,7 +4733,7 @@ fn a_prompt_for_a_workers_chat_asks_before_it_leaves() {
                         tab,
                         text: "interrupt".into(),
                     });
-                    assert_eq!(answers.asked(), [prompt.clone()]);
+                    assert_eq!(answers.asked(), std::slice::from_ref(&prompt));
 
                     input.update(cx, |input, cx| input.type_text("interrupt", cx));
                     v.send_now(cx);

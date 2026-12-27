@@ -19,8 +19,8 @@ use pr00fview_core::{
 };
 use std::{
     cell::Cell,
-    rc::Rc,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, PoisonError},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -119,7 +119,15 @@ impl Integrated {
         !self.defer
             && self.pending.is_none()
             && self.conversation.can_steer()
-            && self.session.as_ref().is_some_and(|s| self.acknowledges || s.steers())
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| self.acknowledges || s.steers())
+    }
+
+    /// A question or a permission waits for the user.
+    pub(super) fn asks(&self) -> bool {
+        !self.conversation.asks.is_empty()
     }
 
     /// Notices never enter the editable queue or pass a queued command.
@@ -127,7 +135,9 @@ impl Integrated {
         self.conversation.queued.is_empty() && (self.ready() || self.can_steer())
     }
 
-    fn steer(&mut self, text: String, notice: Option<Notice>) {
+    /// `arrived`: the message just came in. One that had to wait moves no command aside:
+    /// the user may only now have allowed it.
+    fn steer(&mut self, text: String, notice: Option<Notice>, arrived: bool) {
         let Some(session) = &self.session else {
             return;
         };
@@ -144,7 +154,7 @@ impl Integrated {
         } else {
             // Claude reads even a late line as a new turn and announces Resumed.
             // Sending it again at Stopped would duplicate it.
-            if self.agent == Agent::ClaudeCode && self.conversation.runs_command() {
+            if arrived && self.agent == Agent::ClaudeCode && self.conversation.runs_command() {
                 session.background();
             }
             self.conversation.record_steer(text);
@@ -188,13 +198,19 @@ impl Integrated {
         self.conversation.apply(event);
     }
 
-    fn dispatch(&mut self) {
+    fn dispatch(&mut self, arrived: bool) {
         if self.ready() {
-            if let Some(text) = self.first.take().or_else(|| self.conversation.next_queued()) {
+            if let Some(text) = self
+                .first
+                .take()
+                .or_else(|| self.conversation.next_queued())
+            {
                 self.say(&text);
             }
-        } else if self.can_steer() && let Some(text) = self.conversation.take_steer() {
-            self.steer(text, None);
+        } else if self.can_steer()
+            && let Some(text) = self.conversation.take_steer()
+        {
+            self.steer(text, None, arrived);
         }
     }
 
@@ -211,7 +227,7 @@ impl Integrated {
         } else if !self.conversation.queue(text) {
             return false;
         }
-        self.dispatch();
+        self.dispatch(true);
         self.conversation.queued.is_empty() && self.pending.is_none()
     }
 
@@ -255,8 +271,11 @@ impl Integrated {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.live() && self.session.is_some() && self.pending.is_none()
-            && self.conversation.asks.is_empty() && self.conversation.phase == Phase::Ready
+        self.live()
+            && self.session.is_some()
+            && self.pending.is_none()
+            && self.conversation.asks.is_empty()
+            && self.conversation.phase == Phase::Ready
     }
 
     /// Answers for the user, in yolo mode or with everything allowed. True when it did.
@@ -281,7 +300,10 @@ impl Integrated {
     }
 
     pub(super) fn activity(&self) -> Option<Activity> {
-        if self.pending.is_some() && self.conversation.phase == Phase::Ready && self.conversation.asks.is_empty() {
+        if self.pending.is_some()
+            && self.conversation.phase == Phase::Ready
+            && self.conversation.asks.is_empty()
+        {
             return Some(Activity::Working);
         }
         self.conversation.activity()
@@ -369,7 +391,7 @@ impl Service {
                 let name = (list.into(), tab);
                 if let Some(held) = self.agents.get_mut(&name) {
                     held.conversation.reclaim();
-                    held.dispatch();
+                    held.dispatch(false);
                     self.redraw(&name);
                 }
             }
@@ -378,7 +400,7 @@ impl Service {
                 if let Some(held) = self.agents.get_mut(&name)
                     && held.conversation.unqueue(at, &text)
                 {
-                    held.dispatch();
+                    held.dispatch(false);
                     self.redraw(&name);
                 }
             }
@@ -430,7 +452,7 @@ impl Service {
         }
         held.conversation.options.mode = Some(mode);
         held.grant(all);
-        held.dispatch();
+        held.dispatch(false);
         self.changed(name, before);
     }
 
@@ -477,7 +499,7 @@ impl Service {
             };
             let before = held.presence();
             if held.grant(all) {
-                held.dispatch();
+                held.dispatch(false);
                 self.changed(&name, before);
             }
         }
@@ -793,7 +815,7 @@ impl Service {
     }
 
     /// Send a fixed line once. The caller retains the notice until accepted or read.
-    pub(super) fn notify_chat(&mut self, name: &Name, line: String, told: Notice) {
+    pub(super) fn notify_chat(&mut self, name: &Name, line: String, told: Notice, arrived: bool) {
         let Some(held) = self.agents.get_mut(name).filter(|h| h.accepts_notice()) else {
             return;
         };
@@ -801,7 +823,7 @@ impl Service {
         if held.ready() {
             told.set(held.say(&line));
         } else {
-            held.steer(line, Some(told));
+            held.steer(line, Some(told), arrived);
         }
         self.changed(name, before);
     }
@@ -839,7 +861,7 @@ impl Service {
         let before = held.presence();
         if let Some(session) = &held.session {
             act(&mut held.conversation, session.as_ref());
-            held.dispatch();
+            held.dispatch(false);
         }
         self.changed(name, before);
     }
@@ -885,7 +907,7 @@ impl Service {
         held.conversation.stamp(seconds());
         // Granted before anyone is told it waits.
         held.grant(all);
-        held.dispatch();
+        held.dispatch(false);
         if held.conversation.phase == Phase::Over {
             held.first = None;
             held.session = None;

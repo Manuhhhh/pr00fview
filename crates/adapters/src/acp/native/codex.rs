@@ -204,9 +204,11 @@ impl Codex {
     }
 
     fn steer(&mut self, text: String) -> Vec<Action> {
-        let Some(turn) = self.turn.as_mut().filter(|t| {
-            !t.cancelling && t.waiting.is_none() && self.steering.is_none()
-        }) else {
+        let Some(turn) = self
+            .turn
+            .as_mut()
+            .filter(|t| !t.cancelling && t.waiting.is_none() && self.steering.is_none())
+        else {
             return vec![Action::Tell(Happened::Steered(false))];
         };
         if turn.id.is_empty() {
@@ -231,11 +233,17 @@ impl Codex {
         if turn.cancelling {
             return Ok(vec![self.interrupt()]);
         }
-        Ok(turn.waiting.take().map_or_else(Vec::new, |text| self.steer(text)))
+        Ok(turn
+            .waiting
+            .take()
+            .map_or_else(Vec::new, |text| self.steer(text)))
     }
 
     fn ready() -> [Action; 2] {
-        [Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]
+        [
+            Action::Tell(Happened::Steering),
+            Action::Tell(Happened::Ready),
+        ]
     }
 
     fn discovery(&mut self, method: &str, v: &Value) -> Vec<Action> {
@@ -863,7 +871,14 @@ mod tests {
             |a| matches!(a,Action::Tell(Happened::Catalog{models,commands})
             if models.len()==2 && models[0].id=="preferred" && commands.is_empty())
         ));
-        assert!(matches!(&events[..], [.., Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]));
+        assert!(matches!(
+            &events[..],
+            [
+                ..,
+                Action::Tell(Happened::Steering),
+                Action::Tell(Happened::Ready)
+            ]
+        ));
         assert_eq!(prompt(&mut c)["threadId"], "th");
     }
 
@@ -944,7 +959,14 @@ mod tests {
             model:false,effort:false,why}), Action::Send(v)]
             if why.contains("not available") && v["method"]=="skills/list"));
         let ready = receive(&mut c, json!({"id":4,"result":{"data":[]}}));
-        assert!(matches!(&ready[..], [.., Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]));
+        assert!(matches!(
+            &ready[..],
+            [
+                ..,
+                Action::Tell(Happened::Steering),
+                Action::Tell(Happened::Ready)
+            ]
+        ));
         let refused = c.handle(Input::Tune(Some("missing".into()), None)).unwrap();
         assert!(matches!(
             &refused[..],
@@ -960,7 +982,13 @@ mod tests {
     fn starting() -> Codex {
         let mut c = initialized();
         let ready = receive(&mut c, json!({"id":2,"result":{"thread":{"id":"th"}}}));
-        assert!(matches!(&ready[..], [Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]));
+        assert!(matches!(
+            &ready[..],
+            [
+                Action::Tell(Happened::Steering),
+                Action::Tell(Happened::Ready)
+            ]
+        ));
         let ask = c.handle(Input::Prompt("hello".into())).unwrap();
         assert!(
             matches!(&ask[..], [Action::Send(v)] if v["params"]["input"][0]["text"] == "hello")
@@ -983,25 +1011,38 @@ mod tests {
         for notification_first in [true, false] {
             let mut c = starting();
             assert!(steer(&mut c).is_empty());
-            let started = json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t"}}});
+            let started =
+                json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t"}}});
             let result = json!({"id":3,"result":{"turn":{"id":"t"}}});
-            let (first, second) = if notification_first { (started, result) } else { (result, started) };
-            assert!(matches!(&receive(&mut c, first)[..], [Action::Send(v)] if *v == json!({
-                "method":"turn/steer","id":4,"params":{
-                    "threadId":"th","expectedTurnId":"t",
-                    "input":[{"type":"text","text":"more","text_elements":[]}]
-                }
-            })));
+            let (first, second) = if notification_first {
+                (started, result)
+            } else {
+                (result, started)
+            };
+            assert!(
+                matches!(&receive(&mut c, first)[..], [Action::Send(v)] if *v == json!({
+                    "method":"turn/steer","id":4,"params":{
+                        "threadId":"th","expectedTurnId":"t",
+                        "input":[{"type":"text","text":"more","text_elements":[]}]
+                    }
+                }))
+            );
             assert!(receive(&mut c, second).is_empty());
             let ack = json!({"id":4,"result":{"turnId":"t"}});
-            assert!(matches!(&receive(&mut c, ack.clone())[..], [Action::Tell(Happened::Steered(true))]));
+            assert!(matches!(
+                &receive(&mut c, ack.clone())[..],
+                [Action::Tell(Happened::Steered(true))]
+            ));
             assert!(receive(&mut c, ack).is_empty());
         }
     }
 
     #[test]
     fn steering_without_a_turn_is_rejected() {
-        assert!(matches!(&steer(&mut Codex::default())[..], [Action::Tell(Happened::Steered(false))]));
+        assert!(matches!(
+            &steer(&mut Codex::default())[..],
+            [Action::Tell(Happened::Steered(false))]
+        ));
     }
 
     #[test]

@@ -3214,6 +3214,9 @@ if os.path.basename(__file__) == "claude":
                     "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}}})
                 # Nothing else reaches it while it waits for the permission.
                 assert receive()["response"]["response"]["behavior"] == "allow"
+                # A test that queued something: it is written as soon as that is answered.
+                if os.path.exists(os.path.join(folder, "late")):
+                    more = receive()["message"]["content"]
             else:
                 message = receive()
                 assert message["type"] == "user" and message["message"]["role"] == "user"
@@ -3222,7 +3225,7 @@ if os.path.basename(__file__) == "claude":
                     assert receive()["request"]["subtype"] == "background_tasks"
             send({"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": task, "content": "ok"}]}})
-            if task != "allow":
+            if task != "allow" or os.path.exists(os.path.join(folder, "late")):
                 send({"type": "assistant", "message": {"id": "r", "content": [
                     {"type": "text", "text": "read: " + more}]}})
         elif task == "ask":
@@ -3372,7 +3375,7 @@ while True:
         else:
             say(reply(task, model["currentValue"], effort["currentValue"]))
             if task in ("deliver", "reject"):
-                more = steering("_session/steering", {})
+                more = steering("_session/steering", {"outcome": "injected"})
                 assert more["sessionId"] == "s1" and more["prompt"][0]["type"] == "text"
             elif task == "hold":
                 # No steering advertised. The test lets the turn end once it sees the queue.
@@ -3757,7 +3760,9 @@ fn delivery_worker(sandbox: &Sandbox, host: &Host) -> (Env, Env, PathBuf) {
 fn delivery_inputs(log: &[serde_json::Value]) -> Vec<(&str, &str)> {
     log.iter()
         .filter_map(|frame| {
-            let kind = frame["method"].as_str().or_else(|| frame["type"].as_str())?;
+            let kind = frame["method"]
+                .as_str()
+                .or_else(|| frame["type"].as_str())?;
             let text = match kind {
                 "turn/start" | "turn/steer" => &frame["params"]["input"][0]["text"],
                 "session/prompt" | "_session/steering" => &frame["params"]["prompt"][0]["text"],
@@ -3776,6 +3781,9 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
     if task != "hold" {
         fs::write(bin.join("steering"), "").unwrap();
     }
+    if task == "allow" {
+        fs::write(bin.join("late"), "").unwrap();
+    }
     let (_, host) = sandbox.window("c");
     let mut seen = Seen::default();
     sandbox.start_profile(&host, 1, profile, None);
@@ -3788,7 +3796,13 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
             && match task {
                 "allow" => !c.asks.is_empty(),
                 _ if profile == Agent::ClaudeCode => c.entries.iter().any(|e| {
-                    matches!(e, Entry::Tool { state: ToolState::Running, .. })
+                    matches!(
+                        e,
+                        Entry::Tool {
+                            state: ToolState::Running,
+                            ..
+                        }
+                    )
                 }),
                 _ => !said(c).is_empty(),
             }
@@ -3810,12 +3824,20 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
             // The fake insists the very next frame answers this permission.
             let ask = &seen.conversation(1).unwrap().asks[0];
             let choice = ask.choices.iter().find(|c| c.allows).unwrap().id.clone();
-            agent(&host, AgentCommand::Answer { tab: 1, ask: ask.id, choice });
+            agent(
+                &host,
+                AgentCommand::Answer {
+                    tab: 1,
+                    ask: ask.id,
+                    choice,
+                },
+            );
         }
     }
     let fallback = matches!(task, "reject" | "hold" | "allow");
     seen.reaches(&host, "delivery and an empty queue", |c| {
-        c.phase == Phase::Ready && c.queued.is_empty()
+        c.phase == Phase::Ready
+            && c.queued.is_empty()
             && (!fallback || said(c).iter().any(|s| s.contains(expected)))
     });
     // Let a further turn finish before counting. A second copy must not have
@@ -3855,7 +3877,9 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
     wanted.push((start, "after"));
     assert_eq!(inputs, wanted);
     assert_eq!(
-        log.iter().filter(|m| m["request"]["subtype"] == "background_tasks").count(),
+        log.iter()
+            .filter(|m| m["request"]["subtype"] == "background_tasks")
+            .count(),
         usize::from(task == "run")
     );
 }
@@ -4987,6 +5011,7 @@ fn enter_on_a_message_to_a_worker_asks_first_and_can_be_relayed() {
 #[test]
 fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() {
     let sandbox = Sandbox::new().with_fake_acp();
+    fs::write(sandbox.root.path().join("bin/late"), "").unwrap();
     let (_, host) = sandbox.window("c");
     host.send(Command::Show(Some(1)));
     agent(
@@ -5029,7 +5054,7 @@ fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() 
         },
     );
     seen.reaches(&host, "what waited", |c| {
-        c.phase == Phase::Ready && said(c).contains(&"done: later")
+        c.phase == Phase::Ready && said(c).contains(&"read: later")
     });
 
     prompt(&host, "run");

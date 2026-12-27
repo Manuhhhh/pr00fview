@@ -34,7 +34,7 @@ const COLUMN: f32 = 760.;
 #[derive(Default)]
 pub(in crate::ui) struct Talks {
     /// The conversation of the tab on screen.
-    pub(super) shown: Option<(u64, Arc<Conversation>)>,
+    pub(in crate::ui) shown: Option<(u64, Arc<Conversation>)>,
     /// What is being written for each tab.
     pub(in crate::ui) prompts: HashMap<u64, Entity<Editor>>,
     /// What the agent said in the conversation on screen, read as Markdown: by the place
@@ -47,7 +47,7 @@ pub(in crate::ui) struct Talks {
     /// By tab: the number of the last image pasted into the box.
     pub(super) marks: HashMap<u64, u32>,
     /// Pasted images of each tab still being written.
-    pub(super) saving: HashMap<u64, usize>,
+    pub(in crate::ui) saving: HashMap<u64, usize>,
     /// Messages are being read off the window's thread.
     reading: bool,
     /// The groups of tools shown whole, by the id of their first one.

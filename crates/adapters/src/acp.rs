@@ -487,8 +487,8 @@ async fn talk(
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
-            let steers = serde_json::to_value(&initialized)?["_meta"]["steering"]["supported"]
-                == true;
+            let steers =
+                serde_json::to_value(&initialized)?["_meta"]["steering"]["supported"] == true;
             // The SDK's NewSessionResponse drops the legacy models field.
             let response = cx
                 .send_request(UntypedMessage::new(
@@ -594,9 +594,7 @@ async fn talk(
                     Order::Tune(model, effort) => {
                         controls::tune(&cx, &session, &controls, model, effort, &tell).await;
                     }
-                    Order::Steer(text)
-                        if steers && active && !steering && held_stop.is_none() =>
-                    {
+                    Order::Steer(text) if steers && active && !steering && held_stop.is_none() => {
                         steering = true;
                         let answered = stopped.clone();
                         let params = json!({
