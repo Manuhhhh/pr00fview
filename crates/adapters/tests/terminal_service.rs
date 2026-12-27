@@ -4688,6 +4688,55 @@ fn one_approval_covers_every_worktree_until_the_line_changes_or_it_is_removed() 
 }
 
 #[test]
+fn a_worktree_lists_what_it_inherits_from_its_repository() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let (work, other) = two_worktrees(&sandbox);
+    let elsewhere = work.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+
+    agents::declare_with_args(&me, &work, "test", "touch ran", false, None).unwrap();
+    agents::declare(&me, &work, "lint", "true", false, None).unwrap();
+    seen.until(&host, "the declarations", |s| commands(s).len() == 2);
+    let base = commands(&seen)[0].declaration.clone();
+    host.send(Command::Commands(CommandAction::ApproveWithArgs {
+        folder: base.folder,
+        label: base.label,
+        command: base.command,
+        overrides: base.overrides,
+        kind: base.kind,
+    }));
+    seen.until(&host, "the approval", |s| {
+        commands(s)[0].declaration.approved
+    });
+
+    let inherited = |folder: &Path| -> Vec<CommandEntry> {
+        let listed = agents::listed_in(&me, folder).unwrap();
+        listed
+            .into_iter()
+            .filter(|e| e.declaration.id == 0)
+            .collect()
+    };
+    // Only what was approved, exactly as it was.
+    let there = inherited(&other);
+    assert_eq!(there.len(), 1, "{there:?}");
+    let declared = &there[0].declaration;
+    assert_eq!(declared.folder, other);
+    assert_eq!(declared.label, "test");
+    assert_eq!(declared.command, "touch ran");
+    assert!(declared.allow_args && declared.approved);
+    // Looking declares nothing, and a folder of no repository inherits nothing.
+    assert_eq!(agents::listed(&me).unwrap().len(), 2);
+    assert!(inherited(&elsewhere).is_empty());
+    assert!(inherited(&work).is_empty());
+
+    // Its own declaration takes precedence.
+    agents::declare(&me, &other, "test", "true", false, None).unwrap();
+    assert!(inherited(&other).is_empty());
+}
+
+#[test]
 fn removing_takes_the_approval_back_when_a_covered_worktree_is_gone() {
     // The entry removed is the one of the deleted worktree, then the one that stayed.
     for remove_gone in [true, false] {
