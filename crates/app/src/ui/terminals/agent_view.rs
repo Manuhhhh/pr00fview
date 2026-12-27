@@ -1534,14 +1534,14 @@ impl ReviewView {
     /// The list over the box.
     fn chat_list(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let rows = self.chat_rows(cx);
-        let (tab, _, input) = self.chat_talk()?;
+        let (tab, c, input) = self.chat_talk()?;
         let draft = input.read(cx).text();
         if rows.is_empty() && self.chat_opened(tab, draft).is_none() {
             return None;
         }
         let chosen = self.chosen(draft).min(rows.len().saturating_sub(1));
         if self.chat_opened(tab, draft) == Some(Menu::Effort) && !rows.is_empty() {
-            return Some(self.effort_slider(rows, chosen, cx));
+            return Some(self.effort_slider(rows, chosen, c.effort_in_use(), cx));
         }
         let talks = &self.terminals.talks;
         let none = rows.is_empty().then(|| {
@@ -1644,10 +1644,12 @@ impl ReviewView {
         &self,
         rows: Vec<Choosable>,
         chosen: usize,
+        in_use: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let last = rows.len().saturating_sub(1);
         let levels = rows.into_iter().enumerate().map(|(at, choice)| {
+            let active = in_use == Some(choice.name.as_str());
             let dot = div()
                 .size(zpx(if at == chosen { 12. } else { 8. }))
                 .rounded_full()
@@ -1686,11 +1688,7 @@ impl ReviewView {
                 )
                 .child(note(
                     choice.name,
-                    if at == chosen {
-                        ink::green()
-                    } else {
-                        ink::muted()
-                    },
+                    if active { ink::green() } else { ink::muted() },
                 ))
                 // The knob follows a drag and snaps to the level under it.
                 .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
