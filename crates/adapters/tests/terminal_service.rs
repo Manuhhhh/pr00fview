@@ -8,7 +8,7 @@ use pr00fview_core::{
         commands::Outcome,
         keys::KeyPress,
         screen::Screen,
-        session::{Conversation, Entry, Phase, ToolState},
+        session::{Conversation, Entry, Model, Phase, ToolState},
         terminal::TabState,
     },
     ports::terminal::{
@@ -3157,6 +3157,9 @@ if os.path.basename(__file__) == "codex":
                       for model in ("swift", "atlas")]
             send({"id": request["id"], "result": {"data": models, "nextCursor": None}})
             continue
+        if request["method"] == "skills/list":
+            send({"id": request["id"], "result": {"data": [{"cwd": os.getcwd(), "skills": []}]}})
+            continue
         assert request["method"] == "turn/start"
         task = request["params"]["input"][0]["text"]
         turn = str(request["id"])
@@ -4230,6 +4233,17 @@ fn accepting_edits_is_remembered_after_a_restart_and_allowing_all_is_not() {
     });
 }
 
+fn offered_model<'a>(chat: &'a Conversation, name: &str) -> &'a Model {
+    chat.models
+        .iter()
+        .find(|m| m.name.contains(name))
+        .unwrap_or_else(|| panic!("missing {name} in {:?}", chat.models))
+}
+
+fn offers_high(model: &Model) {
+    assert!(model.efforts.iter().any(|e| e == "high"), "{model:?}");
+}
+
 fn check_controls(profile: Agent, other: Agent) {
     let sandbox = Sandbox::new().with_fake_acp();
     // Pi and ACP advertise /inspect. Codex takes a plain prompt.
@@ -4243,12 +4257,13 @@ fn check_controls(profile: Agent, other: Agent) {
         let mut seen = Seen::default();
         sandbox.start_profile(&host, 1, profile, Some("inspect"));
         let chat = seen.first_reply(&host, 1);
-        let model = chat
-            .models
-            .iter()
-            .find(|m| m.name.contains("Atlas"))
-            .unwrap_or_else(|| panic!("missing Atlas in {:?}", chat.models));
-        assert!(model.efforts.iter().any(|e| e == "high"), "{model:?}");
+        let model = offered_model(chat, "Atlas");
+        // ACP reports the efforts of the active model only.
+        if matches!(profile, Agent::OpenCode | Agent::Antigravity) {
+            offers_high(offered_model(chat, "Swift"));
+        } else {
+            offers_high(model);
+        }
         if profile != Agent::Codex {
             assert!(
                 chat.commands
@@ -4274,6 +4289,7 @@ fn check_controls(profile: Agent, other: Agent) {
         });
         let chat = seen.conversation(1).unwrap();
         assert_eq!(said(chat), ["swift low", "atlas high"]);
+        offers_high(offered_model(chat, "Atlas"));
         assert_eq!(chat.options.model.as_ref(), Some(&chosen));
         assert_eq!(chat.options.effort.as_deref(), Some("high"));
         let log = sandbox.acp_log();
