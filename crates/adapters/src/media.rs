@@ -490,10 +490,13 @@ impl Playback for Playing {
                 .is_some_and(|s| !s.heard.lock().unwrap_or_else(|e| e.into_inner()).over);
         let shown = self.drained && self.next.is_none();
         let ended = shown && !sounding;
+        // Past the last picture, as with a longer sound, there is nothing to decode: that
+        // is the end, unless FFmpeg says why it could not.
         let failed = (shown && !self.decoded).then(|| {
             let why = self.complaint.lock().unwrap_or_else(|e| e.into_inner());
             why.clone()
         });
+        let failed = failed.filter(|why| self.from == 0 || !why.is_empty());
         Progress {
             picture,
             millis: self.position,

@@ -170,6 +170,21 @@ fn a_video_without_sound_plays_to_its_end() {
     assert_eq!(last.failed, None);
 }
 
+#[test]
+fn playing_from_past_the_last_picture_ends_without_failing() {
+    if !ffmpeg_installed() {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let path = clip(folder.path(), "end.webm", false);
+    let media = LocalMedia::default();
+    let video = media.probe(&path).unwrap();
+    // Its last picture starts at 900 ms.
+    let mut playback = media.play(&path, &video, 950).unwrap();
+    let (last, _) = until(&mut *playback, |p| p.ended);
+    assert_eq!(last.failed, None);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_picture_follows_the_clock_of_the_sound() {
