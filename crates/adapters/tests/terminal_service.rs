@@ -3136,6 +3136,16 @@ def reply(task, model, effort):
         return f"{model} {effort}"
     return "done: " + task
 
+def steering(method, result):
+    # Keep the original turn open until the service actually writes to it.
+    request = receive()
+    assert request["method"] == method
+    if task == "reject":
+        send({"id": request["id"], "error": {"code": -32000, "message": "steering refused"}})
+    else:
+        send({"id": request["id"], "result": result})
+    return request["params"]
+
 inspect = {"name": "inspect", "description": "Show active settings"}
 
 if os.path.basename(__file__) == "codex":
@@ -3176,6 +3186,10 @@ if os.path.basename(__file__) == "codex":
             settings = request["params"]
             text = reply(task, settings.get("model") or "swift", settings.get("effort") or "low")
             send({"method": "item/agentMessage/delta", "params": dict(params, delta=text)})
+            if task in ("deliver", "reject"):
+                more = steering("turn/steer", {"turnId": turn})
+                assert more["threadId"] == "th" and more["expectedTurnId"] == turn
+                assert more["input"][0]["type"] == "text"
         send({"method": "turn/completed", "params": {"threadId": "th", "turn": {
             "id": turn, "status": "interrupted" if task == "ask" else "completed"}}})
 
@@ -3190,20 +3204,25 @@ if os.path.basename(__file__) == "claude":
         if "message" not in said:
             continue
         task = said["message"]["content"]
-        if task in ("run", "allow"):
+        if task in ("run", "allow", "deliver"):
+            tool = "Read" if task == "deliver" else "Bash"
+            args = {"file_path": "notes"} if tool == "Read" else {"command": "sleep"}
             send({"type": "assistant", "message": {"id": "c" + task, "content": [
-                {"type": "tool_use", "id": task, "name": "Bash", "input": {"command": "sleep"}}]}})
+                {"type": "tool_use", "id": task, "name": tool, "input": args}]}})
             if task == "allow":
                 send({"type": "control_request", "request_id": "q", "request": {
                     "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}}})
                 # Nothing else reaches it while it waits for the permission.
                 assert receive()["response"]["response"]["behavior"] == "allow"
             else:
-                more = receive()["message"]["content"]
-                assert receive()["request"]["subtype"] == "background_tasks"
+                message = receive()
+                assert message["type"] == "user" and message["message"]["role"] == "user"
+                more = message["message"]["content"]
+                if tool == "Bash":
+                    assert receive()["request"]["subtype"] == "background_tasks"
             send({"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": task, "content": "ok"}]}})
-            if task == "run":
+            if task != "allow":
                 send({"type": "assistant", "message": {"id": "r", "content": [
                     {"type": "text", "text": "read: " + more}]}})
         elif task == "ask":
@@ -3261,6 +3280,14 @@ if os.path.basename(__file__) == "pi":
             text = reply(task, state["model"]["id"], state["thinkingLevel"])
             send({"type": "message_update", "assistantMessageEvent": {
                 "type": "text_delta", "delta": text}})
+            if task in ("deliver", "reject"):
+                more = receive()
+                assert more["type"] == "steer"
+                if task == "reject":
+                    send({"type": "response", "id": more["id"], "command": "steer",
+                          "success": False, "error": "steering refused"})
+                else:
+                    ok(more)
             send({"type": "agent_settled", "aborted": False})
 
 def update(body):
@@ -3282,7 +3309,10 @@ while True:
     message = receive()
     method, ident = message.get("method"), message.get("id")
     if method == "initialize":
-        send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+        if os.path.exists(os.path.join(folder, "steering")):
+            result["_meta"] = {"steering": {"supported": True}}
+        send({"id": ident, "result": result})
     elif method == "session/new":
         send({"id": ident, "result": {"sessionId": "s1", "configOptions": config}})
         update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
@@ -3341,6 +3371,13 @@ while True:
                     break
         else:
             say(reply(task, model["currentValue"], effort["currentValue"]))
+            if task in ("deliver", "reject"):
+                more = steering("_session/steering", {})
+                assert more["sessionId"] == "s1" and more["prompt"][0]["type"] == "text"
+            elif task == "hold":
+                # No steering advertised. The test lets the turn end once it sees the queue.
+                while os.path.isdir(folder) and not os.path.exists(os.path.join(folder, "finish")):
+                    time.sleep(0.01)
         update({"sessionUpdate": "tool_call_update", "toolCallId": "t" + str(turn),
                 "status": "completed"})
         send({"id": ident, "result": {"stopReason": reason}})
@@ -3684,6 +3721,198 @@ fn an_integrated_agent_plans_in_parallel_spawns_a_worker_and_hears_its_report() 
         agents::news(&inside(1)).unwrap().reports,
         [(folder, "done".to_owned())]
     );
+}
+
+/// The two possible inputs to a turn, and what the agent should actually read.
+#[derive(Clone, Copy)]
+enum Delivery {
+    User,
+    Report,
+}
+
+fn delivery_worker(sandbox: &Sandbox, host: &Host) -> (Env, Env, PathBuf) {
+    let log = sandbox.acp_log();
+    let terminal = log[0]["terminal"].as_str().unwrap();
+    let (_, list) = terminal.split_once(':').unwrap();
+    let inside = |tab: u64| {
+        let mut env = sandbox.env.clone();
+        env.insert(TERMINAL_VARIABLE.into(), format!("{tab}:{list}").into());
+        env
+    };
+    let parent = inside(1);
+    let folder = sandbox.work().join("feature");
+    fs::create_dir(&folder).unwrap();
+    agents::spawn(&parent, &folder, &sandbox.work().join("task.md")).unwrap();
+    host.send(Command::Launch {
+        tab: 2,
+        cwd: folder.clone(),
+    });
+    until("the reporting worker", || {
+        agents::news(&parent).is_ok_and(|n| n.workers.iter().any(|w| w.tab == Some(2)))
+    });
+    (parent, inside(2), folder)
+}
+
+/// Include both ordinary prompts and steers so a replay in a new turn is visible.
+fn delivery_inputs(log: &[serde_json::Value]) -> Vec<(&str, &str)> {
+    log.iter()
+        .filter_map(|frame| {
+            let kind = frame["method"].as_str().or_else(|| frame["type"].as_str())?;
+            let text = match kind {
+                "turn/start" | "turn/steer" => &frame["params"]["input"][0]["text"],
+                "session/prompt" | "_session/steering" => &frame["params"]["prompt"][0]["text"],
+                "prompt" | "steer" => &frame["message"],
+                "user" => &frame["message"]["content"],
+                _ => return None,
+            };
+            Some((kind, text.as_str().unwrap()))
+        })
+        .collect()
+}
+
+fn check_delivery(profile: Agent, task: &str, source: Delivery) {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let bin = sandbox.root.path().join("bin");
+    if task != "hold" {
+        fs::write(bin.join("steering"), "").unwrap();
+    }
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    sandbox.start_profile(&host, 1, profile, None);
+    seen.reaches(&host, "the session", |c| c.phase == Phase::Ready);
+    let worker = matches!(source, Delivery::Report).then(|| delivery_worker(&sandbox, &host));
+
+    prompt(&host, task);
+    seen.reaches(&host, "the active turn", |c| {
+        c.phase == Phase::Working
+            && match task {
+                "allow" => !c.asks.is_empty(),
+                _ if profile == Agent::ClaudeCode => c.entries.iter().any(|e| {
+                    matches!(e, Entry::Tool { state: ToolState::Running, .. })
+                }),
+                _ => !said(c).is_empty(),
+            }
+    });
+    let expected = if let Some((_, reporter, _)) = &worker {
+        agents::report(reporter, "private report text").unwrap();
+        "pr00fview --agents wait"
+    } else {
+        prompt(&host, "new direction");
+        "new direction"
+    };
+    if task == "hold" || task == "allow" {
+        if matches!(source, Delivery::User) {
+            seen.reaches(&host, "the queued message", |c| c.queued == [expected]);
+        }
+        if task == "hold" {
+            fs::write(bin.join("finish"), "").unwrap();
+        } else {
+            // The fake insists the very next frame answers this permission.
+            let ask = &seen.conversation(1).unwrap().asks[0];
+            let choice = ask.choices.iter().find(|c| c.allows).unwrap().id.clone();
+            agent(&host, AgentCommand::Answer { tab: 1, ask: ask.id, choice });
+        }
+    }
+    let fallback = matches!(task, "reject" | "hold" | "allow");
+    seen.reaches(&host, "delivery and an empty queue", |c| {
+        c.phase == Phase::Ready && c.queued.is_empty()
+            && (!fallback || said(c).iter().any(|s| s.contains(expected)))
+    });
+    // Let a further turn finish before counting. A second copy must not have
+    // followed the acknowledgement, even if the report is still unread.
+    prompt(&host, "after");
+    seen.reaches(&host, "the next reply", |c| {
+        c.phase == Phase::Ready && said(c).contains(&"done: after")
+    });
+
+    let log = sandbox.acp_log();
+    let inputs = delivery_inputs(&log);
+    let (start, steer) = match profile {
+        Agent::Codex => ("turn/start", "turn/steer"),
+        Agent::Pi => ("prompt", "steer"),
+        Agent::ClaudeCode => ("user", "user"),
+        Agent::OpenCode | Agent::Antigravity => ("session/prompt", "_session/steering"),
+    };
+    let text = inputs[1].1;
+    if let Some((parent, _, folder)) = worker {
+        assert!(text.contains(expected), "{inputs:?}");
+        assert!(!text.contains("private report text"), "{inputs:?}");
+        assert_eq!(
+            agents::news(&parent).unwrap().reports,
+            [(folder, "private report text".to_owned())]
+        );
+        assert!(agents::news(&parent).unwrap().reports.is_empty());
+    } else {
+        assert_eq!(text, expected);
+    }
+    let mut wanted = vec![(start, task)];
+    if !fallback || task == "reject" {
+        wanted.push((steer, text));
+    }
+    if fallback {
+        wanted.push((start, text));
+    }
+    wanted.push((start, "after"));
+    assert_eq!(inputs, wanted);
+    assert_eq!(
+        log.iter().filter(|m| m["request"]["subtype"] == "background_tasks").count(),
+        usize::from(task == "run")
+    );
+}
+
+#[test]
+fn integrated_delivery_codex() {
+    check_delivery(Agent::Codex, "deliver", Delivery::User);
+    check_delivery(Agent::Codex, "deliver", Delivery::Report);
+}
+
+#[test]
+fn integrated_delivery_pi() {
+    check_delivery(Agent::Pi, "deliver", Delivery::User);
+    check_delivery(Agent::Pi, "deliver", Delivery::Report);
+}
+
+#[test]
+fn integrated_delivery_opencode() {
+    check_delivery(Agent::OpenCode, "deliver", Delivery::User);
+    check_delivery(Agent::OpenCode, "deliver", Delivery::Report);
+}
+
+#[test]
+fn integrated_delivery_antigravity() {
+    check_delivery(Agent::Antigravity, "deliver", Delivery::User);
+    check_delivery(Agent::Antigravity, "deliver", Delivery::Report);
+}
+
+#[test]
+fn integrated_delivery_claude_only_backgrounds_bash() {
+    for source in [Delivery::User, Delivery::Report] {
+        check_delivery(Agent::ClaudeCode, "run", source);
+        check_delivery(Agent::ClaudeCode, "deliver", source);
+    }
+}
+
+#[test]
+fn integrated_delivery_waits_for_permission() {
+    for source in [Delivery::User, Delivery::Report] {
+        check_delivery(Agent::ClaudeCode, "allow", source);
+    }
+}
+
+#[test]
+fn integrated_delivery_without_acp_steering_waits_for_the_next_turn() {
+    for source in [Delivery::User, Delivery::Report] {
+        check_delivery(Agent::OpenCode, "hold", source);
+    }
+}
+
+#[test]
+fn integrated_delivery_rejection_retries_once_as_a_prompt() {
+    for profile in [Agent::Codex, Agent::Pi, Agent::Antigravity] {
+        for source in [Delivery::User, Delivery::Report] {
+            check_delivery(profile, "reject", source);
+        }
+    }
 }
 
 #[test]
