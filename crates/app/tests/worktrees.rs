@@ -588,3 +588,67 @@ fn tasks_are_listed_and_spawn_links_one_and_tells_what_is_open() {
     );
     assert!(!said.contains("[done]:"), "{said}");
 }
+
+#[test]
+fn finishing_the_last_task_warns_about_worktrees_left_over() {
+    let mut sandbox = Sandbox::new("warn");
+    let main = sandbox.main();
+    let unused = sandbox.worktree("merged");
+    let dirty = sandbox.worktree("dirty");
+    fs::write(dirty.join("new.txt"), "n\n").unwrap();
+    let detached = sandbox.worktree("detached");
+    git(&detached, &["checkout", "-q", "--detach"]);
+    fs::write(detached.join("a.txt"), "changed\n").unwrap();
+    let ahead = sandbox.worktree("ahead");
+    fs::write(ahead.join("b.txt"), "b\n").unwrap();
+    git(&ahead, &["add", "."]);
+    git(&ahead, &["commit", "-qm", "b"]);
+    fs::write(main.join("here.txt"), "h\n").unwrap();
+    sandbox.inside();
+    for title in ["one", "two"] {
+        succeeded(&sandbox.run(&main, &["task", "add", title]));
+    }
+
+    let first = succeeded(&sandbox.run(&main, &["task", "done", "1"]));
+    assert_eq!(first, "Task 1 is done.\n");
+
+    // From inside a worktree, which is still one of those left over.
+    let last = succeeded(&sandbox.run(&dirty, &["task", "done", "2"]));
+    let line = |folder: &Path| {
+        let start = format!("- {} [", folder.display());
+        last.lines().find(|l| l.starts_with(&start))
+    };
+    assert!(last.starts_with("Task 2 is done.\n"), "{last}");
+    assert!(last.contains("nothing was removed"), "{last}");
+    assert!(line(&unused).is_some_and(|l| l.ends_with("unused, can be removed")));
+    assert!(
+        line(&dirty).is_some_and(|l| l.contains("untracked files: new.txt")),
+        "{last}"
+    );
+    assert!(
+        line(&detached).is_some_and(|l| l.contains("untracked files: a.txt")),
+        "{last}"
+    );
+    assert!(line(&ahead).is_none() && line(&main).is_none(), "{last}");
+    for folder in [&unused, &dirty, &detached] {
+        assert!(folder.join("a.txt").exists());
+    }
+
+    let again = succeeded(&sandbox.run(&main, &["task", "done", "2"]));
+    assert_eq!(again, "Task 2 is done.\n");
+}
+
+#[test]
+fn finishing_the_last_task_says_nothing_without_worktrees_left_over() {
+    let mut sandbox = Sandbox::new("none");
+    let main = sandbox.main();
+    let ahead = sandbox.worktree("ahead");
+    fs::write(ahead.join("b.txt"), "b\n").unwrap();
+    git(&ahead, &["add", "."]);
+    git(&ahead, &["commit", "-qm", "b"]);
+    sandbox.inside();
+    succeeded(&sandbox.run(&main, &["task", "add", "one"]));
+    let out = sandbox.run(&main, &["task", "done", "1"]);
+    assert_eq!(succeeded(&out), "Task 1 is done.\n");
+    assert!(out.stderr.is_empty());
+}

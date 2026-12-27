@@ -551,11 +551,22 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
 }
 
 pub fn task_done(id: u64) -> i32 {
-    match here().and_then(|at| task_list::change(&at.project, |list| list.finish(id))) {
-        Ok(Some(ready)) => {
+    let finished = here().and_then(|at| {
+        task_list::change(&at.project, |list| {
+            let left = list.tasks.iter().any(|t| !t.done);
+            let ready = list.finish(id);
+            let last = left && list.tasks.iter().all(|t| t.done);
+            ready.map(|ready| (ready, last))
+        })
+    });
+    match finished {
+        Ok(Some((ready, last))) => {
             println!("Task {id} is done.");
             if !ready.is_empty() {
                 println!("Now ready: {}.", numbers(ready.into_iter()));
+            }
+            if last {
+                warn_leftover_worktrees();
             }
             0
         }
@@ -643,6 +654,41 @@ pub fn worktree_list() -> i32 {
     };
     print!("{}", worktree_lines(&root, listed, &terminals));
     0
+}
+
+/// Once no task is left: the linked worktrees that can be removed or hold uncommitted work.
+/// The task is done already, so what cannot be read only warns.
+fn warn_leftover_worktrees() {
+    use verify_core::navigation::Project;
+    // Outside Git there are none, and nothing to say.
+    let listing = command_folder().and_then(|at| Project.list(&at));
+    if listing.is_err_and(|e| e.kind() == io::ErrorKind::Unsupported) {
+        return;
+    }
+    let Ok((root, listed, terminals)) = surroundings() else {
+        return;
+    };
+    let main = listed.iter().find(|w| w.main);
+    let main = main.map_or_else(|| root.clone(), |w| w.folder.clone());
+    let mut out = String::new();
+    for worktree in listed.into_iter().filter(|w| !w.main) {
+        let folder = resolved(worktree.folder);
+        let verdict = match unused(&Project, &root, &folder, || Ok(terminals.clone())) {
+            Ok(_) => "unused, can be removed".into(),
+            Err(why @ Kept::Uncommitted(_)) => reason(&why),
+            // Another reason may come first, such as being on no branch or being the one
+            // this is asked from: ask what it holds from the main worktree.
+            Err(_) => match Project.loss(&main, &folder) {
+                Ok(loss) if !loss.changed.is_empty() => reason(&Kept::Uncommitted(loss.changed)),
+                _ => continue,
+            },
+        };
+        let branch = worktree.branch.as_deref().unwrap_or("no branch");
+        let _ = writeln!(out, "- {} [{branch}]: {verdict}", folder.display());
+    }
+    if !out.is_empty() {
+        print!("No task is left. Worktrees left over (nothing was removed):\n{out}");
+    }
 }
 
 /// Each worktree, and whether it is unused.
