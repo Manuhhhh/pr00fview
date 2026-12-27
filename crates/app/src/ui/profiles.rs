@@ -188,6 +188,26 @@ impl ReviewView {
         .detach();
     }
 
+    /// Shows the list at `at` with its search taking the keyboard.
+    pub(super) fn open_profile_menu(
+        &mut self,
+        at: Point<Pixels>,
+        profiles: Vec<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = Self::profile_input(cx);
+        let back = window.focused(cx);
+        window.focus(&search.focus_handle(cx), cx);
+        self.terminals.profile_menu = Some(Menu {
+            at,
+            profiles,
+            search,
+            back,
+        });
+        cx.notify();
+    }
+
     pub(super) fn close_profile_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(back) = self
             .terminals
@@ -250,16 +270,7 @@ impl ReviewView {
                         v.profile_problem(e, cx);
                         Vec::new()
                     });
-                    let search = Self::profile_input(cx);
-                    let back = window.focused(cx);
-                    window.focus(&search.focus_handle(cx), cx);
-                    v.terminals.profile_menu = Some(Menu {
-                        at,
-                        profiles,
-                        search,
-                        back,
-                    });
-                    cx.notify();
+                    v.open_profile_menu(at, profiles, window, cx);
                 });
             }),
         ))

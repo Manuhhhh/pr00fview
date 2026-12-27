@@ -233,3 +233,25 @@ fn the_search_of_the_keys_finds_by_name_or_by_assigned_key() {
         assert!(listed("key:ctrl+shift+t").is_empty());
     });
 }
+
+#[test]
+fn what_is_written_in_the_profile_search_runs_no_review_key() {
+    with_window(|v, w, cx| {
+        v.open_profile_menu(Default::default(), vec![], w, cx);
+        // Any review key that acts forgets the pending confirmation.
+        v.confirm_clear = true;
+        for key in ["a", "1", "z"] {
+            let keystroke = Keystroke::parse(key).expect("keystroke");
+            v.on_key(
+                &gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                w,
+                cx,
+            );
+        }
+        assert!(v.confirm_clear);
+    });
+}

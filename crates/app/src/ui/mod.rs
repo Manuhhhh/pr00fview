@@ -2528,6 +2528,8 @@ impl ReviewView {
         // Of the review's keys, only those of a dialog act there.
         if self.renaming()
             || self.terminals.manage.is_some()
+            // What is written there is a search.
+            || self.terminals.profile_menu.is_some()
             || self.only_ai() && self.discard.is_none()
         {
             return;
