@@ -31,7 +31,7 @@ use std::{
 use pr00fview_core::{
     domain::{
         freshness::Snapshot,
-        verdict::{Diagnostics, Status, Verdict, grade},
+        verdict::{Diagnostics, Status, Verdict},
     },
     ports::files::FileReader,
 };
@@ -190,7 +190,18 @@ fn field(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// One verdict as it is written: theorem, status, detail and axioms.
+type Fields<'a> = (&'a str, Status, &'a str, &'a [String]);
+
 pub(crate) fn encode_body(verdicts: &[Verdict], d: &Diagnostics) -> Vec<u8> {
+    let fields: Vec<Fields> = verdicts
+        .iter()
+        .map(|v| (v.theorem(), v.status(), v.detail(), v.axioms()))
+        .collect();
+    encode_fields(&fields, d)
+}
+
+fn encode_fields(verdicts: &[Fields], d: &Diagnostics) -> Vec<u8> {
     let mut out = Vec::new();
     match d.exit_code {
         Some(code) => {
@@ -202,12 +213,12 @@ pub(crate) fn encode_body(verdicts: &[Verdict], d: &Diagnostics) -> Vec<u8> {
     field(&mut out, d.stdout.as_bytes());
     field(&mut out, d.stderr.as_bytes());
     out.extend_from_slice(&(verdicts.len() as u64).to_be_bytes());
-    for v in verdicts {
-        field(&mut out, v.theorem.as_bytes());
-        field(&mut out, status_tag(v.status).as_bytes());
-        field(&mut out, v.detail.as_bytes());
-        out.extend_from_slice(&(v.axioms.len() as u64).to_be_bytes());
-        for a in &v.axioms {
+    for &(theorem, status, detail, axioms) in verdicts {
+        field(&mut out, theorem.as_bytes());
+        field(&mut out, status_tag(status).as_bytes());
+        field(&mut out, detail.as_bytes());
+        out.extend_from_slice(&(axioms.len() as u64).to_be_bytes());
+        for a in axioms {
             field(&mut out, a.as_bytes());
         }
     }
@@ -227,7 +238,7 @@ pub(crate) fn seal(key: &str, body: &[u8]) -> Vec<u8> {
 /// a run error, an exit code other than 0, or a `Stale` verdict.
 pub(crate) fn encode(key: &str, verdicts: &[Verdict], d: &Diagnostics) -> Option<Vec<u8>> {
     let complete = d.error.is_none() && d.exit_code == Some(0);
-    let fresh = verdicts.iter().all(|v| v.status != Status::Stale);
+    let fresh = verdicts.iter().all(|v| v.status() != Status::Stale);
     (complete && fresh && is_key(key)).then(|| seal(key, &encode_body(verdicts, d)))
 }
 
@@ -344,14 +355,7 @@ fn parse_body(body: &[u8]) -> Result<Stored, String> {
             }
             axioms.push(axiom);
         }
-        let verdict = Verdict {
-            theorem,
-            status,
-            detail,
-            axioms,
-        };
-        validate(&verdict)?;
-        verdicts.push(verdict);
+        verdicts.push(Verdict::restore(theorem, status, detail, axioms)?);
     }
     if !c.0.is_empty() {
         return Err("trailing bytes in body".into());
@@ -360,28 +364,6 @@ fn parse_body(body: &[u8]) -> Result<Stored, String> {
         verdicts,
         diagnostics,
     })
-}
-
-/// A verdict is accepted only when the grading rule reproduces it from its axioms.
-fn validate(v: &Verdict) -> Result<(), String> {
-    match v.status {
-        Status::Stale => Err("stale verdict".into()),
-        Status::Failed if v.axioms.is_empty() => {
-            if v.detail.is_empty() {
-                Err(format!("{}: failed without a cause", v.theorem))
-            } else {
-                Ok(())
-            }
-        }
-        _ => {
-            let graded = grade(&v.theorem, v.axioms.clone());
-            if graded == *v {
-                Ok(())
-            } else {
-                Err(format!("{}: contradicts the grading rule", v.theorem))
-            }
-        }
-    }
 }
 
 // ---- Disk ----

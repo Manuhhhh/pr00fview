@@ -10,7 +10,7 @@ use pr00fview_core::{
         link::Linked,
         standing::{ContractState, Coverage, FunctionState, Standing, Tally, contract_state},
         symbols::{RustFn, Theorem},
-        verdict::{Status, Verdict},
+        verdict::{Status, Verdict, failed, grade},
     },
 };
 
@@ -24,11 +24,11 @@ fn thm(name: &str, has_sorry: bool) -> Theorem {
 }
 
 fn verdict(name: &str, status: Status, detail: &str) -> Verdict {
-    Verdict {
-        theorem: name.into(),
-        status,
-        detail: detail.into(),
-        axioms: Vec::new(),
+    match status {
+        Status::Proved => grade(name, Vec::new()),
+        Status::HasSorry => grade(name, vec!["sorryAx".into()]),
+        Status::Failed => failed(name, detail),
+        Status::Stale => grade(name, Vec::new()).stale(detail),
     }
 }
 
@@ -91,7 +91,7 @@ fn failed_and_stale_keep_only_the_first_line_of_detail() {
         contract_state(&t, Some(&stale)).detail,
         "input changed since snapshot: x"
     );
-    let proved = verdict("a", Status::Proved, "ignored");
+    let proved = verdict("a", Status::Proved, "");
     assert_eq!(contract_state(&t, Some(&proved)).detail, "");
 }
 

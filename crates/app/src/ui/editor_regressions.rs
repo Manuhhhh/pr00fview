@@ -13,6 +13,7 @@ mod lint_runs;
 mod terminal_sessions;
 use pr00fview_core::domain::activation::Scope;
 use pr00fview_core::domain::explorer::Done;
+use pr00fview_core::domain::verdict::{Status, grade};
 use pr00fview_core::ports::explorer::{Explorer, Failure};
 use pr00fview_core::{
     application::standing::CacheNote,
@@ -756,12 +757,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
     gpui_platform::headless().run(move |cx| {
         let root = PathBuf::from("editor-test-workspace");
         let other = PathBuf::from("other-test-workspace");
-        let cached = Verdict {
-            theorem: "a.spec".into(),
-            status: Status::Proved,
-            detail: String::new(),
-            axioms: vec![],
-        };
+        let cached = grade("a.spec", Vec::new());
         let run = || RunSummary {
             finished_at: 60,
             cache: CacheNote::Miss,
@@ -953,7 +949,7 @@ fn saved_evidence_stays_stale_until_rechecked_even_after_workspace_changes() {
             }
             let visible = v.evidence.visible(v.activity, false, v.review_outdated);
             observed.borrow_mut().push((
-                visible.first().map(|verdict| verdict.status),
+                visible.first().map(|verdict| verdict.status()),
                 v.evidence.run.as_ref().and_then(|run| run.error.clone()),
             ));
             match step {

@@ -12,14 +12,86 @@ pub enum Status {
     Stale,
 }
 
+/// The outcome of one theorem. Built only by the rules of this module, so a status cannot
+/// be written by hand:
+///
+/// ```compile_fail,E0451
+/// use pr00fview_core::domain::verdict::{Status, Verdict};
+/// let forged = Verdict {
+///     theorem: "t".into(),
+///     status: Status::Proved,
+///     detail: String::new(),
+///     axioms: Vec::new(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
-    pub theorem: String,
-    pub status: Status,
+    theorem: String,
+    status: Status,
     /// Cause for `Failed` and `Stale`; empty otherwise.
-    pub detail: String,
+    detail: String,
     /// Axioms reported by `#print axioms`, transitively.
-    pub axioms: Vec<String>,
+    axioms: Vec<String>,
+}
+
+impl Verdict {
+    pub fn theorem(&self) -> &str {
+        &self.theorem
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    pub fn axioms(&self) -> &[String] {
+        &self.axioms
+    }
+
+    /// The same evidence, no longer current because of `detail`.
+    pub fn stale(&self, detail: impl Into<String>) -> Self {
+        Self {
+            status: Status::Stale,
+            detail: detail.into(),
+            ..self.clone()
+        }
+    }
+
+    /// Rebuilds a stored verdict, only when the grading rule reproduces it from its axioms.
+    /// A stale verdict is never restored.
+    pub fn restore(
+        theorem: String,
+        status: Status,
+        detail: String,
+        axioms: Vec<String>,
+    ) -> Result<Self, String> {
+        let stored = Self {
+            theorem,
+            status,
+            detail,
+            axioms,
+        };
+        match stored.status {
+            Status::Stale => Err("stale verdict".into()),
+            Status::Failed if stored.axioms.is_empty() => {
+                if stored.detail.is_empty() {
+                    Err(format!("{}: failed without a cause", stored.theorem))
+                } else {
+                    Ok(stored)
+                }
+            }
+            _ => {
+                if grade(&stored.theorem, stored.axioms.clone()) == stored {
+                    Ok(stored)
+                } else {
+                    Err(format!("{}: contradicts the grading rule", stored.theorem))
+                }
+            }
+        }
+    }
 }
 
 /// What a check process reported. Filled by an adapter.

@@ -83,8 +83,8 @@ fn standard_axioms_are_proved() {
     assert_eq!(run.diagnostics.exit_code, Some(0));
     assert_eq!(run.verdicts.len(), 1);
     let v = &run.verdicts[0];
-    assert_eq!((v.theorem.as_str(), v.status), (NAME, Status::Proved));
-    assert_eq!(v.axioms, ["propext", "Classical.choice", "Quot.sound"]);
+    assert_eq!((v.theorem(), v.status()), (NAME, Status::Proved));
+    assert_eq!(v.axioms(), ["propext", "Classical.choice", "Quot.sound"]);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn axiom_free_theorem_is_proved() {
     let fx = passing(&format!("'{NAME}' does not depend on any axioms"));
     let run = verify::check_blocking(fx.root());
     assert_eq!(
-        (run.verdicts[0].status, run.verdicts[0].axioms.len()),
+        (run.verdicts[0].status(), run.verdicts[0].axioms().len()),
         (Status::Proved, 0)
     );
 }
@@ -101,16 +101,16 @@ fn axiom_free_theorem_is_proved() {
 fn sorry_in_dependencies_is_has_sorry() {
     let fx = passing(&depends("[propext, sorryAx]"));
     let run = verify::check_blocking(fx.root());
-    assert_eq!(run.verdicts[0].status, Status::HasSorry);
+    assert_eq!(run.verdicts[0].status(), Status::HasSorry);
 }
 
 #[test]
 fn foreign_axiom_fails_the_theorem() {
     let fx = passing(&depends("[propext, myAxiom]"));
     let run = verify::check_blocking(fx.root());
-    assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
     assert!(
-        run.verdicts[0].detail.contains("myAxiom"),
+        run.verdicts[0].detail().contains("myAxiom"),
         "{:?}",
         run.verdicts[0]
     );
@@ -120,9 +120,11 @@ fn foreign_axiom_fails_the_theorem() {
 fn missing_evidence_fails_the_theorem() {
     let fx = passing("");
     let run = verify::check_blocking(fx.root());
-    assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
     assert!(
-        run.verdicts[0].detail.contains("no #print axioms evidence"),
+        run.verdicts[0]
+            .detail()
+            .contains("no #print axioms evidence"),
         "{:?}",
         run.verdicts[0]
     );
@@ -134,7 +136,7 @@ fn assert_not_graded(evidence: &str) {
     let fx = passing(evidence);
     let run = verify::check_blocking(fx.root());
     assert_eq!(
-        run.verdicts[0].status,
+        run.verdicts[0].status(),
         Status::Failed,
         "evidence {evidence:?} gave {:?}",
         run.verdicts[0]
@@ -181,8 +183,8 @@ fn nonzero_exit_fails_every_theorem_and_keeps_stderr() {
         "{:?}",
         run.diagnostics
     );
-    assert_eq!(run.verdicts[0].status, Status::Failed);
-    assert_eq!(run.verdicts[0].detail, "check.sh exited with 1");
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
+    assert_eq!(run.verdicts[0].detail(), "check.sh exited with 1");
 }
 
 #[test]
@@ -191,7 +193,7 @@ fn killed_check_reports_the_signal_message() {
     let run = verify::check_blocking(fx.root());
     assert_eq!(run.diagnostics.exit_code, None);
     assert_eq!(
-        run.verdicts[0].detail,
+        run.verdicts[0].detail(),
         "check.sh was terminated by a signal"
     );
 }
@@ -204,10 +206,10 @@ fn invalid_theorem_name_is_failed_and_never_appended() {
         "set -euo pipefail\n! grep -q '^#print axioms bad' verification/GridBounds.lean\necho ok\n",
     );
     let run = verify::check_blocking(fx.root());
-    assert_eq!(run.verdicts[0].theorem, "bad:=name");
-    assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].theorem(), "bad:=name");
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
     assert!(
-        run.verdicts[0].detail.contains("invalid theorem name"),
+        run.verdicts[0].detail().contains("invalid theorem name"),
         "{:?}",
         run.verdicts[0]
     );
@@ -219,7 +221,7 @@ fn stale_target_artifacts_are_not_reused() {
     put(fx.root(), "target/aeneas/grid/GridIndex.olean", "old");
     let run = verify::check_blocking(fx.root());
     assert_eq!(
-        run.verdicts[0].status,
+        run.verdicts[0].status(),
         Status::Proved,
         "{:?}",
         run.diagnostics
@@ -236,20 +238,20 @@ fn source_is_untouched_by_the_staged_evidence_lines() {
     );
     // Cleanup removes the staging symlink, never the trusted toolchain it points to.
     assert!(fx.root().join(".aeneas").is_dir());
-    assert_eq!(run.verdicts_at(fx.root())[0].status, Status::Proved);
+    assert_eq!(run.verdicts_at(fx.root())[0].status(), Status::Proved);
 }
 
 #[test]
 fn verdict_turns_stale_when_an_input_changes() {
     let fx = passing(&depends(STANDARD));
     let run = verify::check_blocking(fx.root());
-    assert_eq!(run.verdicts_at(fx.root())[0].status, Status::Proved);
+    assert_eq!(run.verdicts_at(fx.root())[0].status(), Status::Proved);
     put(fx.root(), verify::LEAN_SPEC, "-- edited\n");
     let now = run.verdicts_at(fx.root());
-    assert_eq!(now[0].status, Status::Stale);
-    assert!(now[0].detail.contains(verify::LEAN_SPEC), "{:?}", now[0]);
+    assert_eq!(now[0].status(), Status::Stale);
+    assert!(now[0].detail().contains(verify::LEAN_SPEC), "{:?}", now[0]);
     assert_eq!(
-        run.verdicts[0].status,
+        run.verdicts[0].status(),
         Status::Proved,
         "snapshot verdict must not change"
     );
@@ -260,7 +262,7 @@ fn verdict_turns_stale_when_an_input_is_removed() {
     let fx = passing(&depends(STANDARD));
     let run = verify::check_blocking(fx.root());
     fs::remove_file(fx.root().join(verify::RUST_SOURCE)).unwrap();
-    assert_eq!(run.verdicts_at(fx.root())[0].status, Status::Stale);
+    assert_eq!(run.verdicts_at(fx.root())[0].status(), Status::Stale);
 }
 
 #[test]
@@ -270,7 +272,7 @@ fn missing_trusted_aeneas_fails_without_running_check() {
     let run = verify::check_blocking(fx.root());
     assert!(run.diagnostics.error.is_some(), "{:?}", run.diagnostics);
     assert_eq!(run.diagnostics.exit_code, None);
-    assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
 }
 
 #[test]
@@ -316,7 +318,7 @@ fn hung_check_times_out_fails_every_theorem_and_kills_its_children() {
     let started = Instant::now();
     let run = verify::check_blocking_with(fx.root(), Some(Duration::from_millis(500)));
     assert!(started.elapsed() < Duration::from_secs(20));
-    assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
     let error = run.diagnostics.error.expect("timeout is reported");
     assert!(error.contains("timed out after"), "{error}");
     let pid = fs::read_to_string(&pidfile).unwrap();
@@ -337,7 +339,7 @@ fn a_program_left_holding_the_output_neither_hangs_the_run_nor_proves_anything()
         let started = Instant::now();
         let run = verify::check_blocking_with(fx.root(), limit);
         assert!(started.elapsed() < Duration::from_secs(20), "{left}");
-        assert_eq!(run.verdicts[0].status, Status::Failed, "{left}");
+        assert_eq!(run.verdicts[0].status(), Status::Failed, "{left}");
         let error = run.diagnostics.error.unwrap();
         assert!(error.contains(said), "{error}");
     }
@@ -348,7 +350,7 @@ fn generous_timeout_does_not_change_a_passing_run() {
     let fx = passing(&depends(STANDARD));
     let run = verify::check_blocking_with(fx.root(), Some(Duration::from_secs(60)));
     assert_eq!(run.diagnostics.error, None, "{:?}", run.diagnostics);
-    assert_eq!(run.verdicts[0].status, Status::Proved);
+    assert_eq!(run.verdicts[0].status(), Status::Proved);
 }
 
 #[test]
@@ -363,7 +365,7 @@ fn concurrent_runs_do_not_fail_with_text_file_busy() {
             let run = handle.join().unwrap();
             assert_eq!(run.diagnostics.error, None, "{:?}", run.diagnostics);
             assert_eq!(
-                run.verdicts[0].status,
+                run.verdicts[0].status(),
                 Status::Proved,
                 "{:?}",
                 run.diagnostics
@@ -395,7 +397,7 @@ fn liquid_sim_fixture_proves_cell_index_bounds() {
     let names: Vec<_> = run
         .verdicts
         .iter()
-        .map(|v| (v.theorem.as_str(), v.status))
+        .map(|v| (v.theorem(), v.status()))
         .collect();
     assert!(names.contains(&(NAME, Status::Proved)), "{names:?}");
 }

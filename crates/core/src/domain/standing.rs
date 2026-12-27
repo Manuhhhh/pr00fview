@@ -69,14 +69,14 @@ pub fn contract_state(theorem: &Theorem, verdict: Option<&Verdict>) -> ContractS
             detail: String::new(),
         };
     };
-    let judged = Standing::from(verdict.status);
+    let judged = Standing::from(verdict.status());
     let standing = if theorem.has_sorry {
         judged.worse(from_scan)
     } else {
         judged
     };
-    let detail = match verdict.status {
-        Status::Failed | Status::Stale => first_line(&verdict.detail).to_string(),
+    let detail = match verdict.status() {
+        Status::Failed | Status::Stale => first_line(verdict.detail()).to_string(),
         Status::Proved | Status::HasSorry => String::new(),
     };
     ContractState { standing, detail }
@@ -145,7 +145,7 @@ impl Tally {
     pub fn of(verdicts: &[Verdict]) -> Self {
         let mut total = Self::default();
         for v in verdicts {
-            match v.status {
+            match v.status() {
                 Status::Proved => total.proved += 1,
                 Status::HasSorry => total.sorry += 1,
                 Status::Failed => total.failed += 1,

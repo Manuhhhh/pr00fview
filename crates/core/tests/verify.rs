@@ -43,7 +43,7 @@ fn statuses(run: &Run) -> Vec<Status> {
 }
 
 fn status_list(verdicts: &[Verdict]) -> Vec<Status> {
-    verdicts.iter().map(|v| v.status).collect()
+    verdicts.iter().map(|v| v.status()).collect()
 }
 
 #[test]
@@ -57,11 +57,14 @@ fn admitted_axioms_are_proved_and_read_from_the_output() {
     assert_eq!(run.diagnostics.exit_code, Some(0));
     let first = &run.verdicts[0];
     assert_eq!(
-        (first.theorem.as_str(), first.status),
+        (first.theorem(), first.status()),
         ("grid.cell_bounds", Status::Proved)
     );
-    assert_eq!(first.axioms, ["propext", "Classical.choice", "Quot.sound"]);
-    assert_eq!(run.verdicts[1].status, Status::Proved);
+    assert_eq!(
+        first.axioms(),
+        ["propext", "Classical.choice", "Quot.sound"]
+    );
+    assert_eq!(run.verdicts[1].status(), Status::Proved);
 }
 
 #[test]
@@ -77,16 +80,16 @@ fn backend_gets_every_input_in_order_and_every_theorem_name() {
 fn sorry_axiom_grades_has_sorry() {
     let backend = FakeBackend::replying(exited(0, "grid.cell_bounds axioms: propext, sorryAx"));
     let run = run_with(&files(), &backend, &spec());
-    assert_eq!(run.verdicts[0].status, Status::HasSorry);
+    assert_eq!(run.verdicts[0].status(), Status::HasSorry);
 }
 
 #[test]
 fn foreign_axiom_fails_and_its_name_is_in_the_detail() {
     let backend = FakeBackend::replying(exited(0, "grid.cell_bounds axioms: propext, myAxiom"));
     let run = run_with(&files(), &backend, &spec());
-    assert_eq!(run.verdicts[0].status, Status::Failed);
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
     assert!(
-        run.verdicts[0].detail.contains("myAxiom"),
+        run.verdicts[0].detail().contains("myAxiom"),
         "{:?}",
         run.verdicts[0]
     );
@@ -98,7 +101,7 @@ fn missing_evidence_after_a_successful_check_fails() {
     let run = run_with(&files(), &backend, &spec());
     assert_eq!(statuses(&run), [Status::Failed, Status::Failed]);
     assert_eq!(
-        run.verdicts[0].detail,
+        run.verdicts[0].detail(),
         "no #print axioms evidence in Lean output"
     );
 }
@@ -110,8 +113,11 @@ fn conflicting_evidence_fails_closed() {
         "grid.cell_bounds axioms: propext\ngrid.cell_bounds axioms: propext",
     ));
     let run = run_with(&files(), &backend, &spec());
-    assert_eq!(run.verdicts[0].status, Status::Failed);
-    assert_eq!(run.verdicts[0].detail, "conflicting #print axioms evidence");
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
+    assert_eq!(
+        run.verdicts[0].detail(),
+        "conflicting #print axioms evidence"
+    );
 }
 
 #[test]
@@ -124,7 +130,7 @@ fn nonzero_exit_fails_every_theorem_and_keeps_stderr() {
     }));
     let run = run_with(&files(), &backend, &spec());
     assert_eq!(statuses(&run), [Status::Failed, Status::Failed]);
-    assert_eq!(run.verdicts[0].detail, "checker exited with 1");
+    assert_eq!(run.verdicts[0].detail(), "checker exited with 1");
     assert_eq!(run.diagnostics.stderr, "boom");
 }
 
@@ -133,7 +139,10 @@ fn signal_termination_fails_every_theorem() {
     let backend = FakeBackend::replying(Ok(Diagnostics::default()));
     let run = run_with(&files(), &backend, &spec());
     assert_eq!(statuses(&run), [Status::Failed, Status::Failed]);
-    assert_eq!(run.verdicts[0].detail, "checker was terminated by a signal");
+    assert_eq!(
+        run.verdicts[0].detail(),
+        "checker was terminated by a signal"
+    );
 }
 
 #[test]
@@ -144,9 +153,12 @@ fn invalid_theorem_name_fails_and_is_not_graded() {
         .with("spec.lean", lean);
     let backend = FakeBackend::replying(exited(0, "bad:=name axioms: propext"));
     let run = run_with(&files, &backend, &spec());
-    assert_eq!(run.verdicts[0].theorem, "bad:=name");
-    assert_eq!(run.verdicts[0].status, Status::Failed);
-    assert_eq!(run.verdicts[0].detail, "invalid theorem name; not checked");
+    assert_eq!(run.verdicts[0].theorem(), "bad:=name");
+    assert_eq!(run.verdicts[0].status(), Status::Failed);
+    assert_eq!(
+        run.verdicts[0].detail(),
+        "invalid theorem name; not checked"
+    );
 }
 
 #[test]
@@ -189,7 +201,7 @@ fn run_level_backend_failure_fails_every_theorem_with_its_cause() {
     let backend = FakeBackend::replying(Err("trusted toolchain unavailable".to_string()));
     let run = run_with(&files(), &backend, &spec());
     assert_eq!(statuses(&run), [Status::Failed, Status::Failed]);
-    assert_eq!(run.verdicts[1].detail, "trusted toolchain unavailable");
+    assert_eq!(run.verdicts[1].detail(), "trusted toolchain unavailable");
     assert_eq!(
         run.diagnostics.error.as_deref(),
         Some("trusted toolchain unavailable")
@@ -229,9 +241,9 @@ fn a_changed_input_turns_every_verdict_stale_and_names_it() {
     };
     let now = run.verdicts_against(edited);
     assert_eq!(status_list(&now), [Status::Stale, Status::Stale]);
-    assert!(now[0].detail.contains("spec.lean"), "{:?}", now[0]);
+    assert!(now[0].detail().contains("spec.lean"), "{:?}", now[0]);
     assert_eq!(
-        run.verdicts[0].status,
+        run.verdicts[0].status(),
         Status::Proved,
         "snapshot verdict must not change"
     );
@@ -252,4 +264,20 @@ fn a_removed_input_turns_every_verdict_stale() {
         status_list(&run.verdicts_against(removed)),
         [Status::Stale, Status::Stale]
     );
+}
+
+#[test]
+fn a_stored_verdict_is_restored_only_when_the_grading_rule_reproduces_it() {
+    let restore = |status, detail: &str, axioms: &[&str]| {
+        let axioms = axioms.iter().map(|a| a.to_string()).collect();
+        Verdict::restore("t".into(), status, detail.into(), axioms)
+    };
+    assert!(restore(Status::Proved, "", &["propext"]).is_ok());
+    assert!(restore(Status::HasSorry, "", &["sorryAx"]).is_ok());
+    assert!(restore(Status::Failed, "boom", &[]).is_ok());
+    assert!(restore(Status::Proved, "", &["sorryAx"]).is_err());
+    assert!(restore(Status::Proved, "", &["myAxiom"]).is_err());
+    assert!(restore(Status::Proved, "because", &[]).is_err());
+    assert!(restore(Status::Failed, "", &[]).is_err());
+    assert!(restore(Status::Stale, "old", &[]).is_err());
 }

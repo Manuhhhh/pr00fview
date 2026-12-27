@@ -52,7 +52,7 @@ fn linux(script: &str) -> String {
 }
 
 fn failed(run: &Run) -> String {
-    assert!(run.verdicts.iter().all(|v| v.status == Status::Failed));
+    assert!(run.verdicts.iter().all(|v| v.status() == Status::Failed));
     run.diagnostics.error.clone().unwrap()
 }
 
@@ -84,7 +84,7 @@ fn a_project_in_a_drive_or_inside_linux_is_checked() {
         let run = verify::check_blocking_cached(&root, Some(Duration::from_secs(60)));
         assert_eq!(run.diagnostics.error, None, "{}", root.display());
         assert_eq!(
-            run.verdicts[0].status,
+            run.verdicts[0].status(),
             Status::Proved,
             "{:?}",
             run.diagnostics
@@ -103,7 +103,7 @@ fn a_project_in_a_drive_or_inside_linux_is_checked() {
     assert_eq!(verify::missing(&root), None);
     let run = verify::check_blocking_with(&root, Some(Duration::from_secs(60)));
     assert_eq!(
-        run.verdicts[0].status,
+        run.verdicts[0].status(),
         Status::Proved,
         "{:?}",
         run.diagnostics

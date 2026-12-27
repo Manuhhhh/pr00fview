@@ -14,7 +14,7 @@ use pr00fview_core::{
         link::Linked,
         standing::Standing,
         symbols::{RustFn, Theorem},
-        verdict::{Status, Verdict},
+        verdict::{Verdict, grade},
     },
 };
 
@@ -91,12 +91,7 @@ fn review(contracts: usize) -> Review {
 
 fn verdicts(contracts: usize) -> Vec<Verdict> {
     (0..contracts)
-        .map(|i| Verdict {
-            theorem: format!("m.f{i}_bounds"),
-            status: Status::Proved,
-            detail: String::new(),
-            axioms: Vec::new(),
-        })
+        .map(|i| grade(&format!("m.f{i}_bounds"), Vec::new()))
         .collect()
 }
 

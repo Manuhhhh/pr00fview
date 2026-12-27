@@ -40,6 +40,7 @@ To create or change an extension, follow [`skills/pr00fview-extension/SKILL.md`]
 
 - A name match is not a proof. A successful process exit alone is not proof evidence. Never turn missing, contradictory or malformed evidence into `Proved`.
 - Preserve the original verdict and diagnostics. Check freshness against the current inputs before displaying a verdict as current. A toolchain change requires a new run.
+- A domain type with an invariant keeps its fields private. Build it only through constructors that enforce the rule, including when reading it back from disk or the network. Plain data with no rule keeps `pub` fields.
 - Use fake backends and disposable inputs by default. Never execute an unfamiliar checkout's scripts just because a file was opened. A temporary staging directory is **not** a sandbox: the toolchain is shared and may write caches.
 - Keep blocking work off the GPUI thread. Preserve failure messages and CLI exit codes when refactoring.
 

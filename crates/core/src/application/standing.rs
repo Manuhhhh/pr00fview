@@ -71,7 +71,7 @@ impl<'a> VerdictIndex<'a> {
     fn new(verdicts: &'a [Verdict]) -> Self {
         let mut map: HashMap<&str, Lookup> = HashMap::with_capacity(verdicts.len());
         for verdict in verdicts {
-            map.entry(verdict.theorem.as_str())
+            map.entry(verdict.theorem())
                 .and_modify(|slot| *slot = Lookup::Several)
                 .or_insert(Lookup::One(verdict));
         }

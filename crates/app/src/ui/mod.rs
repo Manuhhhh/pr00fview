@@ -111,7 +111,7 @@ use pr00fview_core::{
         link::Linked,
         standing::{Coverage, FunctionState, Standing, Tally},
         statement::StatementState,
-        verdict::{Status, Verdict},
+        verdict::Verdict,
     },
 };
 use style::*;
@@ -365,10 +365,11 @@ impl Evidence {
         };
         let mut visible = self.verdicts.clone();
         for verdict in &mut visible {
-            verdict.status = Status::Stale;
-            if verdict.detail.is_empty() {
-                verdict.detail = reason.into();
-            }
+            let detail = match verdict.detail() {
+                "" => reason,
+                kept => kept,
+            };
+            *verdict = verdict.stale(detail);
         }
         Cow::Owned(visible)
     }
@@ -3426,6 +3427,7 @@ pub fn run(mode: Mode, services: Services, terminals: TerminalService, instance:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pr00fview_core::domain::verdict::{Status, failed, grade};
 
     #[test]
     fn saving_and_verification_exclude_one_another_until_completion() {
@@ -3472,18 +3474,8 @@ mod tests {
             error: Some("tool diagnostic".into()),
         };
         let original = vec![
-            Verdict {
-                theorem: "good".into(),
-                status: Status::Proved,
-                detail: String::new(),
-                axioms: vec!["propext".into()],
-            },
-            Verdict {
-                theorem: "bad".into(),
-                status: Status::Failed,
-                detail: "theorem diagnostic\nsecond line".into(),
-                axioms: Vec::new(),
-            },
+            grade("good", vec!["propext".into()]),
+            failed("bad", "theorem diagnostic\nsecond line"),
         ];
         let run = || Verification {
             verdicts: original.clone(),
@@ -3495,12 +3487,12 @@ mod tests {
         assert!(
             visible
                 .iter()
-                .all(|verdict| verdict.status == Status::Stale)
+                .all(|verdict| verdict.status() == Status::Stale)
         );
         assert_eq!(Tally::of(&visible).stale, 2);
         assert_eq!(Tally::of(&visible).proved, 0);
-        assert_eq!(visible[0].axioms, original[0].axioms);
-        assert_eq!(visible[1].detail, original[1].detail);
+        assert_eq!(visible[0].axioms(), original[0].axioms());
+        assert_eq!(visible[1].detail(), original[1].detail());
         assert_eq!(evidence.run.as_ref(), Some(&summary));
         assert_eq!(
             evidence.visible(Activity::Idle, false, false).as_ref(),
@@ -3508,21 +3500,21 @@ mod tests {
         );
 
         assert_eq!(
-            evidence.visible(Activity::Saving, false, false)[0].status,
+            evidence.visible(Activity::Saving, false, false)[0].status(),
             Status::Stale
         );
         evidence.invalidate_after_save();
         evidence.refresh(vec![original[0].clone()]);
         let visible = evidence.visible(Activity::Idle, false, false);
         assert_eq!(Tally::of(&visible).stale, 2);
-        assert_eq!(visible[1].detail, original[1].detail);
+        assert_eq!(visible[1].detail(), original[1].detail());
         evidence.record_run(run());
         assert_eq!(
-            evidence.visible(Activity::Idle, false, true)[0].status,
+            evidence.visible(Activity::Idle, false, true)[0].status(),
             Status::Stale
         );
         assert_eq!(
-            evidence.visible(Activity::Idle, true, false)[0].status,
+            evidence.visible(Activity::Idle, true, false)[0].status(),
             Status::Stale
         );
         assert_eq!(

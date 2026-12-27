@@ -124,7 +124,7 @@ fn second_run_is_a_hit_and_does_not_run_check_sh() {
     let first = fx.cached();
     assert_eq!(*first.cache_outcome(), CacheOutcome::Miss);
     assert_eq!(fx.runs(), 1);
-    assert_eq!(first.verdicts[0].status, Status::Proved);
+    assert_eq!(first.verdicts[0].status(), Status::Proved);
     let files = fx.cache_files();
     assert_eq!(files.len(), 1);
     let name = files[0].file_name().unwrap().to_str().unwrap();
@@ -144,12 +144,12 @@ fn a_hit_is_judged_against_the_current_inputs() {
     fx.cached();
     let hit = fx.cached();
     assert_eq!(*hit.cache_outcome(), CacheOutcome::Hit);
-    assert_eq!(hit.verdicts_at(fx.root())[0].status, Status::Proved);
+    assert_eq!(hit.verdicts_at(fx.root())[0].status(), Status::Proved);
     fx.append(verify::LEAN_SPEC, "-- edited\n");
     let now = hit.verdicts_at(fx.root());
-    assert_eq!(now[0].status, Status::Stale);
-    assert!(now[0].detail.contains(verify::LEAN_SPEC), "{:?}", now[0]);
-    assert_eq!(hit.verdicts[0].status, Status::Proved);
+    assert_eq!(now[0].status(), Status::Stale);
+    assert!(now[0].detail().contains(verify::LEAN_SPEC), "{:?}", now[0]);
+    assert_eq!(hit.verdicts[0].status(), Status::Proved);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_missing_toolchain_file_disables_the_cache_without_failing_the_run() {
                 run.cache_outcome()
             );
             assert_eq!(run.diagnostics.error, None, "{bin}");
-            assert_eq!(run.verdicts[0].status, Status::Proved, "{bin}");
+            assert_eq!(run.verdicts[0].status(), Status::Proved, "{bin}");
             assert_eq!(fx.runs(), n, "{bin}: check.sh runs every time");
         }
         assert!(!fx.home().exists(), "{bin}: no write");
@@ -246,7 +246,7 @@ fn non_proved_complete_runs_are_cached_with_their_original_verdicts() {
         "echo \"'{NAME}' depends on axioms: [propext, sorryAx]\"\n"
     ));
     let first = fx.cached();
-    assert_eq!(first.verdicts[0].status, Status::HasSorry);
+    assert_eq!(first.verdicts[0].status(), Status::HasSorry);
     let second = fx.cached();
     assert_eq!(*second.cache_outcome(), CacheOutcome::Hit);
     assert_eq!(second.verdicts, first.verdicts);
@@ -257,7 +257,7 @@ fn non_proved_complete_runs_are_cached_with_their_original_verdicts() {
     let second = fx.cached();
     assert_eq!(*second.cache_outcome(), CacheOutcome::Hit);
     assert_eq!(second.verdicts, first.verdicts);
-    assert_eq!(second.verdicts[0].status, Status::Failed);
+    assert_eq!(second.verdicts[0].status(), Status::Failed);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn damaged_cache_files_are_a_miss_and_are_healed() {
         fs::write(&file, f(good.clone())).unwrap();
         let run = fx.cached();
         assert_eq!(*run.cache_outcome(), CacheOutcome::Miss, "{label}");
-        assert_eq!(run.verdicts[0].status, Status::Proved, "{label}");
+        assert_eq!(run.verdicts[0].status(), Status::Proved, "{label}");
         assert_eq!(fx.runs(), 2, "{label}");
         assert_eq!(
             fs::read(&file).unwrap().len(),
@@ -324,7 +324,7 @@ fn an_unwritable_cache_never_fails_the_run() {
         let run = fx.cached();
         assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(r) if !r.is_empty()));
         assert_eq!(run.diagnostics.error, None);
-        assert_eq!(run.verdicts[0].status, Status::Proved);
+        assert_eq!(run.verdicts[0].status(), Status::Proved);
         assert_eq!(fx.runs(), n);
     }
 
@@ -337,7 +337,7 @@ fn an_unwritable_cache_never_fails_the_run() {
     let run = fx.cached();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(run.diagnostics.error, None);
-    assert_eq!(run.verdicts[0].status, Status::Proved);
+    assert_eq!(run.verdicts[0].status(), Status::Proved);
     if enforced {
         assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(_)));
         assert_eq!(fx.cache_files().len(), 1);
@@ -353,7 +353,7 @@ fn a_symlinked_cache_directory_is_not_followed() {
     std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
     let run = fx.cached();
     assert!(matches!(run.cache_outcome(), CacheOutcome::Disabled(_)));
-    assert_eq!(run.verdicts[0].status, Status::Proved);
+    assert_eq!(run.verdicts[0].status(), Status::Proved);
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
@@ -375,7 +375,7 @@ fn concurrent_runs_never_produce_a_torn_file() {
         for h in handles {
             let run = h.join().unwrap();
             assert_eq!(run.diagnostics.error, None, "{:?}", run.diagnostics);
-            assert_eq!(run.verdicts[0].status, Status::Proved);
+            assert_eq!(run.verdicts[0].status(), Status::Proved);
             assert!(
                 !matches!(run.cache_outcome(), CacheOutcome::Disabled(_)),
                 "{:?}",
@@ -407,11 +407,11 @@ fn uncached_check_is_unaffected_and_never_touches_the_cache() {
     );
     assert_eq!(uncached.diagnostics.stderr, "");
     assert_eq!(uncached.verdicts.len(), 1);
-    assert_eq!(uncached.verdicts[0].theorem, NAME);
-    assert_eq!(uncached.verdicts[0].status, Status::Proved);
-    assert_eq!(uncached.verdicts[0].detail, "");
+    assert_eq!(uncached.verdicts[0].theorem(), NAME);
+    assert_eq!(uncached.verdicts[0].status(), Status::Proved);
+    assert_eq!(uncached.verdicts[0].detail(), "");
     assert_eq!(
-        uncached.verdicts[0].axioms,
+        uncached.verdicts[0].axioms(),
         ["propext", "Classical.choice", "Quot.sound"]
     );
 

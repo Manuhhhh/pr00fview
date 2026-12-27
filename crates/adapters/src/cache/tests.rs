@@ -6,7 +6,7 @@ use std::{
 
 use pr00fview_core::domain::{
     freshness::Snapshot,
-    verdict::{Diagnostics, Status, Verdict, grade},
+    verdict::{Diagnostics, Status, Verdict, failed, grade},
 };
 use tempfile::TempDir;
 
@@ -39,12 +39,7 @@ fn good_file() -> Vec<u8> {
         proved(),
         grade("c", vec!["propext".into(), "sorryAx".into()]),
         grade("d", vec!["myAxiom".into()]),
-        Verdict {
-            theorem: "e".into(),
-            status: Status::Failed,
-            detail: "no #print axioms evidence in Lean output".into(),
-            axioms: vec![],
-        },
+        failed("e", "no #print axioms evidence in Lean output"),
         grade("f", vec![]),
     ];
     encode(KEY, &verdicts, &diag()).unwrap()
@@ -93,9 +88,9 @@ fn roundtrip_returns_exactly_what_was_stored() {
     assert_eq!(stored.diagnostics, diag());
     assert_eq!(stored.verdicts.len(), 5);
     assert_eq!(stored.verdicts[0], proved());
-    assert_eq!(stored.verdicts[1].status, Status::HasSorry);
-    assert_eq!(stored.verdicts[2].status, Status::Failed);
-    assert_eq!(stored.verdicts[4].axioms, Vec::<String>::new());
+    assert_eq!(stored.verdicts[1].status(), Status::HasSorry);
+    assert_eq!(stored.verdicts[2].status(), Status::Failed);
+    assert_eq!(stored.verdicts[4].axioms(), Vec::<String>::new());
 }
 
 #[test]
@@ -132,49 +127,40 @@ fn sealed(verdicts: &[Verdict], d: &Diagnostics) -> Result<Stored, String> {
     decode(KEY, &seal(KEY, &encode_body(verdicts, d)))
 }
 
+/// A correctly sealed entry whose verdict no rule of the domain would build.
+fn forged(status: Status, detail: &str, axioms: &[&str]) -> Result<Stored, String> {
+    let axioms: Vec<String> = axioms.iter().map(|a| a.to_string()).collect();
+    let body = encode_fields(&[("a.b", status, detail, &axioms)], &diag());
+    decode(KEY, &seal(KEY, &body))
+}
+
 #[test]
 fn well_checksummed_but_contradictory_content_is_rejected() {
-    let mut v = proved();
-    v.axioms.push("sorryAx".into());
-    assert!(sealed(&[v], &diag()).is_err(), "Proved with sorryAx");
-    let mut v = proved();
-    v.axioms.push("myAxiom".into());
-    assert!(sealed(&[v], &diag()).is_err(), "Proved with foreign axiom");
-    let mut v = proved();
-    v.detail = "because".into();
-    assert!(sealed(&[v], &diag()).is_err(), "Proved with detail");
-    let mut v = grade("c", vec!["sorryAx".into()]);
-    v.axioms.clear();
-    assert!(sealed(&[v], &diag()).is_err(), "HasSorry without sorryAx");
-    let mut v = grade("d", vec!["myAxiom".into()]);
-    v.status = Status::Proved;
-    assert!(sealed(&[v], &diag()).is_err(), "relabelled foreign axiom");
-    let mut v = grade("d", vec!["propext".into()]);
-    v.status = Status::Failed;
-    assert!(
-        sealed(&[v], &diag()).is_err(),
-        "Failed with admitted axioms"
-    );
-    let mut v = proved();
-    v.axioms = vec!["a b".into()];
-    assert!(sealed(&[v], &diag()).is_err(), "axiom outside grammar");
-    let mut v = proved();
-    v.axioms = vec![String::new()];
-    assert!(sealed(&[v], &diag()).is_err(), "empty axiom");
-    let v = Verdict {
-        theorem: "e".into(),
-        status: Status::Failed,
-        detail: String::new(),
-        axioms: vec![],
-    };
-    assert!(sealed(&[v], &diag()).is_err(), "Failed without cause");
+    use Status::{Failed, HasSorry, Proved};
+    assert!(forged(Proved, "", &["propext"]).is_ok());
+    for (status, detail, axioms, case) in [
+        (
+            Proved,
+            "",
+            &["propext", "sorryAx"][..],
+            "Proved with sorryAx",
+        ),
+        (Proved, "", &["myAxiom"][..], "Proved with foreign axiom"),
+        (Proved, "because", &["propext"][..], "Proved with detail"),
+        (HasSorry, "", &[][..], "HasSorry without sorryAx"),
+        (Failed, "", &["propext"][..], "Failed with admitted axioms"),
+        (Proved, "", &["a b"][..], "axiom outside grammar"),
+        (Proved, "", &[""][..], "empty axiom"),
+        (Failed, "", &[][..], "Failed without cause"),
+    ] {
+        assert!(forged(status, detail, axioms).is_err(), "{case}");
+    }
 }
 
 #[test]
 fn stale_verdicts_and_incomplete_runs_are_never_stored_or_loaded() {
-    let mut stale = proved();
-    stale.status = Status::Stale;
-    assert!(encode(KEY, &[stale.clone()], &diag()).is_none());
+    let stale = proved().stale("");
+    assert!(encode(KEY, std::slice::from_ref(&stale), &diag()).is_none());
     assert!(sealed(&[stale], &diag()).is_err());
     for d in [
         Diagnostics {

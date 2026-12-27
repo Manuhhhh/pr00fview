@@ -36,8 +36,8 @@ fn run_fields_can_be_destructured_by_move() {
         ..
     } = run;
     assert_eq!(verdicts.len(), 1);
-    assert_eq!(verdicts[0].theorem, "grid_index.f_bounds");
-    assert_eq!(verdicts[0].status, Status::Failed);
+    assert_eq!(verdicts[0].theorem(), "grid_index.f_bounds");
+    assert_eq!(verdicts[0].status(), Status::Failed);
     assert!(diagnostics.error.is_some(), "{diagnostics:?}");
 }
 
@@ -47,7 +47,7 @@ fn run_fields_can_be_moved_out_one_at_a_time() {
     let run = verify::check_blocking(dir.path());
     let verdicts: Vec<Verdict> = run.verdicts;
     let diagnostics: Diagnostics = run.diagnostics;
-    assert_eq!(verdicts[0].status, Status::Failed);
+    assert_eq!(verdicts[0].status(), Status::Failed);
     assert_eq!(diagnostics.exit_code, None);
 }
 
@@ -58,9 +58,9 @@ fn verdicts_at_reads_the_snapshot_the_run_holds() {
     assert_eq!(run.verdicts_at(dir.path()), run.verdicts);
     fs::remove_file(dir.path().join(verify::RUST_SOURCE)).unwrap();
     let now = run.verdicts_at(dir.path());
-    assert_eq!(now[0].status, Status::Stale);
+    assert_eq!(now[0].status(), Status::Stale);
     assert_eq!(
-        run.verdicts[0].status,
+        run.verdicts[0].status(),
         Status::Failed,
         "snapshot verdict must not change"
     );

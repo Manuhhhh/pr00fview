@@ -1,6 +1,6 @@
 //! Freshness: a verdict describes the snapshot it was taken from. It turns `Stale`
 //! when any snapshotted input is missing or differs now.
-use super::verdict::{Status, Verdict};
+use super::verdict::Verdict;
 
 /// Bytes of each input at snapshot time, keyed by project-relative path, in input order.
 pub type Snapshot = Vec<(String, Vec<u8>)>;
@@ -46,10 +46,6 @@ pub fn first_change(
 pub fn mark_stale(verdicts: &[Verdict], changed: &str) -> Vec<Verdict> {
     verdicts
         .iter()
-        .map(|v| Verdict {
-            status: Status::Stale,
-            detail: format!("input changed since snapshot: {changed}"),
-            ..v.clone()
-        })
+        .map(|v| v.stale(format!("input changed since snapshot: {changed}")))
         .collect()
 }

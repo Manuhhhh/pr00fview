@@ -249,8 +249,8 @@ fn check_cached_with(
         && stored
             .verdicts
             .iter()
-            .map(|v| &v.theorem)
-            .eq(declared.iter())
+            .map(|v| v.theorem())
+            .eq(declared.iter().map(String::as_str))
     {
         return Run {
             verdicts: stored.verdicts,
@@ -286,6 +286,7 @@ fn declared_theorems(snapshot: &Snapshot) -> Vec<String> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use pr00fview_core::domain::verdict::{failed, grade};
     use std::{collections::HashMap, fs, io, sync::Mutex};
 
     use tempfile::TempDir;
@@ -346,7 +347,7 @@ mod tests {
 
         let run = check_cached_with(&reader(), out.path(), root, None);
         assert_eq!(run.cache, CacheOutcome::Miss);
-        assert_eq!(run.verdicts[0].status, Status::Proved);
+        assert_eq!(run.verdicts[0].status(), Status::Proved);
 
         // Bytes of the first read: what the key, the staged check and freshness must share.
         let first: Snapshot = INPUTS
@@ -407,11 +408,9 @@ mod tests {
     }
 
     fn verdict(name: &str, status: Status) -> Verdict {
-        Verdict {
-            theorem: name.into(),
-            status,
-            detail: String::new(),
-            axioms: Vec::new(),
+        match status {
+            Status::Failed => failed(name, "boom"),
+            _ => grade(name, Vec::new()),
         }
     }
 
@@ -457,7 +456,7 @@ mod tests {
             let run = check_blocking_cached_in(home, root, None);
             assert_eq!(run.cache, CacheOutcome::Miss, "{forged:?}");
             assert_eq!(runs(&counter), 2, "{forged:?}");
-            let names: Vec<_> = run.verdicts.iter().map(|v| v.theorem.as_str()).collect();
+            let names: Vec<_> = run.verdicts.iter().map(|v| v.theorem()).collect();
             assert_eq!(names, ["t.a"]);
             // The forged entry was healed: the next call is a genuine hit.
             assert_eq!(
