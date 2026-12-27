@@ -238,6 +238,9 @@ pub enum Happened {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Conversation {
+    /// Entries trimmed from the front. A retained entry keeps its position relative
+    /// to the start of the conversation even as the history window moves.
+    pub dropped: usize,
     pub entries: Vec<Entry>,
     pub phase: Phase,
     /// Waiting for the user, oldest first.
@@ -860,6 +863,7 @@ impl Conversation {
         // Places in `entries` move with what was dropped from their start.
         let dropped = before - self.entries.len();
         if dropped > 0 {
+            self.dropped = self.dropped.saturating_add(dropped);
             self.checkpoints.retain_mut(|c| {
                 let kept = c.0.checked_sub(dropped);
                 c.0 = kept.unwrap_or_default();
@@ -1340,9 +1344,11 @@ mod tests {
             conversation.apply(said(&n.to_string(), "x"));
         }
         assert_eq!(conversation.entries.len(), MAX_ENTRIES);
+        assert_eq!(conversation.dropped, 5);
         conversation.apply(said("big", &"é".repeat(MAX_TEXT)));
         let held: usize = conversation.entries.iter().map(Entry::len).sum();
         assert_eq!(conversation.entries.len(), 1);
+        assert_eq!(conversation.dropped, MAX_ENTRIES + 5);
         assert!(held <= MAX_TEXT);
     }
 

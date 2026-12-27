@@ -635,6 +635,7 @@ impl Service {
         let mut point = None;
         if let Some(resume) = &resume {
             if same {
+                conversation.dropped = held.conversation.dropped;
                 conversation.entries = held.conversation.entries.clone();
                 conversation.usage = held.conversation.usage;
                 conversation.checkpoints = held.conversation.checkpoints.clone();
