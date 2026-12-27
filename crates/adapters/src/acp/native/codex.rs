@@ -1,7 +1,7 @@
 //! Codex app-server v2 over stdio. Server request IDs belong to Codex and can
 //! be strings. Only a fresh local permission ID ever crosses the UI boundary.
 use super::{Action, Input, Protocol};
-use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, ToolState};
+use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, Model, Slash, ToolState};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -14,15 +14,35 @@ pub(super) const ARGS: &[&str] = &["app-server"];
 pub(super) struct Codex {
     cwd: PathBuf,
     thread: String,
-    // Client requests are serial: initialize, thread/start, then one turn at a time.
+    // Discovery is serial too, but model/list may take several requests.
     request: u64,
+    pending: Option<&'static str>,
+    models: Models,
+    skills: HashMap<String, String>,
+    initial: Tuning,
+    chosen: Tuning,
     next_ask: u64,
     turn: Option<Turn>,
 }
 
 #[derive(Default)]
+struct Models {
+    list: Vec<Model>,
+    default: Option<String>,
+    default_efforts: HashMap<String, String>,
+    cursors: HashSet<String>,
+}
+
+#[derive(Clone, Default)]
+struct Tuning {
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+#[derive(Default)]
 struct Turn {
     id: String,
+    requested: Tuning,
     cancelling: bool,
     streamed: HashSet<String>,
     approvals: HashMap<u64, Approval>,
@@ -33,6 +53,63 @@ struct Turn {
 struct Approval {
     id: Value,
     permissions: Option<Value>,
+}
+
+fn nonempty(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+impl Models {
+    fn page(&mut self, data: &[Value]) {
+        for entry in data {
+            // turn/start takes the model slug, which may differ from the picker id.
+            let Some(id) = nonempty(&entry["model"]).or_else(|| nonempty(&entry["id"])) else {
+                continue;
+            };
+            if entry["hidden"] == true {
+                continue;
+            }
+            if entry["isDefault"] == true {
+                self.default = Some(id.into());
+            }
+            if self.list.iter().any(|m| m.id == id) {
+                continue;
+            }
+            let mut efforts = Vec::new();
+            for option in entry["supportedReasoningEfforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(level) = nonempty(&option["reasoningEffort"])
+                    && !efforts.iter().any(|e| e == level)
+                {
+                    efforts.push(level.to_owned());
+                }
+            }
+            if let Some(level) = nonempty(&entry["defaultReasoningEffort"])
+                && efforts.iter().any(|e| e == level)
+            {
+                self.default_efforts.insert(id.into(), level.into());
+            }
+            self.list.push(Model {
+                id: id.into(),
+                name: nonempty(&entry["displayName"]).unwrap_or(id).into(),
+                efforts,
+            });
+        }
+    }
+
+    fn prioritize(&mut self, current: Option<&str>) {
+        self.cursors.clear();
+        let position = |id: &str| self.list.iter().position(|model| model.id == id);
+        if let Some(index) = current
+            .and_then(position)
+            .or_else(|| self.default.as_deref().and_then(position))
+        {
+            self.list[..=index].rotate_right(1);
+        }
+    }
 }
 
 impl Approval {
@@ -58,18 +135,26 @@ impl Protocol for Codex {
                 )])
             }
             Input::Prompt(text) => {
-                if self.thread.is_empty() || self.turn.is_some() {
+                if self.thread.is_empty()
+                    || self.turn.is_some()
+                    || matches!(self.pending, Some("model/list" | "skills/list"))
+                {
                     return Err("Codex is not ready for a new turn".into());
                 }
-                self.turn = Some(Turn::default());
-                Ok(vec![self.call(
-                    "turn/start",
-                    json!({
-                        "threadId": self.thread,
-                        "input":[{"type":"text","text":text,"text_elements":[]}]
-                    }),
-                )])
+                let mut params = json!({"threadId":self.thread,"input":self.input(text)});
+                if let Some(model) = &self.chosen.model {
+                    params["model"] = json!(model);
+                }
+                if let Some(effort) = &self.chosen.effort {
+                    params["effort"] = json!(effort);
+                }
+                self.turn = Some(Turn {
+                    requested: self.chosen.clone(),
+                    ..Turn::default()
+                });
+                Ok(vec![self.call("turn/start", params)])
             }
+            Input::Tune(model, effort) => Ok(self.tune(model, effort)),
             Input::Cancel => {
                 let Some(turn) = self.turn.as_mut() else {
                     return Ok(vec![]);
@@ -93,20 +178,214 @@ impl Protocol for Codex {
                 .into_iter()
                 .collect()),
             // No modes here: what is granted is granted by Pr00fview.
-            Input::Steer(_)
-            | Input::Mode(_)
-            | Input::Reply(..)
-            | Input::Tune(..)
-            | Input::Background => Ok(Vec::new()),
+            Input::Steer(_) | Input::Mode(_) | Input::Reply(..) | Input::Background => {
+                Ok(Vec::new())
+            }
             Input::Frame(v) => self.frame(v),
         }
     }
 }
 
 impl Codex {
-    fn call(&mut self, method: &str, params: Value) -> Action {
+    fn call(&mut self, method: &'static str, params: Value) -> Action {
         self.request += 1;
+        self.pending = Some(method);
         Action::Send(json!({"id":self.request,"method":method,"params":params}))
+    }
+
+    fn discovery(&mut self, method: &str, v: &Value) -> Vec<Action> {
+        let result = &v["result"];
+        let data = result["data"].as_array().filter(|_| v["error"].is_null());
+        let mut out = Vec::new();
+        if data.is_none() {
+            let why = nonempty(&v["error"]["message"]).unwrap_or("invalid response");
+            out.push(Action::Tell(Happened::Refused {
+                model: false,
+                effort: false,
+                why: format!("Codex {method}: {why}"),
+            }));
+        }
+        if method == "model/list" {
+            if let Some(data) = data {
+                self.models.page(data);
+                if let Some(cursor) = nonempty(&result["nextCursor"]) {
+                    if self.models.cursors.insert(cursor.into()) {
+                        return vec![self.call("model/list", json!({"cursor":cursor}))];
+                    }
+                    out.push(Action::Tell(Happened::Refused {
+                        model: false,
+                        effort: false,
+                        why: "Codex model/list repeated a cursor".into(),
+                    }));
+                }
+            }
+            self.models.prioritize(self.initial.model.as_deref());
+            out.push(self.call("skills/list", json!({"cwds":[self.cwd]})));
+        } else {
+            let commands = self.skills(data.map_or(&[], Vec::as_slice));
+            out.push(Action::Tell(Happened::Catalog {
+                commands,
+                models: self.models.list.clone(),
+            }));
+            if let Some(first) = self.models.list.first() {
+                self.initial.effort = self
+                    .initial
+                    .effort
+                    .take()
+                    .filter(|e| first.efforts.contains(e))
+                    .or_else(|| self.models.default_efforts.get(&first.id).cloned());
+            }
+            out.push(Action::Tell(Happened::Effort(self.initial.effort.clone())));
+            out.push(Action::Tell(Happened::Ready));
+        }
+        out
+    }
+
+    fn skills(&mut self, entries: &[Value]) -> Vec<Slash> {
+        let mut commands = Vec::new();
+        for entry in entries {
+            if entry["cwd"].as_str().map(std::path::Path::new) != Some(&self.cwd) {
+                continue;
+            }
+            for skill in entry["skills"].as_array().into_iter().flatten() {
+                let (Some(name), Some(path)) = (nonempty(&skill["name"]), nonempty(&skill["path"]))
+                else {
+                    continue;
+                };
+                if skill["enabled"] != true
+                    || name.contains(char::is_whitespace)
+                    || name.contains('/')
+                    || self.skills.contains_key(name)
+                {
+                    continue;
+                }
+                self.skills.insert(name.into(), path.into());
+                commands.push(Slash {
+                    name: name.into(),
+                    about: nonempty(&skill["interface"]["shortDescription"])
+                        .or_else(|| nonempty(&skill["description"]))
+                        .unwrap_or_default()
+                        .into(),
+                });
+            }
+        }
+        commands
+    }
+
+    fn input(&self, mut text: String) -> Value {
+        let skill = text
+            .strip_prefix('/')
+            .and_then(|s| s.split(char::is_whitespace).next())
+            .and_then(|name| {
+                self.skills
+                    .get(name)
+                    .map(|path| json!({"type":"skill","name":name,"path":path}))
+            });
+        if skill.is_some() {
+            text.replace_range(..1, "$");
+        }
+        let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
+        input.extend(skill);
+        Value::Array(input)
+    }
+
+    fn tune(&mut self, model: Option<String>, effort: Option<String>) -> Vec<Action> {
+        if model.is_none() && effort.is_none() {
+            return vec![];
+        }
+        let id = model.as_ref().or(self.chosen.model.as_ref());
+        let target = match id {
+            Some(id) => self.models.list.iter().find(|m| m.id == *id),
+            None => self.models.list.first(),
+        };
+        let Some(target) = target else {
+            return vec![Action::Tell(Happened::Refused {
+                model: model.is_some(),
+                effort: effort.is_some(),
+                why: format!(
+                    "Codex model unavailable: {}",
+                    id.map_or("default", String::as_str)
+                ),
+            })];
+        };
+        let mut out = Vec::new();
+        let switching = model.is_some() && model != self.chosen.model;
+        if switching {
+            // Codex keeps overrides across turns. Replace an incompatible one
+            // with the new model's advertised default if it has one.
+            let previous = if self.chosen.model.is_none() && self.chosen.effort.is_none() {
+                self.initial.effort.as_ref()
+            } else {
+                self.chosen.effort.as_ref()
+            };
+            self.chosen.effort = previous
+                .filter(|e| target.efforts.contains(e))
+                .cloned()
+                .or_else(|| self.models.default_efforts.get(&target.id).cloned());
+            self.chosen.model = model;
+        }
+        if let Some(level) = effort {
+            if target.efforts.contains(&level) {
+                self.chosen.effort = Some(level);
+            } else {
+                out.push(Action::Tell(Happened::Refused {
+                    model: false,
+                    effort: true,
+                    why: format!("Codex model {} does not support effort {level}", target.id),
+                }));
+                if !switching {
+                    return out;
+                }
+            }
+        }
+        out.push(Action::Tell(Happened::Effort(self.chosen.effort.clone())));
+        out
+    }
+
+    fn failed_turn(&mut self, error: &Value) -> Vec<Action> {
+        let why = nonempty(&error["message"]).unwrap_or("Codex turn failed");
+        let message = why.to_ascii_lowercase();
+        let invalid = error["code"] == -32602
+            || error["codexErrorInfo"] == "badRequest"
+            || [
+                "invalid",
+                "unsupported",
+                "not supported",
+                "not found",
+                "does not exist",
+            ]
+            .iter()
+            .any(|word| message.contains(word));
+        let mut out = Vec::new();
+        // An error is about the turn that was sent, not a subsequent Tune.
+        if let Some(turn) = self.turn.take()
+            && turn.requested.model == self.chosen.model
+        {
+            let model = self.chosen.model.is_some()
+                && (error["codexErrorInfo"] == "modelNotFound"
+                    || (invalid && message.contains("model") && !message.contains("effort")));
+            let effort = self.chosen.effort.is_some()
+                && self.chosen.effort == turn.requested.effort
+                && (model || (invalid && message.contains("effort")));
+            if model || effort {
+                if model {
+                    self.chosen.model = None;
+                }
+                if effort {
+                    self.chosen.effort = None;
+                }
+                out.push(Action::Tell(Happened::Refused {
+                    model,
+                    effort,
+                    why: why.into(),
+                }));
+                out.push(Action::Tell(Happened::Effort(self.chosen.effort.clone())));
+            }
+        }
+        // Refused already adds the diagnostic to the conversation.
+        let why = out.is_empty().then(|| why.to_owned());
+        out.push(Action::Tell(Happened::Stopped { why }));
+        out
     }
 
     fn interrupt(&mut self) -> Action {
@@ -121,20 +400,23 @@ impl Codex {
         if v["id"] != self.request {
             return Ok(vec![]);
         }
+        let Some(method) = self.pending.take() else {
+            return Ok(vec![]);
+        };
+        if matches!(method, "model/list" | "skills/list") {
+            return Ok(self.discovery(method, &v));
+        }
         if !v["error"].is_null() {
-            let why = v["error"]["message"]
-                .as_str()
-                .unwrap_or("Codex request failed")
-                .to_owned();
-            if self.turn.as_ref().is_some_and(|t| t.id.is_empty()) {
-                self.turn = None;
-                return Ok(vec![Action::Tell(Happened::Stopped { why: Some(why) })]);
+            if method == "turn/start" {
+                return Ok(self.failed_turn(&v["error"]));
             }
-            return Err(why);
+            return Err(nonempty(&v["error"]["message"])
+                .unwrap_or("Codex request failed")
+                .into());
         }
         let result = v.get("result").ok_or("Missing Codex response")?;
-        match self.request {
-            1 => {
+        match method {
+            "initialize" => {
                 let options = json!({
                     "cwd": self.cwd,
                     "approvalPolicy": "on-request",
@@ -147,9 +429,15 @@ impl Codex {
                     self.call("thread/start", options),
                 ])
             }
-            2 => {
+            "thread/start" => {
                 self.thread = identifier(&result["thread"])?.to_owned();
-                Ok(vec![Action::Tell(Happened::Ready)])
+                // Older peers may return only a thread id, without model metadata.
+                if result.get("model").is_none() && result.get("modelProvider").is_none() {
+                    return Ok(vec![Action::Tell(Happened::Ready)]);
+                }
+                self.initial.model = nonempty(&result["model"]).map(str::to_owned);
+                self.initial.effort = nonempty(&result["reasoningEffort"]).map(str::to_owned);
+                Ok(vec![self.call("model/list", json!({}))])
             }
             _ => {
                 if let Some(turn) = self.turn.as_mut()
@@ -210,17 +498,12 @@ impl Codex {
             }
         }
         if method == "turn/completed" && !turn.id.is_empty() && p["turn"]["id"] == turn.id {
-            self.turn = None;
             let why = match p["turn"]["status"].as_str() {
                 Some("completed") => None,
                 Some("interrupted") => Some("Cancelled".into()),
-                _ => Some(
-                    p["turn"]["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Codex turn failed")
-                        .into(),
-                ),
+                _ => return Ok(self.failed_turn(&p["turn"]["error"])),
             };
+            self.turn = None;
             return Ok(vec![Action::Tell(Happened::Stopped { why })]);
         }
         if turn.id.is_empty() || p["turnId"] != turn.id {
@@ -367,7 +650,7 @@ mod tests {
         c.handle(Input::Frame(frame)).unwrap()
     }
 
-    fn starting() -> Codex {
+    fn initialized() -> Codex {
         let mut c = Codex::default();
         let init = c.handle(Input::Start("/work".into())).unwrap();
         assert!(matches!(&init[..], [Action::Send(v)] if v["method"] == "initialize"));
@@ -375,6 +658,258 @@ mod tests {
         assert!(matches!(&opened[..], [Action::Send(a), Action::Send(b)]
             if a["method"] == "initialized" && b["method"] == "thread/start"
             && b["params"]["sandbox"] == "workspace-write" && b["params"]["approvalPolicy"] == "on-request"));
+        c
+    }
+
+    #[test]
+    fn collects_all_pages_and_enabled_skills_before_ready() {
+        let mut c = initialized();
+        let list = receive(
+            &mut c,
+            json!({"id":2,"result":{
+                "thread":{"id":"th"},"model":"active","reasoningEffort":"high"
+            }}),
+        );
+        assert!(matches!(&list[..], [Action::Send(v)] if v["method"]=="model/list"));
+        let next = receive(
+            &mut c,
+            json!({"id":3,"result":{"data":[
+            {"model":"other","isDefault":true,"supportedReasoningEfforts":[]}
+        ],"nextCursor":"next"}}),
+        );
+        assert!(
+            matches!(&next[..], [Action::Send(v)] if v["method"]=="model/list"
+            && v["params"]["cursor"]=="next")
+        );
+        let skills = receive(
+            &mut c,
+            json!({"id":4,"result":{"data":[
+            {"id":"display-id","model":"active","displayName":"Active",
+             "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"max"}]},
+            {"model":"hidden","hidden":true}
+        ],"nextCursor":null}}),
+        );
+        assert!(
+            matches!(&skills[..], [Action::Send(v)] if v["method"]=="skills/list"
+            && v["params"]["cwds"]==json!(["/work"]))
+        );
+        let ready = receive(
+            &mut c,
+            json!({"id":5,"result":{"data":[{"cwd":"/work","skills":[
+                {"name":"check","path":"/work/check/SKILL.md","enabled":true,"description":"Check"},
+                {"name":"disabled","path":"/work/no/SKILL.md","enabled":false}
+            ]}]}}),
+        );
+        assert!(matches!(&ready[..], [
+            Action::Tell(Happened::Catalog{commands,models}),
+            Action::Tell(Happened::Effort(Some(level))), Action::Tell(Happened::Ready)
+        ] if commands.len()==1 && commands[0].name=="check" && models.len()==2
+            && models[0].id=="active" && models[0].name=="Active"
+            && models[0].efforts==["high","max"] && models[1].id=="other" && level=="high"));
+        for text in ["/disabled", "/checker", "see /check"] {
+            assert_eq!(
+                c.input(text.into()),
+                json!([{"type":"text","text":text,"text_elements":[]}])
+            );
+        }
+        let ask = c.handle(Input::Prompt("/check this".into())).unwrap();
+        assert!(
+            matches!(&ask[..], [Action::Send(v)] if v["params"]["input"]==json!([
+                {"type":"text","text":"$check this","text_elements":[]},
+                {"type":"skill","name":"check","path":"/work/check/SKILL.md"}
+            ]))
+        );
+    }
+
+    fn with_models() -> Codex {
+        let mut c = initialized();
+        receive(
+            &mut c,
+            json!({"id":2,"result":{"thread":{"id":"th"},"model":"a"}}),
+        );
+        receive(
+            &mut c,
+            json!({"id":3,"result":{"data":[
+                {"model":"a","defaultReasoningEffort":"low",
+                    "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},
+                {"model":"b","defaultReasoningEffort":"medium",
+                    "supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},
+                {"model":"c","supportedReasoningEfforts":[]}
+            ]}}),
+        );
+        let events = receive(&mut c, json!({"id":4,"result":{"data":[]}}));
+        assert!(matches!(&events[..], [Action::Tell(Happened::Catalog{..}),
+            Action::Tell(Happened::Effort(Some(e))), Action::Tell(Happened::Ready)] if e=="low"));
+        c
+    }
+
+    fn prompt(c: &mut Codex) -> Value {
+        let actions = c.handle(Input::Prompt("hello".into())).unwrap();
+        let [Action::Send(request)] = &actions[..] else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(request["method"], "turn/start");
+        request["params"].clone()
+    }
+
+    #[test]
+    fn live_changes_only_affect_the_next_turn_and_keep_compatible_choices() {
+        let mut c = with_models();
+        let first = prompt(&mut c);
+        assert!(first.get("model").is_none() && first.get("effort").is_none());
+        receive(&mut c, json!({"id":5,"result":{"turn":{"id":"t"}}}));
+        c.handle(Input::Tune(None, Some("high".into()))).unwrap();
+        c.handle(Input::Tune(Some("b".into()), None)).unwrap();
+        receive(
+            &mut c,
+            json!({"method":"turn/completed","params":{"threadId":"th",
+            "turn":{"id":"t","status":"completed"}}}),
+        );
+        let next = prompt(&mut c);
+        assert_eq!(next["model"], "b");
+        assert_eq!(next["effort"], "high");
+    }
+
+    #[test]
+    fn incompatible_effort_resets_and_invalid_preferences_are_refused() {
+        let mut c = with_models();
+        c.handle(Input::Tune(None, Some("low".into()))).unwrap();
+        let switched = c.handle(Input::Tune(Some("b".into()), None)).unwrap();
+        assert!(matches!(&switched[..], [Action::Tell(Happened::Effort(Some(e)))] if e=="medium"));
+        let invalid = c.handle(Input::Tune(None, Some("low".into()))).unwrap();
+        assert!(matches!(
+            &invalid[..],
+            [Action::Tell(Happened::Refused {
+                model: false,
+                effort: true,
+                ..
+            })]
+        ));
+        let next = prompt(&mut c);
+        assert_eq!(next["model"], "b");
+        assert_eq!(next["effort"], "medium");
+        receive(&mut c, json!({"id":5,"error":{"message":"quota"}}));
+        let reset = c.handle(Input::Tune(Some("c".into()), None)).unwrap();
+        assert!(matches!(&reset[..], [Action::Tell(Happened::Effort(None))]));
+        assert!(prompt(&mut c).get("effort").is_none());
+    }
+
+    #[test]
+    fn discovery_errors_do_not_prevent_chat_or_repeat_a_cursor() {
+        let mut c = initialized();
+        receive(
+            &mut c,
+            json!({"id":2,"result":{"thread":{"id":"th"},"model":"none"}}),
+        );
+        let page = json!({"data":[{"model":"other"},{"model":"preferred","isDefault":true}],
+            "nextCursor":"loop"});
+        receive(&mut c, json!({"id":3,"result":page}));
+        let skills = receive(&mut c, json!({"id":4,"result":page}));
+        assert!(matches!(skills.last(),Some(Action::Send(v)) if v["method"]=="skills/list"));
+        let events = receive(
+            &mut c,
+            json!({"id":5,"error":{"message":"skills unavailable"}}),
+        );
+        assert!(events.iter().any(
+            |a| matches!(a,Action::Tell(Happened::Catalog{models,commands})
+            if models.len()==2 && models[0].id=="preferred" && commands.is_empty())
+        ));
+        assert!(matches!(events.last(), Some(Action::Tell(Happened::Ready))));
+        assert_eq!(prompt(&mut c)["threadId"], "th");
+    }
+
+    #[test]
+    fn a_start_error_does_not_erase_a_newer_choice_or_forget_it_on_quota() {
+        let mut c = with_models();
+        c.handle(Input::Tune(Some("b".into()), Some("high".into())))
+            .unwrap();
+        prompt(&mut c);
+        c.handle(Input::Tune(Some("a".into()), None)).unwrap();
+        let late = receive(
+            &mut c,
+            json!({"id":5,"error":{"message":"invalid reasoning effort for model b"}}),
+        );
+        assert!(matches!(
+            &late[..],
+            [Action::Tell(Happened::Stopped { why: Some(_) })]
+        ));
+        let params = prompt(&mut c);
+        assert_eq!(params["model"], "a");
+        assert_eq!(params["effort"], "high");
+        let quota = receive(
+            &mut c,
+            json!({"id":6,"error":{"message":"model quota exceeded"}}),
+        );
+        assert!(matches!(
+            &quota[..],
+            [Action::Tell(Happened::Stopped { why: Some(_) })]
+        ));
+        assert_eq!(prompt(&mut c)["model"], "a");
+    }
+
+    #[test]
+    fn refused_turn_settings_are_not_sent_again() {
+        let mut c = with_models();
+        c.handle(Input::Tune(Some("b".into()), Some("high".into())))
+            .unwrap();
+        prompt(&mut c);
+        let rejected = receive(
+            &mut c,
+            json!({"id":5,"error":{"code":-32602,
+            "message":"unsupported reasoning effort for model b"}}),
+        );
+        assert!(
+            matches!(rejected.first(),Some(Action::Tell(Happened::Refused{
+            model:false,effort:true,why})) if why.contains("unsupported"))
+        );
+        let params = prompt(&mut c);
+        assert_eq!(params["model"], "b");
+        assert!(params.get("effort").is_none());
+        receive(&mut c, json!({"id":6,"result":{"turn":{"id":"t"}}}));
+        let failed = receive(
+            &mut c,
+            json!({"method":"turn/completed","params":{
+            "threadId":"th","turn":{"id":"t","status":"failed","error":{
+                "codexErrorInfo":"modelNotFound","message":"No such deployment"}}}}),
+        );
+        assert!(matches!(
+            failed.first(),
+            Some(Action::Tell(Happened::Refused {
+                model: true,
+                effort: false,
+                ..
+            }))
+        ));
+        assert!(prompt(&mut c).get("model").is_none());
+    }
+
+    #[test]
+    fn unsupported_discovery_is_nonfatal_and_unknown_models_are_not_sent() {
+        let mut c = initialized();
+        receive(
+            &mut c,
+            json!({"id":2,"result":{"thread":{"id":"th"},"model":"a"}}),
+        );
+        let failed = receive(&mut c, json!({"id":3,"error":{"message":"not available"}}));
+        assert!(matches!(&failed[..],[Action::Tell(Happened::Refused{
+            model:false,effort:false,why}), Action::Send(v)]
+            if why.contains("not available") && v["method"]=="skills/list"));
+        let ready = receive(&mut c, json!({"id":4,"result":{"data":[]}}));
+        assert!(matches!(ready.last(), Some(Action::Tell(Happened::Ready))));
+        let refused = c.handle(Input::Tune(Some("missing".into()), None)).unwrap();
+        assert!(matches!(
+            &refused[..],
+            [Action::Tell(Happened::Refused {
+                model: true,
+                effort: false,
+                ..
+            })]
+        ));
+        assert!(prompt(&mut c).get("model").is_none());
+    }
+
+    fn starting() -> Codex {
+        let mut c = initialized();
         let ready = receive(&mut c, json!({"id":2,"result":{"thread":{"id":"th"}}}));
         assert!(matches!(&ready[..], [Action::Tell(Happened::Ready)]));
         let ask = c.handle(Input::Prompt("hello".into())).unwrap();
