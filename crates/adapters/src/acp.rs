@@ -4,6 +4,8 @@ mod controls;
 #[cfg(test)]
 mod controls_tests;
 pub(crate) mod native;
+#[cfg(test)]
+mod steering_tests;
 
 use pr00fview_core::domain::agent::Agent;
 
@@ -481,9 +483,12 @@ async fn talk(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx| {
-            cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
+            let initialized = cx
+                .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
+            let steers = serde_json::to_value(&initialized)?["_meta"]["steering"]["supported"]
+                == true;
             // The SDK's NewSessionResponse drops the legacy models field.
             let response = cx
                 .send_request(UntypedMessage::new(
@@ -497,25 +502,50 @@ async fn talk(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .open(&response, &tell);
+            if steers {
+                tell(Happened::Steering);
+            }
             tell(Happened::Ready);
             let (stopped, finished) = smol::channel::unbounded();
             let mut active = false;
             let mut pending = (None, None);
-            enum Event {
+            // A steer awaits its answer; the end of its turn is told after it.
+            let mut steering = false;
+            let mut held_stop = None;
+            enum Reply {
                 Stopped(Option<String>),
+                Steered(bool),
+            }
+            enum Event {
+                Reply(Reply),
                 Order(Order),
             }
             // Keep permissions and cancellation responsive while tuning is
             // waiting for a running turn to finish.
             while let Ok(event) =
-                smol::future::or(async { finished.recv().await.map(Event::Stopped) }, async {
+                smol::future::or(async { finished.recv().await.map(Event::Reply) }, async {
                     orders.recv().await.map(Event::Order)
                 })
                 .await
             {
                 let order = match event {
                     Event::Order(order) => order,
-                    Event::Stopped(why) => {
+                    Event::Reply(reply) => {
+                        let why = match reply {
+                            Reply::Stopped(why) if steering => {
+                                held_stop = Some(why);
+                                continue;
+                            }
+                            Reply::Stopped(why) => why,
+                            Reply::Steered(accepted) => {
+                                steering = false;
+                                tell(Happened::Steered(accepted));
+                                match held_stop.take() {
+                                    Some(why) => why,
+                                    None => continue,
+                                }
+                            }
+                        };
                         active = false;
                         tell(Happened::Stopped { why });
                         let (model, effort) = std::mem::take(&mut pending);
@@ -544,7 +574,7 @@ async fn talk(
                                 }
                                 Err(error) => Some(error.message.clone()),
                             };
-                            let _ = stopped.try_send(why);
+                            let _ = stopped.try_send(Reply::Stopped(why));
                             Ok(())
                         })?;
                     }
@@ -564,7 +594,37 @@ async fn talk(
                     Order::Tune(model, effort) => {
                         controls::tune(&cx, &session, &controls, model, effort, &tell).await;
                     }
-                    Order::Steer(_) | Order::Reply(..) | Order::Background => {}
+                    Order::Steer(text)
+                        if steers && active && !steering && held_stop.is_none() =>
+                    {
+                        steering = true;
+                        let answered = stopped.clone();
+                        let params = json!({
+                            "sessionId": session,
+                            "prompt": [{"type": "text", "text": text}],
+                            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+                        });
+                        cx.send_request(UntypedMessage::new("_session/steering", params)?)
+                            .on_receiving_result(async move |result| {
+                                let accepted = match result {
+                                    Ok(response) => matches!(
+                                        response["outcome"].as_str(),
+                                        Some("injected" | "startedNewTurn")
+                                    ),
+                                    Err(error)
+                                        if serde_json::to_value(&error)?["data"]["reason"]
+                                            == CONNECTION_CLOSED =>
+                                    {
+                                        return Ok(());
+                                    }
+                                    Err(_) => false,
+                                };
+                                let _ = answered.try_send(Reply::Steered(accepted));
+                                Ok(())
+                            })?;
+                    }
+                    Order::Steer(_) => tell(Happened::Steered(false)),
+                    Order::Reply(..) | Order::Background => {}
                     Order::Cancel => {
                         cx.send_notification(CancelNotification::new(session.clone()))?;
                         cancel_asks(&waiting)?;
