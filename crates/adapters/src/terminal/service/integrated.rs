@@ -10,7 +10,7 @@ use pr00fview_core::domain::profile::{Setup, Tuning};
 use pr00fview_core::{
     domain::{
         agent::{Activity, Agent, AiFeature, Presence, chime},
-        session::{Conversation, Entry, Happened, Options, Phase, YOLO},
+        session::{Conversation, Entry, Happened, Model, Options, Phase, YOLO},
         terminal::TabState,
     },
     ports::{
@@ -223,7 +223,26 @@ impl Integrated {
             Happened::Failed(_) => self.acknowledge(false),
             _ => {}
         }
+        // ACP lists a model's levels only while it is active. A catalog that arrives
+        // before a switch lands says nothing about the level asked with it.
+        let chosen = &self.conversation.options;
+        let asked = match &event {
+            Happened::Catalog { models, .. }
+                if matches!(self.agent, Agent::OpenCode | Agent::Antigravity)
+                    && chosen.model.as_ref().is_some_and(|id| {
+                        let other = |m: Option<&Model>| m.is_some_and(|m| m.id != *id);
+                        other(models.first()) && other(self.conversation.models.first())
+                    }) =>
+            {
+                chosen.effort.clone()
+            }
+            _ => None,
+        };
         self.conversation.apply(event);
+        // A target that left the catalog takes its level with it.
+        if asked.is_some() && self.conversation.options.model.is_some() {
+            self.conversation.options.effort = asked;
+        }
     }
 
     /// `arrived`: the user just queued something. `tool`: a tool just started.
