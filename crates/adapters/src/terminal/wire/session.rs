@@ -252,6 +252,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "queued": conversation.queued,
         "reclaimed": conversation.reclaimed,
         "reclaims": conversation.reclaims,
+        "rewinds": conversation.rewinds,
         "since": conversation.since,
         "checkpoints": conversation.checkpoints,
     })
@@ -341,6 +342,7 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         prompted: None,
         reclaimed: read_list(&value["reclaimed"], |q| q.as_str().map(String::from)),
         reclaims: value["reclaims"].as_u64().unwrap_or(0),
+        rewinds: value["rewinds"].as_u64().unwrap_or(0),
         // Only the service adds to a turn.
         stopping: false,
         effort: value["effort"].as_str().map(String::from),
@@ -440,6 +442,7 @@ mod tests {
             queued: vec!["next".into()],
             reclaimed: vec!["back".into()],
             reclaims: 2,
+            rewinds: 3,
             checkpoints: vec![(0, "before".into())],
             prompted: None,
             stopping: false,

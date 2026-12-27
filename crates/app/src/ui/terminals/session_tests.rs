@@ -5071,8 +5071,20 @@ fn with_chat(
     check: impl FnOnce(ChatWindow, &mut gpui::AsyncApp, gpui::Entity<crate::ui::editor::Editor>)
     + 'static,
 ) -> FakeHost {
+    with_chat_of(&Default::default(), agent, conversation, check)
+}
+
+/// [`with_chat`], whose service the check can make say more through `service`.
+fn with_chat_of(
+    service: &std::sync::OnceLock<FakeHost>,
+    agent: Agent,
+    conversation: Conversation,
+    check: impl FnOnce(ChatWindow, &mut gpui::AsyncApp, gpui::Entity<crate::ui::editor::Editor>)
+    + 'static,
+) -> FakeHost {
     let host = FakeHost::default();
     let answers = host.clone();
+    let _ = service.set(host.clone());
     gpui_platform::headless().run(move |cx| {
         let services = services_with(
             Arc::new(|_| Err(io::Error::other("not under test"))),
@@ -5125,7 +5137,20 @@ fn undo_turns_to_an_older_prompt_and_takes_the_conversation_back() {
         phase: Phase::Ready,
         ..Conversation::default()
     };
-    let host = with_chat(Agent::ClaudeCode, conversation, |window, cx, input| {
+    let answers: Arc<std::sync::OnceLock<FakeHost>> = Default::default();
+    let shown = conversation.clone();
+    let service = answers.clone();
+    let host = with_chat_of(&answers, Agent::ClaudeCode, conversation, |window, cx, input| {
+        // What the service shows next.
+        let draw = move |c: &Conversation, cx: &mut gpui::AsyncApp| {
+            let tab = window
+                .update(cx, |v, _, _| v.terminals.current_tab().unwrap().id)
+                .unwrap();
+            let update = Update::Conversation(tab, Arc::new(c.clone()));
+            service.get().unwrap().answer([update]);
+            window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+            draw_chat(window, cx);
+        };
         let press = |key: &str, cx: &mut gpui::AsyncApp| {
             let taken = window.update(cx, |v, _, cx| v.menu_key(key, cx)).unwrap();
             draw_chat(window, cx);
@@ -5143,17 +5168,34 @@ fn undo_turns_to_an_older_prompt_and_takes_the_conversation_back() {
         for key in ["up", "up", "down", "up", "enter"] {
             assert!(press(key, cx), "{key}");
         }
-        assert_eq!(
-            input.read_with(cx, |input, _| input.text().to_owned()),
-            "one"
-        );
+        let text = |cx: &mut gpui::AsyncApp| input.read_with(cx, |i, _| i.text().to_owned());
+        assert_eq!(text(cx), "", "not before the agent went back");
+        // Written while the agent is asked, which then refuses.
+        input.update(cx, |input, cx| input.type_text("draft", cx));
+        let mut refused = shown.clone();
+        refused.entries.push(Entry::Notice("Could not go back".into()));
+        draw(&refused, cx);
+        assert_eq!(text(cx), "draft");
+        // Asked again, it goes back: what was written stays after the prompt.
+        input.update(cx, |input, cx| input.reset("", cx));
+        open(cx);
+        assert!(press("up", cx));
+        assert!(press("enter", cx));
+        input.update(cx, |input, cx| input.type_text("draft", cx));
+        let back = Conversation {
+            rewinds: 1,
+            phase: Phase::Ready,
+            ..Conversation::default()
+        };
+        draw(&back, cx);
+        assert_eq!(text(cx), "one\ndraft");
     });
     let told = host.asked();
     let back = told.iter().filter_map(|c| match c {
         Command::Agent(AgentCommand::Rewind { at, .. }) => Some(*at),
         _ => None,
     });
-    assert_eq!(back.collect::<Vec<_>>(), [0]);
+    assert_eq!(back.collect::<Vec<_>>(), [0, 0]);
 }
 
 #[test]

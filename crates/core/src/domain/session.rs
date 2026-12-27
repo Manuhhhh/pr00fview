@@ -257,6 +257,8 @@ pub struct Conversation {
     /// What was last taken back from the queue to be written again, and how often.
     pub reclaimed: Vec<String>,
     pub reclaims: u64,
+    /// How often the conversation was taken back.
+    pub rewinds: u64,
     /// The turn was asked to stop, so nothing more is added to it.
     pub stopping: bool,
     /// When the turn began, in seconds since the Unix epoch; 0 when not known.
@@ -1377,7 +1379,9 @@ mod tests {
         }
         assert_eq!(c.checkpoints, [(0, "a".into()), (1, "b".into())]);
         assert_eq!(c.rewind(5), None);
+        assert_eq!(c.rewinds, 0);
         assert_eq!(c.rewind(1).as_deref(), Some("b"));
+        assert_eq!(c.rewinds, 1);
         assert_eq!(c.entries, [Entry::Prompt("one".into())]);
         assert_eq!(c.checkpoints, [(0, "a".into())]);
     }
