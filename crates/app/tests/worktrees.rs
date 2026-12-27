@@ -652,3 +652,78 @@ fn finishing_the_last_task_says_nothing_without_worktrees_left_over() {
     assert_eq!(succeeded(&out), "Task 1 is done.\n");
     assert!(out.stderr.is_empty());
 }
+
+#[test]
+fn outside_a_terminal_the_warning_tells_what_git_can() {
+    let sandbox = Sandbox::new("outside");
+    let main = sandbox.main();
+    for title in ["one", "two"] {
+        succeeded(&sandbox.run(&main, &["task", "add", title]));
+    }
+    // With no linked worktree there is nothing to say.
+    let out = sandbox.run(&main, &["task", "done", "1"]);
+    assert_eq!(succeeded(&out), "Task 1 is done.\n");
+    let out = sandbox.run(&main, &["task", "done", "2"]);
+    assert_eq!(succeeded(&out), "Task 2 is done.\n");
+    assert!(out.stderr.is_empty());
+
+    let clean = sandbox.worktree("clean");
+    let dirty = sandbox.worktree("dirty");
+    fs::write(dirty.join("new.txt"), "n\n").unwrap();
+    succeeded(&sandbox.run(&main, &["task", "add", "three"]));
+    let out = sandbox.run(&main, &["task", "done", "3"]);
+    let said = succeeded(&out);
+    assert!(out.stderr.is_empty());
+    let line = |folder: &Path| {
+        let start = format!("- {} [", folder.display());
+        said.lines().find(|l| l.starts_with(&start))
+    };
+    assert!(
+        line(&clean).is_some_and(|l| l.ends_with("open terminals are unknown")),
+        "{said}"
+    );
+    assert!(
+        line(&dirty).is_some_and(|l| l.contains("untracked files: new.txt")),
+        "{said}"
+    );
+    assert!(!said.contains("unused"), "{said}");
+    assert!(clean.exists() && dirty.exists());
+}
+
+#[test]
+fn the_warning_lists_unfinished_and_locked_worktrees_with_their_reason() {
+    let mut sandbox = Sandbox::new("held");
+    let main = sandbox.main();
+    let side = sandbox.worktree("side");
+    fs::write(side.join("b.txt"), "b\n").unwrap();
+    git(&side, &["add", "."]);
+    git(&side, &["commit", "-qm", "b"]);
+    let merging = sandbox.worktree("merging");
+    git(&merging, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    let locked = sandbox.worktree("locked");
+    fs::write(locked.join("new.txt"), "n\n").unwrap();
+    let kept = sandbox.worktree("kept");
+    for folder in [&locked, &kept] {
+        git(&main, &["worktree", "lock", folder.to_str().unwrap()]);
+    }
+    sandbox.inside();
+    succeeded(&sandbox.run(&main, &["task", "add", "one"]));
+
+    let said = succeeded(&sandbox.run(&main, &["task", "done", "1"]));
+    let line = |folder: &Path| {
+        let start = format!("- {} [", folder.display());
+        said.lines().find(|l| l.starts_with(&start))
+    };
+    assert!(
+        line(&merging)
+            .is_some_and(|l| l.ends_with("a merge, rebase or cherry-pick is unfinished in it")),
+        "{said}"
+    );
+    assert!(
+        line(&locked).is_some_and(
+            |l| l.ends_with("it is locked and has uncommitted or untracked files: new.txt")
+        ),
+        "{said}"
+    );
+    assert!(line(&kept).is_none() && line(&side).is_none(), "{said}");
+}
