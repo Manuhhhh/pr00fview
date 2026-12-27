@@ -3143,7 +3143,23 @@ if os.path.basename(__file__) == "claude":
         if "message" not in said:
             continue
         task = said["message"]["content"]
-        if task == "ask":
+        if task in ("run", "allow"):
+            send({"type": "assistant", "message": {"id": "c" + task, "content": [
+                {"type": "tool_use", "id": task, "name": "Bash", "input": {"command": "sleep"}}]}})
+            if task == "allow":
+                send({"type": "control_request", "request_id": "q", "request": {
+                    "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep"}}})
+                # Nothing else reaches it while it waits for the permission.
+                assert receive()["response"]["response"]["behavior"] == "allow"
+            else:
+                more = receive()["message"]["content"]
+                assert receive()["request"]["subtype"] == "background_tasks"
+            send({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": task, "content": "ok"}]}})
+            if task == "run":
+                send({"type": "assistant", "message": {"id": "r", "content": [
+                    {"type": "text", "text": "read: " + more}]}})
+        elif task == "ask":
             send({"type": "control_request", "request_id": "q", "request": {
                 "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "pwd"}}})
             assert receive()["response"]["response"]["behavior"] == "deny"
@@ -4399,5 +4415,60 @@ fn enter_on_a_message_to_a_worker_asks_first_and_can_be_relayed() {
         fs::read_to_string(&boss_got).is_ok_and(|got| {
             got.contains("[Pr00fview]") && got.contains("feature") && got.contains("go")
         })
+    });
+}
+
+#[test]
+fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let (_, host) = sandbox.window("c");
+    host.send(Command::Show(Some(1)));
+    agent(
+        &host,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: sandbox.work(),
+            agent: Agent::ClaudeCode,
+            first: None,
+        },
+    );
+    let mut seen = Seen::default();
+    seen.reaches(&host, "the session", |c| c.phase == Phase::Ready);
+    let running = |c: &Conversation| {
+        c.entries.iter().any(|e| {
+            matches!(
+                e,
+                Entry::Tool {
+                    state: ToolState::Running,
+                    ..
+                }
+            )
+        })
+    };
+
+    // A permission it waits for is left alone, and so is what is queued meanwhile.
+    prompt(&host, "allow");
+    seen.reaches(&host, "the permission", |c| !c.asks.is_empty());
+    prompt(&host, "later");
+    seen.reaches(&host, "the queue", |c| c.queued == ["later"]);
+    let ask = seen.conversation(1).unwrap().asks[0].clone();
+    let choice = ask.choices.iter().find(|c| c.allows).unwrap().id.clone();
+    agent(
+        &host,
+        AgentCommand::Answer {
+            tab: 1,
+            ask: ask.id,
+            choice,
+        },
+    );
+    seen.reaches(&host, "what waited", |c| {
+        c.phase == Phase::Ready && said(c).contains(&"done: later")
+    });
+
+    prompt(&host, "run");
+    seen.reaches(&host, "the command", running);
+    prompt(&host, "now");
+    seen.reaches(&host, "the message read", |c| {
+        c.phase == Phase::Ready && said(c).contains(&"read: now") && c.queued.is_empty()
     });
 }

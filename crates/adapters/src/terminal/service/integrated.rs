@@ -70,18 +70,34 @@ impl Integrated {
         self.ready() || self.conversation.fits(text)
     }
 
-    /// Gives the queue to the turn under way, where the agent takes that.
-    fn steer(&mut self) {
+    /// Gives the queue to the turn under way, where the agent takes that. True when it did.
+    fn steer(&mut self) -> bool {
         let Some(session) = self.session.as_ref().filter(|s| s.steers()) else {
-            return;
+            return false;
         };
         let Some(text) = self.conversation.steer() else {
-            return;
+            return false;
         };
         // What is owed goes with it, as with any prompt.
         match self.owed.take() {
             Some(note) => session.steer(&format!("{text}\n\n{}", note.trim())),
             None => session.steer(&text),
+        }
+        true
+    }
+
+    /// A command that runs would keep a queued message waiting: the message goes to the
+    /// turn now and the command is left running aside, never stopped. Not while the agent
+    /// waits for the user, and only Claude Code can do that.
+    fn make_way(&mut self) {
+        let waits = !self.conversation.asks.is_empty();
+        if self.agent != Agent::ClaudeCode || waits || !self.conversation.runs_command() {
+            return;
+        }
+        if self.steer()
+            && let Some(session) = &self.session
+        {
+            session.background();
         }
     }
 
@@ -569,6 +585,7 @@ impl Service {
         if let Some(held) = self.agents.get_mut(name).filter(|held| held.live())
             && held.conversation.queue(text)
         {
+            held.make_way();
             self.redraw(name);
         }
         false

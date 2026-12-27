@@ -304,13 +304,6 @@ fn left(resets: u64, now: u64) -> Option<String> {
     })
 }
 
-/// Whether a command runs that could be left to go on by itself.
-fn runs_command(c: &Conversation) -> bool {
-    c.entries.iter().any(|entry| {
-        matches!(entry, Entry::Tool { title, state: ToolState::Running, .. } if title.starts_with("Bash"))
-    })
-}
-
 /// The subagents at work, which may go on after the turn.
 fn subagents(c: &Conversation) -> Div {
     let now = seconds();
@@ -379,7 +372,7 @@ fn working(c: &Conversation, armed: bool, leaves: bool) -> Div {
         .child(row().gap(zpx(3.)).children(dots))
         .child(note(doing, ink::muted()))
         .children(time.map(|time| note(time, ink::muted())))
-        .children((leaves && runs_command(c)).then(|| {
+        .children((leaves && c.runs_command()).then(|| {
             let how = tr("Ctrl+B: segundo plano", "Ctrl+B: run in background");
             note(how, ink::muted())
         }))
@@ -1331,7 +1324,7 @@ impl ReviewView {
                 "This agent cannot move a command to the background",
             );
             self.notice = Some(why.into());
-        } else if runs_command(&c) {
+        } else if c.runs_command() {
             let leave = AgentCommand::Background { tab };
             self.terminals.command(Command::Agent(leave));
         }
