@@ -2087,6 +2087,20 @@ fn a_hidden_extension_command_is_remembered_for_its_project() {
 }
 
 #[test]
+fn a_pinned_command_is_remembered_for_its_project_and_apart_from_hidden_ones() {
+    with_view(|v, cx| {
+        let key = "rust-tests\t\tcargo test";
+        let root = v.root.clone().unwrap();
+        v.toggle_command_pin(key, cx);
+        assert!(settings::command_pinned(&root, key));
+        assert!(!settings::command_pinned(Path::new("/other"), key));
+        assert!(!settings::command_hidden(&root, key));
+        v.toggle_command_pin(key, cx);
+        assert!(!settings::command_pinned(&root, key));
+    });
+}
+
+#[test]
 fn a_declared_command_takes_its_button_only_once_the_user_approved_what_is_shown() {
     with_view(|v, cx| {
         let (host, _) = connected(v, cx);
