@@ -509,9 +509,9 @@ async fn talk(
             let (stopped, finished) = smol::channel::unbounded();
             let mut active = false;
             let mut pending = (None, None);
-            // A steer awaits its answer; the end of its turn is told after it.
+            // One steer at a time. The end of its turn does not wait for the answer:
+            // the service takes a late one, and gives up on one that never comes.
             let mut steering = false;
-            let mut held_stop = None;
             enum Reply {
                 Stopped(Option<String>),
                 Steered(bool),
@@ -532,18 +532,11 @@ async fn talk(
                     Event::Order(order) => order,
                     Event::Reply(reply) => {
                         let why = match reply {
-                            Reply::Stopped(why) if steering => {
-                                held_stop = Some(why);
-                                continue;
-                            }
                             Reply::Stopped(why) => why,
                             Reply::Steered(accepted) => {
                                 steering = false;
                                 tell(Happened::Steered(accepted));
-                                match held_stop.take() {
-                                    Some(why) => why,
-                                    None => continue,
-                                }
+                                continue;
                             }
                         };
                         active = false;
@@ -594,7 +587,7 @@ async fn talk(
                     Order::Tune(model, effort) => {
                         controls::tune(&cx, &session, &controls, model, effort, &tell).await;
                     }
-                    Order::Steer(text) if steers && active && !steering && held_stop.is_none() => {
+                    Order::Steer(text) if steers && active && !steering => {
                         steering = true;
                         let answered = stopped.clone();
                         let params = json!({

@@ -3140,6 +3140,8 @@ def steering(method, result):
     # Keep the original turn open until the service actually writes to it.
     request = receive()
     assert request["method"] == method
+    if task == "silent":
+        return request["params"]
     if task == "reject":
         send({"id": request["id"], "error": {"code": -32000, "message": "steering refused"}})
     else:
@@ -3186,7 +3188,7 @@ if os.path.basename(__file__) == "codex":
             settings = request["params"]
             text = reply(task, settings.get("model") or "swift", settings.get("effort") or "low")
             send({"method": "item/agentMessage/delta", "params": dict(params, delta=text)})
-            if task in ("deliver", "reject"):
+            if task in ("deliver", "reject", "silent"):
                 more = steering("turn/steer", {"turnId": turn})
                 assert more["threadId"] == "th" and more["expectedTurnId"] == turn
                 assert more["input"][0]["type"] == "text"
@@ -3218,6 +3220,11 @@ if os.path.basename(__file__) == "claude":
                 if os.path.exists(os.path.join(folder, "late")):
                     more = receive()["message"]["content"]
             else:
+                if os.path.exists(os.path.join(folder, "second")):
+                    while not os.path.exists(os.path.join(folder, "finish")):
+                        time.sleep(0.01)
+                    send({"type": "assistant", "message": {"id": "c2", "content": [
+                        {"type": "tool_use", "id": "second", "name": "Read", "input": args}]}})
                 message = receive()
                 assert message["type"] == "user" and message["message"]["role"] == "user"
                 more = message["message"]["content"]
@@ -3781,8 +3788,14 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
     if task != "hold" {
         fs::write(bin.join("steering"), "").unwrap();
     }
-    if task == "allow" {
+    let user = matches!(source, Delivery::User);
+    // A report is written into the turn at once; what the user queued waits for a tool.
+    if task == "allow" && !user {
         fs::write(bin.join("late"), "").unwrap();
+    }
+    let queues = profile == Agent::ClaudeCode && task == "deliver" && user;
+    if queues {
+        fs::write(bin.join("second"), "").unwrap();
     }
     let (_, host) = sandbox.window("c");
     let mut seen = Seen::default();
@@ -3814,11 +3827,11 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
         prompt(&host, "new direction");
         "new direction"
     };
-    if task == "hold" || task == "allow" {
+    if task == "hold" || task == "allow" || queues {
         if matches!(source, Delivery::User) {
             seen.reaches(&host, "the queued message", |c| c.queued == [expected]);
         }
-        if task == "hold" {
+        if task == "hold" || queues {
             fs::write(bin.join("finish"), "").unwrap();
         } else {
             // The fake insists the very next frame answers this permission.
@@ -3834,7 +3847,7 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
             );
         }
     }
-    let fallback = matches!(task, "reject" | "hold" | "allow");
+    let fallback = matches!(task, "reject" | "silent" | "hold" | "allow");
     seen.reaches(&host, "delivery and an empty queue", |c| {
         c.phase == Phase::Ready
             && c.queued.is_empty()
@@ -3868,7 +3881,7 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
         assert_eq!(text, expected);
     }
     let mut wanted = vec![(start, task)];
-    if !fallback || task == "reject" {
+    if !fallback || task == "reject" || task == "silent" {
         wanted.push((steer, text));
     }
     if fallback {
@@ -3888,6 +3901,13 @@ fn check_delivery(profile: Agent, task: &str, source: Delivery) {
 fn integrated_delivery_codex() {
     check_delivery(Agent::Codex, "deliver", Delivery::User);
     check_delivery(Agent::Codex, "deliver", Delivery::Report);
+}
+
+#[test]
+fn integrated_delivery_does_not_wait_forever_for_an_unanswered_steer() {
+    for source in [Delivery::User, Delivery::Report] {
+        check_delivery(Agent::Codex, "silent", source);
+    }
 }
 
 #[test]
@@ -5011,7 +5031,6 @@ fn enter_on_a_message_to_a_worker_asks_first_and_can_be_relayed() {
 #[test]
 fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() {
     let sandbox = Sandbox::new().with_fake_acp();
-    fs::write(sandbox.root.path().join("bin/late"), "").unwrap();
     let (_, host) = sandbox.window("c");
     host.send(Command::Show(Some(1)));
     agent(
@@ -5054,7 +5073,7 @@ fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() 
         },
     );
     seen.reaches(&host, "what waited", |c| {
-        c.phase == Phase::Ready && said(c).contains(&"read: later")
+        c.phase == Phase::Ready && said(c).contains(&"done: later")
     });
 
     prompt(&host, "run");

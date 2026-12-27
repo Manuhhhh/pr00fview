@@ -1358,6 +1358,7 @@ impl Service {
                 terminal.emulator.end_sync();
             }
         }
+        self.give_up_steers();
         self.tell_reports();
         self.submit_messages();
         self.leave_planning();
@@ -1439,7 +1440,7 @@ impl Service {
         let probe = self.watched().next().map(|_| self.probed + PROBE);
         // Nothing tells when the last group of an agent is gone, so it is looked at.
         let command = (self.commands.running() || acp::ending()).then(|| now + commands::LOOK);
-        [kill, frame, sync, idle, probe, command]
+        [kill, frame, sync, idle, probe, command, self.next_unanswered()]
             .into_iter()
             .flatten()
             .min()

@@ -147,7 +147,7 @@ fn only_consumed_steers_are_acknowledged_as_delivered() {
 }
 
 #[test]
-fn permissions_and_cancel_stay_live_and_the_stop_waits_for_the_ack() {
+fn permissions_and_cancel_stay_live_and_the_stop_does_not_wait_for_the_ack() {
     check(json!(true), async |mut agent| {
         let prompt = agent.prompt().await;
         let steer = agent.steer().await;
@@ -168,8 +168,6 @@ fn permissions_and_cancel_stay_live_and_the_stop_waits_for_the_ack() {
         agent.order(Order::Cancel);
         agent.request("session/cancel").await;
         agent.send(json!({"id":prompt,"result":{"stopReason":"cancelled"}}));
-        agent.send(json!({"id":steer,"result":{"outcome":"injected"}}));
-        agent.expect(Happened::Steered(true)).await;
         agent
             .expect(Happened::Stopped {
                 why: Some("Stopped".into()),
@@ -179,6 +177,8 @@ fn permissions_and_cancel_stay_live_and_the_stop_waits_for_the_ack() {
             agent.events.recv().await.unwrap(),
             Happened::Refused { model: true, .. }
         ));
+        agent.send(json!({"id":steer,"result":{"outcome":"injected"}}));
+        agent.expect(Happened::Steered(true)).await;
         agent.prompt().await;
     });
 }

@@ -133,7 +133,8 @@ impl Pi {
         // Older bridges acknowledge get_state with no session data and only
         // accept prompts from here on.
         if data.as_object().is_none_or(|state| state.is_empty()) {
-            ready(out);
+            // Nothing says they answer a steer.
+            out.push(Action::Tell(Happened::Ready));
             return;
         }
         self.effort = data["thinkingLevel"].as_str().map(str::to_owned);
@@ -967,13 +968,7 @@ mod tests {
             &mut pi,
             json!({"type":"response","id":"init","command":"get_state","success":true}),
         );
-        assert!(matches!(
-            ready.as_slice(),
-            [
-                Action::Tell(Happened::Steering),
-                Action::Tell(Happened::Ready)
-            ]
-        ));
+        assert!(matches!(ready.as_slice(), [Action::Tell(Happened::Ready)]));
         for turn in ["1", "2"] {
             let sent = pi.handle(Input::Prompt("hello".into())).unwrap();
             assert!(

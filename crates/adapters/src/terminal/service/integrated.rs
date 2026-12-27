@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, PoisonError},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Resolve the program in the service's PATH, never relative to the project.
@@ -52,6 +52,9 @@ struct Start<'a> {
 /// it with `wait` removes it even if a rejection is still on the way.
 pub(super) type Notice = Rc<Cell<bool>>;
 
+/// How long after its turn a steer may still be answered. Past it, it is taken to be refused.
+const ACK_WAIT: Duration = Duration::from_secs(5);
+
 struct Pending {
     text: String,
     notice: Option<Notice>,
@@ -72,6 +75,8 @@ pub(super) struct Integrated {
     /// Announced by the process, independent of Claude's unacknowledged stream.
     acknowledges: bool,
     pending: Option<Pending>,
+    /// When the pending steer is given up: set once its turn is over.
+    unanswered: Option<Instant>,
     /// A rejected steer or a slash command waits out this turn.
     defer: bool,
     conversation: Conversation,
@@ -165,6 +170,7 @@ impl Integrated {
     }
 
     fn acknowledge(&mut self, accepted: bool) {
+        self.unanswered = None;
         let Some(Pending { text, notice, note }) = self.pending.take() else {
             return;
         };
@@ -191,14 +197,18 @@ impl Integrated {
             Happened::Steered(accepted) => self.acknowledge(accepted),
             // A stop alone says nothing about acceptance. Keep the slot until
             // its reply, even if the next prompt has already arrived.
-            Happened::Stopped { .. } => self.defer = false,
+            Happened::Stopped { .. } => {
+                self.defer = false;
+                self.unanswered = self.pending.is_some().then(|| Instant::now() + ACK_WAIT);
+            }
             Happened::Failed(_) => self.acknowledge(false),
             _ => {}
         }
         self.conversation.apply(event);
     }
 
-    fn dispatch(&mut self, arrived: bool) {
+    /// `arrived`: the user just queued something. `tool`: a tool just started.
+    fn dispatch(&mut self, arrived: bool, tool: bool) {
         if self.ready() {
             if let Some(text) = self
                 .first
@@ -208,6 +218,9 @@ impl Integrated {
                 self.say(&text);
             }
         } else if self.can_steer()
+            // An agent that does not acknowledge reads it with the next tool result, so
+            // until a tool starts or a command can be moved aside it stays editable.
+            && (self.acknowledges || tool || arrived && self.conversation.runs_command())
             && let Some(text) = self.conversation.take_steer()
         {
             self.steer(text, None, arrived);
@@ -223,11 +236,14 @@ impl Integrated {
         }
         if self.conversation.phase == Phase::Ready {
             // A late acknowledgement or a subagent's question still holds the slot.
+            if !self.conversation.fits(text) {
+                return false;
+            }
             self.conversation.queued.push(text.into());
         } else if !self.conversation.queue(text) {
             return false;
         }
-        self.dispatch(true);
+        self.dispatch(true, false);
         self.conversation.queued.is_empty() && self.pending.is_none()
     }
 
@@ -391,7 +407,7 @@ impl Service {
                 let name = (list.into(), tab);
                 if let Some(held) = self.agents.get_mut(&name) {
                     held.conversation.reclaim();
-                    held.dispatch(false);
+                    held.dispatch(false, false);
                     self.redraw(&name);
                 }
             }
@@ -400,7 +416,7 @@ impl Service {
                 if let Some(held) = self.agents.get_mut(&name)
                     && held.conversation.unqueue(at, &text)
                 {
-                    held.dispatch(false);
+                    held.dispatch(false, false);
                     self.redraw(&name);
                 }
             }
@@ -452,7 +468,7 @@ impl Service {
         }
         held.conversation.options.mode = Some(mode);
         held.grant(all);
-        held.dispatch(false);
+        held.dispatch(false, false);
         self.changed(name, before);
     }
 
@@ -499,7 +515,7 @@ impl Service {
             };
             let before = held.presence();
             if held.grant(all) {
-                held.dispatch(false);
+                held.dispatch(false, false);
                 self.changed(&name, before);
             }
         }
@@ -792,6 +808,7 @@ impl Service {
                         session: Some(Box::new(session)),
                         acknowledges: false,
                         pending: None,
+                        unanswered: None,
                         defer: false,
                         conversation: Conversation::default(),
                         state: TabState::Live,
@@ -811,6 +828,32 @@ impl Service {
                 let tab = name.1;
                 self.send(id, &Update::Failed(Fault::AgentNotStarted { tab, why }));
             }
+        }
+    }
+
+    /// When the first unanswered steer is given up.
+    pub(super) fn next_unanswered(&self) -> Option<Instant> {
+        self.agents.values().filter_map(|held| held.unanswered).min()
+    }
+
+    /// An agent that never answers a steer must not hold its chat: what was written goes
+    /// as a prompt.
+    pub(super) fn give_up_steers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<Name> = self
+            .agents
+            .iter()
+            .filter(|(_, held)| held.unanswered.is_some_and(|at| at <= now))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in due {
+            let Some(held) = self.agents.get_mut(&name) else {
+                continue;
+            };
+            let before = held.presence();
+            held.acknowledge(false);
+            held.dispatch(false, false);
+            self.changed(&name, before);
         }
     }
 
@@ -861,7 +904,7 @@ impl Service {
         let before = held.presence();
         if let Some(session) = &held.session {
             act(&mut held.conversation, session.as_ref());
-            held.dispatch(false);
+            held.dispatch(false, false);
         }
         self.changed(name, before);
     }
@@ -886,6 +929,9 @@ impl Service {
         if let Happened::Refused { model, effort, .. } = &happened {
             remembered::forget_tuning(held.agent, *model, *effort);
         }
+        // A tool that starts is sure to answer, and the agent reads with the answer
+        // what was written to it meanwhile.
+        let runs = matches!(&happened, Happened::Tool { title: Some(_), .. });
         let session = held.conversation.session.clone();
         let catalog = matches!(happened, Happened::Catalog { .. });
         held.apply(happened);
@@ -907,7 +953,7 @@ impl Service {
         held.conversation.stamp(seconds());
         // Granted before anyone is told it waits.
         held.grant(all);
-        held.dispatch(false);
+        held.dispatch(false, runs);
         if held.conversation.phase == Phase::Over {
             held.first = None;
             held.session = None;
