@@ -107,8 +107,8 @@ pub(super) struct Report {
     folder: PathBuf,
     /// What it reported; `None` when it ended without reporting.
     text: Option<String>,
-    /// Its arrival was already typed to whoever it waits for.
-    told: bool,
+    /// Its arrival reached whoever it waits for.
+    told: super::integrated::Notice,
 }
 
 impl Report {
@@ -616,7 +616,7 @@ impl Service {
             to: worker.spawner,
             folder: worker.folder.clone(),
             text: None,
-            told: false,
+            told: Default::default(),
         });
     }
 
@@ -646,7 +646,7 @@ impl Service {
             to,
             folder,
             text: Some(clean(text)),
-            told: false,
+            told: Default::default(),
         });
         Ok(())
     }
@@ -657,11 +657,13 @@ impl Service {
     pub(super) fn tell_reports(&mut self) {
         for index in 0..self.reports.len() {
             let report = &self.reports[index];
-            if report.told {
+            if report.told.get() {
                 continue;
             }
             let name = (report.list.clone(), report.to);
-            if !self.idle(&name) {
+            // A chat takes it during its turn too; a terminal only once it is over.
+            let chat = self.agents.get(&name);
+            if !chat.map_or_else(|| self.idle(&name), |held| held.accepts_notice()) {
                 continue;
             }
             // Kept untold: turned on again, it is told.
@@ -674,8 +676,11 @@ impl Service {
                     " Check pr00fview --agents task list for newly unblocked independent tasks.",
                 );
             }
-            if self.submit(&name, &line, None) {
-                self.reports[index].told = true;
+            let told = self.reports[index].told.clone();
+            if self.agents.contains_key(&name) {
+                self.notify_chat(&name, line, told);
+            } else if self.submit(&name, &line, None) {
+                told.set(true);
             }
         }
     }
@@ -780,9 +785,6 @@ impl Service {
     pub(super) fn submit(&mut self, name: &Name, line: &str, only: Option<pty::Front>) -> bool {
         if !self.idle(name) {
             return false;
-        }
-        if only.is_none() && self.agents.contains_key(name) {
-            return self.say(name, line);
         }
         // What the last look saw may be over.
         self.probe(name);
