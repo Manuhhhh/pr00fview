@@ -111,7 +111,8 @@ pub(super) enum Ask {
         label: String,
     },
     Stop(u64),
-    List,
+    /// With the folder that asks, to include what it inherits.
+    List(Option<PathBuf>),
 }
 
 fn decode_ask(value: &Value, supports_args: bool) -> Option<Ask> {
@@ -144,7 +145,7 @@ fn decode_ask(value: &Value, supports_args: bool) -> Option<Ask> {
             label: label()?,
         },
         "stop" => Ask::Stop(value["id"].as_u64()?),
-        "list" => Ask::List,
+        "list" => Ask::List(folder()),
         _ => return None,
     })
 }

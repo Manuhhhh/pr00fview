@@ -108,6 +108,14 @@ pub fn listed(env: &Env) -> Result<Vec<CommandEntry>, Error> {
     Ok(decode_entries(&answer["entries"]))
 }
 
+/// [`listed`], and what `folder` can run by the yes given in another worktree of its
+/// repository, with number 0: it is declared there when it first runs.
+pub fn listed_in(env: &Env, folder: &Path) -> Result<Vec<CommandEntry>, Error> {
+    let question = json!({"do": "command", "what": "list", "folder": folder.to_string_lossy()});
+    let answer = command(env, None, question)?;
+    Ok(decode_entries(&answer["entries"]))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

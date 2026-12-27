@@ -391,6 +391,34 @@ impl Queue {
         covered
     }
 
+    /// What `folder`, at `place`, can run by a yes of its repository and has not declared:
+    /// what [`Self::cover`] would take along, numbered 0 as nothing is declared yet. A label
+    /// declared in the folder takes precedence, whatever its line.
+    pub fn inherited(&self, folder: &Path, place: &Place) -> Vec<Declaration> {
+        let grants = self.grants.iter().filter(|g| {
+            g.place == *place
+                && self.position(folder, &g.label).is_none()
+                && showable(folder, &g.label, &g.command)
+                && (!g.allow_args || accepts_args(&g.command))
+                && self.base_for(folder, &g.label, &g.command).is_none()
+        });
+        grants
+            .map(|g| Declaration {
+                id: 0,
+                folder: folder.into(),
+                label: g.label.clone(),
+                command: g.command.clone(),
+                allow_args: g.allow_args,
+                args: Vec::new(),
+                overrides: g.overrides,
+                kind: g.kind,
+                approved: true,
+                longest: None,
+                last: None,
+            })
+            .collect()
+    }
+
     /// Revoke only the approval that was removed, including its argument policy.
     pub fn revoke_declaration(&mut self, place: Option<&Place>, d: &Declaration) {
         self.grants.retain(|g| {
@@ -559,16 +587,8 @@ impl Queue {
         if !showable(folder, label, command) || (allow_args && !accepts_args(command)) {
             return Err(Rejected::Invalid);
         }
-        if let Some((program, action, extra)) = flint(command) {
-            let label = normal(label);
-            if let Some(base) = self.declarations.iter().find(|d| {
-                d.folder == folder
-                    && d.allow_args
-                    && (extra || d.label != label)
-                    && flint(&d.command) == Some((program, action, false))
-            }) {
-                return Err(Rejected::Reuse(base.id));
-            }
+        if let Some(base) = self.base_for(folder, label, command) {
+            return Err(Rejected::Reuse(base));
         }
         if let Some(at) = self.position(folder, label) {
             let declared = &mut self.declarations[at];
@@ -615,6 +635,19 @@ impl Queue {
             last: None,
         });
         Ok(id)
+    }
+
+    /// The reusable Flint base of `folder` that `label` must run instead of declaring this.
+    fn base_for(&self, folder: &Path, label: &str, command: &str) -> Option<u64> {
+        let (program, action, extra) = flint(command)?;
+        let label = normal(label);
+        let base = self.declarations.iter().find(|d| {
+            d.folder == folder
+                && d.allow_args
+                && (extra || d.label != label)
+                && flint(&d.command) == Some((program, action, false))
+        });
+        base.map(|d| d.id)
     }
 
     /// The user's yes to what they were shown. `false` when it changed since.

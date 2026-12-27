@@ -145,6 +145,22 @@ impl Commands {
         entries
     }
 
+    /// What `folder` can run by a yes given elsewhere in its repository. Looking declares
+    /// nothing: `command run` does, through [`Queue::cover`].
+    fn inherited(&self, folder: &Path) -> impl Iterator<Item = CommandEntry> {
+        let place = repository_place::place(folder);
+        let found = place.map(|place| self.queue.inherited(folder, &place));
+        found
+            .unwrap_or_default()
+            .into_iter()
+            .map(|declaration| CommandEntry {
+                declaration,
+                run: None,
+                log: None,
+                tabs: None,
+            })
+    }
+
     fn entries(&self) -> Vec<CommandEntry> {
         let mut entries = self.listed();
         entries.extend(
@@ -389,7 +405,13 @@ impl Service {
                 self.stop_command(id);
                 done(Ok(id))
             }
-            Ask::List => encode_entries("command", &self.commands.listed(), self.commands.limit),
+            Ask::List(folder) => {
+                let mut entries = self.commands.listed();
+                if let Some(folder) = folder {
+                    entries.extend(self.commands.inherited(&platform::known_path(&folder)));
+                }
+                encode_entries("command", &entries, self.commands.limit)
+            }
         }
     }
 

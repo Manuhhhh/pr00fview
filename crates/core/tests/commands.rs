@@ -363,6 +363,39 @@ fn a_yes_covers_the_same_line_in_the_same_place_of_a_repository_only() {
 }
 
 #[test]
+fn a_folder_inherits_only_what_it_has_not_declared_and_could_run() {
+    let mut queue = Queue::default();
+    let (w, x) = (Path::new(W), Path::new(X));
+    for (label, command, allow_args) in
+        [("test", "./flint test", true), ("lint", "make lint", false)]
+    {
+        let id = queue
+            .declare_mode(w, label, command, false, Kind::of(label), allow_args)
+            .unwrap();
+        assert!(queue.approve_mode(w, label, command, false, Kind::of(label), allow_args));
+        queue.grant(id, &place());
+    }
+    let labels = |queue: &Queue, folder: &Path, place: &Place| -> Vec<String> {
+        let found = queue.inherited(folder, place);
+        assert!(found.iter().all(|d| d.approved && d.id == 0));
+        found.into_iter().map(|d| d.label).collect()
+    };
+    assert_eq!(labels(&queue, x, &place()), ["test", "lint"]);
+    assert!(labels(&queue, w, &place()).is_empty());
+    let elsewhere = Place {
+        within: "sub".into(),
+        ..place()
+    };
+    assert!(labels(&queue, x, &elsewhere).is_empty());
+    // Its own declaration wins, and its own Flint base is what runs that program there.
+    queue
+        .declare_mode(x, "tests", "./flint test", false, Kind::Test, true)
+        .unwrap();
+    queue.declare(x, "lint", "make other", false).unwrap();
+    assert!(labels(&queue, x, &place()).is_empty());
+}
+
+#[test]
 fn removing_a_command_takes_the_yes_of_its_repository_back() {
     let mut queue = Queue::default();
     let id = granted(&mut queue);

@@ -919,9 +919,10 @@ pub fn command_stop(id: u64) -> i32 {
 
 pub fn command_list(all: bool) -> i32 {
     let env = std::env::vars_os().collect();
-    let done = command_folder()
-        .map_err(Error::Io)
-        .and_then(|folder| Ok((folder, agents::listed(&env)?)));
+    let done = command_folder().map_err(Error::Io).and_then(|folder| {
+        let entries = agents::listed_in(&env, &folder)?;
+        Ok((folder, entries))
+    });
     match done {
         Ok((folder, entries)) => {
             print!(
@@ -982,10 +983,14 @@ fn compact_listing(entries: &[CommandEntry]) -> String {
                 Some(Outcome::Stopped(_)) => "stopped".into(),
             },
         };
+        // Not declared in this folder yet, so it has no number.
+        let (number, from) = match d.id {
+            0 => ("-".into(), ", inherited"),
+            id => (format!("{id}."), ""),
+        };
         let _ = writeln!(
             out,
-            "{}. {} [{}{args}, {approval}, {state}] {}",
-            d.id,
+            "{number} {} [{}{args}, {approval}{from}, {state}] {}",
             d.label,
             d.kind.name(),
             crate::commands::summary(&d.command)
@@ -1001,10 +1006,13 @@ fn listing(entries: &[CommandEntry]) -> String {
     let mut out = String::new();
     for entry in entries {
         let declared = &entry.declaration;
+        let number = match declared.id {
+            0 => "-".into(),
+            id => format!("{id}."),
+        };
         let _ = writeln!(
             out,
-            "{}. {} in {}: {}",
-            declared.id,
+            "{number} {} in {}: {}",
             declared.label,
             declared.folder.display(),
             declared.command
@@ -1033,7 +1041,11 @@ fn listing(entries: &[CommandEntry]) -> String {
             true => String::new(),
             false => format!("; listed under {}", declared.kind.name()),
         };
-        let _ = writeln!(out, "   {approval}{replaces}{listed_under}");
+        let from = match declared.id {
+            0 => "; inherited from the repository, declared here when it first runs",
+            _ => "",
+        };
+        let _ = writeln!(out, "   {approval}{replaces}{listed_under}{from}");
         match entry.run {
             Some(run) if run.running => {
                 let _ = write!(out, "   running for {}", duration(run.elapsed));
@@ -1822,6 +1834,14 @@ mod brief_tests {
     #[test]
     fn a_command_is_listed_with_its_state_its_times_and_its_log() {
         assert_eq!(listing(&[]), "No command is declared.\n");
+        let mut inherited = entry(true, None);
+        inherited.declaration.id = 0;
+        let full = listing(std::slice::from_ref(&inherited));
+        assert!(full.starts_with("- "), "{full}");
+        assert!(full.contains("; inherited from the repository"), "{full}");
+        let compact = compact_listing(&[inherited]);
+        assert!(compact.starts_with("- "), "{compact}");
+        assert!(compact.contains("approved, inherited, "), "{compact}");
         assert_eq!(
             listing(&[entry(false, None)]),
             "3. test in /w/a: make test\n   waits for the user to approve it in Pr00fview; \
