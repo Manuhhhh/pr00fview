@@ -1242,10 +1242,7 @@ impl ReviewView {
             Some(Menu::Effort) => c
                 .efforts()
                 .iter()
-                .map(|level| {
-                    let on = c.effort_in_use() == Some(level);
-                    choosable(marked(on, level), "", Act::Tune(None, Some(level.clone())))
-                })
+                .map(|level| choosable(level.clone(), "", Act::Tune(None, Some(level.clone()))))
                 .collect(),
             Some(Menu::Mode) => modes()
                 .into_iter()
@@ -1687,7 +1684,14 @@ impl ReviewView {
                             ink::border()
                         }))),
                 )
-                .child(note(choice.name, ink::muted()))
+                .child(note(
+                    choice.name,
+                    if at == chosen {
+                        ink::green()
+                    } else {
+                        ink::muted()
+                    },
+                ))
                 // The knob follows a drag and snaps to the level under it.
                 .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, _, cx| {
                     if e.pressed_button == Some(MouseButton::Left) {
