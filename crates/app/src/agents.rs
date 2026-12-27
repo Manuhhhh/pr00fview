@@ -480,6 +480,7 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
                 hidden_tasks += batch.tasks.len();
                 continue;
             }
+            TaskView::Pending if batch.finished => continue,
             _ => {}
         }
         let done = batch.tasks.iter().filter(|t| t.done).count();
@@ -490,7 +491,10 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
             batch.tasks.len()
         );
         for task in batch.tasks {
-            if *view == TaskView::Open && shown == MAX_TASKS {
+            if *view == TaskView::Pending && task.done {
+                continue;
+            }
+            if matches!(view, TaskView::Open | TaskView::Pending) && shown == MAX_TASKS {
                 cut += 1;
                 continue;
             }
@@ -1348,6 +1352,11 @@ mod tests {
         let one = shown(TaskView::Batch("done".into()));
         assert!(one.contains("old") && !one.contains("new"), "{one}");
         assert_eq!(shown(TaskView::Batch("none".into())), "No batch of that name.\n");
+        list.add("finished", Some("open"), None);
+        list.finish(u64::try_from(MAX_TASKS).unwrap() + 3);
+        let pending = task_lines(&list, &HashMap::new(), &TaskView::Pending);
+        assert!(!pending.contains("[done]") && !pending.contains("old"), "{pending}");
+        assert!(pending.contains("- 2 [pending] new"), "{pending}");
     }
 
     #[test]

@@ -26,9 +26,10 @@ const MAX_COMMANDS: usize = 200;
 /// Provider catalogs can contain hundreds of models. Bound their share of each snapshot.
 const MAX_MODELS: usize = 1024;
 const MAX_ABOUT: usize = 80;
-/// Text kept of what a permission asks to do, which is read whole before it is allowed.
-const MAX_ASK: usize = 32 * 1024;
-const CUT: &str = "\n[cut: too long to be shown whole, so it cannot be allowed]";
+/// Text kept of what a permission asks to do. A longer one can still be allowed, and says
+/// that the rest is not shown.
+const MAX_ASK: usize = 128 * 1024;
+const CUT: &str = "\n[cut: too long to be shown whole; allowing it runs the rest too]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolState {
@@ -737,7 +738,6 @@ impl Conversation {
                 if ask.title.len() > MAX_ASK {
                     cut(&mut ask.title, MAX_ASK);
                     ask.title.push_str(CUT);
-                    ask.choices.retain(|choice| !choice.allows);
                 }
                 ask.choices.retain_mut(|choice| {
                     choice.name = readable(&choice.name).replace(['\n', '\t'], " ");
@@ -1225,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_asked_is_kept_whole_or_cannot_be_allowed() {
+    fn what_is_too_long_to_show_says_so_and_can_still_be_allowed() {
         let mut conversation = ready();
         for length in [1000, MAX_ASK + 1] {
             let mut asked = ask();
@@ -1245,7 +1245,10 @@ mod tests {
             .iter()
             .map(|c| c.allows)
             .collect();
-        assert_eq!(allows, [false]);
+        assert_eq!(allows, [true, false]);
+        // So everything allowed leaves nothing waiting.
+        conversation.grant();
+        assert!(conversation.asks.is_empty());
     }
 
     #[test]
