@@ -420,6 +420,7 @@ impl Conversation {
         self.checkpoints.retain(|c| c.0 < at);
         self.entries.truncate(at);
         self.prompted = None;
+        self.rewinds += 1;
         Some(id)
     }
 

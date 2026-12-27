@@ -317,6 +317,7 @@ struct Service {
     commands: commands::Commands,
     /// [`QUIET`], or what the environment says.
     quiet: Duration,
+    rewind_wait: Duration,
     /// A window asked for everything to end.
     quitting: bool,
     /// Integrated agents edit files without asking.
@@ -1497,8 +1498,14 @@ pub fn serve(env: Env, grace: Duration) -> io::Result<()> {
         .get(std::ffi::OsStr::new("PR00FVIEW_PROMPT_QUIET_MS"))
         .and_then(|ms| ms.to_str()?.parse().ok())
         .map_or(QUIET, Duration::from_millis);
+    // How long a rewind may go unanswered; tests shorten it.
+    let rewind_wait = env
+        .get(std::ffi::OsStr::new("PR00FVIEW_REWIND_WAIT_MS"))
+        .and_then(|ms| ms.to_str()?.parse().ok())
+        .map_or(integrated::REWIND_WAIT, Duration::from_millis);
     let service = Service {
         quiet,
+        rewind_wait,
         env,
         work,
         clients: HashMap::new(),

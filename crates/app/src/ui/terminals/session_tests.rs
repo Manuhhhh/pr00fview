@@ -5140,56 +5140,63 @@ fn undo_turns_to_an_older_prompt_and_takes_the_conversation_back() {
     let answers: Arc<std::sync::OnceLock<FakeHost>> = Default::default();
     let shown = conversation.clone();
     let service = answers.clone();
-    let host = with_chat_of(&answers, Agent::ClaudeCode, conversation, |window, cx, input| {
-        // What the service shows next.
-        let draw = move |c: &Conversation, cx: &mut gpui::AsyncApp| {
-            let tab = window
-                .update(cx, |v, _, _| v.terminals.current_tab().unwrap().id)
-                .unwrap();
-            let update = Update::Conversation(tab, Arc::new(c.clone()));
-            service.get().unwrap().answer([update]);
-            window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
-            draw_chat(window, cx);
-        };
-        let press = |key: &str, cx: &mut gpui::AsyncApp| {
-            let taken = window.update(cx, |v, _, cx| v.menu_key(key, cx)).unwrap();
-            draw_chat(window, cx);
-            taken
-        };
-        let open = |cx: &mut gpui::AsyncApp| {
-            input.update(cx, |input, cx| input.type_text("/undo", cx));
+    let host = with_chat_of(
+        &answers,
+        Agent::ClaudeCode,
+        conversation,
+        |window, cx, input| {
+            // What the service shows next.
+            let draw = move |c: &Conversation, cx: &mut gpui::AsyncApp| {
+                let tab = window
+                    .update(cx, |v, _, _| v.terminals.current_tab().unwrap().id)
+                    .unwrap();
+                let update = Update::Conversation(tab, Arc::new(c.clone()));
+                service.get().unwrap().answer([update]);
+                window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+                draw_chat(window, cx);
+            };
+            let press = |key: &str, cx: &mut gpui::AsyncApp| {
+                let taken = window.update(cx, |v, _, cx| v.menu_key(key, cx)).unwrap();
+                draw_chat(window, cx);
+                taken
+            };
+            let open = |cx: &mut gpui::AsyncApp| {
+                input.update(cx, |input, cx| input.type_text("/undo", cx));
+                assert!(press("enter", cx));
+                assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
+            };
+            open(cx);
+            assert!(press("escape", cx));
+            assert!(!press("enter", cx), "Esc closed it");
+            open(cx);
+            for key in ["up", "up", "down", "up", "enter"] {
+                assert!(press(key, cx), "{key}");
+            }
+            let text = |cx: &mut gpui::AsyncApp| input.read_with(cx, |i, _| i.text().to_owned());
+            assert_eq!(text(cx), "", "not before the agent went back");
+            // Written while the agent is asked, which then refuses.
+            input.update(cx, |input, cx| input.type_text("draft", cx));
+            let mut refused = shown.clone();
+            refused
+                .entries
+                .push(Entry::Notice("Could not go back".into()));
+            draw(&refused, cx);
+            assert_eq!(text(cx), "draft");
+            // Asked again, it goes back: what was written stays after the prompt.
+            input.update(cx, |input, cx| input.reset("", cx));
+            open(cx);
+            assert!(press("up", cx));
             assert!(press("enter", cx));
-            assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
-        };
-        open(cx);
-        assert!(press("escape", cx));
-        assert!(!press("enter", cx), "Esc closed it");
-        open(cx);
-        for key in ["up", "up", "down", "up", "enter"] {
-            assert!(press(key, cx), "{key}");
-        }
-        let text = |cx: &mut gpui::AsyncApp| input.read_with(cx, |i, _| i.text().to_owned());
-        assert_eq!(text(cx), "", "not before the agent went back");
-        // Written while the agent is asked, which then refuses.
-        input.update(cx, |input, cx| input.type_text("draft", cx));
-        let mut refused = shown.clone();
-        refused.entries.push(Entry::Notice("Could not go back".into()));
-        draw(&refused, cx);
-        assert_eq!(text(cx), "draft");
-        // Asked again, it goes back: what was written stays after the prompt.
-        input.update(cx, |input, cx| input.reset("", cx));
-        open(cx);
-        assert!(press("up", cx));
-        assert!(press("enter", cx));
-        input.update(cx, |input, cx| input.type_text("draft", cx));
-        let back = Conversation {
-            rewinds: 1,
-            phase: Phase::Ready,
-            ..Conversation::default()
-        };
-        draw(&back, cx);
-        assert_eq!(text(cx), "one\ndraft");
-    });
+            input.update(cx, |input, cx| input.type_text("draft", cx));
+            let back = Conversation {
+                rewinds: 1,
+                phase: Phase::Ready,
+                ..Conversation::default()
+            };
+            draw(&back, cx);
+            assert_eq!(text(cx), "one\ndraft");
+        },
+    );
     let told = host.asked();
     let back = told.iter().filter_map(|c| match c {
         Command::Agent(AgentCommand::Rewind { at, .. }) => Some(*at),
