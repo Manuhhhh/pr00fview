@@ -97,6 +97,8 @@ rm "$dest".bak.*
 cp "$gate" ci/quality.sh
 cp flint rustc
 cp flint pkg-config
+echo 'echo launcher-checked' > ci/test-flint.sh
+bash ci/quality.sh | grep -x 'launcher-checked' >/dev/null
 tests() { bash ci/quality.sh | grep -x '[a-z]* <test>.*'; }
 [ "$(tests)" = 'cargo <test> <--workspace> <--locked>' ]
 [ "$(COMPILER=cargo tests)" = 'cargo <test> <--workspace> <--locked>' ]
