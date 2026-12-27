@@ -53,6 +53,7 @@ pub(super) enum KeyTarget {
     Rename,
     /// The name or the line of a command being written.
     Command,
+    Arguments,
     /// The box for the next prompt of an integrated agent.
     Prompt,
     Elsewhere,
@@ -85,7 +86,9 @@ pub(super) fn route_terminal_key(target: KeyTarget, key: &str, modified: bool) -
         (KeyTarget::Prompt, _) => TerminalKey::Type,
         (_, "escape") if !modified => TerminalKey::Cancel,
         (KeyTarget::Filter, "enter") if !modified => TerminalKey::Open,
-        (KeyTarget::Rename | KeyTarget::Command, "enter") if !modified => TerminalKey::Commit,
+        (KeyTarget::Rename | KeyTarget::Command | KeyTarget::Arguments, "enter") if !modified => {
+            TerminalKey::Commit
+        }
         (KeyTarget::Filter, "up") if !modified => TerminalKey::Move(-1),
         (KeyTarget::Filter, "down") if !modified => TerminalKey::Move(1),
         _ => TerminalKey::Type,
@@ -192,6 +195,9 @@ pub(super) struct Terminals {
     /// The category of the command being written; `None` while the form is closed.
     pub(super) command_form: Option<pr00fview_core::domain::commands::Kind>,
     pub(super) command_name: Entity<Editor>,
+    pub(super) allow_args: bool,
+    pub(super) args_for: Option<pr00fview_core::domain::commands::Declaration>,
+    pub(super) command_args: Entity<Editor>,
     pub(super) command_line: Entity<Editor>,
     renaming: Option<Renaming>,
     /// Ends the naming when its input loses the focus.
@@ -267,7 +273,7 @@ impl Terminals {
         let rename = cx.new(Editor::search_input);
         cx.subscribe(&rename, |_, _, _: &editor::TextChanged, cx| cx.notify())
             .detach();
-        let [command_name, command_line] = [(), ()].map(|()| {
+        let [command_name, command_line, command_args] = [(); 3].map(|()| {
             let input = cx.new(Editor::search_input);
             cx.subscribe(&input, |_, _, _: &editor::TextChanged, cx| cx.notify())
                 .detach();
@@ -277,6 +283,9 @@ impl Terminals {
             command_form: None,
             command_name,
             command_line,
+            allow_args: false,
+            args_for: None,
+            command_args,
             sessions: Sessions::default(),
             diff: Default::default(),
             selected: None,
@@ -350,6 +359,8 @@ impl Terminals {
             KeyTarget::Filter
         } else if self.rename.focus_handle(cx).is_focused(window) {
             KeyTarget::Rename
+        } else if self.command_args.focus_handle(cx).is_focused(window) {
+            KeyTarget::Arguments
         } else if [&self.command_name, &self.command_line]
             .iter()
             .any(|input| input.focus_handle(cx).is_focused(window))
@@ -1323,6 +1334,11 @@ impl ReviewView {
                     self.open_terminal(id, window, cx);
                 }
             }
+            TerminalKey::Commit if target == KeyTarget::Arguments => {
+                if self.submit_args(cx) {
+                    self.focus_after_list_input(window, cx);
+                }
+            }
             TerminalKey::Commit if target == KeyTarget::Command => {
                 if self.add_written_command(cx) {
                     self.focus_after_list_input(window, cx);
@@ -1339,7 +1355,9 @@ impl ReviewView {
                         .filter
                         .update(cx, |input, cx| input.clear_query(cx));
                 }
-                if target == KeyTarget::Command {
+                if target == KeyTarget::Arguments {
+                    self.terminals.args_for = None;
+                } else if target == KeyTarget::Command {
                     self.terminals.command_form = None;
                 }
                 self.terminals.renaming = None;
