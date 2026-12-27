@@ -6,7 +6,7 @@ use pr00fview_core::{
         Ask, Choice, Conversation, Entry, Model, Options, Phase, Question, Slash, Subagent,
         ToolState, Usage,
     },
-    ports::terminal::AgentCommand,
+    ports::terminal::{AgentCommand, Resume},
 };
 use serde_json::{Value, json};
 
@@ -20,11 +20,16 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
             cwd,
             agent,
             first,
+            resume,
         } => {
             let mut value = json!({"do":"agent", "act":"start-profile", "tab":tab,
                                    "cwd":cwd.to_str()?, "profile":agent.command()});
             if let Some(text) = first {
                 value["first"] = text.as_str().into();
+            }
+            if let Some(resume) = resume {
+                value["resume"] = resume.session.as_str().into();
+                value["worker"] = resume.worker.into();
             }
             value
         }
@@ -77,6 +82,10 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
                 None => None,
                 Some(text) => Some(text.as_str()?.into()),
             },
+            resume: value["resume"].as_str().map(|session| Resume {
+                session: session.into(),
+                worker: value["worker"] == true,
+            }),
         },
         "prompt" => AgentCommand::Prompt {
             tab,
@@ -368,6 +377,16 @@ mod tests {
                 choice: "once".into(),
             },
             AgentCommand::Cancel { tab: 1 },
+            AgentCommand::StartProfile {
+                tab: 1,
+                cwd: "/w".into(),
+                agent: Agent::ClaudeCode,
+                first: None,
+                resume: Some(Resume {
+                    session: "one".into(),
+                    worker: true,
+                }),
+            },
             AgentCommand::Reply {
                 tab: 1,
                 ask: 2,

@@ -1,3 +1,4 @@
+use pr00fview_core::domain::agent::Agent;
 use pr00fview_core::domain::keys::{KeyPress, encode_key, encode_paste};
 use pr00fview_core::domain::terminal::{
     CloseAnswer, Closing, Session, Sessions, Tab, TabState, closing_tab, closing_terminal,
@@ -220,4 +221,25 @@ fn a_tab_whose_process_is_gone_is_closed_and_an_emptied_terminal_with_it() {
     assert_eq!(sessions.len(), 1);
     assert!(sessions.get(gone).is_none() && sessions.tab(second).is_none());
     assert_eq!(sessions.get(id).unwrap().active_tab().id, first);
+}
+
+#[test]
+fn a_lost_claude_chat_with_a_conversation_is_not_closed() {
+    let (mut sessions, id, first, second) = two_tabs();
+    for tab in [first, second] {
+        sessions.set_integrated_agent(tab, Agent::ClaudeCode);
+        sessions.set_state(tab, TabState::Interrupted);
+    }
+    sessions.set_conversation(first, Some("abc".into()));
+
+    sessions.close_lost();
+
+    assert_eq!(sessions.get(id).unwrap().active_tab().id, first);
+    assert!(sessions.tab(second).is_none());
+    assert_eq!(sessions.resumable(first), Some("abc"));
+    // Another agent cannot resume, and a shell forgets.
+    sessions.set_integrated_agent(first, Agent::Codex);
+    assert_eq!(sessions.resumable(first), None);
+    sessions.set_shell(first);
+    assert_eq!(sessions.conversation(first), None);
 }

@@ -72,7 +72,7 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 At start Pr00fview asks GitHub for the latest release. When it is newer, the header offers
 **Update**, then **Restart**. Restart asks first: it also ends the service of your terminals, so
 the new version serves them, and with it every terminal, agent and running command of every
-window; conversations of the integrated chat are lost. It puts the release's AppImage, or on Windows its two programs, in
+window; of the integrated chats only those of Claude Code [come back](#restored-chats). It puts the release's AppImage, or on Windows its two programs, in
 the place of the ones in use, only if `SHA256SUMS.sig` was made with a key listed in
 [`ci/release-signers`](ci/release-signers) and each file matches the sums. It needs `curl` and
 `ssh-keygen`; Windows has both unless its OpenSSH Client was removed. A service from a version
@@ -541,6 +541,9 @@ Agent messages are shown as Markdown, and a run of tool calls takes one line tha
 Every integrated chat takes files with its next prompt: **+** picks them, and **Ctrl+V** attaches an image or files from the clipboard. Images show as thumbnails above the box and in the sent message; a pasted one is marked `[Image#1]` where the cursor was, and deleting its mark leaves it out. The agent reads the files from their paths. Pasted images are kept in `pr00fview/attachments` under your cache folder until you delete them. Claude Code gets that folder as one of its working folders, for every project: it reads it without asking and, with **Accept edits**, may write there too. Other agents may ask first.
 
 Integrated agents can coordinate [workers](#agents-that-coordinate) and run declared commands as terminal agents do, asking the permissions their CLI asks. **Parallel planning** is a switch under their box; its instruction goes with your next prompt, out of sight, and a worker's report is sent to them as a prompt once they are idle.
+
+<a id="restored-chats"></a>
+Integrated chats of **Claude Code** come back after you close and reopen Pr00fview, also after a reboot: each tab shows its history and your next prompt continues the same conversation. While the terminal service is still up, the chat simply goes on where it was. A tab you closed, or a conversation cleared with `/new` or `/clear`, does not come back, and a chat that never got a prompt has nothing to restore. If the folder is gone or Claude Code cannot start, the tab stays and says why; if its saved transcript is gone, the chat says so. A restored worker keeps the limits of a worker. Codex, Pi, OpenCode and Antigravity chats are not restored.
 
 The chat remembers what you chose, across new chats and restarts: **Ask** or **Accept edits**, **Parallel planning**, and Claude Code's model and effort. A resumed conversation keeps its own model and effort. **Allow all** is never remembered: it ends with the last window.
 

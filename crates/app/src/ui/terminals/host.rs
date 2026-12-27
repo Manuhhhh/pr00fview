@@ -93,6 +93,7 @@ impl ReviewView {
             }
             Update::Snapshot(records) => {
                 self.terminals.sessions.reconcile(&records);
+                let restored = self.restore_chats(&records);
                 self.close_lost_terminals(cx);
                 // The agents and the free shells follow the snapshot.
                 self.terminals.agents.clear();
@@ -100,7 +101,14 @@ impl ReviewView {
                 // Return to the terminal that was on screen, if it still runs.
                 let visible = self.terminals.restore.take();
                 if !self.terminals.shown
-                    && let Some(id) = self.terminals.sessions.restorable(visible)
+                    && let Some(id) = self.terminals.sessions.restorable(visible).or_else(|| {
+                        // A chat that is starting again is as good as a running one.
+                        let sessions = &self.terminals.sessions;
+                        visible.filter(|id| {
+                            (sessions.get(*id))
+                                .is_some_and(|s| restored.contains(&s.active_tab().id))
+                        })
+                    })
                 {
                     self.show_terminal(id, cx);
                     self.refocus = true;
@@ -157,6 +165,9 @@ impl ReviewView {
                 self.terminals.talks.asking.heard(tab, &conversation.asks);
                 self.take_conversation(tab, conversation, cx);
             }
+            Update::Resumable(tab, session) => {
+                self.terminals.sessions.set_conversation(tab, session);
+            }
             Update::Copied(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
@@ -176,9 +187,33 @@ impl ReviewView {
         }
     }
 
-    /// The tab's agent cannot run: it gets a shell, and the reason is shown.
+    /// Starts again, on the conversation each had, the chats the service holds nothing of.
+    /// Returns their tabs.
+    fn restore_chats(&mut self, records: &[(u64, TabState)]) -> Vec<u64> {
+        // With AI agents off they are kept as they are.
+        if !crate::ui::ai::enabled(AiFeature::Agents) {
+            return Vec::new();
+        }
+        let sessions = &self.terminals.sessions;
+        let lost: Vec<(u64, u64)> = (sessions.all().iter())
+            .flat_map(|s| s.tabs.iter().map(|t| (s.id, t.id)))
+            .filter(|(_, tab)| sessions.resumable(*tab).is_some())
+            .filter(|(_, tab)| records.iter().all(|record| record.0 != *tab))
+            .collect();
+        for &(id, tab) in &lost {
+            self.launch(id, tab);
+        }
+        lost.into_iter().map(|(_, tab)| tab).collect()
+    }
+
+    /// The tab's agent cannot run: it gets a shell, and the reason is shown. A chat with a
+    /// saved conversation stays one, to be resumed once the agent can run.
     fn shell_instead(&mut self, tab: u64, why: String, cx: &mut Context<Self>) {
-        if let Some(id) = self.terminals.session_of(tab) {
+        if self.terminals.sessions.resumable(tab).is_some() {
+            self.terminals
+                .sessions
+                .set_state(tab, TabState::Interrupted);
+        } else if let Some(id) = self.terminals.session_of(tab) {
             self.terminals.sessions.set_shell(tab);
             self.launch(id, tab);
             self.sync_terminals();
