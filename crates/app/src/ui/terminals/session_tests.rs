@@ -5157,6 +5157,48 @@ fn undo_turns_to_an_older_prompt_and_takes_the_conversation_back() {
 }
 
 #[test]
+fn undo_turns_without_the_box_and_offers_only_what_the_user_wrote() {
+    let conversation = Conversation {
+        entries: vec![
+            Entry::Prompt("one".into()),
+            Entry::Prompt("two".into()),
+            Entry::Prompt("[Pr00fview] The worker reported.".into()),
+        ],
+        checkpoints: vec![(0, "a".into()), (1, "b".into()), (2, "c".into())],
+        phase: Phase::Ready,
+        ..Conversation::default()
+    };
+    let host = with_chat(Agent::ClaudeCode, conversation, |window, cx, input| {
+        input.update(cx, |input, cx| input.type_text("/undo", cx));
+        window
+            .update(cx, |v, w, cx| {
+                assert!(v.menu_key("enter", cx));
+                w.focus(&v.focus, cx);
+            })
+            .unwrap();
+        draw_chat(window, cx);
+        for key in ["up", "down", "enter"] {
+            let press = gpui::KeystrokeEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                input_preference: gpui::InputPreference::KeyBindings,
+                action: None,
+                context_stack: Vec::new(),
+            };
+            window
+                .update(cx, |v, w, cx| v.intercept(&press, w, cx))
+                .unwrap();
+            draw_chat(window, cx);
+        }
+    });
+    let told = host.asked();
+    let back = told.iter().filter_map(|c| match c {
+        Command::Agent(AgentCommand::Rewind { at, .. }) => Some(*at),
+        _ => None,
+    });
+    assert_eq!(back.collect::<Vec<_>>(), [1]);
+}
+
+#[test]
 fn undo_says_when_the_agent_cannot_go_back() {
     let conversation = Conversation {
         entries: vec![Entry::Prompt("one".into())],
@@ -5218,11 +5260,17 @@ fn a_press_anywhere_over_the_chat_box_places_the_caret_and_a_drag_selects() {
         send(down(button), cx);
         assert_eq!(selected(cx), 11..11);
         send(up(bounds.origin), cx);
-        // The padding above the text.
+        // The padding above the text. The box gets the keys back and keeps them.
+        window.update(cx, |v, w, cx| w.focus(&v.focus, cx)).unwrap();
+        draw_chat(window, cx);
         let above = gpui::point(bounds.left(), bounds.top() - px(7.));
         send(down(above), cx);
         send(up(above), cx);
         assert_eq!(selected(cx), 0..0);
+        let keys = window
+            .update(cx, |_, w, cx| input.focus_handle(cx).is_focused(w))
+            .unwrap();
+        assert!(keys, "the box keeps the keys");
         // The padding under it, dragged to the right.
         let below = gpui::point(bounds.left(), bounds.bottom() + px(7.));
         let to = gpui::point(bounds.right() - px(1.), below.y);
