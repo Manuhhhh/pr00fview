@@ -10,6 +10,7 @@ pub mod git;
 pub mod highlight;
 pub mod lint;
 pub mod lsp;
+pub mod media;
 pub mod navigation;
 pub mod notes;
 pub mod picture;

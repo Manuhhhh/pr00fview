@@ -22,19 +22,24 @@ impl Pictures for LocalPictures {
             let bytes = built_in(name).ok_or_else(|| io::Error::other("no such built-in image"))?;
             return decode(bytes.to_vec());
         }
-        // Checked before opening: opening a pipe would wait for a writer.
-        if !fs::metadata(path)?.is_file() {
-            return Err(io::Error::other("not a regular file"));
-        }
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(MAX_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err(io::Error::other("the file is too large"));
-        }
-        decode(bytes)
+        decode(read(path)?)
     }
+}
+
+/// The bytes of a regular file no larger than [`MAX_FILE_BYTES`].
+pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    // Checked before opening: opening a pipe would wait for a writer.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(io::Error::other("the file is too large"));
+    }
+    Ok(bytes)
 }
 
 fn built_in(name: &str) -> Option<&'static [u8]> {
@@ -49,7 +54,7 @@ fn built_in(name: &str) -> Option<&'static [u8]> {
     })
 }
 
-fn decode(bytes: Vec<u8>) -> io::Result<Picture> {
+pub(crate) fn decode(bytes: Vec<u8>) -> io::Result<Picture> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SOURCE_SIDE);
