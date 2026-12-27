@@ -4,6 +4,16 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/flint}"
 local_tools="$root/.flint-local"
+# A linked worktree (.git is a file) without its own installation uses the main
+# worktree's. Build output stays in this worktree.
+if [ ! -x "$local_tools/bin/flint" ] && [ -f "$root/.git" ]; then
+    # Git variables of a caller, such as a hook, would point at another repository.
+    main=$(unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
+        git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p') || main=
+    if [ -n "$main" ] && [ -x "$main/.flint-local/bin/flint" ]; then
+        local_tools="$main/.flint-local"
+    fi
+fi
 if [ -x "$local_tools/bin/flint" ]; then
     export PATH="$local_tools/bin:$PATH"
     export FLINT_HOME="$local_tools"

@@ -150,7 +150,7 @@ anything, and asks you to close Pr00fview first.
 
 Projects on network drives have not been tried.
 
-`./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
+`./flint` prefers a local installation in `.flint-local/` and otherwise uses `flint` on `PATH`. A linked worktree without its own installation uses the one of the main worktree, so there is nothing to copy; build output stays in each worktree. `bash ci/test-flint.sh` checks this choice. On a fresh checkout, follow Flint's setup instructions and put its binary on `PATH`. The tested revision is `ccfeb694976b4634bb034b93f13335ad3a2adc4b` (nightly `2026-11-13`). The local installation, when present, contains `bin/flint`, `backend/` and the matching toolchain under `rustup/`. It is not committed.
 
 `make lint` and `make ci` need Clippy in Flint's toolchain. For the local installation, add it with:
 
