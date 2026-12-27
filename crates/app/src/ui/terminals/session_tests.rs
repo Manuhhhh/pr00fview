@@ -4443,3 +4443,49 @@ fn a_prompt_for_a_workers_chat_asks_before_it_leaves() {
         .detach();
     });
 }
+
+#[test]
+fn compacting_takes_a_second_click_within_two_seconds() {
+    let host = FakeHost::default();
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+            answers.asked();
+            // The first click only asks, and a click elsewhere takes the question back.
+            v.compact_click(1, cx);
+            assert!(v.asks_to_compact(1));
+            assert!(!v.asks_to_compact(2));
+            v.forget_compact(cx);
+            assert!(!v.asks_to_compact(1));
+            v.compact_click(1, cx);
+            assert_eq!(answers.asked(), []);
+            v.compact_click(1, cx);
+            assert!(!v.asks_to_compact(1));
+            assert_eq!(
+                answers.asked(),
+                [Command::Agent(AgentCommand::Prompt {
+                    tab: 1,
+                    text: "/compact".into()
+                })]
+            );
+            v.compact_click(1, cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(std::time::Duration::from_millis(1000)).await;
+            view.update(cx, |v, _| assert!(v.asks_to_compact(1)));
+            executor.timer(std::time::Duration::from_millis(1500)).await;
+            view.update(cx, |v, _| assert!(!v.asks_to_compact(1)));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
