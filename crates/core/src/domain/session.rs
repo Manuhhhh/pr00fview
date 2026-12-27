@@ -166,6 +166,10 @@ pub struct Subagent {
 /// What the agent's side reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Happened {
+    /// Before Ready, the agent announces it can acknowledge in-turn prompts.
+    Steering,
+    /// The agent accepted or rejected one steer, possibly after the turn ended.
+    Steered(bool),
     Ready,
     Said {
         message: String,
@@ -545,6 +549,7 @@ impl Conversation {
             return;
         }
         match happened {
+            Happened::Steering | Happened::Steered(_) => {}
             // A process can report its launch settings after the initial catalog
             // has already triggered a choice for the first prompt.
             Happened::Effort(_)
