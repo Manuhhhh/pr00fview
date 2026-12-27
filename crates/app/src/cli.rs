@@ -5,13 +5,13 @@
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
 //! [--branch <branch>] | task list | task done <number> |
-//! command set <label> <command> [--overrides] [--kind <category>] | command run <label> | command stop <number> |
+//! command set <label> <command> [--overrides] [--kind <category>] | command run <label> [--wait] | command stop <number> |
 //! command list | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test] | command run <label> | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test] | command run <label> [--wait] | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -66,7 +66,11 @@ pub enum CommandMode {
         /// The button that lists it; `None`: the one its label names, if any.
         kind: Option<Kind>,
     },
-    Run(String),
+    Run {
+        label: String,
+        /// Until the command ends.
+        wait: bool,
+    },
     Stop(u64),
     List,
 }
@@ -191,7 +195,15 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
                 kind,
             })
         }
-        [run, label] if run == "run" && said(label) => Some(CommandMode::Run(label.clone())),
+        [run, label, flags @ ..] if run == "run" && said(label) => {
+            let wait = match flags {
+                [] => false,
+                [flag] if flag == "--wait" => true,
+                _ => return None,
+            };
+            let label = label.clone();
+            Some(CommandMode::Run { label, wait })
+        }
         [stop, id] if stop == "stop" => Some(CommandMode::Stop(id.parse().ok()?)),
         [list] if list == "list" => Some(CommandMode::List),
         _ => None,
@@ -470,7 +482,10 @@ mod tests {
         }
         assert_eq!(
             parsed(&["--agents", "command", "run", "test"]),
-            asked(CommandMode::Run("test".into()))
+            asked(CommandMode::Run {
+                label: "test".into(),
+                wait: false
+            })
         );
         assert_eq!(
             parsed(&["--agents", "command", "stop", "3"]),

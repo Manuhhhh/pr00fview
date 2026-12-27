@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod agents;
 mod cli;
+mod command_wait;
 mod language;
 mod reading;
 mod shell;
@@ -224,7 +225,7 @@ fn main() {
                 overrides,
                 kind,
             } => agents::command_set(label, command, *overrides, *kind),
-            cli::CommandMode::Run(label) => agents::command_run(label),
+            cli::CommandMode::Run { label, wait } => agents::command_run(label, *wait),
             cli::CommandMode::Stop(id) => agents::command_stop(*id),
             cli::CommandMode::List => agents::command_list(),
         }),
