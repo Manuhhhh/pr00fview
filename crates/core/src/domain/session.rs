@@ -170,6 +170,9 @@ pub enum Happened {
     Steering,
     /// The agent accepted or rejected one steer, possibly after the turn ended.
     Steered(bool),
+    /// What the agent calls the point right before the prompt of the turn under way: the
+    /// conversation can be taken back to it. Never sent by an agent that cannot do that.
+    Checkpoint(String),
     Ready,
     Said {
         message: String,
@@ -256,6 +259,9 @@ pub struct Conversation {
     pub since: u64,
     pub subagents: Vec<Subagent>,
     pub compacting: bool,
+    /// The prompts the conversation can be taken back to: the place of each in `entries`
+    /// and what the agent calls the point before it, oldest first.
+    pub checkpoints: Vec<(usize, String)>,
 }
 
 /// At most `limit` bytes, cut between characters.
@@ -385,6 +391,19 @@ impl Conversation {
         self.since = 0;
         self.push(Entry::Prompt(text.into()));
         true
+    }
+
+    /// Forgets the prompt at `at` and all that followed, and gives what the agent calls the
+    /// point before it. `None` while a turn runs or for a place without a checkpoint.
+    pub fn rewind(&mut self, at: usize) -> Option<String> {
+        if self.phase != Phase::Ready || !self.asks.is_empty() {
+            return None;
+        }
+        let found = self.checkpoints.iter().position(|c| c.0 == at)?;
+        let id = self.checkpoints[found].1.clone();
+        self.checkpoints.truncate(found);
+        self.entries.truncate(at);
+        Some(id)
     }
 
     /// Whether the queue has room for `text`, by count and by size. Asked before writing
@@ -566,6 +585,12 @@ impl Conversation {
         }
         match happened {
             Happened::Steering | Happened::Steered(_) => {}
+            Happened::Checkpoint(id) => {
+                let last = self.entries.iter().rposition(|e| matches!(e, Entry::Prompt(_)));
+                if let Some(at) = last.filter(|at| self.checkpoints.iter().all(|c| c.0 != *at)) {
+                    self.checkpoints.push((at, id));
+                }
+            }
             // A process can report its launch settings after the initial catalog
             // has already triggered a choice for the first prompt.
             Happened::Effort(_)
@@ -1308,6 +1333,22 @@ mod tests {
         }
         assert_eq!(conversation.grant(), [(1, "once".to_owned())]);
         assert_eq!(conversation.asks[0].id, 2);
+    }
+
+    #[test]
+    fn a_conversation_goes_back_to_before_a_prompt_the_agent_can_return_to() {
+        let mut c = ready();
+        for (text, id) in [("one", "a"), ("two", "b")] {
+            assert!(c.prompt(text));
+            c.apply(Happened::Checkpoint(id.into()));
+            assert_eq!(c.rewind(0), None);
+            c.apply(Happened::Stopped { why: None });
+        }
+        assert_eq!(c.checkpoints, [(0, "a".into()), (1, "b".into())]);
+        assert_eq!(c.rewind(5), None);
+        assert_eq!(c.rewind(1).as_deref(), Some("b"));
+        assert_eq!(c.entries, [Entry::Prompt("one".into())]);
+        assert_eq!(c.checkpoints, [(0, "a".into())]);
     }
 
     #[test]

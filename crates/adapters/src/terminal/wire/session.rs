@@ -55,6 +55,9 @@ pub(super) fn encode_action(action: &AgentCommand) -> Option<Value> {
         AgentCommand::Unqueue { tab, at, text } => {
             json!({"do": "agent", "act": "unqueue", "tab": tab, "at": at, "text": text})
         }
+        AgentCommand::Rewind { tab, at } => {
+            json!({"do": "agent", "act": "rewind", "tab": tab, "at": at})
+        }
         AgentCommand::Reclaim { tab } => {
             json!({"do": "agent", "act": "reclaim", "tab": tab})
         }
@@ -113,6 +116,10 @@ pub(super) fn decode_action(value: &Value) -> Option<AgentCommand> {
         "background" => AgentCommand::Background { tab },
         "cancel" => AgentCommand::Cancel { tab },
         "reclaim" => AgentCommand::Reclaim { tab },
+        "rewind" => AgentCommand::Rewind {
+            tab,
+            at: usize::try_from(value["at"].as_u64()?).ok()?,
+        },
         "unqueue" => AgentCommand::Unqueue {
             tab,
             at: usize::try_from(value["at"].as_u64()?).ok()?,
@@ -246,6 +253,7 @@ pub(super) fn encode_conversation(tab: u64, conversation: &Conversation) -> Valu
         "reclaimed": conversation.reclaimed,
         "reclaims": conversation.reclaims,
         "since": conversation.since,
+        "checkpoints": conversation.checkpoints,
     })
 }
 
@@ -326,6 +334,9 @@ pub(super) fn decode_conversation(value: &Value) -> Option<Conversation> {
         options: read_options(&value["options"]),
         queued: read_list(&value["queued"], |q| q.as_str().map(String::from)),
         since: value["since"].as_u64().unwrap_or(0),
+        checkpoints: read_list(&value["checkpoints"], |c| {
+            Some((usize::try_from(c[0].as_u64()?).ok()?, c[1].as_str()?.into()))
+        }),
         reclaimed: read_list(&value["reclaimed"], |q| q.as_str().map(String::from)),
         reclaims: value["reclaims"].as_u64().unwrap_or(0),
         // Only the service adds to a turn.
@@ -399,6 +410,7 @@ mod tests {
             },
             AgentCommand::Background { tab: 1 },
             AgentCommand::Reclaim { tab: 1 },
+            AgentCommand::Rewind { tab: 1, at: 3 },
             AgentCommand::Unqueue {
                 tab: 1,
                 at: 0,
@@ -426,6 +438,7 @@ mod tests {
             queued: vec!["next".into()],
             reclaimed: vec!["back".into()],
             reclaims: 2,
+            checkpoints: vec![(0, "before".into())],
             stopping: false,
             since: 7,
             compacting: true,

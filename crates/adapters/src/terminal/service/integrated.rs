@@ -403,6 +403,7 @@ impl Service {
                 resume,
             } => self.restart_agent(id, (list.into(), tab), options, resume),
             AgentCommand::Mode { tab, mode } => self.change_mode(&(list.into(), tab), mode),
+            AgentCommand::Rewind { .. } => {}
             AgentCommand::Reclaim { tab } => {
                 let name = (list.into(), tab);
                 if let Some(held) = self.agents.get_mut(&name) {
