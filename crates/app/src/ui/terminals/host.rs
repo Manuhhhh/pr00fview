@@ -296,5 +296,6 @@ impl ReviewView {
             terminals.command(Command::Save(list.clone()));
             terminals.saved = list;
         }
+        self.follow_window();
     }
 }

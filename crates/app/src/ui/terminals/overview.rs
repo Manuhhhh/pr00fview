@@ -93,7 +93,9 @@ pub(in crate::ui) struct Overview {
     /// By working folder; absent until Git answers, and outside Git.
     changes: HashMap<PathBuf, Changes>,
     /// The tasks showing what they run, by project and number.
-    expanded: HashSet<(PathBuf, u64)>,
+    unfolded: Option<(PathBuf, u64)>,
+    /// The tab last followed and the first task of its worker.
+    followed: (Option<u64>, Option<(PathBuf, u64)>),
     /// The group whose close was pressed once.
     armed: Option<Group>,
 }
@@ -377,7 +379,7 @@ impl ReviewView {
     /// is never drawn, and the elapsed one only inside an open task.
     pub(super) fn hear_processes(&mut self, found: Vec<(u64, Processes)>) -> bool {
         let found: HashMap<u64, Processes> = found.into_iter().collect();
-        let timed = !self.terminals.overview.expanded.is_empty();
+        let timed = self.terminals.overview.unfolded.is_some();
         let old = &self.terminals.processes;
         let same = old.len() == found.len()
             && found.iter().all(|(tab, new)| {
@@ -389,11 +391,78 @@ impl ReviewView {
     }
 
     pub(in crate::ui) fn toggle_task(&mut self, key: (PathBuf, u64), cx: &mut Context<Self>) {
-        let expanded = &mut self.terminals.overview.expanded;
-        if !expanded.remove(&key) {
-            expanded.insert(key);
-        }
+        let unfolded = &mut self.terminals.overview.unfolded;
+        *unfolded = (unfolded.as_ref() != Some(&key)).then_some(key);
         cx.notify();
+    }
+
+    /// Unfolds a task and shows the terminal of its worker. False for one without a
+    /// worker, which is only folded or unfolded.
+    pub(in crate::ui) fn press_task(
+        &mut self,
+        project: &Path,
+        id: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = (project.to_path_buf(), id);
+        let shown = self.show_task_worker(project, id, cx);
+        if shown {
+            self.terminals.overview.unfolded = Some(key);
+            cx.notify();
+        } else {
+            self.toggle_task(key, cx);
+        }
+        shown
+    }
+
+    /// The tasks left to do by the worker whose terminal is on screen.
+    fn window_tasks(&self) -> Vec<(PathBuf, u64)> {
+        let shown = self.terminals.shown.then(|| self.terminals.current_tab());
+        let Some(session) = shown
+            .flatten()
+            .and_then(|tab| self.terminals.session_of(tab.id))
+        else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (project, list) in &self.terminals.overview.tasks {
+            for task in list.batches().into_iter().flat_map(|batch| batch.tasks) {
+                let branch = task.branch.as_deref().filter(|_| !task.done);
+                if branch.is_some_and(|branch| {
+                    self.branch_sessions(project, branch)
+                        .any(|s| s.id == session)
+                }) {
+                    found.push((project.clone(), task.id));
+                }
+            }
+        }
+        found
+    }
+
+    /// Moving to another window unfolds the task of its worker, or none. Until then what
+    /// was folded or unfolded by hand stays. Says whether it looked again.
+    pub(in crate::ui) fn follow_window(&mut self) -> bool {
+        let tasks = self.window_tasks();
+        let shown = self.terminals.shown.then(|| self.terminals.current_tab());
+        let now = (shown.flatten().map(|tab| tab.id), tasks.first().cloned());
+        let overview = &mut self.terminals.overview;
+        if overview.followed == now {
+            return false;
+        }
+        let same_tab = overview.followed.0 == now.0;
+        overview.followed = now;
+        let kept = overview.unfolded.as_ref();
+        if !(same_tab && kept.is_some_and(|key| tasks.contains(key))) {
+            overview.unfolded = tasks.into_iter().next();
+        }
+        true
+    }
+
+    /// Whether a task is unfolded, and whether it is also that of the window on screen.
+    pub(in crate::ui) fn task_focus(&self, project: &Path, id: u64) -> (bool, bool) {
+        let key = (project.to_path_buf(), id);
+        let open = self.terminals.overview.unfolded.as_ref() == Some(&key);
+        (open, open && self.window_tasks().contains(&key))
     }
 
     /// The task list of `project` as the panel draws it, the current batch first.
@@ -482,6 +551,9 @@ impl ReviewView {
                 }
                 if v.terminals.overview.tasks != tasks {
                     v.terminals.overview.tasks = tasks;
+                    cx.notify();
+                }
+                if v.follow_window() {
                     cx.notify();
                 }
                 v.ask_processes();
@@ -750,8 +822,8 @@ impl ReviewView {
         batches
     }
 
-    /// One task: its state at a glance. Pressed, it shows the terminal of its worker, or
-    /// without one what it runs, which its second line always opens.
+    /// One task: its state at a glance. Pressed, it unfolds what it runs and shows the
+    /// terminal of its worker; its second line folds and unfolds without moving.
     fn task_card(
         &self,
         project: &Path,
@@ -769,7 +841,7 @@ impl ReviewView {
         };
         let (said, color) = task_state(state);
         let key = (project.to_path_buf(), id);
-        let open = self.terminals.overview.expanded.contains(&key);
+        let (open, lit) = self.task_focus(project, id);
         let element = |what: &str| SharedString::from(format!("task-{what}-{id}"));
         let mark = match state {
             TaskState::InProgress => list::spinner(element("turning")),
@@ -783,7 +855,7 @@ impl ReviewView {
             div()
                 .px(zpx(6.))
                 .rounded(zpx(8.))
-                .bg(rgb(ink::selected()))
+                .bg(rgb(if lit { ink::hover() } else { ink::selected() }))
                 .text_color(rgb(ink::blue()))
                 .child(localize!("Comandos: {count}", "Commands: {count}"))
         });
@@ -804,12 +876,11 @@ impl ReviewView {
                 .border_l_2()
                 .border_color(rgb(color))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(ink::hover_soft())))
+                .when(lit, |el| el.bg(rgb(ink::selected())))
+                .when(!lit, |el| el.hover(|s| s.bg(rgb(ink::hover_soft()))))
                 .on_click(cx.listener(move |v, _, window, cx| {
-                    if v.show_task_worker(&press.0, press.1, cx) {
+                    if v.press_task(&press.0, press.1, cx) {
                         window.focus(&v.terminals.focus, cx);
-                    } else {
-                        v.toggle_task(press.clone(), cx);
                     }
                 }))
                 .child(
