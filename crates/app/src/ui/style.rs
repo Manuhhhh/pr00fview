@@ -534,6 +534,27 @@ pub fn tool_frame(
         .when(!label.is_empty(), |el| el.child(label.to_string()))
 }
 
+/// A button that is only its icon; `hint` says what it does.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    mark: Icon,
+    color: u32,
+    hint: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(zpx(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(zpx(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(ink::hover_strong())))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+        .child(icon(mark, color))
+}
+
 pub fn small_button(id: impl Into<ElementId>, label: String, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -621,6 +642,7 @@ pub enum Icon {
     Terminal,
     Dock,
     Eye,
+    EyeOff,
     Lock,
     Table,
     Database,
@@ -809,6 +831,20 @@ pub fn sized_icon(icon: Icon, color: u32, scale: f32) -> AnyElement {
             &[(3, 7), (13, 7), (13, 15), (3, 15), (3, 7)],
             &[(5, 7), (5, 3), (7, 1), (9, 1), (11, 3), (11, 7)],
             &[(8, 10), (8, 12)],
+        ],
+        Icon::EyeOff => &[
+            &[
+                (1, 8),
+                (4, 4),
+                (8, 3),
+                (12, 4),
+                (15, 8),
+                (12, 12),
+                (8, 13),
+                (4, 12),
+                (1, 8),
+            ],
+            &[(2, 14), (14, 2)],
         ],
         Icon::Eye => &[
             &[

@@ -2,7 +2,7 @@
 //! Permissions button, the only place where one is approved. What is shown here is what an agent
 //! wrote, so each command is written out whole before the user says yes to it.
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::editor::Editor;
 use super::settings::BesideView;
@@ -13,8 +13,9 @@ use super::terminals::{footer_button, spinner};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{
-    Anchor, Div, Focusable, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*,
-    relative, rgb, rgba,
+    Anchor, Animation, AnimationExt, AnyElement, Div, Focusable, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ScrollHandle, SharedString, Window, anchored, deferred, div, ease_in_out,
+    prelude::*, relative, rgb, rgba,
 };
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::commands::{Declaration, Kind, Outcome};
@@ -272,6 +273,73 @@ fn mode_name(mode: &str) -> &'static str {
 /// Whether the yes to `entry` can be taken back now: the service keeps one that is running.
 fn revocable(entry: &CommandEntry) -> bool {
     entry.declaration.approved && !entry.run.is_some_and(|run| run.running)
+}
+
+/// The height of the card folded, and the least it is dragged to.
+const HEADER: f32 = 38.;
+const LEAST: f32 = 90.;
+const FOLD: Duration = Duration::from_millis(180);
+
+/// The commands card of the side panel: folded or not, and how tall it was dragged.
+#[derive(Default)]
+pub(in crate::ui) struct Card {
+    folded: bool,
+    /// `None` follows what it lists.
+    height: Option<f32>,
+    /// Where its border was taken: the pointer and the height it had.
+    grab: Option<(f32, f32)>,
+    /// Its height when it was last open, to move back to it.
+    open_height: f32,
+    folds: u32,
+    since: Option<Instant>,
+    bounds: ScrollHandle,
+}
+
+impl Card {
+    fn toggle(&mut self) {
+        if !self.folded {
+            self.open_height = self.bounds.bounds().size.height.into();
+        }
+        self.folded = !self.folded;
+        self.folds += 1;
+        self.since = (!super::settings::reduced_motion()).then(Instant::now);
+    }
+
+    fn moving(&self) -> bool {
+        self.since.is_some_and(|since| since.elapsed() < FOLD)
+    }
+
+    fn grab(&mut self, y: f32) {
+        self.grab = Some((y, self.bounds.bounds().size.height.into()));
+    }
+
+    /// Follows the pointer while the border is held; false when it is not.
+    pub(in crate::ui) fn drag(&mut self, event: &MouseMoveEvent, window: &Window) -> bool {
+        let Some(grab) = self.grab else { return false };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.grab = None;
+        } else {
+            let most = f32::from(window.viewport_size().height) * 0.8;
+            let least = f32::from(zpx(LEAST));
+            self.height = Some(dragged(grab, event.position.y.into(), least, most));
+        }
+        true
+    }
+}
+
+/// The card grows as its top border goes up.
+fn dragged((from, height): (f32, f32), y: f32, least: f32, most: f32) -> f32 {
+    (height + from - y).clamp(least, most.max(least))
+}
+
+#[cfg(test)]
+mod card_tests {
+    #[test]
+    fn integrated_commands_card_grows_upwards_within_its_limits() {
+        assert_eq!(super::dragged((500., 200.), 450., 90., 600.), 250.);
+        assert_eq!(super::dragged((500., 200.), 900., 90., 600.), 90.);
+        assert_eq!(super::dragged((500., 200.), 0., 90., 600.), 600.);
+    }
 }
 
 impl ReviewView {
@@ -548,7 +616,10 @@ impl ReviewView {
 
     /// What can be run, what runs, what waits and how the others ended. Approving stays in
     /// the footer's Permissions.
-    fn commands_card(&self, cx: &mut Context<Self>) -> Div {
+    fn commands_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let card = &self.layout.commands;
+        let folded = card.folded;
+        let moving = card.moving();
         let titles = [
             tr("En ejecución", "Running"),
             tr("En cola", "Queued"),
@@ -591,7 +662,8 @@ impl ReviewView {
                     .child(tr("Todavía no hay comandos", "No commands yet")),
             );
         }
-        let writable = super::ai::enabled(AiFeature::Commands) && self.root.is_some();
+        let writable =
+            !folded && super::ai::enabled(AiFeature::Commands) && self.root.is_some();
         let form = self.terminals.command_form.filter(|_| writable);
         let add = writable.then(|| {
             let name = match form {
@@ -601,23 +673,60 @@ impl ReviewView {
             small_button("add-command", name.into(), true)
                 .on_click(cx.listener(|v, _, window, cx| v.toggle_command_form(window, cx)))
         });
-        div()
+        let grip = (!folded).then(|| {
+            div()
+                .id("commands-grip")
+                .flex_none()
+                .h(zpx(6.))
+                .cursor_row_resize()
+                .hover(|s| s.bg(rgb(ink::hover_strong())))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        v.layout.commands.grab(e.position.y.into());
+                    }),
+                )
+        });
+        let fold = icon_button(
+            "fold-commands",
+            if folded { Icon::Next } else { Icon::Down },
+            ink::muted(),
+            match folded {
+                true => tr("Extender", "Expand"),
+                false => tr("Retraer", "Collapse"),
+            },
+        )
+        .on_click(cx.listener(|v, _, _, cx| {
+            v.layout.commands.toggle();
+            cx.notify();
+        }));
+        let whole = div()
+            .id("commands-card")
+            .track_scroll(&card.bounds)
             .flex_none()
             .flex()
             .flex_col()
-            .max_h(relative(0.6))
+            .overflow_hidden()
+            .max_h(relative(if card.height.is_some() { 0.85 } else { 0.6 }))
+            .when_some(card.height.filter(|_| !folded && !moving), |el, height| {
+                el.h(gpui::px(height))
+            })
             .m(zpx(8.))
             .rounded(zpx(8.))
             .border_1()
             .border_color(rgb(ink::border()))
             .bg(rgb(ink::raised()))
             .shadow_lg()
+            .children(grip)
             .child(
                 row()
                     .flex_none()
                     .px(zpx(12.))
-                    .py(zpx(6.))
+                    .pb(zpx(6.))
+                    .when(folded, |el| el.pt(zpx(6.)))
                     .gap(zpx(8.))
+                    .child(fold)
                     .child(
                         div()
                             .flex_1()
@@ -627,7 +736,23 @@ impl ReviewView {
                     .children(add),
             )
             .children(form.map(|kind| self.command_form(kind, cx)))
-            .child(list)
+            // What folds away stays drawn while it moves.
+            .children((!folded || moving).then_some(list));
+        if !moving {
+            return whole.into_any_element();
+        }
+        let (open, header) = (card.open_height, f32::from(zpx(HEADER)));
+        let (from, to) = match folded {
+            true => (open, header),
+            false => (header, open),
+        };
+        whole
+            .with_animation(
+                ("commands-fold", card.folds),
+                Animation::new(FOLD).with_easing(ease_in_out),
+                move |el, done| el.h(gpui::px(from + (to - from) * done)),
+            )
+            .into_any_element()
     }
 
     /// The section of the card listing `entry`. One that never ran is listed once it can.

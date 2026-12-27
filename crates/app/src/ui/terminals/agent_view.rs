@@ -40,6 +40,8 @@ pub(in crate::ui) struct Talks {
     /// What the agent said in the conversation on screen, read as Markdown: by the place
     /// of its entry, with the text that was read.
     read: HashMap<usize, (String, Rc<Vec<Block>>)>,
+    /// The blocks of those messages that are fading in, by entry and place in it.
+    arrived: Arrived,
     /// The files to go with the next prompt of each tab.
     pub(super) attached: HashMap<u64, Vec<Attached>>,
     /// By tab: the number of the last image pasted into the box.
@@ -72,8 +74,45 @@ pub(in crate::ui) struct Talks {
     /// By tab: how often the queue had been taken back when it was asked back again.
     editing: HashMap<u64, u64>,
     pub(super) asking: super::chat_asks::Asking,
+    /// Something new is asked: the keys go to it once it is drawn.
+    summoned: std::cell::Cell<bool>,
     /// The view is redrawn for the time a turn has been under way.
     ticking: bool,
+}
+
+/// When each fading block arrived, and how long it waits for the ones before it.
+type Arrived = HashMap<(usize, usize), (Instant, Duration)>;
+
+/// The blocks that arrive together appear one after another.
+const STAGGER: Duration = Duration::from_millis(90);
+
+fn arrive(arrived: &mut Arrived, entry: usize, blocks: std::ops::Range<usize>, now: Instant) {
+    for (nth, block) in blocks.enumerate() {
+        arrived.insert((entry, block), (now, STAGGER * nth.min(10) as u32));
+    }
+}
+
+/// How long `block` waits before it fades in, while it has not finished doing it.
+fn fading(arrived: &Arrived, block: (usize, usize)) -> Option<Duration> {
+    let (since, wait) = arrived.get(&block)?;
+    (since.elapsed() < *wait + markdown::FADE).then_some(*wait)
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    #[test]
+    fn integrated_blocks_that_arrive_together_fade_one_after_another() {
+        let mut arrived = Arrived::new();
+        arrive(&mut arrived, 3, 1..3, Instant::now());
+        assert_eq!(fading(&arrived, (3, 0)), None, "it was already there");
+        assert_eq!(fading(&arrived, (3, 1)), Some(Duration::ZERO));
+        assert_eq!(fading(&arrived, (3, 2)), Some(STAGGER));
+        let long_ago = Instant::now() - Duration::from_secs(5);
+        arrive(&mut arrived, 4, 0..1, long_ago);
+        assert_eq!(fading(&arrived, (4, 0)), None, "it has faded in");
+    }
 }
 
 /// A list opened with a button or a command: it belongs to its tab and to what the box
@@ -577,10 +616,16 @@ impl ReviewView {
         if other {
             talks.marked.clear();
             talks.preview = None;
+            talks.arrived.clear();
         }
         // An Escape pressed for a turn says nothing about the next one.
         if turned || conversation.phase != Phase::Working {
             talks.armed = None;
+        }
+        let asked = conversation.asks.first().map(|ask| ask.id);
+        let before = talks.shown.as_ref().filter(|(on, _)| *on == tab);
+        if asked.is_some() && asked != before.and_then(|(_, c)| c.asks.first().map(|ask| ask.id)) {
+            talks.summoned.set(true);
         }
         let working = conversation.phase == Phase::Working;
         self.terminals.talks.shown = Some((tab, conversation));
@@ -832,8 +877,21 @@ impl ReviewView {
                 v.terminals.talks.reading = false;
                 // What was read makes it taller than when it arrived.
                 v.follow_chat();
+                let talks = &mut v.terminals.talks;
+                // Only what is said while watched fades: not what was already there.
+                let live = talks
+                    .shown
+                    .as_ref()
+                    .is_some_and(|(_, c)| c.phase == Phase::Working)
+                    && !super::super::settings::reduced_motion();
+                let now = Instant::now();
                 for (at, text, blocks) in read {
-                    v.terminals.talks.read.insert(at, (text, Rc::new(blocks)));
+                    let before = talks.read.get(&at).filter(|r| text.starts_with(&r.0));
+                    let before = before.map_or(0, |r| r.1.len());
+                    if live {
+                        arrive(&mut talks.arrived, at, before..blocks.len(), now);
+                    }
+                    talks.read.insert(at, (text, Rc::new(blocks)));
                 }
                 v.read_messages(cx);
                 cx.notify();
@@ -1753,7 +1811,17 @@ impl ReviewView {
                         text.starts_with(&read.0)
                     }) {
                         Some((_, blocks)) => {
-                            markdown::message(self, at, blocks, (cx.entity(), place))
+                            let arrived = &self.terminals.talks.arrived;
+                            let fading = |block| fading(arrived, (place, block));
+                            markdown::message(self, at, blocks, (cx.entity(), place), fading)
+                        }
+                        // Not shown raw first, only to fade in once read.
+                        None if !super::super::settings::reduced_motion()
+                            && self.terminals.talks.shown.as_ref().is_some_and(|(_, c)| {
+                                c.phase == Phase::Working && place + 1 == c.entries.len()
+                            }) =>
+                        {
+                            div()
                         }
                         None => div().child(text.clone()),
                     },
@@ -2201,9 +2269,12 @@ impl ReviewView {
         let talks = &self.terminals.talks;
         let conversation = talks.shown.as_ref().filter(|c| c.0 == tab).map(|c| &c.1);
         let input = talks.prompts.get(&tab);
-        // Choosing a tab gives the keys to the terminal; here they belong to the prompt.
+        // Choosing a tab gives the keys to the terminal; here they belong to the prompt. What
+        // is asked also takes them from the window, never from another box being written in.
         if let Some(input) = input
-            && self.terminals.focus.is_focused(window)
+            && (talks.summoned.take()
+                && (self.focus.is_focused(window) || window.focused(cx).is_none())
+                || self.terminals.focus.is_focused(window))
         {
             let focus = input.focus_handle(cx);
             cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));

@@ -10,6 +10,7 @@ pub(in crate::ui) struct Layout {
     pub(in crate::ui) panel_scroll: gpui::ScrollHandle,
     pub(in crate::ui) drag: Option<Divider>,
     pub(in crate::ui) checks: crate::ui::checks_side::ChecksSlide,
+    pub(in crate::ui) commands: crate::ui::commands::Card,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,6 +98,10 @@ impl ReviewView {
             } else {
                 self.terminals.grabbed = None;
             }
+            cx.notify();
+            return;
+        }
+        if self.layout.commands.drag(event, window) {
             cx.notify();
             return;
         }

@@ -479,7 +479,7 @@ impl Service {
         self.sender(&spawner)?.0.map(|_| spawner.1)
     }
 
-    /// Hands what the user wrote for a worker to its orchestrator, which relays it.
+    /// Gives the orchestrator what the user was writing to one of its workers.
     pub(super) fn relay(&mut self, name: &Name, text: &str) -> Result<(), Refusal> {
         if text.len() > MAX_MESSAGE {
             return Err(Refusal::TooLong);
@@ -493,8 +493,8 @@ impl Service {
             .ok_or(Refusal::NoAgent)?;
         let folder: String = folder.chars().filter(|c| !c.is_control()).collect();
         let line = format!(
-            "[Pr00fview] The user wrote this for your worker in terminal {} ({folder}) and asks \
-             you to relay it with pr00fview --agents send, keeping the work coordinated: {}",
+            "[Pr00fview] The user sent you this, written in the terminal of your worker {} \
+             ({folder}): {}",
             name.1,
             clean(text)
         );

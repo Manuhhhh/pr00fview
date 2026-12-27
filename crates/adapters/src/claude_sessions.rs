@@ -155,7 +155,8 @@ pub fn history(config: &Path, folder: &Path, id: &str) -> Vec<Happened> {
     let size = file.metadata().map_or(0, |m| m.len());
     let mut told = Vec::new();
     for line in lines(&mut file, size.saturating_sub(HISTORY), HISTORY) {
-        if line["isSidechain"] == true {
+        // Other lines, such as `api-request-blob`, repeat earlier calls without their results.
+        if line["isSidechain"] == true || !(line["type"] == "user" || line["type"] == "assistant") {
             continue;
         }
         if let Some(text) = prompt(&line) {
@@ -214,6 +215,8 @@ mod tests {
             r#"{"type":"user","message":{"content":"Fix  the\nbug"}}"#,
             r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"On it"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#,
+            // A copy of an earlier request, which Claude Code also saves.
+            r#"{"type":"api-request-blob","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}"#,
             r#"{"type":"user","message":{"content":"<command-name>/review</command-name><command-args>this</command-args>"}}"#,
         ]
         .join("\n");

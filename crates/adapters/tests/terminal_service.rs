@@ -4264,7 +4264,7 @@ fn asked_to_list(seen: &Seen, folder: &Path) -> Option<Option<Agent>> {
 }
 
 #[test]
-fn a_worker_of_an_integrated_chat_is_an_integrated_chat_with_no_more_permissions() {
+fn a_worker_of_an_integrated_chat_is_an_integrated_chat_that_yolo_covers() {
     let sandbox = Sandbox::new().with_fake_acp();
     let work = sandbox.work();
     let folder = work.join("feature");
@@ -4314,7 +4314,27 @@ fn a_worker_of_an_integrated_chat_is_an_integrated_chat_with_no_more_permissions
             .is_some_and(|c| said(c).contains(&task_said.as_str()))
     });
     let held = seen.conversation(2).unwrap();
-    assert_eq!(held.options.mode, None, "yolo is not passed to a worker");
+    assert_eq!(held.options.mode.as_deref(), Some("yolo"));
+    agent(
+        &host,
+        AgentCommand::Prompt {
+            tab: 2,
+            text: "allow".into(),
+        },
+    );
+    // The fake agent goes on only once it is allowed.
+    seen.until(&host, "its permission answered", |s| {
+        s.conversation(2).is_some_and(|c| {
+            let ran = c.entries.iter().any(|e| {
+                matches!(e, Entry::Tool { state: ToolState::Done, .. })
+            });
+            ran && c.asks.is_empty() && c.phase == Phase::Ready
+        })
+    });
+    host.send(Command::Commands(CommandAction::Yolo(false)));
+    seen.until(&host, "yolo over", |s| {
+        s.conversation(2).is_some_and(|c| c.options.mode.is_none())
+    });
     agent(
         &host,
         AgentCommand::Prompt {
@@ -4445,7 +4465,11 @@ fn enter_on_a_message_to_a_worker_asks_first_and_can_be_relayed() {
     let boss_got = sandbox.work().join("opencode.got");
     until("the orchestrator", || {
         fs::read_to_string(&boss_got).is_ok_and(|got| {
-            got.contains("[Pr00fview]") && got.contains("feature") && got.contains("go")
+            got.contains("[Pr00fview]")
+                && got.contains("feature")
+                && got.contains("sent you this")
+                && got.contains("go")
+                && !got.contains("relay it")
         })
     });
 }

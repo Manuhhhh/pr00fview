@@ -2861,6 +2861,7 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
             lasting: false,
         }],
     };
+    let again = ask.clone();
     let answers = host.clone();
     gpui_platform::headless().run(move |cx| {
         let services = services_with(
@@ -2926,6 +2927,32 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
                 })
                 .unwrap();
             assert_eq!(prompts(), ["then"]);
+            // Something asked takes the keys back from the rest of the window.
+            window
+                .update(cx, |v, w, cx| {
+                    let elsewhere = v.focus.clone();
+                    w.focus(&elsewhere, cx);
+                    assert!(!v.prompting(w, cx));
+                })
+                .unwrap();
+            let again = Ask { id: 2, ..again };
+            answers.answer([Update::Conversation(
+                tab,
+                conversation(Phase::Working, vec![again]),
+            )]);
+            window.update(cx, |v, _, cx| v.poll_terminals(cx)).unwrap();
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            window
+                .update(cx, |v, w, cx| assert!(v.prompting(w, cx)))
+                .unwrap();
             cx.update(|cx| cx.quit());
         })
         .detach();

@@ -117,17 +117,17 @@ impl ReviewView {
     ) -> Option<gpui::Stateful<Div>> {
         let asked = self.terminals.to_worker.as_ref()?;
         let mut body = tr(
-            "¿Seguro que querés escribirle a este worker individualmente? Podés informárselo \
-             al orquestador para que se lo transmita y mantenga la coordinación.",
-            "Are you sure you want to write to this worker individually? You can tell the \
-             orchestrator instead, so it passes it on and keeps the work coordinated.",
+            "¿Seguro que querés escribirle a este worker individualmente? Podés enviárselo \
+             al orquestador, que mantiene la coordinación.",
+            "Are you sure you want to write to this worker individually? You can send it to \
+             the orchestrator instead, which keeps the work coordinated.",
         )
         .to_owned();
         if asked.text.is_none() {
             body.push(' ');
             body.push_str(tr(
-                "No se puede leer lo escrito: al avisarle al orquestador, escribilo allí.",
-                "What you wrote cannot be read back: to tell the orchestrator, write it there.",
+                "No se puede leer lo escrito: para enviárselo al orquestador, escribilo allí.",
+                "What you wrote cannot be read back: to send it to the orchestrator, write it there.",
             ));
         }
         let buttons = ANSWERS.map(|answer| {
@@ -135,7 +135,7 @@ impl ReviewView {
                 Answer::Cancel => ("to-worker-cancel", tr("Cancelar", "Cancel"), ink::blue()),
                 Answer::Orchestrator => (
                     "to-worker-orchestrator",
-                    tr("Avisar al orquestador", "Tell the orchestrator"),
+                    tr("Enviar al orquestador", "Send to orchestrator"),
                     ink::green(),
                 ),
                 Answer::Send => (

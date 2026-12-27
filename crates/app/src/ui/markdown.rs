@@ -7,7 +7,7 @@ use super::theme::{self, Face, ink};
 use super::{Context, ReviewView, View, backdrop, localize, scrollbar, tr};
 use gpui::Entity;
 use gpui::{
-    AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, ListAlignment,
+    Animation, AnimationExt, AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, ListAlignment,
     ListOffset, ListState, ObjectFit, Pixels, RenderImage, SharedString, Stateful,
     StrikethroughStyle, StyledImage, StyledText, UnderlineStyle, Window, canvas, div, img, list,
     prelude::*, px, rgb,
@@ -22,6 +22,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 /// How wide a line of the page gets, so it stays comfortable to read.
@@ -356,6 +357,7 @@ pub(super) fn message(
     at: usize,
     blocks: &[Block],
     select: (Entity<ReviewView>, usize),
+    fading: impl Fn(usize) -> Option<Duration>,
 ) -> Div {
     let (colors, images) = (HashMap::new(), HashMap::new());
     let painter = Painter {
@@ -372,8 +374,28 @@ pub(super) fn message(
             }
         }),
     };
-    painter.blocks(blocks)
+    painter
+        .column()
+        .children(blocks.iter().enumerate().map(|(nth, block)| {
+            let shown = painter.block(block);
+            let Some(wait) = fading(nth) else {
+                return shown;
+            };
+            let whole = wait + FADE;
+            let waits = wait.as_secs_f32() / whole.as_secs_f32();
+            div()
+                .child(shown)
+                .with_animation(
+                    ("agent-fade", nth),
+                    Animation::new(whole),
+                    move |el, done| el.opacity(((done - waits) / (1. - waits)).clamp(0., 1.)),
+                )
+                .into_any_element()
+        }))
 }
+
+/// How long a block an agent just said takes to appear.
+pub(super) const FADE: Duration = Duration::from_millis(350);
 
 /// Draws one top-level block with all it holds.
 struct Painter<'a> {
@@ -390,13 +412,12 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    fn column(&self) -> Div {
+        div().flex().flex_col().flex_1().min_w_0().gap(zpx(8.))
+    }
+
     fn blocks(&self, blocks: &[Block]) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(zpx(8.))
+        self.column()
             .children(blocks.iter().map(|block| self.block(block)))
     }
 

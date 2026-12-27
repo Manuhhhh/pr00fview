@@ -50,8 +50,8 @@ pub(super) struct Integrated {
     pub(super) planning: bool,
     /// What a change of planning says to the agent along with its next prompt.
     pub(super) owed: Option<&'static str>,
-    /// A spawned worker: what the user allowed every chat does not reach it, so it has no
-    /// more permissions than a worker in a terminal, until they choose a mode in its tab.
+    /// A spawned worker: edits accepted in every chat do not reach it until the user chooses
+    /// a mode in its tab. Allowing everything does.
     limited: bool,
     /// Since when it has done what its presence says.
     pub(super) since: Instant,
@@ -134,7 +134,6 @@ impl Integrated {
     /// Answers for the user, in yolo mode or with everything allowed. True when it did.
     fn grant(&mut self, all: bool) -> bool {
         let yolo = self.conversation.options.mode.as_deref() == Some(YOLO);
-        let all = all && !self.limited;
         let Some(session) = self.session.as_ref().filter(|_| all || yolo) else {
             return false;
         };
@@ -320,7 +319,9 @@ impl Service {
         for (name, held) in &mut self.agents {
             let mode = held.conversation.options.mode.as_deref();
             let mode = mode.filter(|&mode| mode != "default");
-            if held.limited
+            // A worker takes only yolo, and leaves it when yolo ends.
+            let wanted = wanted.filter(|_| all || !held.limited);
+            if (held.limited && !all && mode != Some(YOLO))
                 || held.agent != Agent::ClaudeCode
                 || mode == wanted
                 || (!all && mode == Some(PLAN))

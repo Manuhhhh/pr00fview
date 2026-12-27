@@ -595,12 +595,12 @@ impl ReviewView {
             };
             let hide = hide.map(|key| {
                 let name = SharedString::from(format!("hide-way-{at}"));
-                small_button(name, tr("Ocultar", "Hide").into(), true).on_click(cx.listener(
-                    move |v, _, _, cx| {
+                icon_button(name, Icon::EyeOff, ink::muted(), tr("Ocultar", "Hide")).on_click(
+                    cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
                         v.toggle_command(&key, cx);
-                    },
-                ))
+                    }),
+                )
             });
             let text = div()
                 .flex_1()
@@ -612,16 +612,12 @@ impl ReviewView {
                         .child(line)
                 }));
             let key = way.key();
-            let name = match self.is_command_pinned(&key) {
-                true => tr("Desfijar", "Unpin"),
-                false => tr("Fijar", "Pin"),
+            let (hint, color) = match self.is_command_pinned(&key) {
+                true => (tr("Desfijar", "Unpin"), ink::amber()),
+                false => (tr("Fijar", "Pin"), ink::muted()),
             };
-            let pin = small_button(
-                SharedString::from(format!("pin-way-{at}")),
-                name.into(),
-                true,
-            )
-            .on_click(cx.listener(move |v, _, _, cx| {
+            let name = SharedString::from(format!("pin-way-{at}"));
+            let pin = icon_button(name, Icon::Pin, color, hint).on_click(cx.listener(move |v, _, _, cx| {
                 cx.stop_propagation();
                 v.toggle_command_pin(&key, cx);
             }));
@@ -640,7 +636,7 @@ impl ReviewView {
         });
         let shown_again = hidden.into_iter().enumerate().map(|(at, offer)| {
             let name = SharedString::from(format!("show-way-{at}"));
-            let show = small_button(name, tr("Mostrar", "Show").into(), true)
+            let show = icon_button(name, Icon::Eye, ink::muted(), tr("Mostrar", "Show"))
                 .on_click(cx.listener(move |v, _, _, cx| v.toggle_command(&offer.key, cx)));
             row()
                 .flex_none()
