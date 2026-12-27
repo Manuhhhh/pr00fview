@@ -92,6 +92,31 @@ pub(super) fn forget_tuning(agent: Agent, chosen: bool, level: bool) {
     }
 }
 
+/// Claude Code forgets what was rewound only once the next prompt is written, so until
+/// then every start of that conversation has to be told how far it goes.
+fn rewound_file(session: &str) -> io::Result<PathBuf> {
+    let state = platform::folder(Folder::State)
+        .ok_or_else(|| io::Error::other("No user state directory"))?;
+    Ok(state
+        .join("pr00fview/rewound")
+        .join(sha256_hex(session.as_bytes())))
+}
+
+pub(super) fn rewound(session: &str) -> Option<String> {
+    let point = fs::read_to_string(rewound_file(session).ok()?).ok()?;
+    Some(point).filter(|point| !point.is_empty())
+}
+
+pub(super) fn remember_rewound(session: &str, point: &str) {
+    let _ = rewound_file(session).and_then(|path| write_private(&path, point.as_bytes()));
+}
+
+pub(super) fn forget_rewound(session: &str) {
+    if let Ok(path) = rewound_file(session) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// A window from before resume can reopen a worker without saying it was one.
 /// Only its list and tab identify it. Never use a client-supplied list as a path.
 fn worker_file((list, tab): &Name) -> io::Result<PathBuf> {

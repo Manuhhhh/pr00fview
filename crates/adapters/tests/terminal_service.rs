@@ -5623,3 +5623,68 @@ fn allow_all_that_was_turned_off_stays_off_after_a_restart() {
     seen.until(&host, "the level", |s| heard(s).is_some());
     assert_eq!(heard(&seen), Some(false));
 }
+
+#[test]
+fn a_claude_rewind_outlives_the_service_until_the_next_prompt() {
+    let sandbox = Sandbox::new().with_fake_acp();
+    let work = fs::canonicalize(sandbox.work()).unwrap();
+    let project: String = work
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let kept = sandbox.root.path().join("h/.claude/projects").join(project);
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(
+        kept.join("abc.jsonl"),
+        concat!(
+            r#"{"type":"user","uuid":"p","message":{"content":"old"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"u-old","parentUuid":"p","message":{"id":"m","content":[{"type":"text","text":"done: old"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"q","parentUuid":"u-old","message":{"content":"new"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"u-new","parentUuid":"q","message":{"id":"n","content":[{"type":"text","text":"done: new"}]}}"#,
+        ),
+    )
+    .unwrap();
+    let resume = |host: &Host| {
+        host.send(Command::Show(Some(1)));
+        agent(
+            host,
+            AgentCommand::StartProfile {
+                tab: 1,
+                cwd: sandbox.work(),
+                agent: Agent::ClaudeCode,
+                first: None,
+                resume: Some(Resume {
+                    session: "abc".into(),
+                    worker: false,
+                }),
+            },
+        );
+    };
+    {
+        let (_, host) = sandbox.window("c");
+        resume(&host);
+        let mut seen = Seen::default();
+        seen.reaches(&host, "both turns", |c| {
+            c.phase == Phase::Ready && c.checkpoints.len() == 2
+        });
+        rewind(&host, &seen, "new");
+        seen.reaches(&host, "the second turn gone", |c| {
+            c.phase == Phase::Ready && c.checkpoints.len() == 1
+        });
+        host.send(Command::Close { tab: 1 });
+    }
+    until("the service to leave", || sandbox.services().is_empty());
+
+    let (_, host) = sandbox.window("c");
+    resume(&host);
+    let mut seen = Seen::default();
+    seen.reaches(&host, "the history", |c| c.phase == Phase::Ready);
+    assert_eq!(said(seen.conversation(1).unwrap()), ["done: old"]);
+    let log = sandbox.acp_log();
+    let argv = log.iter().rfind(|l| l["argv"].is_array()).unwrap()["argv"].to_string();
+    assert!(argv.contains(r#""--resume-session-at","u-old""#), "{argv}");
+}

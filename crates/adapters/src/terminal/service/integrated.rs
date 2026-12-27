@@ -285,7 +285,11 @@ impl Integrated {
             return false;
         }
         self.defer = text.starts_with('/');
-        self.rewound = None;
+        if self.rewound.take().is_some()
+            && let Some(session) = &self.conversation.session
+        {
+            remembered::forget_rewound(session);
+        }
         self.conversation.since = seconds();
         match self.owed.filter(|_| !text.starts_with('/')) {
             Some(note) => {
@@ -613,7 +617,8 @@ impl Service {
             options = Options::default();
         }
         let same = resume.is_some() && resume == session;
-        let rewound = held.rewound.clone().filter(|_| same);
+        let kept = held.rewound.clone().filter(|_| same);
+        let rewound = kept.or_else(|| resume.as_deref().and_then(remembered::rewound));
         let mut chosen = match claude {
             true => acp::native::claude::chosen(&options, resume.as_deref()),
             false => Vec::new(),
@@ -672,7 +677,10 @@ impl Service {
         let env = &self.env;
         let var = |key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
         claude_sessions::config_folder(var)
-            .map(|config| claude_sessions::history(&config, folder, id))
+            .map(|config| {
+                let upto = remembered::rewound(id);
+                claude_sessions::history(&config, folder, id, upto.as_deref())
+            })
             .unwrap_or_default()
     }
 
@@ -726,7 +734,7 @@ impl Service {
         // Claude takes preferences at launch. A resumed conversation keeps its own.
         // Other agents receive Tune when they advertise the available models.
         let mut options = Options::default();
-        let chosen = if agent == Agent::ClaudeCode {
+        let mut chosen = if agent == Agent::ClaudeCode {
             if session.is_none() {
                 (options.model, options.effort) = remembered::tuning(agent);
             }
@@ -734,6 +742,8 @@ impl Service {
         } else {
             Vec::new()
         };
+        let rewound = session.and_then(remembered::rewound);
+        go_back(&mut chosen, rewound.as_deref());
         // A restored chat is not the worker some spawn waits for.
         let task = match session {
             Some(_) => None,
@@ -780,6 +790,7 @@ impl Service {
         };
         if session.is_some() {
             held.conversation = recalled;
+            held.rewound = rewound;
             if let (Some(agent), Some(point)) = (&held.session, &point) {
                 agent.seed(point);
             }
@@ -986,6 +997,9 @@ impl Service {
                 held.conversation.session = None;
             }
             held.rewound = (!point.is_empty()).then_some(point);
+            if let (Some(session), Some(point)) = (&held.conversation.session, &held.rewound) {
+                remembered::remember_rewound(session, point);
+            }
         }
         // It may have forgotten that it was told.
         if tell {

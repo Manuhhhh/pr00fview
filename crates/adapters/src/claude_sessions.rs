@@ -147,7 +147,13 @@ pub fn for_user(folder: &Path) -> Vec<Past> {
 ///
 /// What was rewound is left out. Each prompt is followed by its checkpoint, where known,
 /// and the checkpoint of the next one is returned with it.
-pub fn history(config: &Path, folder: &Path, id: &str) -> (Vec<Happened>, Option<String>) {
+/// With `upto`, nothing after that line is told: it was rewound.
+pub fn history(
+    config: &Path,
+    folder: &Path,
+    id: &str,
+    upto: Option<&str>,
+) -> (Vec<Happened>, Option<String>) {
     // The id names a file of the folder and nothing else.
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Default::default();
@@ -162,7 +168,12 @@ pub fn history(config: &Path, folder: &Path, id: &str) -> (Vec<Happened>, Option
     let mut point = (size <= HISTORY).then(String::new);
     // By the id of each line, what was told and the point right after it.
     let mut after: HashMap<String, (usize, Option<String>)> = HashMap::new();
+    let mut reached = false;
     for line in lines(&mut file, size.saturating_sub(HISTORY), HISTORY) {
+        if reached {
+            break;
+        }
+        reached = upto.is_some() && line["uuid"].as_str() == upto;
         let prompted = (line["type"] == "user" && line["isSidechain"] != true)
             .then(|| prompt(&line))
             .flatten();
@@ -257,8 +268,8 @@ mod tests {
         fs::write(kept.join("one.jsonl"), &said).unwrap();
         fs::write(kept.join("empty.jsonl"), "{}").unwrap();
         let listed = list(&config, folder);
-        let (told, _) = history(&config, folder, "one");
-        let (outside, _) = history(&config, folder, "../one");
+        let (told, _) = history(&config, folder, "one", None);
+        let (outside, _) = history(&config, folder, "../one", None);
         fs::remove_dir_all(&config).unwrap();
         assert_eq!(
             listed,
@@ -313,7 +324,7 @@ mod tests {
         ]
         .join("\n");
         fs::write(kept.join("one.jsonl"), said).unwrap();
-        let told = history(&config, folder, "one");
+        let told = history(&config, folder, "one", None);
         fs::remove_dir_all(&config).unwrap();
         let message = |id: &str| Happened::Said {
             message: id.into(),
