@@ -701,7 +701,7 @@ pr00fview --agents command list                                   # every comman
 pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
 ```
 
-A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check` or `test` (**Build** appears with its first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window ignores `--kind` until it is restarted.
+A command's category says which button at the right of the bar of open files lists it: `--kind build`, `run`, `lint`, `check` or `test` (**Build** appears with its first command). Several commands may share one, and each is listed. Without `--kind`, a label equal to one of those names is in that category; any other command is run from **Tasks** or by agents. `command set` states the whole declaration: leaving `--kind` out again goes back to what the label says. A terminal service older than the window refuses `--kind`, declaring nothing, until it is restarted.
 
 **Your own commands.** **Add** in the **Commands** card of **Tasks** takes a name, a line and a category, for the open folder. What you write is approved by writing it, for every worktree of the repository, like any other yes; a name already declared there is replaced.
 

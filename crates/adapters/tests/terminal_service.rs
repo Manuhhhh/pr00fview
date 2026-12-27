@@ -2711,6 +2711,21 @@ fn a_declared_folder_is_resolved_and_a_log_that_grows_without_end_is_emptied() {
 }
 
 #[test]
+fn a_command_added_in_a_window_is_listed_approved() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, _) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    host.send(Command::Commands(CommandAction::Add {
+        folder: sandbox.work(),
+        label: "docs".into(),
+        command: "true".into(),
+        kind: pr00fview_core::domain::commands::Kind::Build,
+    }));
+    seen.until(&host, "the command", |s| {
+        commands(s).iter().any(|e| e.declaration.approved)
+    });
+}
+
+#[test]
 fn a_declared_command_runs_only_as_the_user_approved_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");

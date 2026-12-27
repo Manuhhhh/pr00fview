@@ -206,6 +206,16 @@ pub(super) fn encode_told(told: Result<Told, Refusal>) -> Value {
 
 /// Asks the running service, never starting one, and waits for the answer called `is`.
 fn ask(env: &Env, question: impl FnOnce(u64) -> Value, is: &str) -> Result<(u64, Value), Error> {
+    ask_needing(env, None, question, is)
+}
+
+/// [`ask`], only of a service that says it can do `needs`: an older one would ignore it.
+fn ask_needing(
+    env: &Env,
+    needs: Option<&str>,
+    question: impl FnOnce(u64) -> Value,
+    is: &str,
+) -> Result<(u64, Value), Error> {
     let (tab, list) = env
         .get(OsStr::new(TERMINAL_VARIABLE))
         .and_then(|value| value.to_str()?.split_once(':'))
@@ -215,7 +225,8 @@ fn ask(env: &Env, question: impl FnOnce(u64) -> Value, is: &str) -> Result<(u64,
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     wire::write_frame(&mut stream, &wire::hello(list))?;
-    if wire::read_frame(&mut stream)?["welcome"] != wire::VERSION {
+    let welcome = wire::read_frame(&mut stream)?;
+    if welcome["welcome"] != wire::VERSION || needs.is_some_and(|name| welcome[name] != true) {
         return Err(Error::Unsupported);
     }
     wire::write_frame(&mut stream, &question(tab))?;
