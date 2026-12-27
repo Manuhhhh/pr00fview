@@ -14,9 +14,11 @@ pub(super) const ARGS: &[&str] = &["app-server"];
 pub(super) struct Codex {
     cwd: PathBuf,
     thread: String,
-    // Discovery is serial too, but model/list may take several requests.
     request: u64,
-    pending: Option<&'static str>,
+    pending: Option<(u64, &'static str)>,
+    // A steer reply can follow turn/completed. Keep the expected turn until
+    // Codex answers, so an accepted message is never queued a second time.
+    steering: Option<(u64, String)>,
     models: Models,
     skills: HashMap<String, String>,
     initial: Tuning,
@@ -42,6 +44,7 @@ struct Tuning {
 #[derive(Default)]
 struct Turn {
     id: String,
+    waiting: Option<String>,
     requested: Tuning,
     cancelling: bool,
     streamed: HashSet<String>,
@@ -137,7 +140,7 @@ impl Protocol for Codex {
             Input::Prompt(text) => {
                 if self.thread.is_empty()
                     || self.turn.is_some()
-                    || matches!(self.pending, Some("model/list" | "skills/list"))
+                    || matches!(self.pending, Some((_, "model/list" | "skills/list")))
                 {
                     return Err("Codex is not ready for a new turn".into());
                 }
@@ -154,6 +157,7 @@ impl Protocol for Codex {
                 });
                 Ok(vec![self.call("turn/start", params)])
             }
+            Input::Steer(text) => Ok(self.steer(text)),
             Input::Tune(model, effort) => Ok(self.tune(model, effort)),
             Input::Cancel => {
                 let Some(turn) = self.turn.as_mut() else {
@@ -165,6 +169,9 @@ impl Protocol for Codex {
                     .drain()
                     .map(|(_, a)| a.reply(false))
                     .collect();
+                if turn.waiting.take().is_some() {
+                    actions.push(Action::Tell(Happened::Steered(false)));
+                }
                 if !turn.id.is_empty() {
                     actions.push(self.interrupt());
                 }
@@ -178,19 +185,57 @@ impl Protocol for Codex {
                 .into_iter()
                 .collect()),
             // No modes here: what is granted is granted by Pr00fview.
-            Input::Steer(_) | Input::Mode(_) | Input::Reply(..) | Input::Background => {
-                Ok(Vec::new())
-            }
+            Input::Mode(_) | Input::Reply(..) | Input::Background => Ok(Vec::new()),
             Input::Frame(v) => self.frame(v),
         }
     }
 }
 
 impl Codex {
-    fn call(&mut self, method: &'static str, params: Value) -> Action {
+    fn request(&mut self, method: &'static str, params: Value) -> Action {
         self.request += 1;
-        self.pending = Some(method);
         Action::Send(json!({"id":self.request,"method":method,"params":params}))
+    }
+
+    fn call(&mut self, method: &'static str, params: Value) -> Action {
+        let action = self.request(method, params);
+        self.pending = Some((self.request, method));
+        action
+    }
+
+    fn steer(&mut self, text: String) -> Vec<Action> {
+        let Some(turn) = self.turn.as_mut().filter(|t| {
+            !t.cancelling && t.waiting.is_none() && self.steering.is_none()
+        }) else {
+            return vec![Action::Tell(Happened::Steered(false))];
+        };
+        if turn.id.is_empty() {
+            turn.waiting = Some(text);
+            return vec![];
+        }
+        let id = turn.id.clone();
+        let params = json!({
+            "threadId": self.thread, "expectedTurnId": id, "input": self.input(text)
+        });
+        let action = self.request("turn/steer", params);
+        self.steering = Some((self.request, id));
+        vec![action]
+    }
+
+    // Either turn/started or the turn/start response can arrive first.
+    fn started(&mut self, value: &Value) -> Result<Vec<Action>, String> {
+        let Some(turn) = self.turn.as_mut().filter(|t| t.id.is_empty()) else {
+            return Ok(vec![]);
+        };
+        turn.id = identifier(value)?.to_owned();
+        if turn.cancelling {
+            return Ok(vec![self.interrupt()]);
+        }
+        Ok(turn.waiting.take().map_or_else(Vec::new, |text| self.steer(text)))
+    }
+
+    fn ready() -> [Action; 2] {
+        [Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]
     }
 
     fn discovery(&mut self, method: &str, v: &Value) -> Vec<Action> {
@@ -236,7 +281,7 @@ impl Codex {
                     .or_else(|| self.models.default_efforts.get(&first.id).cloned());
             }
             out.push(Action::Tell(Happened::Effort(self.initial.effort.clone())));
-            out.push(Action::Tell(Happened::Ready));
+            out.extend(Self::ready());
         }
         out
     }
@@ -358,7 +403,7 @@ impl Codex {
             .any(|word| message.contains(word));
         let mut out = Vec::new();
         // An error is about the turn that was sent, not a subsequent Tune.
-        if let Some(turn) = self.turn.take()
+        if let Some(turn) = &self.turn
             && turn.requested.model == self.chosen.model
         {
             let model = self.chosen.model.is_some()
@@ -384,8 +429,16 @@ impl Codex {
         }
         // Refused already adds the diagnostic to the conversation.
         let why = out.is_empty().then(|| why.to_owned());
-        out.push(Action::Tell(Happened::Stopped { why }));
+        self.stop(why, &mut out);
         out
+    }
+
+    fn stop(&mut self, why: Option<String>, out: &mut Vec<Action>) {
+        self.pending = None;
+        if self.turn.take().is_some_and(|turn| turn.waiting.is_some()) {
+            out.push(Action::Tell(Happened::Steered(false)));
+        }
+        out.push(Action::Tell(Happened::Stopped { why }));
     }
 
     fn interrupt(&mut self) -> Action {
@@ -397,12 +450,17 @@ impl Codex {
     }
 
     fn response(&mut self, v: Value) -> Result<Vec<Action>, String> {
-        if v["id"] != self.request {
-            return Ok(vec![]);
+        if let Some((id, expected)) = &self.steering
+            && v["id"] == *id
+        {
+            let accepted = v["error"].is_null() && v["result"]["turnId"] == *expected;
+            self.steering = None;
+            return Ok(vec![Action::Tell(Happened::Steered(accepted))]);
         }
-        let Some(method) = self.pending.take() else {
+        let Some((_, method)) = self.pending.filter(|(id, _)| v["id"] == *id) else {
             return Ok(vec![]);
         };
+        self.pending = None;
         if matches!(method, "model/list" | "skills/list") {
             return Ok(self.discovery(method, &v));
         }
@@ -433,23 +491,14 @@ impl Codex {
                 self.thread = identifier(&result["thread"])?.to_owned();
                 // Older peers may return only a thread id, without model metadata.
                 if result.get("model").is_none() && result.get("modelProvider").is_none() {
-                    return Ok(vec![Action::Tell(Happened::Ready)]);
+                    return Ok(Self::ready().into());
                 }
                 self.initial.model = nonempty(&result["model"]).map(str::to_owned);
                 self.initial.effort = nonempty(&result["reasoningEffort"]).map(str::to_owned);
                 Ok(vec![self.call("model/list", json!({}))])
             }
-            _ => {
-                if let Some(turn) = self.turn.as_mut()
-                    && turn.id.is_empty()
-                {
-                    turn.id = identifier(&result["turn"])?.to_owned();
-                    if turn.cancelling {
-                        return Ok(vec![self.interrupt()]);
-                    }
-                }
-                Ok(vec![])
-            }
+            "turn/start" => self.started(&result["turn"]),
+            _ => Ok(vec![]),
         }
     }
 
@@ -491,11 +540,8 @@ impl Codex {
                 return Ok(vec![Action::Tell(Happened::Withdrawn(id))]);
             }
         }
-        if method == "turn/started" && turn.id.is_empty() {
-            turn.id = identifier(&p["turn"])?.to_owned();
-            if turn.cancelling {
-                return Ok(vec![self.interrupt()]);
-            }
+        if method == "turn/started" {
+            return self.started(&p["turn"]);
         }
         if method == "turn/completed" && !turn.id.is_empty() && p["turn"]["id"] == turn.id {
             let why = match p["turn"]["status"].as_str() {
@@ -503,8 +549,9 @@ impl Codex {
                 Some("interrupted") => Some("Cancelled".into()),
                 _ => return Ok(self.failed_turn(&p["turn"]["error"])),
             };
-            self.turn = None;
-            return Ok(vec![Action::Tell(Happened::Stopped { why })]);
+            let mut out = vec![];
+            self.stop(why, &mut out);
+            return Ok(out);
         }
         if turn.id.is_empty() || p["turnId"] != turn.id {
             return Ok(vec![]);
@@ -702,7 +749,8 @@ mod tests {
         );
         assert!(matches!(&ready[..], [
             Action::Tell(Happened::Catalog{commands,models}),
-            Action::Tell(Happened::Effort(Some(level))), Action::Tell(Happened::Ready)
+            Action::Tell(Happened::Effort(Some(level))),
+            Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)
         ] if commands.len()==1 && commands[0].name=="check" && models.len()==2
             && models[0].id=="active" && models[0].name=="Active"
             && models[0].efforts==["high","max"] && models[1].id=="other" && level=="high"));
@@ -739,7 +787,8 @@ mod tests {
         );
         let events = receive(&mut c, json!({"id":4,"result":{"data":[]}}));
         assert!(matches!(&events[..], [Action::Tell(Happened::Catalog{..}),
-            Action::Tell(Happened::Effort(Some(e))), Action::Tell(Happened::Ready)] if e=="low"));
+            Action::Tell(Happened::Effort(Some(e))),
+            Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)] if e=="low"));
         c
     }
 
@@ -814,7 +863,7 @@ mod tests {
             |a| matches!(a,Action::Tell(Happened::Catalog{models,commands})
             if models.len()==2 && models[0].id=="preferred" && commands.is_empty())
         ));
-        assert!(matches!(events.last(), Some(Action::Tell(Happened::Ready))));
+        assert!(matches!(&events[..], [.., Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]));
         assert_eq!(prompt(&mut c)["threadId"], "th");
     }
 
@@ -895,7 +944,7 @@ mod tests {
             model:false,effort:false,why}), Action::Send(v)]
             if why.contains("not available") && v["method"]=="skills/list"));
         let ready = receive(&mut c, json!({"id":4,"result":{"data":[]}}));
-        assert!(matches!(ready.last(), Some(Action::Tell(Happened::Ready))));
+        assert!(matches!(&ready[..], [.., Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]));
         let refused = c.handle(Input::Tune(Some("missing".into()), None)).unwrap();
         assert!(matches!(
             &refused[..],
@@ -911,7 +960,7 @@ mod tests {
     fn starting() -> Codex {
         let mut c = initialized();
         let ready = receive(&mut c, json!({"id":2,"result":{"thread":{"id":"th"}}}));
-        assert!(matches!(&ready[..], [Action::Tell(Happened::Ready)]));
+        assert!(matches!(&ready[..], [Action::Tell(Happened::Steering), Action::Tell(Happened::Ready)]));
         let ask = c.handle(Input::Prompt("hello".into())).unwrap();
         assert!(
             matches!(&ask[..], [Action::Send(v)] if v["params"]["input"][0]["text"] == "hello")
@@ -923,6 +972,36 @@ mod tests {
         let mut c = starting();
         receive(&mut c, json!({"id":3,"result":{"turn":{"id":"t"}}}));
         c
+    }
+
+    fn steer(c: &mut Codex) -> Vec<Action> {
+        c.handle(Input::Steer("more".into())).unwrap()
+    }
+
+    #[test]
+    fn steering_waits_for_either_turn_id_and_sends_once() {
+        for notification_first in [true, false] {
+            let mut c = starting();
+            assert!(steer(&mut c).is_empty());
+            let started = json!({"method":"turn/started","params":{"threadId":"th","turn":{"id":"t"}}});
+            let result = json!({"id":3,"result":{"turn":{"id":"t"}}});
+            let (first, second) = if notification_first { (started, result) } else { (result, started) };
+            assert!(matches!(&receive(&mut c, first)[..], [Action::Send(v)] if *v == json!({
+                "method":"turn/steer","id":4,"params":{
+                    "threadId":"th","expectedTurnId":"t",
+                    "input":[{"type":"text","text":"more","text_elements":[]}]
+                }
+            })));
+            assert!(receive(&mut c, second).is_empty());
+            let ack = json!({"id":4,"result":{"turnId":"t"}});
+            assert!(matches!(&receive(&mut c, ack.clone())[..], [Action::Tell(Happened::Steered(true))]));
+            assert!(receive(&mut c, ack).is_empty());
+        }
+    }
+
+    #[test]
+    fn steering_without_a_turn_is_rejected() {
+        assert!(matches!(&steer(&mut Codex::default())[..], [Action::Tell(Happened::Steered(false))]));
     }
 
     #[test]
