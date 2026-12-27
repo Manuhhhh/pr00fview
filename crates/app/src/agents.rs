@@ -192,10 +192,22 @@ fn open_task(id: u64) -> Result<PathBuf, i32> {
     let found = here().and_then(|at| {
         let tasks = task_list::load(&at.project)?;
         let open = tasks.tasks.iter().any(|t| t.id == id && !t.done);
-        Ok(open.then_some(at.project))
+        let waiting: Vec<String> = tasks
+            .waiting_for(id)
+            .iter()
+            .map(|t| format!("{} ({})", t.id, t.title))
+            .collect();
+        Ok(open.then_some((at.project, waiting)))
     });
     match found {
-        Ok(Some(project)) => Ok(project),
+        Ok(Some((project, waiting))) if waiting.is_empty() => Ok(project),
+        Ok(Some((_, waiting))) => {
+            eprintln!(
+                "pr00fview: task {id} waits for unfinished tasks: {}; nothing was opened",
+                waiting.join(", ")
+            );
+            Err(1)
+        }
         Ok(None) => {
             eprintln!("pr00fview: this project has no task {id} left to do; nothing was opened");
             Err(1)
@@ -228,8 +240,7 @@ fn link_task(project: &Path, id: u64, branch: &str) {
 
 /// What the agent is told when task `id` starts while an earlier batch has tasks left.
 fn early_reminder(id: u64, batch: &str, left: &[u64]) -> String {
-    let left: Vec<String> = left.iter().map(u64::to_string).collect();
-    let left = left.join(", ");
+    let left = numbers(left.iter().copied());
     format!(
         "Reminder: task {id} is in a later batch, and batch {batch} is not done yet (tasks \
          {left}). Finish and verify those first, or mark them done if they are."
@@ -375,24 +386,30 @@ fn mark_reported() -> io::Result<()> {
     Ok(())
 }
 
-pub fn task_add(title: &str, batch: Option<&str>, branch: Option<&str>) -> i32 {
+pub fn task_add(title: &str, batch: Option<&str>, branch: Option<&str>, after: &[u64]) -> i32 {
     let added = here().and_then(|at| {
         task_list::change(&at.project, |list| {
-            let id = list.add(title, batch, branch)?;
-            let task = list.tasks.iter().find(|t| t.id == id)?;
-            Some((id, task.batch.clone()))
+            let added = list.add_after(title, batch, branch, after);
+            added.map(|id| {
+                let task = id.and_then(|id| list.tasks.iter().find(|t| t.id == id));
+                task.map(|t| (t.id, t.batch.clone()))
+            })
         })
     });
     match added {
-        Ok(Some((id, batch))) => {
+        Ok(Ok(Some((id, batch)))) => {
             println!(
                 "Added task {id} to batch {batch}. Run pr00fview --agents task done {id} once \
                  it is finished."
             );
             0
         }
-        Ok(None) => {
+        Ok(Ok(None)) => {
             eprintln!("pr00fview: the title or the batch has nothing to show");
+            1
+        }
+        Ok(Err(unknown)) => {
+            eprintln!("pr00fview: this project has no task {unknown}; nothing was added");
             1
         }
         Err(e) => unusable_list(&e),
@@ -499,7 +516,19 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
                 TaskState::Done => "done",
             };
             let branch = branch.map(|b| format!(", {b}")).unwrap_or_default();
-            let _ = writeln!(out, "- {} [{state}{branch}] {}", task.id, task.title);
+            let waiting = match task.done {
+                true => Vec::new(),
+                false => list.waiting_for(task.id),
+            };
+            let waiting = match waiting.is_empty() {
+                true => String::new(),
+                false => format!(" (waits for {})", numbers(waiting.iter().map(|t| t.id))),
+            };
+            let _ = writeln!(
+                out,
+                "- {} [{state}{branch}] {}{waiting}",
+                task.id, task.title
+            );
         }
     }
     if cut > 0 {
@@ -523,16 +552,24 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
 
 pub fn task_done(id: u64) -> i32 {
     match here().and_then(|at| task_list::change(&at.project, |list| list.finish(id))) {
-        Ok(true) => {
+        Ok(Some(ready)) => {
             println!("Task {id} is done.");
+            if !ready.is_empty() {
+                println!("Now ready: {}.", numbers(ready.into_iter()));
+            }
             0
         }
-        Ok(false) => {
+        Ok(None) => {
             eprintln!("pr00fview: this project has no task {id}");
             1
         }
         Err(e) => unusable_list(&e),
     }
+}
+
+fn numbers(ids: impl Iterator<Item = u64>) -> String {
+    let ids: Vec<String> = ids.map(|id| id.to_string()).collect();
+    ids.join(", ")
 }
 
 fn unusable_list(error: &io::Error) -> i32 {

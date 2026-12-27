@@ -51,10 +51,14 @@ fn encode(list: &TaskList) -> Vec<u8> {
         .tasks
         .iter()
         .map(|t| {
-            json!({
+            let mut task = json!({
                 "id": t.id, "title": t.title, "batch": t.batch, "branch": t.branch,
                 "reported": t.reported, "done": t.done,
-            })
+            });
+            if !t.after.is_empty() {
+                task["after"] = json!(t.after);
+            }
+            task
         })
         .collect();
     json!({"version": 1, "tasks": tasks})
@@ -77,6 +81,15 @@ fn decode(bytes: &[u8]) -> Option<Vec<Task>> {
                 branch: t["branch"].as_str().map(str::to_owned),
                 reported: t["reported"].as_bool()?,
                 done: t["done"].as_bool()?,
+                // Lists written before tasks could wait for others have none.
+                after: match t.get("after") {
+                    None => Vec::new(),
+                    Some(after) => after
+                        .as_array()?
+                        .iter()
+                        .map(Value::as_u64)
+                        .collect::<Option<_>>()?,
+                },
             })
         })
         .collect()
@@ -92,13 +105,13 @@ mod tests {
         let store = PerFolder::in_folder(folder.path());
         let project = Path::new("/w/api");
         let id = change_in(&store, project, |list| {
-            list.add("Fix it", Some("first"), Some("feat/x"));
-            list.add("Other", None, None)
+            list.add("Fix it", Some("first"), Some("feat/x")).unwrap();
+            list.add_after("Other", None, None, &[1])
         })
         .unwrap();
         change_in(&store, project, |list| {
             list.report("feat/x");
-            list.finish(id.unwrap());
+            list.finish(id.unwrap().unwrap());
         })
         .unwrap();
         let list = load_in(&store, project).unwrap();
@@ -109,18 +122,38 @@ mod tests {
             branch: branch.map(str::to_owned),
             reported,
             done,
+            after: Vec::new(),
+        };
+        let other = Task {
+            after: vec![1],
+            ..task(2, "Other", None, false, true)
         };
         assert_eq!(
             list.tasks,
-            [
-                task(1, "Fix it", Some("feat/x"), true, false),
-                task(2, "Other", None, false, true)
-            ]
+            [task(1, "Fix it", Some("feat/x"), true, false), other]
         );
         assert_eq!(
             load_in(&store, Path::new("/w/web")).unwrap(),
             TaskList::default()
         );
+    }
+
+    #[test]
+    fn a_list_from_before_dependencies_loads_and_a_damaged_one_does_not() {
+        let old = br#"{"version":1,"tasks":[{"id":1,"title":"a","batch":"1","branch":null,"reported":false,"done":false}]}"#;
+        let tasks = decode(old).unwrap();
+        assert!(tasks[0].after.is_empty());
+        assert!(
+            !String::from_utf8(encode(&TaskList { tasks }))
+                .unwrap()
+                .contains("after")
+        );
+        for after in [r#""1""#, r#"["1"]"#, "null"] {
+            let bad = String::from_utf8(old.to_vec())
+                .unwrap()
+                .replace(r#""done""#, &format!(r#""after":{after},"done""#));
+            assert_eq!(decode(bad.as_bytes()), None, "{after}");
+        }
     }
 
     #[test]

@@ -14,6 +14,8 @@ pub struct Task {
     /// Its worker reported.
     pub reported: bool,
     pub done: bool,
+    /// The tasks that must be done before this one starts.
+    pub after: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +76,42 @@ impl TaskList {
             branch: branch.map(str::to_owned),
             reported: false,
             done: false,
+            after: Vec::new(),
         });
         Some(id)
+    }
+
+    /// Like [`add`](Self::add), for a task that waits for those of `after`. `Err` with the
+    /// first number that is no task of the list, adding nothing.
+    pub fn add_after(
+        &mut self,
+        title: &str,
+        batch: Option<&str>,
+        branch: Option<&str>,
+        after: &[u64],
+    ) -> Result<Option<u64>, u64> {
+        let unknown = after
+            .iter()
+            .find(|id| !self.tasks.iter().any(|t| t.id == **id));
+        if let Some(id) = unknown {
+            return Err(*id);
+        }
+        let added = self.add(title, batch, branch);
+        if let Some(task) = self.tasks.last_mut().filter(|_| added.is_some()) {
+            task.after = after.to_vec();
+            task.after.sort_unstable();
+            task.after.dedup();
+        }
+        Ok(added)
+    }
+
+    /// The tasks `id` comes after that are not done yet.
+    pub fn waiting_for(&self, id: u64) -> Vec<&Task> {
+        let Some(task) = self.tasks.iter().find(|t| t.id == id) else {
+            return Vec::new();
+        };
+        let left = self.tasks.iter().filter(|t| !t.done);
+        left.filter(|t| task.after.contains(&t.id)).collect()
     }
 
     fn open_batch(&self) -> String {
@@ -87,10 +123,18 @@ impl TaskList {
         numbers.max().unwrap_or(0).saturating_add(1).to_string()
     }
 
-    /// False when there is no such task.
-    pub fn finish(&mut self, id: u64) -> bool {
-        let found = self.tasks.iter_mut().find(|t| t.id == id);
-        found.map(|task| task.done = true).is_some()
+    /// The numbers of the tasks that were waiting for `id` alone and can start now; none when
+    /// it was done already. `None` when there is no such task.
+    pub fn finish(&mut self, id: u64) -> Option<Vec<u64>> {
+        let task = self.tasks.iter_mut().find(|t| t.id == id)?;
+        if std::mem::replace(&mut task.done, true) {
+            return Some(Vec::new());
+        }
+        let freed = self
+            .tasks
+            .iter()
+            .filter(|t| !t.done && t.after.contains(&id) && self.waiting_for(t.id).is_empty());
+        Some(freed.map(|t| t.id).collect())
     }
 
     /// A worker on `branch` takes task `id`. False when there is no such task left to do.
@@ -218,7 +262,7 @@ mod tests {
         assert_eq!(list.tasks[0].branch.as_deref(), Some("feat/new"));
         assert!(!list.tasks[0].reported);
         assert!(!list.link(2, "feat/new"));
-        assert!(list.finish(1));
+        assert!(list.finish(1).is_some());
         assert!(!list.link(1, "feat/other"), "a finished task has no worker");
     }
 
@@ -230,11 +274,11 @@ mod tests {
         list.add("c", None, None);
         assert_eq!(list.tasks[2].batch, "1");
         for id in 1..=3 {
-            assert!(list.finish(id));
+            assert!(list.finish(id).is_some());
         }
         list.add("d", None, None);
         assert_eq!(list.tasks[3].batch, "2");
-        assert!(!list.finish(9));
+        assert!(list.finish(9).is_none());
     }
 
     #[test]
@@ -251,6 +295,27 @@ mod tests {
                 ("one", true)
             ]
         );
+    }
+
+    #[test]
+    fn a_task_waits_until_every_one_it_comes_after_is_done() {
+        let mut list = list(&[("a", "one"), ("b", "one")]);
+        assert_eq!(list.add_after("c", None, None, &[2, 1, 2]), Ok(Some(3)));
+        assert_eq!(list.add_after("d", None, None, &[3]), Ok(Some(4)));
+        assert_eq!(list.add_after("e", None, None, &[1, 5]), Err(5));
+        assert_eq!(list.add_after(" ", None, None, &[1]), Ok(None));
+        assert_eq!(list.tasks.len(), 4);
+        assert_eq!(list.tasks[2].after, [1, 2]);
+        let waiting = |list: &TaskList, id| -> Vec<u64> {
+            list.waiting_for(id).iter().map(|t| t.id).collect()
+        };
+        assert_eq!(waiting(&list, 3), [1, 2]);
+        assert_eq!(list.finish(1), Some(vec![]));
+        assert_eq!(waiting(&list, 3), [2]);
+        assert_eq!(list.finish(2), Some(vec![3]));
+        assert_eq!(list.finish(2), Some(vec![]), "it freed them already");
+        assert!(waiting(&list, 3).is_empty());
+        assert_eq!(waiting(&list, 4), [3]);
     }
 
     #[test]
@@ -291,6 +356,7 @@ mod tests {
             branch: None,
             reported: false,
             done: false,
+            after: Vec::new(),
         };
         let states = |task: &Task| {
             [
@@ -331,7 +397,7 @@ mod tests {
     fn the_largest_numbers_do_not_overflow() {
         let mut list = TaskList::default();
         list.add("a", Some(&u64::MAX.to_string()), None);
-        assert!(list.finish(1));
+        assert!(list.finish(1).is_some());
         assert_eq!(list.add("b", None, None), Some(2));
         list.tasks[1].id = u64::MAX;
         assert_eq!(list.add("c", None, None), None);

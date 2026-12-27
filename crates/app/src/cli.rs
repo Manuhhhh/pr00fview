@@ -4,14 +4,15 @@
 //! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] |
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
-//! [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> |
+//! [--branch <branch>] [--after <number>]... | task list [--pending | --all | --batch <name>] |
+//! task done <number> |
 //! command set <label> <command> [--overrides] [--allow-args] [--kind <category>] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> |
 //! command list [--all] | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] [--after <number>]... | task list [--pending | --all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--allow-args] [--kind build|run|lint|check|test|debug] | command run <label> [--wait [--verbose]] [-- <args...>] | command once <shell-line> [--wait [--verbose]] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -44,6 +45,8 @@ pub enum Mode {
         title: String,
         batch: Option<String>,
         branch: Option<String>,
+        /// The tasks it waits for.
+        after: Vec<u64>,
     },
     /// List the batches of this project, with their tasks and states, and exit.
     TaskList(TaskView),
@@ -269,13 +272,18 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
     }
 }
 
-/// The options of `task add`, each at most once.
+/// The options of `task add`, each at most once but `--after`.
 fn task_add(title: &str, options: &[String]) -> Option<Mode> {
     let (mut batch, mut branch) = (None, None);
+    let mut after = Vec::new();
     for pair in options.chunks(2) {
         let [flag, value] = pair else {
             return None;
         };
+        if flag == "--after" {
+            after.push(value.parse().ok()?);
+            continue;
+        }
         let into = match flag.as_str() {
             "--batch" => &mut batch,
             "--branch" => &mut branch,
@@ -289,6 +297,7 @@ fn task_add(title: &str, options: &[String]) -> Option<Mode> {
         title: title.to_owned(),
         batch,
         branch,
+        after,
     })
 }
 
@@ -326,6 +335,7 @@ mod tests {
                 title: "Fix it".into(),
                 batch: batch.map(Into::into),
                 branch: branch.map(Into::into),
+                after: Vec::new(),
             })
         };
         let base = ["--agents", "task", "add", "Fix it"];
@@ -348,6 +358,13 @@ mod tests {
         ] {
             assert_eq!(with(wrong), None, "{wrong:?}");
         }
+        let after = with(&["--after", "1", "--batch", "two", "--after", "3"]);
+        assert!(
+            matches!(&after, Some(Mode::TaskAdd { after, .. }) if after == &[1, 3]),
+            "{after:?}"
+        );
+        assert_eq!(with(&["--after", "x"]), None);
+        assert_eq!(with(&["--after"]), None);
         assert_eq!(parsed(&["--agents", "task", "add", " "]), None);
         assert_eq!(parsed(&["--agents", "task", "done", "x"]), None);
         assert_eq!(parsed(&["--agents", "task"]), None);
