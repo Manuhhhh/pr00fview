@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 
 use gpui::{
-    Div, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point, Window, div, prelude::*, rgb,
+    AnyElement, ElementId, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point, Window, div,
+    prelude::*, rgb,
 };
 use pr00fview_core::domain::agent::{Agent, AiFeature};
 use pr00fview_core::domain::profile::{self, Profile, Setup};
@@ -280,19 +281,21 @@ impl ReviewView {
         let menu = self.terminals.profile_menu.as_ref()?;
         let in_use = self.profile_in_use();
         let selected = profile::selected(&menu.profiles, &in_use).map(|p| p.name.clone());
-        let entry = |entry: gpui::Stateful<Div>, on: bool| {
-            // The marks go before the name.
-            entry
+        // The marks have a column of their own, so every name starts at the same place.
+        let entry = |id: ElementId, marks: Vec<AnyElement>, label: String, on: bool| {
+            menu_entry(id, "", true)
                 .flex()
-                .flex_row_reverse()
-                .justify_end()
+                .flex_none()
                 .items_center()
                 .gap(zpx(8.))
-                .flex_none()
                 .when(on, |el| el.bg(rgb(ink::selected())))
+                .child(row().flex_none().w(zpx(36.)).gap(zpx(4.)).children(marks))
+                .child(div().min_w_0().truncate().child(label))
         };
         let none = entry(
-            menu_entry("profile-none", tr("Sin perfil", "No profile"), true),
+            "profile-none".into(),
+            vec![],
+            tr("Sin perfil", "No profile").into(),
             selected.is_none(),
         )
         .on_click(cx.listener(|v, _, window, cx| {
@@ -308,38 +311,33 @@ impl ReviewView {
                 true => localize!("{name} (predeterminado)", "{name} (default)"),
                 false => name.clone(),
             };
-            entry(menu_entry(("profile", at), label, true), chosen)
-                .children((works != leads).then(|| agent_mark(works)))
-                .child(agent_mark(leads))
-                .on_click(cx.listener(move |v, _, window, cx| {
+            let mut marks = vec![agent_mark(leads)];
+            marks.extend((works != leads).then(|| agent_mark(works)));
+            entry(("profile", at).into(), marks, label, chosen).on_click(cx.listener(
+                move |v, _, window, cx| {
                     v.close_profile_menu(window, cx);
                     v.select_profile(&name, cx);
-                }))
+                },
+            ))
         });
         let profiles: Vec<_> = profiles.collect();
         let key = keys::hint(Command::NewOrchestrator);
         let open = entry(
-            menu_entry(
-                "profile-open",
-                localize!("Nuevo orquestador{key}", "New orchestrator{key}"),
-                true,
-            ),
+            "profile-open".into(),
+            vec![sized_icon(Icon::Plus, ink::green(), 0.8)],
+            localize!("Nuevo orquestador{key}", "New orchestrator{key}"),
             false,
         )
-        .child(sized_icon(Icon::Plus, ink::green(), 0.8))
         .on_click(cx.listener(|v, _, window, cx| {
             v.close_profile_menu(window, cx);
             v.open_orchestrator(window, cx);
         }));
         let manage = entry(
-            menu_entry(
-                "profile-manage",
-                tr("Administrar perfiles…", "Manage profiles…"),
-                true,
-            ),
+            "profile-manage".into(),
+            vec![sized_icon(Icon::Settings, ink::blue(), 0.8)],
+            tr("Administrar perfiles…", "Manage profiles…").into(),
             false,
         )
-        .child(sized_icon(Icon::Settings, ink::blue(), 0.8))
         .on_click(cx.listener(|v, _, window, cx| {
             v.close_profile_menu(window, cx);
             v.open_manage_profiles(window, cx);

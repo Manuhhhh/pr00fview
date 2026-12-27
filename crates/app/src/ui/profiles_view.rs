@@ -878,13 +878,12 @@ impl ReviewView {
         let renamed = name.to_owned();
         let copied = name.to_owned();
         let entry = |id: &'static str, label: &'static str, mark: Icon, color: u32| {
-            menu_entry(id, label, true)
+            menu_entry(id, "", true)
                 .flex()
-                .flex_row_reverse()
                 .items_center()
-                .justify_end()
                 .gap(zpx(8.))
                 .child(sized_icon(mark, color, 0.8))
+                .child(label)
         };
         menu_panel("profile-actions")
             .child(
