@@ -753,6 +753,8 @@ Tasks are grouped in **batches**. Without `--batch` a task joins the current one
 
 `--after <number>`, repeatable, makes the new task wait for that one, which must already be in the list. `task list` shows what each task still waits for, `spawn --task` refuses a task with unfinished dependencies and names them, and `task done` says which tasks became ready.
 
+When `task done` finishes the last task left in the project, it also lists the linked worktrees that are unused (they can be removed, as `worktree list` says) or have uncommitted or untracked files. It only warns: nothing is removed. Without any, it prints nothing more.
+
 `task list` shows up to 100 unfinished tasks, current batch first, with completion counts per batch and a summary of finished batches. `--pending` omits that summary. Use `--batch <name>` for one complete batch or `--all` for every task, including completed dependencies. Each task has its number, state, branch and title, so an agent without earlier context can choose where to add one. It sees the other agents of its window and the workers it spawned; outside a Pr00fview terminal it says that the states are only what was recorded.
 
 The **Tasks** view beside the terminal shows the open batches of the current project. Each box shows the whole batch and how many tasks are done. When the last task is marked done, the batch disappears from the panel. It stays in `task list` and returns to the panel if you add another task to it.

@@ -64,7 +64,7 @@ A task is **pending** until a worker is on its branch, then **in progress** or *
 | `--agents send <terminal> "<text>"` | Leaves a message in that agent's prompt. You decide whether it is sent, except from an agent to its own worker: that one is submitted when the worker can take it. |
 | `--agents status [<branch or folder>]` | What each worker runs and for how long. It stops nothing. |
 | `--agents task list` | Batches, tasks and states. Read it before adding a task. |
-| `--agents task done <n>` | Marks a task done. |
+| `--agents task done <n>` | Marks a task done. After the last one, lists worktrees that are unused or have uncommitted files. |
 | `--agents worktree list\|remove <branch or folder>` | Tells which worktrees are unused and deletes one that is: merged, clean and with no open terminal. |
 | `--agents command set\|run\|list\|stop` | Declares, queues (`run --wait` also waits for the result), lists and stops [commands](../README.md#commands-agents-declare). |
 
