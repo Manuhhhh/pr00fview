@@ -39,14 +39,14 @@ pub(super) enum Mark {
 }
 
 impl Mark {
-    fn of(entry: &CommandEntry) -> Option<Self> {
+    fn of(entry: &CommandEntry, yolo: bool) -> Option<Self> {
         match entry.run {
             Some(run) if run.running => Some(match entry.declaration.kind {
                 Kind::Run => Self::Serving,
                 _ => Self::Running,
             }),
             Some(_) => Some(Self::Queued),
-            None if !entry.declaration.approved => Some(Self::Unapproved),
+            None if !entry.declaration.approved && !yolo => Some(Self::Unapproved),
             None => entry.declaration.last.map(Self::ended),
         }
     }
@@ -97,7 +97,7 @@ fn took(duration: Duration) -> String {
 }
 
 /// What it is doing or how it last ended, with its color.
-fn state(entry: &CommandEntry) -> (String, u32) {
+fn state(entry: &CommandEntry, yolo: bool) -> (String, u32) {
     if let Some(run) = entry.run {
         let elapsed = took(run.elapsed);
         return match (run.running, run.overdue) {
@@ -115,11 +115,13 @@ fn state(entry: &CommandEntry) -> (String, u32) {
             ),
         };
     }
-    if !entry.declaration.approved {
+    let approved = entry.declaration.approved;
+    if !approved && !yolo {
         return (tr("Sin aprobar", "Not approved").into(), ink::amber());
     }
     match entry.declaration.last {
-        None => (tr("Aprobado", "Approved").into(), ink::muted()),
+        None if approved => (tr("Aprobado", "Approved").into(), ink::muted()),
+        None => ("YOLO".into(), ink::muted()),
         Some(outcome) => result(outcome),
     }
 }
@@ -392,7 +394,8 @@ impl ReviewView {
     /// The levels to choose from, the one in force marked. For Settings and the first run.
     pub(super) fn level_choice(&self, cx: &mut Context<Self>) -> Div {
         let chosen = self.permission_level();
-        let mut choice = div().flex().flex_wrap();
+        // One under the other and as wide as each other, from the strictest down.
+        let mut choice = div().flex().flex_col();
         for level in Level::ALL {
             choice = choice.child(self.level_row(level, level == chosen, cx));
         }
@@ -535,7 +538,7 @@ impl ReviewView {
     /// Running, else queued, else how the latest run of those `of` picks just ended.
     fn mark_of(&self, of: impl Fn(&CommandEntry) -> bool) -> Option<Mark> {
         let picked = || self.terminals.commands.iter().filter(|e| of(e));
-        let now = |mark| picked().any(|e| Mark::of(e) == Some(mark)).then_some(mark);
+        let now = |mark| picked().any(|e| Mark::of(e, self.terminals.yolo) == Some(mark)).then_some(mark);
         now(Mark::Running)
             .or_else(|| now(Mark::Serving))
             .or_else(|| now(Mark::Queued))
@@ -881,7 +884,10 @@ impl ReviewView {
         let ended = declared.last.filter(|_| entry.run.is_none());
         let (mark, (said, color)) = match ended {
             Some(outcome) => (Some(Mark::ended(outcome)), result(outcome)),
-            None => (Mark::of(entry), state(entry)),
+            None => (
+                Mark::of(entry, self.terminals.yolo),
+                state(entry, self.terminals.yolo),
+            ),
         };
         let muted = |text: String| {
             div()
@@ -1267,5 +1273,30 @@ mod tests {
         assert_eq!(phase(&entry(false, passed, None)), Some(2));
         assert_eq!(phase(&entry(true, None, None)), None);
         assert_eq!(phase(&entry(false, None, None)), None);
+    }
+
+    #[test]
+    fn yolo_shows_an_unapproved_line_by_how_it_ran() {
+        let entry = |last| CommandEntry {
+            declaration: Declaration {
+                id: 1,
+                folder: "w".into(),
+                label: "test".into(),
+                command: "make test".into(),
+                overrides: false,
+                kind: Kind::Test,
+                approved: false,
+                longest: None,
+                last,
+            },
+            run: None,
+            log: None,
+        };
+        let passed = entry(Some(Outcome::Passed(Duration::ZERO)));
+        assert_eq!(Mark::of(&passed, false), Some(Mark::Unapproved));
+        assert_eq!(Mark::of(&passed, true), Some(Mark::Passed));
+        assert_eq!(state(&passed, true).1, ink::green());
+        assert_eq!(Mark::of(&entry(None), true), None);
+        assert_eq!(state(&entry(None), true).0, "YOLO");
     }
 }
