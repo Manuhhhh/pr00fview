@@ -36,11 +36,12 @@ pub(super) struct Menu {
 }
 
 /// Who orchestrates: the selected profile's, else the default agent, else Claude Code.
-fn orchestrator(profiles: &[Profile], selected: &str) -> Setup {
-    match profile::selected(profiles, selected) {
+/// A selected profile that is no longer there opens nothing.
+fn orchestrator(profiles: &[Profile], selected: &str) -> Result<Setup, profile::Missing> {
+    Ok(match profile::chosen(profiles, selected)? {
         Some(profile) => profile.orchestrator.clone(),
         None => Setup::plain(ai::default_agent().map_or(Agent::ClaudeCode, Starter::agent)),
-    }
+    })
 }
 
 impl ReviewView {
@@ -52,22 +53,20 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Reads the profiles, then does `then` with them.
+    /// Reads the profiles, then does `then` with them or with why they cannot be read.
     fn with_profiles(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<Profile>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, std::io::Result<Vec<Profile>>, &mut Window, &mut Context<Self>)
+        + 'static,
     ) {
         let load = self.services.profiles;
         let job = cx.background_executor().spawn(async move { load() });
         cx.spawn_in(window, async move |this, cx| {
             let read = job.await;
-            this.update_in(cx, |v, window, cx| match read {
-                Ok(profiles) => then(v, profiles, window, cx),
-                Err(e) => v.profile_problem(e, cx),
-            })
-            .ok();
+            this.update_in(cx, |v, window, cx| then(v, read, window, cx))
+                .ok();
         })
         .detach();
     }
@@ -77,10 +76,22 @@ impl ReviewView {
         if !ai::enabled(AiFeature::Agents) {
             return;
         }
-        self.with_profiles(window, cx, |v, profiles, window, cx| {
-            let role = orchestrator(&profiles, &stored());
-            v.terminals.preset = role.tuning;
-            v.new_session_with(Some(Starter::Integrated(role.agent)), window, cx);
+        self.with_profiles(window, cx, |v, read, window, cx| {
+            // Without a selection the file is not needed.
+            let read = match read {
+                Err(e) if !stored().is_empty() => return v.profile_problem(e, cx),
+                read => read.unwrap_or_default(),
+            };
+            let Ok(setup) = orchestrator(&read, &stored()) else {
+                let name = stored();
+                v.notice = Some(localize!(
+                    "El perfil {name} ya no existe: elegí otro",
+                    "The profile {name} is gone: choose another"
+                ));
+                return cx.notify();
+            };
+            v.terminals.preset = setup.tuning;
+            v.new_session_with(Some(Starter::Integrated(setup.agent)), window, cx);
         });
     }
 
@@ -125,7 +136,12 @@ impl ReviewView {
             cx.listener(|v, event: &gpui::MouseDownEvent, window, cx| {
                 window.prevent_default();
                 let at = event.position;
-                v.with_profiles(window, cx, move |v, profiles, _, cx| {
+                v.with_profiles(window, cx, move |v, read, _, cx| {
+                    // The menu opens anyway: it is where the file is fixed or left.
+                    let profiles = read.unwrap_or_else(|e| {
+                        v.profile_problem(e, cx);
+                        Vec::new()
+                    });
                     v.terminals.profile_menu = Some(Menu { at, profiles });
                     cx.notify();
                 });
@@ -203,13 +219,10 @@ mod tests {
             orchestrator: role.clone(),
             workers: Setup::plain(Agent::Pi),
         }];
-        assert_eq!(orchestrator(&profiles, "Cheap"), role);
+        assert_eq!(orchestrator(&profiles, "Cheap"), Ok(role));
         ai::set_default_agent("pi");
-        assert_eq!(orchestrator(&profiles, ""), Setup::plain(Agent::Pi));
+        assert_eq!(orchestrator(&profiles, ""), Ok(Setup::plain(Agent::Pi)));
         ai::set_default_agent("");
-        assert_eq!(
-            orchestrator(&profiles, "gone"),
-            Setup::plain(Agent::ClaudeCode)
-        );
+        assert_eq!(orchestrator(&profiles, "gone"), Err(profile::Missing));
     }
 }

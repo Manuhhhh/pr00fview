@@ -140,6 +140,10 @@ pub(super) struct Message {
 
 /// The command that starts `agent` on the task of `file`, or `None` when the path could be read
 /// as something else by any of the shells a terminal may run.
+/// What the shell of a worker shows when it cannot run what its profile asks for.
+const NOT_STARTED: &str =
+    "echo 'Pr00fview did not start this worker: its profile cannot be applied in a terminal'";
+
 fn line(agent: Agent, file: &Path) -> Option<String> {
     let file = file.to_str()?;
     let unsafe_in_quotes = |c: char| c.is_control() || "\"'$`%!^".contains(c);
@@ -378,8 +382,14 @@ impl Service {
             None => None,
         };
         let worker = role.as_ref().map(|role| role.agent).or(agent);
-        let line =
-            line(worker.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;
+        let line = match role.as_ref().zip(agent).is_some_and(|(setup, own)| {
+            !setup.tuning.is_default() || (setup.agent == Agent::Antigravity && own != setup.agent)
+        }) {
+            // Should the chat fail, a shell would run another model than the profile's.
+            true => NOT_STARTED.to_owned(),
+            false => line(worker.unwrap_or(Agent::ClaudeCode), task)
+                .ok_or(agents::Refused::UnsafePath)?,
+        };
         let chat = role.map(|role| (role, task_prompt(task)));
         let integrated = chat.as_ref().map(|chat| chat.0.agent);
         let name = folder.file_name().unwrap_or(folder.as_os_str());

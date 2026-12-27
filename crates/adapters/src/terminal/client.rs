@@ -8,6 +8,9 @@ use super::{
     store::Store,
     wire,
 };
+#[cfg(test)]
+use pr00fview_core::domain::profile::Setup;
+use pr00fview_core::domain::profile::{Profile, Tuning};
 use pr00fview_core::domain::{agent::Agent, terminal::TabState};
 use pr00fview_core::ports::terminal::{
     AgentCommand, Command, CommandAction, Fault, Link, Unavailable, Undelivered, Update,
@@ -398,7 +401,7 @@ impl Client {
                     && matches!(
                         &command,
                         Command::Agent(AgentCommand::StartProfile { tuning, resume: None, .. })
-                            if !tuning.is_default()
+                            if dropped_by_old(tuning, &crate::profiles::active())
                     )
                 {
                     self.push(Update::Failed(Fault::Service(
@@ -496,5 +499,28 @@ impl Client {
             }
             self.push(update);
         }
+    }
+}
+/// Whether a service that knows no profiles would leave out something chosen: the model
+/// and effort of this chat, or the workers of the selected profile.
+fn dropped_by_old(tuning: &Tuning, chosen: &io::Result<Option<Profile>>) -> bool {
+    !tuning.is_default() || !matches!(chosen, Ok(None))
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_service_is_given_no_chat_while_a_profile_is_chosen() {
+        let plain = Tuning::default();
+        assert!(!dropped_by_old(&plain, &Ok(None)));
+        assert!(dropped_by_old(&plain, &Err(io::ErrorKind::NotFound.into())));
+        let chosen = Profile {
+            name: "Mixed".into(),
+            orchestrator: Setup::plain(Agent::ClaudeCode),
+            workers: Setup::plain(Agent::Codex),
+        };
+        assert!(dropped_by_old(&plain, &Ok(Some(chosen))));
     }
 }

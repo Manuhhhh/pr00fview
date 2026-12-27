@@ -1260,11 +1260,22 @@ impl Service {
             );
             held.tune(model, effort);
             let options = &held.conversation.options;
+            let dropped = (held.preset.model.is_some() && options.model != held.preset.model)
+                || (held.preset.effort.is_some() && options.effort != held.preset.effort);
             remembered::forget_tuning(
                 held.agent,
                 saved.0 && options.model.is_none(),
                 saved.1 && options.effort.is_none(),
             );
+            if dropped {
+                held.conversation.apply(Happened::Refused {
+                    model: false,
+                    effort: false,
+                    why: "The agent does not offer the model or effort of the profile; it \
+                          runs without it."
+                        .into(),
+                });
+            }
         }
         let moved = held.conversation.session != session;
         held.conversation.stamp(seconds());

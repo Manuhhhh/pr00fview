@@ -66,10 +66,9 @@ fn active_in(config: &Path) -> io::Result<Option<Profile>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    profile::selected(&load_in(config)?, &stored)
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| io::ErrorKind::NotFound.into())
+    profile::chosen(&load_in(config)?, &stored)
+        .map(|chosen| chosen.cloned())
+        .map_err(|_| io::ErrorKind::NotFound.into())
 }
 
 /// The file to edit, written with examples when there is none. Blocking.

@@ -56,6 +56,19 @@ pub fn selected<'a>(profiles: &'a [Profile], stored: &str) -> Option<&'a Profile
     profiles.iter().find(|profile| profile.name == stored)
 }
 
+/// The chosen profile, none when none is chosen. A name no profile has is an error: it is
+/// never taken for no choice.
+pub fn chosen<'a>(profiles: &'a [Profile], stored: &str) -> Result<Option<&'a Profile>, Missing> {
+    match stored.trim() {
+        "" => Ok(None),
+        name => selected(profiles, name).map(Some).ok_or(Missing),
+    }
+}
+
+/// The chosen profile is not among those that were read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Missing;
+
 /// What a worker of `spawner` runs. The profile speaks only for its own orchestrator:
 /// anything else gets workers of the same agent.
 pub fn worker_of(profile: Option<&Profile>, spawner: Agent) -> Setup {
@@ -89,6 +102,8 @@ mod tests {
         assert_eq!(selected(&profiles, "Mixed\n"), Some(&profiles[0]));
         assert_eq!(selected(&profiles, "gone"), None);
         assert_eq!(selected(&profiles, ""), None);
+        assert_eq!(chosen(&profiles, ""), Ok(None));
+        assert_eq!(chosen(&profiles, "gone"), Err(Missing));
     }
 
     #[test]
