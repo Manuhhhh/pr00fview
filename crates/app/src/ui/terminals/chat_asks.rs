@@ -79,6 +79,12 @@ impl Asking {
     }
 }
 
+/// Whether the row at `place` is under the keys, at `on`, and whether it is filled.
+fn look(place: usize, on: Option<usize>, marked: &BTreeSet<usize>) -> (bool, bool) {
+    let cursor = on == Some(place);
+    (cursor, cursor || marked.contains(&place))
+}
+
 impl ReviewView {
     /// The keys of what is asked; false when the key is for the box.
     pub(super) fn ask_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
@@ -179,11 +185,43 @@ impl ReviewView {
             .border_1()
             .border_color(rgb(ink::amber()))
             .rounded(zpx(8.));
-        let button = |place: usize, name: String, color: u32| {
-            small_button(("agent-choice", id as usize * 64 + place), name, true)
-                .text_color(rgb(color))
-                .when(first && chosen && place == on, |el| {
-                    el.bg(rgb(ink::selected()))
+        let on = (first && chosen).then_some(on);
+        let none = BTreeSet::new();
+        let marked = if held { &asking.marked } else { &none };
+        // A full-width row per choice, so that what explains it wraps under its name.
+        let option = |place: usize, name: String, about: &str, color: u32| {
+            let (cursor, filled) = look(place, on, marked);
+            let line = if cursor { ink::amber() } else { ink::line() };
+            div()
+                .id(("agent-choice", id as usize * 64 + place))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(zpx(2.))
+                .px(zpx(10.))
+                .py(zpx(6.))
+                .border_1()
+                .border_color(rgb(line))
+                .rounded(zpx(6.))
+                .cursor_pointer()
+                .when(filled, |el| el.bg(rgb(ink::selected())))
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(zpx(12.))
+                        .text_color(rgb(color))
+                        .child(name),
+                )
+                .when(!about.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .text_size(zpx(12.))
+                            .text_color(rgb(ink::muted()))
+                            .child(about.to_owned()),
+                    )
                 })
         };
         let hint = |text: &'static str| {
@@ -200,7 +238,7 @@ impl ReviewView {
                 } else {
                     ink::blue()
                 };
-                button(place, choice.name.clone(), color)
+                option(place, choice.name.clone(), "", color)
                     .on_click(cx.listener(move |v, _, _, _| v.answer(tab, id, choice_id.clone())))
             });
             return card
@@ -217,7 +255,7 @@ impl ReviewView {
                         .overflow_y_scroll()
                         .child(ask.title.clone()),
                 )
-                .child(row().flex_wrap().gap(zpx(8.)).children(choices))
+                .children(choices)
                 .children(first.then(|| {
                     hint(tr(
                         "Elegí con las flechas y confirmá con Enter, con la caja vacía",
@@ -232,20 +270,13 @@ impl ReviewView {
             .enumerate()
             .map(|(place, (name, about))| {
                 let mark = match many {
-                    true if held && asking.marked.contains(&place) => "☑ ",
+                    true if marked.contains(&place) => "☑ ",
                     true => "☐ ",
                     false => "",
                 };
                 let pressed = ask.clone();
-                let choose = button(place, format!("{mark}{name}"), ink::amber()).on_click(
+                option(place, format!("{mark}{name}"), about, ink::amber()).on_click(
                     cx.listener(move |v, _, _, cx| v.press_option(tab, &pressed, place, cx)),
-                );
-                row().gap(zpx(8.)).child(choose).child(
-                    div()
-                        .min_w_0()
-                        .text_size(zpx(12.))
-                        .text_color(rgb(ink::muted()))
-                        .child(about.clone()),
                 )
             });
         let count = ask.questions.len();
@@ -274,6 +305,16 @@ impl ReviewView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_row_under_the_keys_stands_out_and_marked_rows_stay_filled() {
+        let marked = BTreeSet::from([1]);
+        assert_eq!(look(0, Some(0), &marked), (true, true));
+        assert_eq!(look(1, Some(0), &marked), (false, true));
+        assert_eq!(look(2, Some(0), &marked), (false, false));
+        // A permission before any arrow, or a later card, has no row under the keys.
+        assert_eq!(look(0, None, &BTreeSet::new()), (false, false));
+    }
 
     #[test]
     fn answers_are_given_one_question_at_a_time() {
