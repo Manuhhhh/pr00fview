@@ -65,6 +65,23 @@ fn seconds() -> u64 {
     now.map_or(0, |since| since.as_secs())
 }
 
+/// A restored choice and a live change use the same partial request. Send the
+/// pair in one order so that an ACP adapter can check it before the next prompt.
+fn send_tuning(
+    agent: Agent,
+    conversation: &mut Conversation,
+    model: Option<String>,
+    effort: Option<String>,
+    send: impl FnOnce(Option<&str>, Option<&str>),
+) -> bool {
+    let (model, effort) = conversation.tune(agent, model, effort);
+    if model.is_none() && effort.is_none() {
+        return false;
+    }
+    send(model.as_deref(), effort.as_deref());
+    true
+}
+
 impl Integrated {
     /// Sends `text` as a prompt, when one can be taken. What is owed goes with it, out of
     /// the conversation; not with a command of the agent, which must stand alone.
@@ -111,15 +128,15 @@ impl Integrated {
         let Some(session) = &self.session else {
             return false;
         };
-        if self.agent != Agent::ClaudeCode && self.conversation.models.is_empty() {
-            return false;
-        }
-        let (model, effort) = self.conversation.tune(model, effort);
-        if model.is_none() && effort.is_none() {
-            return false;
-        }
-        session.tune(model.as_deref(), effort.as_deref());
-        true
+        send_tuning(
+            self.agent,
+            &mut self.conversation,
+            model,
+            effort,
+            |model, effort| {
+                session.tune(model, effort);
+            },
+        )
     }
 
     fn say(&mut self, text: &str) -> bool {
@@ -770,5 +787,48 @@ impl Service {
         self.agents
             .values()
             .any(|held| held.state == TabState::Live)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pr00fview_core::domain::session::Model;
+
+    #[test]
+    fn chat_controls_send_the_saved_acp_pair_before_the_first_prompt() {
+        let model = |id: &str, levels: &[&str]| Model {
+            id: id.into(),
+            name: id.into(),
+            efforts: levels.iter().map(|s| s.to_string()).collect(),
+        };
+        let catalog = |models| Happened::Catalog {
+            commands: vec![],
+            models,
+        };
+        for agent in [Agent::Antigravity, Agent::OpenCode] {
+            let mut c = Conversation::default();
+            c.apply(catalog(vec![model("a", &["low"]), model("b", &[])]));
+            let mut sent = Vec::new();
+            assert!(send_tuning(
+                agent,
+                &mut c,
+                Some("b".into()),
+                Some("high".into()),
+                |id, level| {
+                    sent.push((id.map(str::to_owned), level.map(str::to_owned)));
+                }
+            ));
+            assert_eq!(sent, [(Some("b".into()), Some("high".into()))]);
+            assert!(c.efforts().is_empty());
+            assert_eq!(c.options.effort.as_deref(), Some("high"));
+            c.apply(Happened::Effort(Some("low".into())));
+            c.apply(Happened::Ready);
+            assert!(c.prompt("first task"));
+            c.apply(catalog(vec![model("b", &["low", "high"]), model("a", &[])]));
+            assert_eq!(c.options.model.as_deref(), Some("b"));
+            assert_eq!(c.effort_in_use(), Some("high"));
+            assert_eq!(c.phase, Phase::Working);
+        }
     }
 }

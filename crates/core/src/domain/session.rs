@@ -2,7 +2,7 @@
 //! tools it used and what it asks. None of it is proof evidence. Pure rules.
 
 use crate::domain::{
-    agent::{Activity, clean},
+    agent::{Activity, Agent, clean},
     commands::unseen,
     prompt,
 };
@@ -118,7 +118,7 @@ pub struct Options {
 pub struct Model {
     pub id: String,
     pub name: String,
-    /// The efforts it takes; empty when it takes none.
+    /// The levels advertised for this model. ACP reports them only for the active model.
     pub efforts: Vec<String>,
 }
 
@@ -334,12 +334,20 @@ impl Conversation {
     /// Older Claude sessions can take explicit choices without reporting a catalog.
     pub fn tune(
         &mut self,
+        agent: Agent,
         model: Option<String>,
         effort: Option<String>,
     ) -> (Option<String>, Option<String>) {
-        if self.phase == Phase::Over {
+        if self.phase == Phase::Over || (self.models.is_empty() && agent != Agent::ClaudeCode) {
             return (None, None);
         }
+        // Only ACP lacks the target's levels until it switches models. Forward an
+        // explicit pair for the adapter to check, never infer a level from the old model.
+        let switching = matches!(agent, Agent::OpenCode | Agent::Antigravity)
+            && model
+                .as_ref()
+                .zip(self.models.first())
+                .is_some_and(|(id, active)| *id != active.id);
         if let Some(id) = &model {
             if !self.models.is_empty() && !self.models.iter().any(|m| m.id == *id) {
                 return (None, None);
@@ -349,8 +357,8 @@ impl Conversation {
                 self.check_effort();
             }
         }
-        let effort =
-            effort.filter(|level| self.models.is_empty() || self.efforts().contains(level));
+        let effort = effort
+            .filter(|level| switching || self.models.is_empty() || self.efforts().contains(level));
         if let Some(level) = &effort {
             self.options.effort = Some(level.clone());
             self.effort = None;
@@ -537,6 +545,10 @@ impl Conversation {
             return;
         }
         match happened {
+            // A process can report its launch settings after the initial catalog
+            // has already triggered a choice for the first prompt.
+            Happened::Effort(_)
+                if self.phase == Phase::Starting && self.options.effort.is_some() => {}
             Happened::Effort(effort) => {
                 self.effort = effort
                     .filter(|e| self.models.is_empty() || self.efforts().contains(e))
@@ -851,14 +863,14 @@ mod tests {
         assert!(c.prompt("work"));
         assert!(c.queue("later"));
         let entries = c.entries.clone();
-        c.tune(None, Some("low".into()));
+        c.tune(Agent::Codex, None, Some("low".into()));
         c.apply(Happened::Effort(Some("high".into())));
         assert_eq!(c.effort_in_use(), Some("high"));
-        let sent = c.tune(Some("default".into()), None);
+        let sent = c.tune(Agent::Codex, Some("default".into()), None);
         assert_eq!(sent, (Some("default".into()), None));
         assert_eq!(c.effort_in_use(), Some("low"));
         assert_eq!(c.options.effort.as_deref(), Some("low"));
-        c.tune(Some("plain".into()), None);
+        c.tune(Agent::Codex, Some("plain".into()), None);
         assert!(c.efforts().is_empty());
         assert_eq!(c.effort_in_use(), None);
         assert_eq!(c.options.effort, None);
@@ -870,19 +882,70 @@ mod tests {
     }
 
     #[test]
+    fn chat_controls_acp_checks_only_the_active_models_levels() {
+        for agent in [Agent::OpenCode, Agent::Antigravity] {
+            let mut c = ready();
+            c.apply(catalog());
+            let high = Some("high".to_string());
+            let target = Some("plain".to_string());
+            assert_eq!(
+                c.tune(agent, Some("unknown".into()), high.clone()),
+                (None, None)
+            );
+            assert_eq!(
+                c.tune(agent, Some("first".into()), Some("invalid".into())),
+                (Some("first".into()), None)
+            );
+            assert_eq!(
+                c.tune(agent, target.clone(), high.clone()),
+                (target.clone(), high.clone())
+            );
+            assert_eq!(c.options.effort, high);
+            assert!(c.efforts().is_empty());
+            c.apply(Happened::Refused {
+                model: false,
+                effort: true,
+                why: "unsupported".into(),
+            });
+            assert_eq!(c.options.model, target);
+            assert_eq!(c.options.effort, None);
+            assert_eq!(c.tune(agent, None, high), (None, None));
+        }
+    }
+
+    #[test]
+    fn chat_controls_initial_effort_does_not_override_the_first_prompt() {
+        let mut c = Conversation::default();
+        c.apply(catalog());
+        c.tune(Agent::Codex, None, Some("high".into()));
+        c.apply(Happened::Effort(Some("low".into())));
+        c.apply(Happened::Ready);
+        assert!(c.prompt("first"));
+        assert_eq!(c.effort_in_use(), Some("high"));
+        c.apply(Happened::Effort(Some("low".into())));
+        assert_eq!(c.effort_in_use(), Some("low"));
+    }
+
+    #[test]
     fn chat_controls_recheck_remembered_choices_and_refusals() {
         let mut c = Conversation::default();
         c.apply(catalog());
         assert_eq!(
-            c.tune(Some("gone".into()), Some("high".into())),
+            c.tune(Agent::Codex, Some("gone".into()), Some("high".into())),
             (None, None)
         );
         assert_eq!(
-            c.tune(Some("default".into()), Some("high".into())),
+            c.tune(Agent::Codex, Some("default".into()), Some("high".into())),
             (Some("default".into()), None)
         );
-        assert_eq!(c.tune(None, Some("high".into())), (None, None));
-        assert_eq!(c.tune(None, Some("low".into())), (None, Some("low".into())));
+        assert_eq!(
+            c.tune(Agent::Codex, None, Some("high".into())),
+            (None, None)
+        );
+        assert_eq!(
+            c.tune(Agent::Codex, None, Some("low".into())),
+            (None, Some("low".into()))
+        );
         assert_eq!(c.options.model.as_deref(), Some("default"));
         c.apply(Happened::Refused {
             model: false,
@@ -898,7 +961,10 @@ mod tests {
         assert_eq!(c.options.model, None);
         assert_eq!(c.model_in_use(), None);
         c.apply(Happened::Failed("over".into()));
-        assert_eq!(c.tune(Some("first".into()), None), (None, None));
+        assert_eq!(
+            c.tune(Agent::Codex, Some("first".into()), None),
+            (None, None)
+        );
     }
 
     #[test]
