@@ -113,6 +113,8 @@ pub(super) enum Ask {
     Stop(u64),
     /// With the folder that asks, to include what it inherits.
     List(Option<PathBuf>),
+    /// Prune what was declared in this folder, which was removed.
+    Forget(PathBuf),
 }
 
 fn decode_ask(value: &Value, supports_args: bool) -> Option<Ask> {
@@ -146,6 +148,7 @@ fn decode_ask(value: &Value, supports_args: bool) -> Option<Ask> {
         },
         "stop" => Ask::Stop(value["id"].as_u64()?),
         "list" => Ask::List(folder()),
+        "forget" => Ask::Forget(folder()?),
         _ => return None,
     })
 }

@@ -73,8 +73,11 @@ impl Commands {
         let unreadable = unreadable
             .filter(|e| e.kind() != io::ErrorKind::InvalidData)
             .map(|e| format!("cannot read the declared commands: {e}"));
+        let mut queue = queue(stored, grants);
+        // What a folder removed meanwhile declared; the next save drops it from the store.
+        queue.forget_gone(|folder| matches!(folder.try_exists(), Ok(false)));
         Self {
-            queue: queue(stored, grants).with_once_seed(
+            queue: queue.with_once_seed(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -309,6 +312,10 @@ impl Service {
         if self.sender(&(list.to_owned(), from)).is_none() {
             return done(Err(Refused::UnknownSender));
         }
+        // Housekeeping, also while declared commands are switched off.
+        if let Ask::Forget(folder) = ask {
+            return self.forget_commands(&folder);
+        }
         if !allowed(AiFeature::Commands) {
             return done(Err(Refused::CommandsOff));
         }
@@ -412,7 +419,24 @@ impl Service {
                 }
                 encode_entries("command", &entries, self.commands.limit)
             }
+            Ask::Forget(_) => unreachable!("answered above"),
         }
+    }
+
+    /// Prunes what was declared in a folder that was removed. One that is still there keeps
+    /// everything: any program of a terminal can ask this.
+    fn forget_commands(&mut self, folder: &Path) -> Value {
+        let (mut forgotten, mut kept) = (Vec::new(), 0);
+        if matches!(folder.try_exists(), Ok(false)) {
+            (forgotten, kept) = self.commands.queue.forget_under(folder);
+        }
+        for id in &forgotten {
+            self.commands.used.remove(id);
+        }
+        if !forgotten.is_empty() {
+            self.save_commands();
+        }
+        json!({"is": "command", "forgotten": forgotten.len(), "kept": kept})
     }
 
     /// What the user did in a window.

@@ -444,6 +444,52 @@ fn a_full_list_forgets_a_removed_worktree_whose_yes_the_repository_keeps() {
 }
 
 #[test]
+fn a_removed_folder_loses_its_commands_and_no_others_or_the_repository_yes() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let id = granted(&mut queue);
+    let under = queue.declare(&w.join("sub"), "lint", "l", false).unwrap();
+    let elsewhere = queue.declare(Path::new(X), "lint", "l", false).unwrap();
+    let beside = Path::new(W).with_file_name("w-beside");
+    let beside = queue.declare(&beside, "lint", "l", false).unwrap();
+    assert_eq!(queue.forget_under(w), (vec![id, under], 0));
+    assert!(queue.declaration(elsewhere).is_some());
+    assert!(queue.declaration(beside).is_some());
+    assert!(queue.cover(Path::new(X), "test", &place()));
+}
+
+#[test]
+fn a_queued_or_running_command_of_a_removed_folder_is_kept_and_counted() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let running = approved(&mut queue, "build", "b");
+    let waiting = approved(&mut queue, "test", "t");
+    let idle = approved(&mut queue, "lint", "l");
+    queue.request(w, "build", None).unwrap();
+    queue.start();
+    queue.request(w, "test", None).unwrap();
+    assert_eq!(queue.forget_under(w), (vec![idle], 2));
+    assert!(queue.run(running).is_some() && queue.run(waiting).is_some());
+    assert!(queue.declaration(running).is_some() && queue.declaration(waiting).is_some());
+}
+
+#[test]
+fn a_gone_folder_loses_only_what_can_be_had_again() {
+    let mut queue = Queue::default();
+    let w = Path::new(W);
+    let kept_by_repository = granted(&mut queue);
+    let unapproved = queue.declare(w, "lint", "l", false).unwrap();
+    let only_here = approved(&mut queue, "build", "b");
+    let elsewhere = queue.declare(Path::new(X), "lint", "l", false).unwrap();
+    assert_eq!(
+        queue.forget_gone(|folder| folder == w),
+        vec![kept_by_repository, unapproved]
+    );
+    assert!(queue.declaration(only_here).is_some());
+    assert!(queue.declaration(elsewhere).is_some());
+}
+
+#[test]
 fn a_category_is_independent_of_the_label_and_several_commands_share_one() {
     let mut queue = Queue::default();
     let w = Path::new(W);
