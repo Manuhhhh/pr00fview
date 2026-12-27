@@ -440,13 +440,29 @@ impl Conversation {
         self.together().or_else(|| Some(self.queued.remove(0)))
     }
 
-    /// Hands what is queued to the turn under way, as the one prompt it then shows.
-    pub fn steer(&mut self) -> Option<String> {
-        if self.phase != Phase::Working || self.stopping {
-            return None;
+    /// Neither a prompt nor a service notice can answer a question or permission.
+    pub fn can_steer(&self) -> bool {
+        self.phase == Phase::Working && !self.stopping && !self.compacting && self.asks.is_empty()
+    }
+
+    /// Reserve the next batch until the agent acknowledges it. It can no longer be edited.
+    pub fn take_steer(&mut self) -> Option<String> {
+        if self.can_steer() {
+            self.together()
+        } else {
+            None
         }
-        let text = self.together()?;
-        self.push(Entry::Prompt(text.clone()));
+    }
+
+    /// Acceptance can arrive after the turn ends. It never starts another turn.
+    pub fn record_steer(&mut self, text: String) {
+        self.push(Entry::Prompt(text));
+    }
+
+    /// Hands what is queued to an agent that accepts it immediately.
+    pub fn steer(&mut self) -> Option<String> {
+        let text = self.take_steer()?;
+        self.record_steer(text.clone());
         Some(text)
     }
 
@@ -466,7 +482,7 @@ impl Conversation {
     pub fn runs_command(&self) -> bool {
         self.entries.iter().any(|entry| {
             matches!(entry, Entry::Tool { title, state: ToolState::Running, .. }
-                if title.starts_with("Bash"))
+                if title == "Bash" || title.starts_with("Bash · ") || title.starts_with("Bash\n"))
         })
     }
 
@@ -1292,6 +1308,40 @@ mod tests {
         }
         assert_eq!(conversation.grant(), [(1, "once".to_owned())]);
         assert_eq!(conversation.asks[0].id, 2);
+    }
+
+    #[test]
+    fn steering_waits_for_an_answer_and_keeps_the_queue_intact() {
+        let mut c = Conversation::default();
+        c.apply(Happened::Ready);
+        assert!(c.prompt("go"));
+        c.apply(Happened::Asked(ask()));
+        assert!(c.queue("later"));
+        assert_eq!(c.steer(), None);
+        assert_eq!(c.queued, ["later"]);
+        c.apply(Happened::Withdrawn(ask().id));
+        assert_eq!(c.steer().as_deref(), Some("later"));
+    }
+
+    #[test]
+    fn a_late_acknowledgement_records_only_the_reserved_batch() {
+        let mut c = ready();
+        assert!(c.prompt("go"));
+        for text in ["one", "two", "/compact", "three"] {
+            assert!(c.queue(text));
+        }
+        c.apply(Happened::Compacting(true));
+        assert_eq!(c.take_steer(), None);
+        c.apply(Happened::Compacting(false));
+        let batch = c.take_steer().unwrap();
+        c.reclaim();
+        assert_eq!(c.reclaimed, ["three"]);
+        assert_eq!(c.entries, [Entry::Prompt("go".into())]);
+        c.apply(Happened::Stopped { why: None });
+        c.record_steer(batch);
+        assert_eq!(c.phase, Phase::Ready);
+        assert_eq!(c.entries.last(), Some(&Entry::Prompt("one\ntwo".into())));
+        assert_eq!(c.next_queued().as_deref(), Some("/compact"));
     }
 
     #[test]
