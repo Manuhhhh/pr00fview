@@ -5380,3 +5380,32 @@ fn a_press_anywhere_over_the_chat_box_places_the_caret_and_a_drag_selects() {
         assert_eq!(selected(cx), 0..11);
     });
 }
+
+#[test]
+fn restore_chats_uses_the_saved_profile_even_for_legacy_opencode_tabs() {
+    for agent in Agent::ALL {
+        with_view(move |v, cx| {
+            let host = FakeHost::default();
+            let (mut list, [(_, tab), _]) = stored_chat();
+            list.sessions.set_integrated_agent(tab, agent);
+            list.sessions.set_conversation(tab, Some("abc".into()));
+            v.adopt_terminals(list, Box::new(host.clone()), cx);
+            host.asked();
+            host.answer([Update::Link(Link::Connected), Update::Snapshot(vec![])]);
+            v.poll_terminals(cx);
+            assert!(
+                host.asked()
+                    .contains(&Command::Agent(AgentCommand::StartProfile {
+                        tab,
+                        cwd: "/w/api".into(),
+                        agent,
+                        first: None,
+                        resume: Some(Resume {
+                            session: "abc".into(),
+                            worker: false
+                        }),
+                    }))
+            );
+        });
+    }
+}

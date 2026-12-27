@@ -5,7 +5,7 @@ use pr00fview_core::domain::session::{Ask, Choice, Happened, MAX_ASKS, Model, Sl
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-pub(super) const ARGS: &[&str] = &["--mode", "rpc", "--no-session"];
+pub(super) const ARGS: &[&str] = &["--mode", "rpc"];
 
 #[derive(Default)]
 struct Discovery {
@@ -101,6 +101,7 @@ fn ready(out: &mut Vec<Action>) {
 #[derive(Default)]
 pub(super) struct Pi {
     initializing: bool,
+    session: Option<String>,
     discovery: Option<Discovery>,
     models: Vec<PiModel>,
     current: Option<String>,
@@ -128,11 +129,49 @@ pub(super) struct Pi {
     forking: bool,
 }
 
+fn recalled(index: usize, item: &Value) -> Option<Happened> {
+    let content = &item["content"];
+    match item["role"].as_str()? {
+        "user" => Some(Happened::Recalled(super::history_text(content))),
+        "assistant" => {
+            let text = super::history_text(content);
+            (!text.is_empty()).then(|| Happened::Said {
+                message: format!("history-{index}"),
+                text,
+            })
+        }
+        "toolResult" => Some(Happened::Tool {
+            id: item["toolCallId"].as_str()?.into(),
+            title: item["toolName"].as_str().map(str::to_owned),
+            state: item["isError"].as_bool().map(|failed| {
+                if failed {
+                    ToolState::Failed
+                } else {
+                    ToolState::Done
+                }
+            }),
+        }),
+        _ => None,
+    }
+}
+
 fn cancelled(id: &str) -> Action {
     Action::Send(json!({"type":"extension_ui_response","id":id,"cancelled":true}))
 }
 
 impl Pi {
+    pub(super) fn new(resume: Option<&str>) -> Self {
+        Self {
+            session: resume.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    fn initialize(&mut self, out: &mut Vec<Action>) {
+        self.initializing = true;
+        out.push(Action::Send(json!({"id":"init","type":"get_state"})));
+    }
+
     fn start(&mut self, data: &Value, out: &mut Vec<Action>) {
         // Older bridges acknowledge get_state with no session data and only
         // accept prompts from here on.
@@ -353,11 +392,49 @@ impl Pi {
                 .to_owned()
         };
         match frame["command"].as_str() {
+            Some("switch_session") if frame["id"] == "restore" => {
+                if !success {
+                    return Err(error());
+                }
+                if data["cancelled"] == true {
+                    return Err("Pi cancelled session restore".into());
+                }
+                out.push(Action::Send(json!({"id":"history","type":"get_messages"})));
+            }
+            Some("get_messages") if frame["id"] == "history" => {
+                if !success {
+                    return Err(error());
+                }
+                let messages = data["messages"]
+                    .as_array()
+                    .ok_or("Missing Pi session history")?;
+                for (index, item) in messages.iter().enumerate() {
+                    if let Some(event) = recalled(index, item) {
+                        out.push(Action::Tell(event));
+                    }
+                }
+                self.initialize(out);
+            }
+            Some("get_state") if frame["id"] == "branch" => {
+                if !success {
+                    return Err(error());
+                }
+                let path = data["sessionFile"]
+                    .as_str()
+                    .ok_or("Pi did not return the forked session")?;
+                self.session = Some(path.into());
+                out.push(Action::Tell(Happened::Session(path.into())));
+            }
             Some("get_state") if self.initializing && frame["id"] == "init" => {
                 self.initializing = false;
                 if !success {
                     return Err(error());
                 }
+                let path = data["sessionFile"].as_str();
+                if self.session.is_some() && self.session.as_deref() != path {
+                    return Err("Pi returned a different session".into());
+                }
+                self.session = path.map(str::to_owned);
                 self.start(data, out);
             }
             Some("get_state") if frame["id"] == "ready" => {
@@ -426,6 +503,9 @@ impl Pi {
                     Ok(())
                 };
                 if done.is_ok() {
+                    if self.session.is_some() {
+                        out.push(Action::Send(json!({"id":"branch","type":"get_state"})));
+                    }
                     // The new branch takes the model and level it had then: set ours again.
                     self.tune.model = self.tune.model.take().or_else(|| self.current.take());
                     self.tune.effort = self.tune.effort.take().or_else(|| self.effort.clone());
@@ -526,13 +606,7 @@ impl Pi {
             }
             Some("message_end") if message["role"] == "assistant" => {
                 // Pi repeats the final text in the message. Some responses have no deltas.
-                let text: String = message["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|block| block["type"] == "text")
-                    .filter_map(|block| block["text"].as_str())
-                    .collect();
+                let text = super::history_text(&message["content"]);
                 if let Some(rest) = text.get(self.streamed..) {
                     self.say(rest, out);
                 }
@@ -588,12 +662,21 @@ impl Pi {
 }
 
 impl Protocol for Pi {
+    fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String> {
         let mut out = Vec::new();
         match input {
             Input::Start(_) => {
-                self.initializing = true;
-                out.push(Action::Send(json!({"id":"init","type":"get_state"})));
+                if let Some(path) = &self.session {
+                    out.push(Action::Send(
+                        json!({"id":"restore","type":"switch_session","sessionPath":path}),
+                    ));
+                } else {
+                    self.initialize(&mut out);
+                }
             }
             Input::Prompt(text) => self.waiting = Some(text),
             Input::Steer(text)
@@ -664,6 +747,20 @@ mod tests {
             pi,
             json!({"type":"response","id":id,"command":command,"success":true,"data":data}),
         )
+    }
+
+    #[test]
+    fn restore_chats_never_continues_a_cancelled_pi_switch() {
+        let mut pi = Pi::new(Some("/saved.jsonl"));
+        let sent = pi.handle(Input::Start(Default::default())).unwrap();
+        assert!(matches!(&sent[..], [Action::Send(v)] if v["sessionPath"] == "/saved.jsonl"));
+        let cancelled = json!({"type":"response","id":"restore","command":"switch_session",
+            "success":true,"data":{"cancelled":true}});
+        assert!(
+            pi.handle(Input::Frame(cancelled))
+                .unwrap_err()
+                .contains("cancelled")
+        );
     }
 
     fn discover(pi: &mut Pi) {

@@ -292,6 +292,8 @@ mod tests {
         for agent in Agent::ALL {
             let tab = list.sessions.open_tab(id).unwrap();
             list.sessions.set_integrated_agent(tab, agent);
+            list.sessions
+                .set_conversation(tab, Some(format!("session-{tab}")));
         }
         list.visible = Some(id);
         store.save(&list).unwrap();

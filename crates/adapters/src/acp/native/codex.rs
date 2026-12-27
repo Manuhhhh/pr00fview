@@ -14,6 +14,7 @@ pub(super) const ARGS: &[&str] = &["app-server"];
 pub(super) struct Codex {
     cwd: PathBuf,
     thread: String,
+    resume: Option<String>,
     request: u64,
     pending: Option<(u64, &'static str)>,
     // A steer reply can follow turn/completed. Keep the expected turn until
@@ -127,7 +128,20 @@ impl Approval {
     }
 }
 
+impl Codex {
+    pub(super) fn new(resume: Option<&str>) -> Self {
+        Self {
+            resume: resume.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+}
+
 impl Protocol for Codex {
+    fn session(&self) -> Option<&str> {
+        (!self.thread.is_empty()).then_some(&self.thread)
+    }
+
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String> {
         match input {
             Input::Start(cwd) => {
@@ -508,27 +522,42 @@ impl Codex {
         let result = v.get("result").ok_or("Missing Codex response")?;
         match method {
             "initialize" => {
-                let options = json!({
+                let mut options = json!({
                     "cwd": self.cwd,
                     "approvalPolicy": "on-request",
                     "approvalsReviewer": "user",
                     "sandbox": "workspace-write"
                 });
+                let method = if let Some(id) = &self.resume {
+                    options["threadId"] = json!(id);
+                    "thread/resume"
+                } else {
+                    "thread/start"
+                };
                 Ok(vec![
                     Action::Send(json!({"method":"initialized","params":{}})),
-                    self.call("thread/start", options),
+                    self.call(method, options),
                 ])
             }
-            "thread/start" => {
+            "thread/start" | "thread/resume" => {
                 self.thread = identifier(&result["thread"])?.to_owned();
                 self.reverts = result["thread"]["historyMode"] == "paginated";
+                let mut out = Vec::new();
+                if let Some(id) = self.resume.take() {
+                    if id != self.thread {
+                        return Err("Codex returned a different thread".into());
+                    }
+                    out.extend(history(&result["thread"], self.reverts));
+                }
                 // Older peers may return only a thread id, without model metadata.
                 if result.get("model").is_none() && result.get("modelProvider").is_none() {
-                    return Ok(Self::ready().into());
+                    out.extend(Self::ready());
+                    return Ok(out);
                 }
                 self.initial.model = nonempty(&result["model"]).map(str::to_owned);
                 self.initial.effort = nonempty(&result["reasoningEffort"]).map(str::to_owned);
-                Ok(vec![self.call("model/list", json!({}))])
+                out.push(self.call("model/list", json!({})));
+                Ok(out)
             }
             "turn/start" => self.started(&result["turn"]),
             _ => Ok(vec![]),
@@ -591,6 +620,28 @@ impl Codex {
         }
         Ok(turn.item(method, p).map(Action::Tell).into_iter().collect())
     }
+}
+
+/// Reuse the live decoder for completed messages and tools. A turn may
+/// contain several user inputs, but only its first one is a rewind point.
+fn history(thread: &Value, reverts: bool) -> Vec<Action> {
+    let mut out = Vec::new();
+    for turn in thread["turns"].as_array().into_iter().flatten() {
+        let mut checkpoint = nonempty(&turn["id"]).filter(|_| reverts);
+        let mut decoder = Turn::default();
+        for item in turn["items"].as_array().into_iter().flatten() {
+            if item["type"] == "userMessage" {
+                let text = super::history_text(&item["content"]);
+                out.push(Action::Tell(Happened::Recalled(text)));
+                if let Some(id) = checkpoint.take() {
+                    out.push(Action::Tell(Happened::Checkpoint(id.into())));
+                }
+            } else if let Some(event) = decoder.decode_item(item, true) {
+                out.push(Action::Tell(event));
+            }
+        }
+    }
+    out
 }
 
 fn identifier(value: &Value) -> Result<&str, String> {
@@ -666,7 +717,10 @@ impl Turn {
             "item/completed" => true,
             _ => return None,
         };
-        let item = &p["item"];
+        self.decode_item(&p["item"], done)
+    }
+
+    fn decode_item(&mut self, item: &Value, done: bool) -> Option<Happened> {
         let id = item["id"].as_str()?.to_owned();
         let title = match item["type"].as_str()? {
             "agentMessage" => {

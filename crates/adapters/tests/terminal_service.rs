@@ -3227,8 +3227,15 @@ if os.path.basename(__file__) == "codex":
     send({"id": init["id"], "result": {}})
     assert receive()["method"] == "initialized"
     start = receive()
-    assert start["method"] == "thread/start"
-    send({"id": start["id"], "result": {"thread": {"id": "th", "historyMode": "paginated"},
+    thread = {"id": "th", "historyMode": "paginated"}
+    if start["method"] == "thread/resume":
+        assert start["params"]["threadId"] == "th"
+        thread["turns"] = [{"id":"old", "items":[
+            {"type":"userMessage","content":[{"type":"text","text":"hello"}]},
+            {"type":"agentMessage","id":"previous","text":"done: hello"}]}]
+    else:
+        assert start["method"] == "thread/start"
+    send({"id": start["id"], "result": {"thread": thread,
                                        "model": "swift",
                                        "reasoningEffort": "low"}})
     while True:
@@ -3337,11 +3344,19 @@ if os.path.basename(__file__) == "claude":
 if os.path.basename(__file__) == "pi":
     models = [{"provider": "local", "id": "swift", "name": "Swift", "reasoning": True},
               {"provider": "lab", "id": "atlas", "name": "Atlas", "reasoning": True}]
-    state = {"model": models[0], "thinkingLevel": "low"}
+    state = {"model": models[0], "thinkingLevel": "low", "sessionFile": "/tmp/pi-test.jsonl"}
     def ok(command, data=None):
         send({"type": "response", "id": command["id"], "command": command["type"],
               "success": True, "data": data or {}})
     start = receive()
+    if start["type"] == "switch_session":
+        assert start["sessionPath"] == state["sessionFile"]
+        ok(start, {"cancelled": False})
+        history = receive()
+        assert history["type"] == "get_messages"
+        ok(history, {"messages":[{"role":"user","content":"hello"},
+            {"role":"assistant","content":[{"type":"text","text":"done: hello"}]}]})
+        start = receive()
     assert start["type"] == "get_state"
     ok(start, state)
     asked = []
@@ -3424,10 +3439,15 @@ while True:
     message = receive()
     method, ident = message.get("method"), message.get("id")
     if method == "initialize":
-        result = {"protocolVersion": 1, "agentCapabilities": {}}
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
         if os.path.exists(os.path.join(folder, "steering")):
             result["_meta"] = {"steering": {"supported": True}}
         send({"id": ident, "result": result})
+    elif method == "session/load":
+        assert message["params"]["sessionId"] == "s1"
+        update({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}})
+        say("done: hello")
+        send({"id": ident, "result": {"configOptions": config}})
     elif method == "session/new":
         send({"id": ident, "result": {"sessionId": "s1", "configOptions": config}})
         update({"sessionUpdate": "available_commands_update", "availableCommands": [inspect]})
@@ -3727,7 +3747,7 @@ fn integrated_profiles_launch_their_own_program_and_send_the_first_prompt_once()
         ),
         (Agent::Codex, "codex", vec!["app-server"]),
         (Agent::Antigravity, "agy", vec!["acp"]),
-        (Agent::Pi, "pi", vec!["--mode", "rpc", "--no-session"]),
+        (Agent::Pi, "pi", vec!["--mode", "rpc"]),
         (Agent::OpenCode, "opencode", vec!["acp"]),
     ] {
         let sandbox = Sandbox::new().with_fake_acp();
@@ -4510,6 +4530,23 @@ fn native_profiles_never_send_a_prompt_to_an_old_adapter_service() {
     );
 }
 
+#[test]
+fn restore_chats_never_sends_a_saved_profile_to_a_claude_only_resume_service() {
+    unsupported_agent(
+        br#"{"welcome":2,"acp":true,"acp_profiles":true,"agent_resume":true}"#,
+        AgentCommand::StartProfile {
+            tab: 1,
+            cwd: "/w".into(),
+            agent: Agent::OpenCode,
+            first: None,
+            resume: Some(Resume {
+                session: "saved".into(),
+                worker: false,
+            }),
+        },
+    );
+}
+
 fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
     let sandbox = Sandbox::new();
     let folder = sandbox.socket().parent().unwrap().to_path_buf();
@@ -4532,16 +4569,23 @@ fn unsupported_agent(welcome: &'static [u8], action: AgentCommand) {
         std::iter::from_fn(|| read(&mut stream)).collect::<Vec<_>>()
     });
     let (_, host) = sandbox.window("c");
+    let restoring = matches!(
+        &action,
+        AgentCommand::StartProfile {
+            resume: Some(_),
+            ..
+        }
+    );
     agent(&host, action);
     let mut seen = Seen::default();
     seen.until(&host, "the refusal", |s| {
         s.state(1) == Some(TabState::Interrupted)
     });
-    assert!(
-        seen.updates
-            .iter()
-            .any(|u| matches!(u, Update::Failed(Fault::NoIntegratedAgents)))
-    );
+    assert!(seen.updates.iter().any(|u| if restoring {
+        matches!(u, Update::Failed(Fault::Service(why)) if why.contains("older"))
+    } else {
+        matches!(u, Update::Failed(Fault::NoIntegratedAgents))
+    }));
     drop(host);
     assert!(older.join().unwrap().iter().all(|m| !m.contains("agent")));
 }
@@ -5809,4 +5853,47 @@ fn command_once_is_visible_to_the_window_but_never_listed_or_reusable() {
     );
     agents::stop_command(&me, next).unwrap();
     assert!(agents::once_status(&me, next).unwrap().is_empty());
+}
+
+#[test]
+fn restore_chats_continues_the_announced_session_without_replaying_a_prompt() {
+    for profile in [Agent::Codex, Agent::Pi, Agent::OpenCode, Agent::Antigravity] {
+        let sandbox = Sandbox::new().with_fake_acp();
+        let (_, host) = sandbox.window("original");
+        sandbox.start_profile(&host, 1, profile, Some("hello"));
+        let mut seen = Seen::default();
+        seen.first_reply(&host, 1);
+        let session = seen
+            .updates
+            .iter()
+            .find_map(|update| match update {
+                Update::Resumable(1, Some(id)) => Some(id.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no session for {profile:?}"));
+
+        let (_, reopened) = sandbox.window("reopened");
+        reopened.send(Command::Show(Some(1)));
+        agent(
+            &reopened,
+            AgentCommand::StartProfile {
+                tab: 1,
+                cwd: sandbox.work(),
+                agent: profile,
+                first: None,
+                resume: Some(Resume {
+                    session,
+                    worker: false,
+                }),
+            },
+        );
+        let mut restored = Seen::default();
+        let chat = restored.first_reply(&reopened, 1);
+        assert_eq!(chat.entries[0], Entry::Prompt("hello".into()));
+        assert_eq!(said(chat), ["done: hello"]);
+        prompt(&reopened, "next");
+        restored.reaches(&reopened, "continued conversation", |c| {
+            c.phase == Phase::Ready && said(c) == ["done: hello", "done: next"]
+        });
+    }
 }

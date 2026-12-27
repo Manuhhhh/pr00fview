@@ -90,7 +90,7 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
 At start Pr00fview asks GitHub for the latest release. When it is newer, the header offers
 **Update**, then **Restart**. Restart asks first: it also ends the service of your terminals, so
 the new version serves them, and with it every terminal, agent and running command of every
-window; of the integrated chats only those of Claude Code [come back](#restored-chats). It puts the release's AppImage, or on Windows its two programs, in
+window. Saved integrated chats [can come back](#restored-chats). It puts the release's AppImage, or on Windows its two programs, in
 the place of the ones in use, only if `SHA256SUMS.sig` was made with a key listed in
 [`ci/release-signers`](ci/release-signers) and each file matches the sums. It needs `curl` and
 `ssh-keygen`; Windows has both unless its OpenSSH Client was removed. A service from a version
@@ -567,7 +567,9 @@ Every integrated chat takes files with its next prompt: **+** picks them, and **
 Integrated agents can coordinate [workers](#agents-that-coordinate) and run declared commands as terminal agents do, asking the permissions their CLI asks. **Parallel planning** is a switch under their box; its instruction goes with your next prompt, out of sight, and a worker's report reaches them as described above, during their turn or once they are idle.
 
 <a id="restored-chats"></a>
-Integrated chats of **Claude Code** come back after you close and reopen Pr00fview, also after a reboot: each tab shows its history and your next prompt continues the same conversation. While the terminal service is still up, the chat simply goes on where it was. A tab you closed, or a conversation cleared with `/new` or `/clear`, does not come back, and a chat that never got a prompt has nothing to restore. If the folder is gone or Claude Code cannot start, the tab stays and says why; if its saved transcript is gone, the chat says so. A restored worker still asks for edits even when **Accept edits** is on globally. **YOLO** covers it while enabled. The service keeps a private marker for each integrated worker tab under `pr00fview/worker-tabs` in your state folder so this also works with older windows. Closing the tab removes the marker. Codex, Pi, OpenCode and Antigravity chats are not restored.
+Integrated chats can come back when you reopen Pr00fview, even after a reboot. **Claude Code** and **Codex** resume by conversation or thread ID. **Pi** now saves its own sessions and Pr00fview remembers the session file path. **OpenCode** and **Antigravity** can resume when their ACP server advertises session loading. Each tab shows the history the agent returns and your next prompt continues that conversation. Pr00fview saves the ID or path with the tab, so keep the agent’s own history files.
+
+While the terminal service is still up, the chat simply goes on where it was. A tab you closed, or a conversation cleared with `/new` or `/clear`, does not come back, and a chat that never got a prompt has nothing to restore. If the folder is gone or the agent cannot start, the tab stays and says why; if the saved Claude Code transcript is gone, the chat says so. A restored worker still asks for edits even when **Accept edits** is on globally. **YOLO** covers it while enabled. The service keeps a private marker for each integrated worker tab under `pr00fview/worker-tabs` in your state folder so this also works with older windows. Closing the tab removes the marker.
 
 The level chosen under **Permissions**, **YOLO** included, and **Parallel planning** are remembered across new chats and restarts. While no window is open nothing is allowed; the next one brings the choice back. The chat saves model and effort separately for each agent and checks them against the catalog the agent reports. A resumed Claude Code conversation keeps its own model and effort.
 
@@ -580,7 +582,7 @@ What Pr00fview itself writes to the agent, such as a worker's report or the para
 | Claude Code | `claude --print` with streaming JSON in both directions | [Claude Code CLI](https://code.claude.com/docs/en/cli-reference). Use trusted folders. Print mode skips the interactive workspace trust prompt. |
 | Codex | `codex app-server` | [Codex CLI](https://github.com/openai/codex/tree/main/codex-rs/app-server) with app-server v2. Uses workspace writes and on-request review by the user. |
 | Antigravity | `agy acp` | [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) with ACP support |
-| Pi | `pi --mode rpc --no-session` | [Pi CLI](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md) with `agent_settled` support, tested with 1.11.0. |
+| Pi | `pi --mode rpc` | [Pi CLI](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md) with `agent_settled` support, tested with 1.11.0. |
 | OpenCode | `opencode acp` | [OpenCode](https://opencode.ai/docs/acp) |
 
 Sign in and configure permissions outside Pr00fview. Check the account and billing settings of each CLI. Pr00fview downloads nothing, handles no login and grants no ACP file or terminal capabilities. Agents run with your user permissions and can use their own tools.
@@ -589,7 +591,7 @@ Sign in and configure permissions outside Pr00fview. Check the account and billi
 - **A permission shows all of what it asks**, the command first, then its whole input, diffs, title and locations, with invisible or direction-changing characters spelled out. One that cannot be shown whole (over 32 KiB, or holding a picture, a sound or a terminal) is marked and can only be rejected.
 - **Closing the tab, or the agent ending, ends what it started**: its process group is asked to end and killed two seconds later (on Windows, only the agent itself).
 - What it says, "tests passed" included, is not proof evidence. Git is still the source of the changes you review.
-- The terminal service owns the process, so the session goes on with the window closed. Closing its tab ends it. Only the latest messages of a long conversation are kept. When the service ends, only chats of Claude Code [can be brought back](#restored-chats).
+- The terminal service owns the process, so the session goes on with the window closed. Closing its tab ends it. Only the latest messages of a long conversation are kept. When the service ends, saved chats [can be brought back](#restored-chats).
 - A chat can run the command queue, spawn workers, report and receive messages from other agents, but [notes](#notes-for-an-agent) cannot be sent to it. No chat provides per-turn diffs.
 - **If the selected program cannot be started**, for example because it is not installed, the tab gets a shell and the reason is shown. So does a stored agent tab started again with AI agents off.
 - An agent that closes its output or sends a line over 32 MiB is ended, and the conversation says why. Long names it sends are cut, and permissions beyond 16 waiting at once are refused.
