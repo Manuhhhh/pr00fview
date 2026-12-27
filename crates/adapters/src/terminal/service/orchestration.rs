@@ -148,9 +148,12 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
 pub(super) const PLAN: &str = " [Pr00fview] For each user goal until parallel planning is turned off, \
     first run pr00fview --agents task list and pr00fview --agents status. \
     Keep Tasks current even when using internal subagents. Reuse existing tasks. \
-    Check pr00fview --agents command list and use pr00fview --agents command run <label> \
-    whenever available so progress and results appear in Commands. Declare reusable commands \
-    with pr00fview --agents command set and respect user approval. Split substantial work into independent tasks with disjoint files, \
+    Send builds, tests, lint, installs, benchmarks and anything heavy or over about 30 s \
+    through the command queue, which runs them in turn to spare the machine: check \
+    pr00fview --agents command list, declare what is missing with \
+    pr00fview --agents command set, then pr00fview --agents command run <label> --wait, with a \
+    long tool timeout or in the background. Respect user approval. Quick things stay in your \
+    shell. Split substantial work into independent tasks with disjoint files, \
     clear deliverables and checks. Record dependencies by task number in titles and group \
     parallel waves with pr00fview --agents task add \"<title>\" --batch <wave>. \
     For approved work, launch ready, unclaimed tasks concurrently in separate worktrees \

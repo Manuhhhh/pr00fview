@@ -1,6 +1,7 @@
 //! `pr00fview --agents`: what an agent in a terminal learns about the others, how it
 //! writes to them, and how it opens, hears, checks and closes its workers. Its readers are
 //! programs, so it speaks English only. It also keeps the task list of a project. A check shows facts and stops nothing.
+use crate::command_wait::{self, Before};
 use pr00fview_core::{
     application::worktree_cleanup::{Kept, unused},
     domain::{
@@ -88,11 +89,16 @@ pub fn refused_without_ai() -> Option<i32> {
 }
 
 /// How agents are told to use declared commands.
-const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents command run \
-    <label>` so progress and results are visible in Commands. First check `pr00fview --agents \
-    command list`. Declare a new one with `command set` \
-    only if it will be reused; run one-off things outside it. Add `--kind \
-    build|run|lint|check|test` so that the button of that category lists it. Delete worktrees only with \
+const USE_COMMANDS: &str = "Builds, tests, lint, installs, benchmarks and anything heavy or over \
+    about 30 s go through the command queue, which runs them in turn to spare the machine and shows \
+    them in Commands; quick things stay in your shell. First check `pr00fview --agents command \
+    list`, declare what is missing with `pr00fview --agents command set`, adding `--kind \
+    build|run|lint|check|test` so that the button of that category lists it, then run \
+    `pr00fview --agents command run <label> --wait`: it waits its turn and until it ends, prints \
+    the outcome and the last log lines and exits with the command's exit code. It may take long, \
+    so give it a long tool timeout or run it in the background; ending the wait does not end the \
+    command. Leave out `--wait` for what stays up, such as a server. A new line runs only once the \
+    user approves it: tell them and go on with other work. Delete worktrees only with \
     `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or \
     `git worktree remove`.";
 
@@ -754,17 +760,55 @@ pub fn command_set(label: &str, line: &str, overrides: bool, kind: Option<Kind>)
     }
 }
 
-pub fn command_run(label: &str) -> i32 {
+pub fn command_run(label: &str, wait: bool) -> i32 {
     let env = std::env::vars_os().collect();
-    let done = command_folder()
-        .map_err(Error::Io)
-        .and_then(|folder| agents::run_command(&env, &folder, label));
+    let done = command_folder().map_err(Error::Io).and_then(|folder| {
+        // Looked at first: an earlier outcome is not that of this run.
+        let before = match wait {
+            true => Before::of(agents::listed(&env)?),
+            false => Before::default(),
+        };
+        Ok((agents::run_command(&env, &folder, label)?, before))
+    });
     match done {
-        Ok(id) => {
+        Ok((id, before)) if wait => wait_command(&env, id, &before),
+        Ok((id, _)) => {
             println!(
                 "Queued command {id}. Run pr00fview --agents command list to see how it goes."
             );
             0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// How often a waited command is looked at.
+const LOOK: Duration = Duration::from_millis(500);
+
+fn wait_command(env: &verify_core::terminal::Env, id: u64, before: &Before) -> i32 {
+    println!("Queued command {id}; waiting for it to end. Ending this wait does not stop it.");
+    let mut warned = false;
+    let mut first = true;
+    let list = || {
+        if !std::mem::take(&mut first) {
+            std::thread::sleep(LOOK);
+        }
+        agents::listed(env)
+    };
+    let ended = command_wait::wait(id, before, list, |entry| {
+        if !warned && entry.run.is_some_and(|run| run.overdue) {
+            warned = true;
+            println!(
+                "Command {id} takes longer than usual; it goes on. Stop it with pr00fview \
+                 --agents command stop {id} only if it is hung."
+            );
+        }
+    });
+    match ended {
+        Ok(ended) => {
+            let (said, code) = command_wait::outcome(id, &ended);
+            print!("{said}");
+            code
         }
         Err(e) => fail(&e),
     }
@@ -1288,11 +1332,12 @@ mod orchestration_tests {
         let told = brief("Do it.", "feat/x", None);
         assert!(told.contains("Always finish by reporting, also when you failed"));
         assert!(told.contains("pr00fview --agents report"));
-        assert!(told.contains("pr00fview --agents command run <label>"));
+        assert!(told.contains("pr00fview --agents command set"));
         assert!(told.contains("Before adding a task, read the list"));
         assert!(told.contains("pr00fview --agents task add"));
-        assert!(told.contains("visible in Commands"));
-        assert!(told.contains("only if it will be reused; run one-off things outside"));
+        assert!(told.contains("shows them in Commands"));
+        assert!(told.contains("heavy or over about 30 s go through the command queue"));
+        assert!(told.contains("command run <label> --wait"));
         assert!(told.contains("--kind build|run|lint|check|test"));
     }
 
