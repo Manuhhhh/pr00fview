@@ -4781,6 +4781,11 @@ fn a_removed_worktree_loses_its_commands_and_leaves_the_others_the_approval() {
         commands(s)[1].declaration.approved
     });
 
+    // A folder that is not absolute names nothing: every path starts with the empty one.
+    for folder in ["", "gone"] {
+        assert!(agents::forget_commands(&me, Path::new(folder)).is_err());
+    }
+    assert_eq!(agents::listed(&me).unwrap().len(), 3);
     // Nothing is pruned of a folder that is there.
     assert_eq!(agents::forget_commands(&me, &other).unwrap(), (0, 0));
     fs::remove_dir_all(&other).unwrap();
