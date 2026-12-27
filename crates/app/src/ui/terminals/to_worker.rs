@@ -11,6 +11,8 @@ pub(in crate::ui) struct ToWorker {
     /// It waits in the box of an integrated chat.
     pub chat: bool,
     pub choice: Answer,
+    /// Sent from the chat to stop its turn and go at once.
+    pub(super) now: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,7 @@ impl ReviewView {
             tab,
             text,
             chat,
+            now: false,
             choice: Answer::Cancel,
         });
         cx.notify();
@@ -85,7 +88,7 @@ impl ReviewView {
             // The chat may no longer be on screen: what waits in its box stays there.
             Answer::Send if asked.chat => {
                 if self.integrated_tab() == Some(tab) {
-                    self.send_confirmed_prompt(cx);
+                    self.send_confirmed_prompt(asked.now, cx);
                 }
             }
             Answer::Send => self.terminals.command(Command::Enter { tab }),

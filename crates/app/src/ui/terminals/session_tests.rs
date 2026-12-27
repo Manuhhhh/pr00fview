@@ -4148,7 +4148,7 @@ fn a_message_that_grows_stays_in_view_once_its_markdown_is_read() {
 }
 
 #[test]
-fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
+fn a_busy_agent_takes_queued_prompts_until_double_escape_or_send_now() {
     let host = FakeHost::default();
     let asked = host.clone();
     let told = move || {
@@ -4255,13 +4255,46 @@ fn a_busy_agent_takes_queued_prompts_and_is_cancelled_only_by_escape_twice() {
                 .update(cx, |v, _, cx| assert!(v.menu_key("escape", cx)))
                 .unwrap();
             assert_eq!(told().last().map(String::as_str), Some("cancel"));
-            // Sent now: it is queued first, then the turn that holds it is stopped.
+            // Stop the turn before it can take the new prompt.
             window.update(cx, |v, _, cx| v.send_now(cx)).unwrap();
-            let sent = told();
-            assert_eq!(
-                sent[sent.len() - 2..],
-                ["prompt first\nthird\ndraft", "cancel"]
-            );
+            assert_eq!(told(), ["cancel", "prompt first\nthird\ndraft"]);
+            window
+                .update(cx, |v, _, cx| {
+                    // Nothing written and nothing waiting.
+                    v.send_now(cx);
+                    assert!(told().is_empty());
+                    let mut busy = Conversation {
+                        phase: Phase::Working,
+                        queued: vec!["waiting".into()],
+                        ..Conversation::default()
+                    };
+                    v.terminals.talks.shown = Some((tab, Arc::new(busy.clone())));
+                    v.terminals.link = Link::Reconnecting;
+                    v.send_now(cx);
+                    assert!(told().is_empty());
+                    v.terminals.link = Link::Connected;
+                    v.terminals.talks.saving.insert(tab, 1);
+                    v.send_now(cx);
+                    assert!(told().is_empty());
+                    v.terminals.talks.saving.remove(&tab);
+                    v.send_now(cx);
+                    assert_eq!(told(), ["cancel"]);
+
+                    // Opening a local menu clears the box without sending a prompt.
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("/model", cx));
+                    v.send_now(cx);
+                    assert_eq!(input.read(cx).text(), "");
+                    assert!(told().is_empty());
+
+                    busy.queued = vec!["held".into(); pr00fview_core::domain::session::MAX_QUEUED];
+                    v.terminals.talks.shown = Some((tab, Arc::new(busy)));
+                    input.update(cx, |input, cx| input.type_text("keep", cx));
+                    v.send_now(cx);
+                    assert_eq!(input.read(cx).text(), "keep");
+                    assert!(told().is_empty());
+                })
+                .unwrap();
             cx.update(|cx| cx.quit());
         })
         .detach();
@@ -4679,6 +4712,37 @@ fn a_prompt_for_a_workers_chat_asks_before_it_leaves() {
                     answers.answer([Update::Relayed(tab)]);
                     v.poll_terminals(cx);
                     assert_eq!(input.read(cx).text(), "");
+
+                    answers.answer([Update::Conversation(
+                        tab,
+                        Arc::new(Conversation {
+                            phase: Phase::Working,
+                            ..Conversation::default()
+                        }),
+                    )]);
+                    v.poll_terminals(cx);
+                    answers.asked();
+                    input.update(cx, |input, cx| input.type_text("interrupt", cx));
+                    v.send_now(cx);
+                    assert_eq!(answers.asked(), []);
+                    v.answer_to_worker(Answer::Cancel, cx);
+                    assert_eq!(answers.asked(), []);
+                    v.send_prompt(cx);
+                    v.answer_to_worker(Answer::Send, cx);
+                    let prompt = Command::Agent(AgentCommand::Prompt {
+                        tab,
+                        text: "interrupt".into(),
+                    });
+                    assert_eq!(answers.asked(), [prompt.clone()]);
+
+                    input.update(cx, |input, cx| input.type_text("interrupt", cx));
+                    v.send_now(cx);
+                    assert_eq!(answers.asked(), []);
+                    v.answer_to_worker(Answer::Send, cx);
+                    assert_eq!(
+                        answers.asked(),
+                        [Command::Agent(AgentCommand::Cancel { tab }), prompt]
+                    );
                 })
                 .unwrap();
             cx.update(|cx| cx.quit());
