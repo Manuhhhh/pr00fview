@@ -532,6 +532,8 @@ pub struct Editor {
     touched: Option<Instant>,
     laid: Laid,
     selecting: bool,
+    /// The press under way is taken: what surrounds the editor leaves it alone.
+    press_taken: bool,
     single_line: bool,
     /// Lines wrap whatever the setting of the code says.
     wraps: bool,
@@ -685,6 +687,7 @@ impl Editor {
             touched: None,
             laid: Laid::default(),
             selecting: false,
+            press_taken: false,
             single_line: false,
             wraps: false,
             bare: false,
@@ -1857,6 +1860,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.press_taken = true;
         let height = self.row_height();
         let visual_at = |top: Pixels| ((event.position.y - top) / height).floor().max(0.) as usize;
         if let Some(diff) = self.diff.as_ref().map(|d| d.aligned.clone()) {
@@ -1916,6 +1920,39 @@ impl Editor {
         self.reveal_x = false;
         if (event.modifiers.control || event.modifiers.platform) && self.over_text(event.position) {
             cx.emit(DefinitionAsked(at));
+        }
+    }
+
+    /// Where the text was painted and what of it is selected.
+    #[cfg(test)]
+    pub(super) fn text_at(&self) -> (Bounds<Pixels>, std::ops::Range<usize>) {
+        (self.laid.bounds.expect("painted"), self.buffer.selection())
+    }
+
+    /// Something beside the text takes this press for itself.
+    pub(super) fn claim_press(&mut self) {
+        self.press_taken = true;
+    }
+
+    /// A press around the editor lands on the closest place of the text, unless the editor
+    /// or a button had it first.
+    pub(super) fn press_beside(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::mem::take(&mut self.press_taken) {
+            self.on_mouse_down(event, window, cx);
+            self.press_taken = false;
+        }
+    }
+
+    /// Extends the selection of a press while the pointer is around the editor.
+    pub(super) fn drag_beside(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.selecting {
+            let at = self.offset_at(position);
+            self.apply(cx, |b| b.select_to(at));
         }
     }
 

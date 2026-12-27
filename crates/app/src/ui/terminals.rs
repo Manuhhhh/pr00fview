@@ -3,6 +3,7 @@
 pub(in crate::ui) mod agent_view;
 mod chat_asks;
 mod chat_select;
+mod chat_undo;
 mod dock;
 pub(in crate::ui) use dock::{Typed, footer_button, quoted, tool_button};
 #[cfg(all(test, target_os = "linux"))]

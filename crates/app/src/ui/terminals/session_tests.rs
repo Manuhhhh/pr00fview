@@ -5050,3 +5050,190 @@ fn bulk_close_leaves_an_orchestrator_to_be_closed_by_itself() {
         assert!(!listed(v).contains(&other));
     });
 }
+
+type ChatWindow = gpui::WindowHandle<ReviewView>;
+
+/// Paints the window. Not from inside an update of the view, which painting updates.
+fn draw_chat(window: ChatWindow, cx: &mut gpui::AsyncApp) {
+    gpui::AnyWindowHandle::from(window)
+        .update(cx, |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+}
+
+/// Runs `check` on a window showing an integrated chat of `agent` with `conversation`,
+/// given the box for the next prompt.
+fn with_chat(
+    agent: Agent,
+    conversation: Conversation,
+    check: impl FnOnce(ChatWindow, &mut gpui::AsyncApp, gpui::Entity<crate::ui::editor::Editor>)
+    + 'static,
+) -> FakeHost {
+    let host = FakeHost::default();
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(agent)), w, cx);
+                    v.terminals.current_tab().unwrap().id
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+                Update::Conversation(tab, Arc::new(conversation)),
+            ]);
+            let input = window
+                .update(cx, |v, _, cx| {
+                    v.poll_terminals(cx);
+                    v.terminals.talks.prompts[&tab].clone()
+                })
+                .unwrap();
+            draw_chat(window, cx);
+            check(window, cx, input);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    host
+}
+
+#[test]
+fn undo_turns_to_an_older_prompt_and_takes_the_conversation_back() {
+    let conversation = Conversation {
+        entries: vec![
+            Entry::Prompt("one\n\n[Pr00fview] Parallel planning is off.".into()),
+            Entry::Prompt("two".into()),
+        ],
+        checkpoints: vec![(0, "a".into()), (1, "b".into())],
+        phase: Phase::Ready,
+        ..Conversation::default()
+    };
+    let host = with_chat(Agent::ClaudeCode, conversation, |window, cx, input| {
+        let press = |key: &str, cx: &mut gpui::AsyncApp| {
+            let taken = window.update(cx, |v, _, cx| v.menu_key(key, cx)).unwrap();
+            draw_chat(window, cx);
+            taken
+        };
+        let open = |cx: &mut gpui::AsyncApp| {
+            input.update(cx, |input, cx| input.type_text("/undo", cx));
+            assert!(press("enter", cx));
+            assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
+        };
+        open(cx);
+        assert!(press("escape", cx));
+        assert!(!press("enter", cx), "Esc closed it");
+        open(cx);
+        for key in ["up", "up", "down", "up", "enter"] {
+            assert!(press(key, cx), "{key}");
+        }
+        assert_eq!(
+            input.read_with(cx, |input, _| input.text().to_owned()),
+            "one"
+        );
+    });
+    let told = host.asked();
+    let back = told.iter().filter_map(|c| match c {
+        Command::Agent(AgentCommand::Rewind { at, .. }) => Some(*at),
+        _ => None,
+    });
+    assert_eq!(back.collect::<Vec<_>>(), [0]);
+}
+
+#[test]
+fn undo_says_when_the_agent_cannot_go_back() {
+    let conversation = Conversation {
+        entries: vec![Entry::Prompt("one".into())],
+        phase: Phase::Ready,
+        ..Conversation::default()
+    };
+    with_chat(Agent::OpenCode, conversation, |window, cx, input| {
+        input.update(cx, |input, cx| input.type_text("/undo", cx));
+        window
+            .update(cx, |v, _, cx| {
+                assert!(v.menu_key("enter", cx));
+                let said = v.notice.as_deref().unwrap_or_default();
+                assert!(
+                    said.contains("go back") || said.contains("volver"),
+                    "{said}"
+                );
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_press_anywhere_over_the_chat_box_places_the_caret_and_a_drag_selects() {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    let conversation = Conversation {
+        phase: Phase::Ready,
+        ..Conversation::default()
+    };
+    with_chat(Agent::ClaudeCode, conversation, |window, cx, input| {
+        input.update(cx, |input, cx| input.type_text("hello world", cx));
+        draw_chat(window, cx);
+        let bounds = input.read_with(cx, |input, _| input.text_at().0);
+        let selected = |cx: &mut gpui::AsyncApp| input.read_with(cx, |input, _| input.text_at().1);
+        let send = |event: PlatformInput, cx: &mut gpui::AsyncApp| {
+            gpui::AnyWindowHandle::from(window)
+                .update(cx, |_, w, cx| {
+                    w.dispatch_event(event, cx);
+                })
+                .unwrap();
+        };
+        let down = |position| {
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            })
+        };
+        let up = |position| {
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                ..Default::default()
+            })
+        };
+        let px = gpui::px;
+        // The attach button keeps its press: the caret stays at the end.
+        let button = gpui::point(bounds.left() - px(21.), bounds.center().y);
+        send(down(button), cx);
+        assert_eq!(selected(cx), 11..11);
+        send(up(bounds.origin), cx);
+        // The padding above the text.
+        let above = gpui::point(bounds.left(), bounds.top() - px(7.));
+        send(down(above), cx);
+        send(up(above), cx);
+        assert_eq!(selected(cx), 0..0);
+        // The padding under it, dragged to the right.
+        let below = gpui::point(bounds.left(), bounds.bottom() + px(7.));
+        let to = gpui::point(bounds.right() - px(1.), below.y);
+        send(down(below), cx);
+        let drag = MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        send(PlatformInput::MouseMove(drag), cx);
+        send(up(to), cx);
+        assert_eq!(selected(cx), 0..11);
+    });
+}
