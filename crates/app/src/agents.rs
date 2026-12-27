@@ -1250,6 +1250,7 @@ fn explain(error: &Error) -> String {
              terminal and window is closed"
                 .into()
         }
+        Error::Io(e) if e.kind() == io::ErrorKind::InvalidInput => e.to_string(),
         Error::Io(e) => format!("cannot reach the terminal service: {e}"),
         Error::Spawn(why) => match why {
             Refused::NoWindow => "open a Pr00fview window: it lists the terminals",
@@ -1367,6 +1368,19 @@ mod tests {
         ports::git::{Entry, Group},
     };
     use verify_core::terminal::agents::Peer;
+
+    #[test]
+    fn command_reuse_hint_is_shown_without_a_connection_error() {
+        let hint = "Flint command already declared. Use pr00fview --agents command run suite --wait -- <args>";
+        let invalid = Error::Io(io::Error::new(io::ErrorKind::InvalidInput, hint));
+        assert_eq!(explain(&invalid), hint);
+
+        let offline = Error::Io(io::Error::new(io::ErrorKind::ConnectionRefused, "offline"));
+        assert_eq!(
+            explain(&offline),
+            "cannot reach the terminal service: offline"
+        );
+    }
 
     fn peer(tab: u64, folder: &str, activity: Option<Activity>) -> Peer {
         Peer {
