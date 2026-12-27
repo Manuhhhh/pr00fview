@@ -216,7 +216,7 @@ fn main() {
             batch,
             branch,
         } => process::exit(agents::task_add(title, batch.as_deref(), branch.as_deref())),
-        cli::Mode::TaskList => process::exit(agents::task_list()),
+        cli::Mode::TaskList(view) => process::exit(agents::task_list(view)),
         cli::Mode::TaskDone(id) => process::exit(agents::task_done(*id)),
         cli::Mode::Command(command) => process::exit(match command {
             cli::CommandMode::Set {
@@ -227,7 +227,7 @@ fn main() {
             } => agents::command_set(label, command, *overrides, *kind),
             cli::CommandMode::Run { label, wait } => agents::command_run(label, *wait),
             cli::CommandMode::Stop(id) => agents::command_stop(*id),
-            cli::CommandMode::List => agents::command_list(),
+            cli::CommandMode::List { all } => agents::command_list(*all),
         }),
         _ => {}
     }

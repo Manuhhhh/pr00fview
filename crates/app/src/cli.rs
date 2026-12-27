@@ -4,14 +4,14 @@
 //! `pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] |
 //! report <text> | wait |
 //! status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>]
-//! [--branch <branch>] | task list | task done <number> |
+//! [--branch <branch>] | task list [--all | --batch <name>] | task done <number> |
 //! command set <label> <command> [--overrides] [--kind <category>] | command run <label> [--wait] | command stop <number> |
-//! command list | worktree list | worktree remove <branch or folder>]`.
+//! command list [--all] | worktree list | worktree remove <branch or folder>]`.
 use std::path::PathBuf;
 
 use pr00fview_core::{application::workspace::Target, domain::commands::Kind};
 
-pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test|debug] | command run <label> [--wait] | command stop <number> | command list | worktree list | worktree remove <branch or folder>]";
+pub const USAGE: &str = "usage: pr00fview [--welcome] [<workspace>]\n       pr00fview <file.rs> <file.lean> <aeneas-module>\n       pr00fview <file>...\n       pr00fview --install <extension-folder or GitHub link>\n       pr00fview --agents [send <terminal> <text> | spawn <branch> <task> [--task <number>] | report <text> | wait | status [<branch or folder>] | close [<branch or folder>] | task add <title> [--batch <name>] [--branch <branch>] | task list [--all | --batch <name>] | task done <number> | command set <label> <command> [--overrides] [--kind build|run|lint|check|test|debug] | command run <label> [--wait] | command stop <number> | command list [--all] | worktree list | worktree remove <branch or folder>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -46,7 +46,7 @@ pub enum Mode {
         branch: Option<String>,
     },
     /// List the batches of this project, with their tasks and states, and exit.
-    TaskList,
+    TaskList(TaskView),
     /// Mark a task of this project done and exit.
     TaskDone(u64),
     /// List the worktrees, telling which are unused, and exit.
@@ -55,6 +55,15 @@ pub enum Mode {
     RemoveWorktree(String),
     /// Declare, queue, stop or list commands and exit.
     Command(CommandMode),
+}
+
+/// Which tasks `task list` prints.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TaskView {
+    /// The batches with something left.
+    Open,
+    All,
+    Batch(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,7 +81,9 @@ pub enum CommandMode {
         wait: bool,
     },
     Stop(u64),
-    List,
+    List {
+        all: bool,
+    },
 }
 
 /// Takes a leading `--welcome` off, which opens the window on the first-run screen. It
@@ -137,7 +148,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Mode> {
             {
                 task_add(title, options)
             }
-            [_, task, list] if task == "task" && list == "list" => Some(Mode::TaskList),
+            [_, task, list] if task == "task" && list == "list" => {
+                Some(Mode::TaskList(TaskView::Open))
+            }
+            [_, task, list, all] if task == "task" && list == "list" && all == "--all" => {
+                Some(Mode::TaskList(TaskView::All))
+            }
+            [_, task, list, batch, name]
+                if task == "task" && list == "list" && batch == "--batch" =>
+            {
+                Some(Mode::TaskList(TaskView::Batch(name.clone())))
+            }
             [_, task, done, id] if task == "task" && done == "done" => {
                 Some(Mode::TaskDone(id.parse().ok()?))
             }
@@ -205,7 +226,8 @@ fn command_mode(args: &[String]) -> Option<CommandMode> {
             Some(CommandMode::Run { label, wait })
         }
         [stop, id] if stop == "stop" => Some(CommandMode::Stop(id.parse().ok()?)),
-        [list] if list == "list" => Some(CommandMode::List),
+        [list] if list == "list" => Some(CommandMode::List { all: false }),
+        [list, all] if list == "list" && all == "--all" => Some(CommandMode::List { all: true }),
         _ => None,
     }
 }
@@ -297,7 +319,11 @@ mod tests {
     #[test]
     fn tasks_are_listed_and_a_spawn_names_the_task_it_works_on() {
         let parsed = |items: &[&str]| parse(argv(items));
-        assert_eq!(parsed(&["--agents", "task", "list"]), Some(Mode::TaskList));
+        assert_eq!(parsed(&["--agents", "task", "list"]), Some(Mode::TaskList(TaskView::Open)));
+        let all = parsed(&["--agents", "task", "list", "--all"]);
+        assert_eq!(all, Some(Mode::TaskList(TaskView::All)));
+        let one = parsed(&["--agents", "task", "list", "--batch", "Release"]);
+        assert_eq!(one, Some(Mode::TaskList(TaskView::Batch("Release".into()))));
         assert_eq!(parsed(&["--agents", "task", "list", "x"]), None);
         let spawn = |task| Some(Mode::Spawn("topic".into(), "do it".into(), task));
         let base = ["--agents", "spawn", "topic", "do it"];
@@ -493,7 +519,11 @@ mod tests {
         );
         assert_eq!(
             parsed(&["--agents", "command", "list"]),
-            asked(CommandMode::List)
+            asked(CommandMode::List { all: false })
+        );
+        assert_eq!(
+            parsed(&["--agents", "command", "list", "--all"]),
+            asked(CommandMode::List { all: true })
         );
         for wrong in [
             &["--agents", "command"][..],

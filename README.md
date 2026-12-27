@@ -690,7 +690,7 @@ pr00fview --agents task done <number>
 
 Tasks are grouped in **batches**. Without `--batch` a task joins the current one, the oldest with something left, or opens the next number when all are finished. `--branch` ties a task to the worker on that branch, the one `spawn <branch>` opens (`spawn --task <number>` sets it for you); a task without it stays pending until it is done. A `report` run in that worktree marks its tasks as reported. A title is one line of at most 200 characters; it is only shown, never run.
 
-`task list` prints the batches, the current one first, with each task's number, state, branch and title, so an agent without earlier context can choose where to add one. It sees the other agents of its window and the workers it spawned; outside a Pr00fview terminal it says that the states are only what was recorded.
+`task list` prints the batches with something left, the current one first and at most 100 tasks, and counts the finished ones it leaves out; `--batch <name>` prints one batch and `--all` every task. Each task has its number, state, branch and title, so an agent without earlier context can choose where to add one. It sees the other agents of its window and the workers it spawned; outside a Pr00fview terminal it says that the states are only what was recorded.
 
 The **Tasks** view beside the terminal shows the open batches of the current project. Each box shows the whole batch and how many tasks are done. When the last task is marked done, the batch disappears from the panel. It stays in `task list` and returns to the panel if you add another task to it.
 
@@ -721,7 +721,8 @@ An agent can tell Pr00fview how its project is built, run, linted, checked and t
 ```text
 pr00fview --agents command set <label> "<command>" [--overrides] [--kind <category>]  # declare it for this folder
 pr00fview --agents command run <label> [--wait]                   # queue the approved one
-pr00fview --agents command list                                   # every command, its state, times and output file
+pr00fview --agents command list                                   # the commands of this folder, their state, times and output file
+pr00fview --agents command list --all                             # those of other folders too
 pr00fview --agents command stop <number>                          # end a run of yours, or of a worker of yours
 ```
 

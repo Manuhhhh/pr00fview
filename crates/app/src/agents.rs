@@ -1,7 +1,10 @@
 //! `pr00fview --agents`: what an agent in a terminal learns about the others, how it
 //! writes to them, and how it opens, hears, checks and closes its workers. Its readers are
 //! programs, so it speaks English only. It also keeps the task list of a project. A check shows facts and stops nothing.
-use crate::command_wait::{self, Before};
+use crate::{
+    cli::TaskView,
+    command_wait::{self, Before},
+};
 use pr00fview_core::{
     application::worktree_cleanup::{Kept, unused},
     domain::{
@@ -406,7 +409,10 @@ pub fn task_add(title: &str, batch: Option<&str>, branch: Option<&str>) -> i32 {
     }
 }
 
-pub fn task_list() -> i32 {
+/// Tasks listed without `--all`: a long project must not fill an agent's context.
+const MAX_TASKS: usize = 100;
+
+pub fn task_list(view: &TaskView) -> i32 {
     let at = match here() {
         Ok(at) => at,
         Err(e) => return unusable_list(&e),
@@ -425,7 +431,7 @@ pub fn task_list() -> i32 {
             "Parallel planning is on. Check dependencies and active workers before assigning independent tasks from the next ready batch."
         );
     }
-    print!("{}", task_lines(&tasks, &workers));
+    print!("{}", task_lines(&tasks, &workers, view));
     0
 }
 
@@ -460,12 +466,22 @@ fn branch_workers() -> Option<(HashMap<String, WorkerAt>, bool)> {
     ))
 }
 
-fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>) -> String {
+fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskView) -> String {
     if list.tasks.is_empty() {
         return "No task in this project.\n".into();
     }
     let mut out = String::new();
+    let (mut hidden_batches, mut hidden_tasks, mut shown, mut cut) = (0, 0, 0, 0);
     for batch in list.batches() {
+        match view {
+            TaskView::Batch(name) if batch.name != name => continue,
+            TaskView::Open if batch.finished => {
+                hidden_batches += 1;
+                hidden_tasks += batch.tasks.len();
+                continue;
+            }
+            _ => {}
+        }
         let done = batch.tasks.iter().filter(|t| t.done).count();
         let _ = writeln!(
             out,
@@ -474,6 +490,11 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>) -> String {
             batch.tasks.len()
         );
         for task in batch.tasks {
+            if *view == TaskView::Open && shown == MAX_TASKS {
+                cut += 1;
+                continue;
+            }
+            shown += 1;
             let branch = task.branch.as_deref();
             let worker = branch.and_then(|b| workers.get(b).copied());
             let state = match task.state(worker) {
@@ -486,6 +507,19 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>) -> String {
             let branch = branch.map(|b| format!(", {b}")).unwrap_or_default();
             let _ = writeln!(out, "- {} [{state}{branch}] {}", task.id, task.title);
         }
+    }
+    if cut > 0 {
+        let _ = writeln!(out, "{cut} more tasks are not shown: task list --batch <name> shows one batch.");
+    }
+    if hidden_batches > 0 {
+        let _ = writeln!(
+            out,
+            "Finished batches not shown: {hidden_batches}, with {hidden_tasks} tasks. \
+             task list --batch <name> shows one, --all every task."
+        );
+    }
+    if out.is_empty() {
+        out.push_str("No batch of that name.\n");
     }
     out
 }
@@ -852,15 +886,39 @@ pub fn command_stop(id: u64) -> i32 {
     }
 }
 
-pub fn command_list() -> i32 {
+pub fn command_list(all: bool) -> i32 {
     let env = std::env::vars_os().collect();
-    match agents::listed(&env) {
-        Ok(entries) => {
-            print!("{}", listing(&entries));
+    let done = command_folder()
+        .map_err(Error::Io)
+        .and_then(|folder| Ok((folder, agents::listed(&env)?)));
+    match done {
+        Ok((folder, entries)) => {
+            print!("{}", listing_of(entries, (!all).then_some(folder.as_path())));
             0
         }
         Err(e) => fail(&e),
     }
+}
+
+/// Only those of `folder`, the ones `command run` can name from there; all of them without.
+fn listing_of(mut entries: Vec<CommandEntry>, folder: Option<&Path>) -> String {
+    let total = entries.len();
+    if let Some(folder) = folder {
+        let folder = resolved(folder.to_owned());
+        entries.retain(|e| resolved(e.declaration.folder.clone()) == folder);
+    }
+    let elsewhere = total - entries.len();
+    let mut out = match entries.is_empty() && elsewhere > 0 {
+        true => "No command is declared for this folder.\n".into(),
+        false => listing(&entries),
+    };
+    if elsewhere > 0 {
+        let _ = writeln!(
+            out,
+            "Declared in other folders, not shown: {elsewhere}. command list --all shows them."
+        );
+    }
+    out
 }
 
 fn listing(entries: &[CommandEntry]) -> String {
@@ -1271,6 +1329,25 @@ mod tests {
             },
             folder: Some(folder.into()),
         }
+    }
+
+    #[test]
+    fn finished_batches_and_a_long_list_are_left_out_unless_asked_for() {
+        let mut list = TaskList::default();
+        list.add("old", Some("done"), None);
+        list.finish(1);
+        for _ in 0..=MAX_TASKS {
+            list.add("new", Some("open"), None);
+        }
+        let shown = |view| task_lines(&list, &HashMap::new(), &view);
+        let open = shown(TaskView::Open);
+        assert!(!open.contains("old"), "{open}");
+        assert!(open.contains("1 more tasks are not shown"), "{open}");
+        assert!(open.contains("Finished batches not shown: 1, with 1 tasks."), "{open}");
+        assert!(shown(TaskView::All).contains("- 1 [done] old"));
+        let one = shown(TaskView::Batch("done".into()));
+        assert!(one.contains("old") && !one.contains("new"), "{one}");
+        assert_eq!(shown(TaskView::Batch("none".into())), "No batch of that name.\n");
     }
 
     #[test]
