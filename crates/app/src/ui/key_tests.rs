@@ -1,8 +1,16 @@
 //! Keys that were changed, pressed on the window: what they run and what they no longer do.
 use super::*;
-use crate::ui::{keys, windows::WindowRef};
+use crate::ui::{
+    ai::{Starter, set_default_agent},
+    keys,
+    windows::WindowRef,
+};
 use gpui::{InputPreference, Keystroke, KeystrokeEvent, Window};
-use pr00fview_core::domain::{activation::Scope, keymap::Command};
+use pr00fview_core::domain::{
+    activation::Scope,
+    agent::Agent,
+    keymap::Command,
+};
 
 /// Presses `text` where every key goes first.
 fn press(text: &'static str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {
@@ -177,5 +185,22 @@ fn one_list_of_extensions_takes_the_room_and_gives_it_back() {
         assert_eq!(v.ext.expanded(), Some(Scope::Global));
         v.toggle_expanded(Scope::Global, cx);
         assert_eq!(v.ext.expanded(), None);
+    });
+}
+
+#[test]
+fn the_new_agent_key_opens_a_session_with_the_default_agent_or_claude() {
+    with_window(|v, w, cx| {
+        let started = |v: &ReviewView| {
+            let id = v.terminals.selected.expect("a session");
+            let tab = v.terminals.sessions.get(id).expect("listed").active_tab();
+            v.terminals.sessions.integrated_agent(tab.id)
+        };
+        set_default_agent("codex-acp");
+        press("ctrl-shift-a", v, w, cx);
+        assert_eq!(started(v), Some(Agent::Codex));
+        // Without a default it is Claude, in its terminal, as from the box of the chat.
+        set_default_agent("");
+        assert_eq!(v.new_agent_starter(), Starter::Terminal(Agent::ClaudeCode));
     });
 }
