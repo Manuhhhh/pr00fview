@@ -11,6 +11,9 @@ Branch `feat/undo`. Delivery: local commits, no push. Tests: `./flint test --loc
 - S5: the agent really forgets what was rewound. Offer only prompts listed in `Conversation::checkpoints`. An agent with none (OpenCode, Antigravity) says it cannot go back.
 - S6: "quiero que agrandes la htiboox del contenedor de texto hay parte que pone puntero de texto pero si haces click no selecciona el texto". Everywhere the chat input shows the text cursor, a press places the caret and a drag selects. Buttons keep working.
 
+- S7: the menu is "un recuadro flotante apenas mas grande que el contenedor de texto, de su mismo ancho y que flote sobre el". Unfocusing the box keeps the arrows, Enter and Esc working.
+- S8: no "Attachments: 0" cards. A prompt that is only a Pr00fview notice is not offered.
+
 ## Contract (commit 4550228)
 
 - `Happened::Checkpoint(id)`: the adapter reports the agent's id of the point before the last prompt. `id` is whatever that agent needs to go back there.
@@ -27,3 +30,4 @@ Branch `feat/undo`. Delivery: local commits, no push. Tests: `./flint test --loc
 ## Log
 
 L1 (2026-12-26): "El undo tiene que abrirte un menu para volver atras en el chat, con flecha arriba y abajo te moves, arriba para ir al pasado, que salga en grande en medio legible el seleccionado y el posterior y previo en chico menos opacos arriba y abajo, que sea animada la rotacion" / "tambien quiero que agrandes la htiboox del contenedor de texto hay parte que pone puntero de texto pero si haces click no selecciona el texto"
+L2 (2026-12-27): "Attachment 0 es un bug, el menu deberia ser un recuadro flotante apenas mas grande que el contenedor de texto, de su mismo ancho y que flote sobre el y sumado a eso, cuando desselecciono el contenedor de texto deja de funcionar, deberia seguir dejandome desplazarme" / "el contenedor de texto aun tiene partes que clickeo con puntero de texto y no me selecciona para escribir". Cause of the second: the press beside the text did not call prevent_default, so the root view took the focus back.

@@ -1,7 +1,7 @@
 //! `/undo`: the prompts the conversation can go back to, turning like a wheel over it.
 use super::*;
 use crate::ui::theme::ink;
-use gpui::{Animation, AnimationExt as _, Div, ease_in_out};
+use gpui::{Animation, AnimationExt as _, Div, MouseButton, ease_in_out};
 use pr00fview_core::domain::{
     agent::Agent,
     prompt,
@@ -13,17 +13,17 @@ use std::time::Duration;
 /// How long the wheel takes to turn one prompt.
 const TURN: Duration = Duration::from_millis(220);
 /// How tall the wheel is, and the card in its middle and beside it.
-const HEIGHT: f32 = 300.;
-const CENTER: f32 = 150.;
-const BESIDE: f32 = 56.;
+const HEIGHT: f32 = 136.;
+const CENTER: f32 = 64.;
+const BESIDE: f32 = 28.;
 /// Between the middles of two cards.
-const APART: f32 = 116.;
+const APART: f32 = 52.;
 
 /// The open wheel of one tab.
 #[derive(Clone, Copy)]
 pub(super) struct Wheel {
     tab: u64,
-    /// The checkpoint in the middle.
+    /// The prompt in the middle, counted among those of [`offered`].
     at: usize,
     /// Turns so far, so that each one animates anew.
     turns: usize,
@@ -40,13 +40,27 @@ fn written(c: &Conversation, entry: usize) -> (String, Vec<prompt::Attached>) {
     prompt::merge(&[written], "", &[])
 }
 
+/// The prompts to go back to: the checkpoints of what the user wrote or attached. A notice
+/// of Pr00fview alone is nothing they would know to return to.
+fn offered(c: &Conversation) -> Vec<usize> {
+    let written_by_the_user = |at: &usize| {
+        let (text, files) = written(c, *at);
+        !text.is_empty() || !files.is_empty()
+    };
+    c.checkpoints
+        .iter()
+        .map(|checkpoint| checkpoint.0)
+        .filter(written_by_the_user)
+        .collect()
+}
+
 /// The card `place` turns away from the middle: its height, text size and opacity.
 fn shape(place: f32) -> (f32, f32, f32) {
     let far = place.abs();
     let near = far.min(1.);
     let mix = |middle: f32, beside: f32| middle + (beside - middle) * near;
     let opacity = mix(1., 0.45) * (1. - (far - 1.).clamp(0., 1.));
-    (mix(CENTER, BESIDE), mix(22., 13.), opacity)
+    (mix(CENTER, BESIDE), mix(16., 12.), opacity)
 }
 
 fn put(card: Div, place: f32) -> Div {
@@ -71,7 +85,7 @@ impl ReviewView {
                 "Espera a que termine el agente",
                 "Wait until the agent is done",
             ))
-        } else if !c.checkpoints.is_empty() {
+        } else if !offered(c).is_empty() {
             None
         } else if matches!(agent, Some(Agent::ClaudeCode | Agent::Codex | Agent::Pi)) {
             Some(tr(
@@ -89,7 +103,7 @@ impl ReviewView {
             None => {
                 self.terminals.talks.wheel = Some(Wheel {
                     tab,
-                    at: c.checkpoints.len() - 1,
+                    at: offered(c).len() - 1,
                     turns: 0,
                     from: 0.,
                 })
@@ -103,7 +117,7 @@ impl ReviewView {
         let wheel = self.terminals.talks.wheel?;
         let (tab, c, _) = self.chat_talk()?;
         let holds = c.phase == Phase::Ready && c.asks.is_empty();
-        (wheel.tab == tab && holds && wheel.at < c.checkpoints.len()).then_some(wheel)
+        (wheel.tab == tab && holds && wheel.at < offered(&c).len()).then_some(wheel)
     }
 
     /// The keys of the open wheel. It takes them all, so none reaches the box under it.
@@ -111,11 +125,13 @@ impl ReviewView {
         let Some((tab, c, input)) = self.chat_talk() else {
             return;
         };
+        let points = offered(&c);
         let next = match key {
             "up" => wheel.at.saturating_sub(1),
-            "down" => (wheel.at + 1).min(c.checkpoints.len() - 1),
+            "down" => (wheel.at + 1).min(points.len() - 1),
             "escape" => {
                 self.terminals.talks.wheel = None;
+                self.terminals.talks.summoned.set(true);
                 cx.notify();
                 return;
             }
@@ -123,12 +139,14 @@ impl ReviewView {
                 if self.terminals.link != Link::Connected {
                     return;
                 }
-                let at = c.checkpoints[wheel.at].0;
+                let at = points[wheel.at];
                 let (text, files) = written(&c, at);
                 let back = AgentCommand::Rewind { tab, at };
                 self.terminals.command(Command::Agent(back));
                 let talks = &mut self.terminals.talks;
                 talks.wheel = None;
+                // The box takes the keys back, to edit what returns to it.
+                talks.summoned.set(true);
                 let last = files.iter().filter_map(|a| a.number).max();
                 talks.marks.insert(tab, last.unwrap_or(0));
                 talks.attached.insert(tab, files);
@@ -150,17 +168,18 @@ impl ReviewView {
         }
     }
 
-    /// The wheel over the conversation.
+    /// The wheel, which floats over the box.
     pub(super) fn chat_wheel(&self) -> Option<Div> {
         let wheel = self.wheel()?;
         let (_, c, _) = self.chat_talk()?;
         let still = super::super::settings::reduced_motion() || wheel.turns == 0;
-        let count = c.checkpoints.len();
+        let points = offered(&c);
+        let count = points.len();
         // One card past each neighbor, for the one that leaves.
         let first = wheel.at.saturating_sub(2);
         let cards = (first..count.min(wheel.at + 3)).map(|at| {
             let place = at as f32 - wheel.at as f32;
-            let (text, files) = written(&c, c.checkpoints[at].0);
+            let (text, files) = written(&c, points[at]);
             let text = match text.is_empty() {
                 true => {
                     let files = files.len();
@@ -175,9 +194,9 @@ impl ReviewView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .px(zpx(20.))
+                .px(zpx(12.))
                 .overflow_hidden()
-                .rounded(zpx(12.))
+                .rounded(zpx(8.))
                 .border_1()
                 .border_color(rgb(ink::border()))
                 .bg(rgb(match at == wheel.at {
@@ -187,7 +206,7 @@ impl ReviewView {
                 .child(
                     div()
                         .min_w_0()
-                        .line_clamp(if at == wheel.at { 4 } else { 2 })
+                        .line_clamp(if at == wheel.at { 2 } else { 1 })
                         .child(text),
                 );
             if still {
@@ -203,31 +222,36 @@ impl ReviewView {
         });
         let note = |text: String| {
             div()
-                .text_size(zpx(12.))
+                .text_size(zpx(11.))
                 .text_color(rgb(ink::muted()))
                 .child(text)
         };
         let place = wheel.at + 1;
+        let title = tr(
+            "Volver atrás en la conversación (los archivos no cambian)",
+            "Go back in the conversation (files stay as they are)",
+        );
         Some(
             div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .overflow_hidden()
+                .w_full()
+                // A press on it leaves the keys where they are.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .flex()
                 .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(zpx(8.))
-                .px(zpx(16.))
+                .gap(zpx(6.))
+                .p(zpx(8.))
+                .rounded(zpx(12.))
+                .border_1()
+                .border_color(rgb(ink::border()))
                 .bg(rgb(ink::panel()))
-                .child(div().child(tr(
-                    "Volver atrás en la conversación",
-                    "Go back in the conversation",
-                )))
-                .child(note(format!("{place} / {count}")))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(zpx(8.))
+                        .child(note(title.into()))
+                        .child(note(format!("{place} / {count}"))),
+                )
                 .child(
                     div()
                         .relative()
@@ -237,13 +261,6 @@ impl ReviewView {
                         .overflow_hidden()
                         .children(cards),
                 )
-                .child(note(
-                    tr(
-                        "Solo vuelve la conversación: los archivos quedan como están",
-                        "Only the conversation goes back: files are left as they are",
-                    )
-                    .into(),
-                ))
                 .child(note(
                     tr(
                         "↑ anterior · ↓ siguiente · Enter volver · Esc cerrar",

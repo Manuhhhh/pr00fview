@@ -77,7 +77,7 @@ pub(in crate::ui) struct Talks {
     editing: HashMap<u64, u64>,
     pub(super) asking: super::chat_asks::Asking,
     /// Something new is asked: the keys go to it once it is drawn.
-    summoned: std::cell::Cell<bool>,
+    pub(super) summoned: std::cell::Cell<bool>,
     /// The view is redrawn for the time a turn has been under way.
     ticking: bool,
 }
@@ -909,6 +909,15 @@ impl ReviewView {
                 let input = self.terminals.talks.prompts.get(&tab);
                 input.is_some_and(|input| input.focus_handle(cx).is_focused(window))
             })
+    }
+
+    /// Whether the keys turn the open wheel: from the box, and also after it lost them to
+    /// no other field.
+    pub(in crate::ui) fn turning(&self, window: &Window, cx: &App) -> bool {
+        self.prompting(window, cx)
+            || self.terminals.visible()
+                && self.wheel().is_some()
+                && (self.focus.is_focused(window) || window.focused(cx).is_none())
     }
 
     pub(in crate::ui) fn prompt_newline(&mut self, cx: &mut Context<Self>) {
@@ -2179,6 +2188,16 @@ impl ReviewView {
                     .pb(zpx(6.))
                     .child(gpui::deferred(list.occlude()))
             }))
+            // Over the box and as wide as it.
+            .children(self.chat_wheel().map(|wheel| {
+                row()
+                    .absolute()
+                    .bottom(gpui::relative(1.))
+                    .left_0()
+                    .right_0()
+                    .pb(zpx(6.))
+                    .child(gpui::deferred(wheel.occlude()))
+            }))
             .children(self.queue(tab, cx))
             .child(
                 div()
@@ -2196,6 +2215,8 @@ impl ReviewView {
                     // the caret and a drag selects, also beside the text itself.
                     .on_mouse_down(MouseButton::Left, move |event, w, cx| {
                         w.focus(&focus, cx);
+                        // Or what holds this view takes the keys right after.
+                        w.prevent_default();
                         press.update(cx, |input, cx| input.press_beside(event, w, cx));
                     })
                     .on_mouse_move(move |event, _, cx| {
@@ -2392,8 +2413,7 @@ impl ReviewView {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .child(entries)
-                        .children(self.chat_wheel()),
+                        .child(entries),
                 )
             })
             .children(asks)
