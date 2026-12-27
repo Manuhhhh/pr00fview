@@ -153,7 +153,7 @@ impl ReviewView {
                 };
                 let asked = Back {
                     rewinds: c.rewinds,
-                    prompt: super::agent_view::notices(text).0.into(),
+                    prompt: super::agent_view::notices(text).0,
                 };
                 let back = AgentCommand::Rewind { tab, at };
                 self.terminals.command(Command::Agent(back));
