@@ -185,7 +185,7 @@ pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
         .child("+")
 }
 
-pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
+fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -202,7 +202,8 @@ pub fn modal_button(id: &'static str, label: &'static str, strong: bool) -> Stat
         .child(label)
 }
 
-/// A [`modal_button`] told apart from the others by its color.
+/// A dialog button told apart from the others by its color. Confirm and cancel
+/// buttons use [`reply_button`].
 pub fn colored_button(
     id: &'static str,
     label: &'static str,
@@ -212,6 +213,45 @@ pub fn colored_button(
     modal_button(id, label, strong)
         .text_color(rgb(color))
         .border_color(rgb(if strong { ink::white() } else { color }))
+}
+
+/// What a button of a confirmation answers: blue goes ahead, red backs out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Accept,
+    Cancel,
+}
+
+impl Reply {
+    pub fn color(self) -> u32 {
+        match self {
+            Self::Accept => ink::blue(),
+            Self::Cancel => ink::red(),
+        }
+    }
+}
+
+/// The button of a dialog that answers it; `strong` marks the one the keyboard is on.
+pub fn reply_button(
+    id: &'static str,
+    label: &'static str,
+    reply: Reply,
+    strong: bool,
+) -> Stateful<Div> {
+    colored_button(id, label, reply.color(), strong)
+}
+
+/// The [`small_button`] of a confirm and cancel pair.
+pub fn small_reply_button(
+    id: impl Into<ElementId>,
+    label: String,
+    reply: Reply,
+    enabled: bool,
+) -> Stateful<Div> {
+    small_button(id, label, enabled).when(enabled, |el| {
+        el.text_color(rgb(reply.color()))
+            .border_color(rgb(reply.color()))
+    })
 }
 
 /// The box of a right-click menu. Its owner closes it on a press outside.
@@ -1275,6 +1315,23 @@ pub fn text_highlights(text: &str, lines: &[LineSpans]) -> Highlights {
 mod tests {
     use super::*;
     use pr00fview_core::domain::highlight::Span;
+
+    #[test]
+    fn accept_is_blue_and_cancel_is_red() {
+        for (reply, color) in [(Reply::Accept, ink::blue()), (Reply::Cancel, ink::red())] {
+            let color = Some(gpui::Hsla::from(rgb(color)));
+            for strong in [false, true] {
+                let mut button = reply_button("reply", "Reply", reply, strong);
+                assert_eq!(button.style().text.color, color);
+            }
+            let mut small = small_reply_button("reply", "Reply".into(), reply, true);
+            assert_eq!(small.style().text.color, color);
+            assert_eq!(small.style().border_color, color);
+            let mut off = small_reply_button("reply", "Reply".into(), reply, false);
+            let disabled = Some(gpui::Hsla::from(rgb(ink::disabled())));
+            assert_eq!(off.style().text.color, disabled);
+        }
+    }
 
     #[test]
     fn each_agent_is_drawn_with_a_mark_of_its_own_and_a_shell_is_not() {

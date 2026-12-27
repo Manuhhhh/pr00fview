@@ -217,12 +217,22 @@ impl ReviewView {
                     )
                     .child(div().flex_1())
                     .child(
-                        small_button("clip-cancel", tr("Cancelar", "Cancel").into(), true)
-                            .on_click(cx.listener(|v, _, w, cx| v.cancel_clip(w, cx))),
+                        small_reply_button(
+                            "clip-cancel",
+                            tr("Cancelar", "Cancel").into(),
+                            Reply::Cancel,
+                            true,
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.cancel_clip(w, cx))),
                     )
                     .child(
-                        small_button("clip-save", tr("Guardar", "Save").into(), !cutting.saving)
-                            .on_click(cx.listener(|v, _, w, cx| v.save_clip(w, cx))),
+                        small_reply_button(
+                            "clip-save",
+                            tr("Guardar", "Save").into(),
+                            Reply::Accept,
+                            !cutting.saving,
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.save_clip(w, cx))),
                     ),
             );
         Some(

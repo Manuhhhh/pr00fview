@@ -392,11 +392,17 @@ impl ReviewView {
         };
         let enabled = ready || failed;
         let buttons = [
-            small_button("link-cancel", tr("Cancelar", "Cancel").into(), true)
-                .on_click(cx.listener(|v, _, window, cx| v.close_link(window, cx))),
-            small_button("link-install", label.into(), enabled).when(enabled, |el| {
-                el.on_click(cx.listener(|v, _, window, cx| v.confirm_link(window, cx)))
-            }),
+            small_reply_button(
+                "link-cancel",
+                tr("Cancelar", "Cancel").into(),
+                Reply::Cancel,
+                true,
+            )
+            .on_click(cx.listener(|v, _, window, cx| v.close_link(window, cx))),
+            small_reply_button("link-install", label.into(), Reply::Accept, enabled)
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(|v, _, window, cx| v.confirm_link(window, cx)))
+                }),
         ];
         let panel = div()
             .flex()

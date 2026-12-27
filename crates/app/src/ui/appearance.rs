@@ -568,12 +568,22 @@ impl ReviewView {
                 cx,
             )))
             .child(
-                small_button("image-save", tr("Guardar", "Save").into(), true)
-                    .on_click(cx.listener(|v, _, _, cx| v.save_image(cx))),
+                small_reply_button(
+                    "image-save",
+                    tr("Guardar", "Save").into(),
+                    Reply::Accept,
+                    true,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.save_image(cx))),
             )
             .child(
-                small_button("image-cancel", tr("Cancelar", "Cancel").into(), true)
-                    .on_click(cx.listener(|v, _, _, cx| v.cancel_image(cx))),
+                small_reply_button(
+                    "image-cancel",
+                    tr("Cancelar", "Cancel").into(),
+                    Reply::Cancel,
+                    true,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.cancel_image(cx))),
             );
         let error = self.nav.look.image_error;
         Some(
@@ -899,12 +909,22 @@ impl ReviewView {
                         cx,
                     )))
                     .child(
-                        small_button("palette-save", tr("Guardar", "Save").into(), true)
-                            .on_click(cx.listener(|v, _, w, cx| v.save_palette(w, cx))),
+                        small_reply_button(
+                            "palette-save",
+                            tr("Guardar", "Save").into(),
+                            Reply::Accept,
+                            true,
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.save_palette(w, cx))),
                     )
                     .child(
-                        small_button("palette-cancel", tr("Cancelar", "Cancel").into(), true)
-                            .on_click(cx.listener(|v, _, w, cx| v.cancel_palette(w, cx))),
+                        small_reply_button(
+                            "palette-cancel",
+                            tr("Cancelar", "Cancel").into(),
+                            Reply::Cancel,
+                            true,
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.cancel_palette(w, cx))),
                     ),
             )
             .when_some(error, |el, error| {

@@ -93,9 +93,10 @@ impl ReviewView {
         let text = input.read(cx).text();
         let ready = split(text).is_some();
         let invalid = !ready && !text.trim().is_empty();
-        let submit = small_button(
+        let submit = small_reply_button(
             "run-with-args",
             tr("Ejecutar con args", "Run with args").into(),
+            Reply::Accept,
             ready,
         )
         .on_click(cx.listener(|v, _, window, cx| {
@@ -103,13 +104,17 @@ impl ReviewView {
                 v.focus_after_list_input(window, cx);
             }
         }));
-        let cancel = small_button("cancel-args", tr("Cancelar", "Cancel").into(), true).on_click(
-            cx.listener(|v, _, window, cx| {
-                v.terminals.args_for = None;
-                v.focus_after_list_input(window, cx);
-                cx.notify();
-            }),
-        );
+        let cancel = small_reply_button(
+            "cancel-args",
+            tr("Cancelar", "Cancel").into(),
+            Reply::Cancel,
+            true,
+        )
+        .on_click(cx.listener(|v, _, window, cx| {
+            v.terminals.args_for = None;
+            v.focus_after_list_input(window, cx);
+            cx.notify();
+        }));
         div().flex().flex_col().gap(zpx(4.))
             .child(command_field(tr(r#"Argumentos · --nombre "dos palabras""#, r#"Arguments · --name "two words""#), input))
             .when(invalid, |el| el.child(div().text_color(rgb(ink::amber())).child(tr(

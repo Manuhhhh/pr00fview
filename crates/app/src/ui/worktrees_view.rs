@@ -434,7 +434,7 @@ impl ReviewView {
                         colored_button(
                             "worktree-remove",
                             tr("Quitar", "Remove"),
-                            ink::red(),
+                            Reply::Accept.color(),
                             false,
                         )
                         .when(!sheet.busy, |el| {
@@ -445,7 +445,7 @@ impl ReviewView {
                         colored_button(
                             "worktree-keep",
                             tr("Cancelar", "Cancel"),
-                            ink::blue(),
+                            Reply::Cancel.color(),
                             false,
                         )
                         .on_click(cx.listener(|v, _, _, cx| {

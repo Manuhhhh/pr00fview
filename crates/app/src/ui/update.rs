@@ -3,7 +3,7 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{Context, Div, Stateful, div, prelude::*, rgb};
 
-use super::style::{modal_box, modal_button};
+use super::style::{Reply, modal_box, reply_button};
 use super::{ReviewView, localize, settings::zpx, theme::ink, tr};
 use pr00fview_core::ports::terminal::Command;
 
@@ -141,10 +141,20 @@ impl ReviewView {
         if !self.confirming_restart() {
             return None;
         }
-        let cancel = modal_button("restart-cancel", tr("Cancelar", "Cancel"), false)
-            .on_click(cx.listener(|v, _, _, cx| v.cancel_restart(cx)));
-        let restart = modal_button("restart-confirm", tr("Reiniciar", "Restart"), true)
-            .on_click(cx.listener(|v, _, _, cx| v.restart_updated(cx)));
+        let cancel = reply_button(
+            "restart-cancel",
+            tr("Cancelar", "Cancel"),
+            Reply::Cancel,
+            false,
+        )
+        .on_click(cx.listener(|v, _, _, cx| v.cancel_restart(cx)));
+        let restart = reply_button(
+            "restart-confirm",
+            tr("Reiniciar", "Restart"),
+            Reply::Accept,
+            true,
+        )
+        .on_click(cx.listener(|v, _, _, cx| v.restart_updated(cx)));
         Some(modal_box(
             "restart-modal",
             tr("¿Reiniciar Pr00fview?", "Restart Pr00fview?"),

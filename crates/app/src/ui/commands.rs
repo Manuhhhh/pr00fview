@@ -767,8 +767,11 @@ impl ReviewView {
                 Some(_) => tr("Cancelar", "Cancel"),
                 None => tr("Agregar", "Add"),
             };
-            small_button("add-command", name.into(), true)
-                .on_click(cx.listener(|v, _, window, cx| v.toggle_command_form(window, cx)))
+            match form {
+                Some(_) => small_reply_button("add-command", name.into(), Reply::Cancel, true),
+                None => small_button("add-command", name.into(), true),
+            }
+            .on_click(cx.listener(|v, _, window, cx| v.toggle_command_form(window, cx)))
         });
         let grip = (!folded).then(|| {
             div()
@@ -902,11 +905,15 @@ impl ReviewView {
                 }))
         });
         let ready = self.written_command(cx).is_some();
-        let save = small_button("save-command", tr("Guardar", "Save").into(), ready).on_click(
-            cx.listener(|v, _, _, cx| {
-                v.add_written_command(cx);
-            }),
-        );
+        let save = small_reply_button(
+            "save-command",
+            tr("Guardar", "Save").into(),
+            Reply::Accept,
+            ready,
+        )
+        .on_click(cx.listener(|v, _, _, cx| {
+            v.add_written_command(cx);
+        }));
         div()
             .flex_none()
             .flex()

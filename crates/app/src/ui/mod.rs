@@ -2727,9 +2727,10 @@ impl ReviewView {
             .map(|path| path.display().to_string())
             .unwrap_or_default();
         let save = matches!(pending, Pending::CloseFile(_)).then(|| {
-            modal_button(
+            reply_button(
                 "discard-save",
                 tr("Guardar", "Save"),
+                Reply::Accept,
                 self.modal_choice == SAVE_CHOICE,
             )
             .on_click(cx.listener(|this, _, _, cx| this.save_and_close(cx)))
@@ -2739,7 +2740,7 @@ impl ReviewView {
             pending.title(),
             pending.body(&file),
             [
-                modal_button(
+                reply_button(
                     "discard-cancel",
                     match pending {
                         Pending::Trust(ask) if ask.then.is_none() => {
@@ -2747,12 +2748,14 @@ impl ReviewView {
                         }
                         _ => tr("Cancelar", "Cancel"),
                     },
+                    Reply::Cancel,
                     self.modal_choice == 0,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.cancel_discard(window, cx))),
-                modal_button(
+                reply_button(
                     "discard-confirm",
                     pending.confirm_label(),
+                    Reply::Accept,
                     self.modal_choice == 1,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_modal(window, cx))),

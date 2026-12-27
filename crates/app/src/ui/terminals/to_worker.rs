@@ -135,16 +135,20 @@ impl ReviewView {
         }
         let buttons = ANSWERS.map(|answer| {
             let (id, label, color) = match answer {
-                Answer::Cancel => ("to-worker-cancel", tr("Cancelar", "Cancel"), ink::blue()),
+                Answer::Cancel => (
+                    "to-worker-cancel",
+                    tr("Cancelar", "Cancel"),
+                    Reply::Cancel.color(),
+                ),
                 Answer::Orchestrator => (
                     "to-worker-orchestrator",
                     tr("Enviar al orquestador", "Send to orchestrator"),
-                    ink::green(),
+                    Reply::Accept.color(),
                 ),
                 Answer::Send => (
                     "to-worker-send",
                     tr("Enviar al worker", "Send to the worker"),
-                    ink::amber(),
+                    Reply::Accept.color(),
                 ),
             };
             colored_button(id, label, color, asked.choice == answer)

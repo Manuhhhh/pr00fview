@@ -1675,13 +1675,24 @@ impl ReviewView {
         }
         let key = (spot.place, button.id.clone());
         let press = |name: &str, label: String, strong: bool| {
+            // The two answers to the button's question.
+            let reply = match name {
+                "sure" => Some(Reply::Accept),
+                "no" => Some(Reply::Cancel),
+                _ => None,
+            }
+            .filter(|_| button.enabled)
+            .map(Reply::color);
             let color = match (button.enabled, button.on || strong) {
                 (false, _) => ink::disabled(),
                 (_, true) => ink::white(),
                 _ if quiet && spot.place != Place::Header => ink::muted(),
                 _ => ink::text(),
             };
-            let edge = if button.enabled && strong {
+            let color = reply.unwrap_or(color);
+            let edge = if let Some(color) = reply {
+                color
+            } else if button.enabled && strong {
                 ink::white()
             } else {
                 ink::line()
@@ -1704,7 +1715,9 @@ impl ReviewView {
                 .rounded(zpx(4.))
                 .when(fill, |el| el.flex_1().min_w_0().justify_center())
                 .when(quiet && !strong, |el| el.h(zpx(24.)).px(zpx(6.)))
-                .when(!quiet || strong, |el| el.border_1().border_color(rgb(edge)))
+                .when(!quiet || strong || reply.is_some(), |el| {
+                    el.border_1().border_color(rgb(edge))
+                })
                 .when(strong || button.on, |el| el.bg(rgb(ink::selected())))
                 .text_size(zpx(12.))
                 .text_color(rgb(color))
