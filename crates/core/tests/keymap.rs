@@ -42,6 +42,16 @@ fn a_symbol_does_not_mind_the_shift_and_a_digit_stands_for_the_nine() {
 }
 
 #[test]
+fn a_new_agent_has_a_key_of_its_own_everywhere() {
+    assert!(Keymap::default().runs(Command::NewAgent, &chord("ctrl-shift-a")));
+    assert_eq!(Command::NewAgent.id(), "new-agent");
+    assert_eq!(
+        Keymap::default().choose(Command::NewAgent, Some(chord("ctrl-shift-t"))),
+        Err(Refusal::Taken(Command::NewTerminal))
+    );
+}
+
+#[test]
 fn every_command_has_a_name_of_its_own_and_usual_keys_that_can_be_read() {
     let ids: HashSet<_> = Command::ALL.iter().map(|c| c.id()).collect();
     assert_eq!(ids.len(), Command::ALL.len());

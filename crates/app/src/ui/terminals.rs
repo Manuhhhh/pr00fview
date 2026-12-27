@@ -106,6 +106,8 @@ pub(super) enum Shortcut {
     Window,
     /// Another terminal.
     New,
+    /// Another terminal with an agent in it.
+    Agent,
     /// The tab on screen; the only one closes its terminal.
     Close,
     /// Name the selected tab.
@@ -119,6 +121,7 @@ fn terminal_shortcut(stroke: &gpui::Keystroke, shown: bool) -> Option<Shortcut> 
         (Keys::RenameTab, Shortcut::RenameTab),
         (Keys::RenameTerminal, Shortcut::RenameTerminal),
         (Keys::NewTerminal, Shortcut::New),
+        (Keys::NewAgent, Shortcut::Agent),
         (Keys::NewTab, Shortcut::Window),
         (Keys::CloseWindow, Shortcut::Close),
     ]
@@ -626,6 +629,11 @@ impl ReviewView {
     /// A new shell, shown with the keyboard.
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_session_with(super::ai::default_agent(), window, cx);
+    }
+
+    /// The default agent; without one, Claude in its terminal, as the box of the chat.
+    pub(super) fn new_agent_starter(&self) -> Starter {
+        super::ai::default_agent().unwrap_or(Starter::Terminal(Agent::ClaudeCode))
     }
 
     /// A new session with `starter` in it, shown with the keyboard.
@@ -1183,6 +1191,14 @@ impl ReviewView {
             Some(Shortcut::New) => {
                 self.new_terminal(window, cx);
                 return Some(true);
+            }
+            // With AI agents off the chord is not taken.
+            Some(Shortcut::Agent) => {
+                if super::ai::enabled(AiFeature::Agents) {
+                    let starter = self.new_agent_starter();
+                    self.new_session_with(Some(starter), window, cx);
+                    return Some(true);
+                }
             }
             Some(Shortcut::Close) => {
                 // In the panel it is the tab the panel shows that closes.

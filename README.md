@@ -845,6 +845,10 @@ and the menus show them.
 - In menus, dialogs, lists and fields the usual keys always work: the one you choose is added.
 - Clicks and the wheel with **Ctrl**, **Alt** or **Shift** cannot be changed.
 
+**Ctrl+Shift+A** opens a new session with an agent, from anywhere in the window: the one set under
+**Settings → AI → Default agent**, or Claude in its terminal without one. With AI agents off it
+does nothing of its own.
+
 The keys named in this document are the usual ones.
 
 ## Colors and backgrounds
