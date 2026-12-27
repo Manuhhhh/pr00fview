@@ -387,6 +387,14 @@ impl Conversation {
         })
     }
 
+    /// Whether a command of the agent runs in the turn. Claude Code names that tool `Bash`.
+    pub fn runs_command(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(entry, Entry::Tool { title, state: ToolState::Running, .. }
+                if title.starts_with("Bash"))
+        })
+    }
+
     /// Dates what began or ended since the last call, `now` in seconds since the Unix epoch.
     pub fn stamp(&mut self, now: u64) {
         if self.phase == Phase::Working && self.since == 0 {

@@ -8,7 +8,7 @@ use crate::{
 };
 use pr00fview_core::{
     domain::{
-        agent::{Agent, AiFeature, Presence, chime},
+        agent::{Activity, Agent, AiFeature, Presence, chime},
         session::{Conversation, Happened, Options, Phase, YOLO},
         terminal::TabState,
     },
@@ -50,6 +50,11 @@ pub(super) struct Integrated {
     pub(super) planning: bool,
     /// What a change of planning says to the agent along with its next prompt.
     pub(super) owed: Option<&'static str>,
+    /// A spawned worker: what the user allowed every chat does not reach it, so it has no
+    /// more permissions than a worker in a terminal, until they choose a mode in its tab.
+    limited: bool,
+    /// Since when it has done what its presence says.
+    pub(super) since: Instant,
 }
 
 fn seconds() -> u64 {
@@ -65,18 +70,34 @@ impl Integrated {
         self.ready() || self.conversation.fits(text)
     }
 
-    /// Gives the queue to the turn under way, where the agent takes that.
-    fn steer(&mut self) {
+    /// Gives the queue to the turn under way, where the agent takes that. True when it did.
+    fn steer(&mut self) -> bool {
         let Some(session) = self.session.as_ref().filter(|s| s.steers()) else {
-            return;
+            return false;
         };
         let Some(text) = self.conversation.steer() else {
-            return;
+            return false;
         };
         // What is owed goes with it, as with any prompt.
         match self.owed.take() {
             Some(note) => session.steer(&format!("{text}\n\n{}", note.trim())),
             None => session.steer(&text),
+        }
+        true
+    }
+
+    /// A command that runs would keep a queued message waiting: the message goes to the
+    /// turn now and the command is left running aside, never stopped. Not while the agent
+    /// waits for the user, and only Claude Code can do that.
+    fn make_way(&mut self) {
+        let waits = !self.conversation.asks.is_empty();
+        if self.agent != Agent::ClaudeCode || waits || !self.conversation.runs_command() {
+            return;
+        }
+        if self.steer()
+            && let Some(session) = &self.session
+        {
+            session.background();
         }
     }
 
@@ -109,6 +130,7 @@ impl Integrated {
     /// Answers for the user, in yolo mode or with everything allowed. True when it did.
     fn grant(&mut self, all: bool) -> bool {
         let yolo = self.conversation.options.mode.as_deref() == Some(YOLO);
+        let all = all && !self.limited;
         let Some(session) = self.session.as_ref().filter(|_| all || yolo) else {
             return false;
         };
@@ -125,6 +147,10 @@ impl Integrated {
 
     pub(super) fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    pub(super) fn activity(&self) -> Option<Activity> {
+        self.conversation.activity()
     }
 }
 
@@ -244,9 +270,15 @@ impl Service {
         if !known || !self.agents.get(name).is_some_and(claude) {
             return;
         }
+        // The user's own choice in a worker's tab lifts its limit.
+        let released =
+            (self.agents.get_mut(name)).is_some_and(|held| std::mem::take(&mut held.limited));
         if mode == YOLO {
             if !self.allows_all() {
                 self.choose_yolo(true);
+            } else if released {
+                self.follow_permissions();
+                self.grant_agents();
             }
             return;
         }
@@ -284,7 +316,11 @@ impl Service {
         for (name, held) in &mut self.agents {
             let mode = held.conversation.options.mode.as_deref();
             let mode = mode.filter(|&mode| mode != "default");
-            if held.agent != Agent::ClaudeCode || mode == wanted || (!all && mode == Some(PLAN)) {
+            if held.limited
+                || held.agent != Agent::ClaudeCode
+                || mode == wanted
+                || (!all && mode == Some(PLAN))
+            {
                 continue;
             }
             if let Some(session) = &held.session {
@@ -326,7 +362,7 @@ impl Service {
         let (agent, cwd) = (held.agent, held.cwd.clone());
         // A first prompt still to be given goes to the new one.
         let first = held.first.clone();
-        let planning = held.planning;
+        let (planning, limited) = (held.planning, held.limited);
         let queued = held.conversation.queued.clone();
         let reclaims = held.conversation.reclaims;
         let reclaimed = held.conversation.reclaimed.clone();
@@ -398,6 +434,7 @@ impl Service {
         if let Some(held) = self.agents.get_mut(&name) {
             held.conversation = conversation;
             (held.planning, held.owed) = (planning, owed);
+            held.limited = limited;
             self.follow_permissions();
             self.changed(&name, None);
             self.announce(&name.0, &self.planning_tabs(&name.0));
@@ -422,8 +459,14 @@ impl Service {
             mode: None,
         };
         let chosen = acp::native::claude::chosen(&options, None);
-        self.start_agent(id, name.clone(), cwd, agent, first, &chosen);
-        let planning = remembered::planning() && allowed(AiFeature::Spawn);
+        let task = self.awaited_chat(&name.0, cwd, agent);
+        let worker = task.is_some();
+        self.start_agent(id, name.clone(), cwd, agent, task.or(first), &chosen);
+        if worker && self.agents.contains_key(&name) {
+            self.start_chat(&name, cwd);
+        }
+        // As with terminals, a worker plans nothing.
+        let planning = !worker && remembered::planning() && allowed(AiFeature::Spawn);
         let Some(held) = self.agents.get_mut(&name) else {
             return;
         };
@@ -457,6 +500,7 @@ impl Service {
             self.send(id, &Update::State(name.1, TabState::Interrupted));
             return;
         }
+        let limited = self.is_worker(&name) || self.awaited_chat(&name.0, cwd, agent).is_some();
         self.serial += 1;
         let serial = self.serial;
         let (tells, ends) = (self.work.clone(), self.work.clone());
@@ -504,6 +548,8 @@ impl Service {
                         state: TabState::Live,
                         planning: false,
                         owed: None,
+                        limited,
+                        since: Instant::now(),
                     },
                 );
                 self.announce(&name.0, &Update::State(name.1, TabState::Live));
@@ -539,6 +585,7 @@ impl Service {
         if let Some(held) = self.agents.get_mut(name).filter(|held| held.live())
             && held.conversation.queue(text)
         {
+            held.make_way();
             self.redraw(name);
         }
         false
@@ -638,6 +685,12 @@ impl Service {
         if presence == before {
             return;
         }
+        if presence.and_then(|p| p.activity) != before.and_then(|p| p.activity)
+            && let Some(held) = self.agents.get_mut(name)
+        {
+            held.since = Instant::now();
+        }
+        self.note_worker(name, before, presence);
         if !self.listened(&name.0)
             && let Some(worth) = chime(before, presence)
         {

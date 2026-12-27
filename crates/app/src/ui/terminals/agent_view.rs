@@ -23,6 +23,8 @@ use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 const AT_END: f32 = 40.;
 /// How long a second Escape cancels the turn.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long Compact waits for its second click.
+const COMPACT_ASKED: Duration = Duration::from_secs(2);
 /// How often the sign of a turn under way moves.
 const TICK: Duration = Duration::from_millis(150);
 /// How wide the conversation and the box for the next prompt get.
@@ -41,7 +43,7 @@ pub(in crate::ui) struct Talks {
     /// The files to go with the next prompt of each tab.
     pub(super) attached: HashMap<u64, Vec<Attached>>,
     /// By tab: the number of the last image pasted into the box.
-    marks: HashMap<u64, u32>,
+    pub(super) marks: HashMap<u64, u32>,
     /// Pasted images of each tab still being written.
     saving: HashMap<u64, usize>,
     /// Messages are being read off the window's thread.
@@ -65,6 +67,8 @@ pub(in crate::ui) struct Talks {
     pub(in crate::ui) preview: Option<super::chat_select::Preview>,
     /// The tab whose turn Escape was pressed once on, and when.
     armed: Option<(u64, Instant)>,
+    /// The tab whose Compact was clicked once, and when: a second click compacts.
+    compact_asked: Option<(u64, Instant)>,
     /// By tab: how often the queue had been taken back when it was asked back again.
     editing: HashMap<u64, u64>,
     pub(super) asking: super::chat_asks::Asking,
@@ -304,13 +308,6 @@ fn left(resets: u64, now: u64) -> Option<String> {
     })
 }
 
-/// Whether a command runs that could be left to go on by itself.
-fn runs_command(c: &Conversation) -> bool {
-    c.entries.iter().any(|entry| {
-        matches!(entry, Entry::Tool { title, state: ToolState::Running, .. } if title.starts_with("Bash"))
-    })
-}
-
 /// The subagents at work, which may go on after the turn.
 fn subagents(c: &Conversation) -> Div {
     let now = seconds();
@@ -379,7 +376,7 @@ fn working(c: &Conversation, armed: bool, leaves: bool) -> Div {
         .child(row().gap(zpx(3.)).children(dots))
         .child(note(doing, ink::muted()))
         .children(time.map(|time| note(time, ink::muted())))
-        .children((leaves && runs_command(c)).then(|| {
+        .children((leaves && c.runs_command()).then(|| {
             let how = tr("Ctrl+B: segundo plano", "Ctrl+B: run in background");
             note(how, ink::muted())
         }))
@@ -731,6 +728,41 @@ impl ReviewView {
         }
     }
 
+    /// Whether Compact of `tab` waits for its second click.
+    pub(in crate::ui) fn asks_to_compact(&self, tab: u64) -> bool {
+        matches!(self.terminals.talks.compact_asked, Some((asked, _)) if asked == tab)
+    }
+
+    pub(in crate::ui) fn forget_compact(&mut self, cx: &mut Context<Self>) {
+        if self.terminals.talks.compact_asked.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The first click asks, for two seconds; the second one compacts.
+    pub(in crate::ui) fn compact_click(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if self.asks_to_compact(tab) {
+            self.forget_compact(cx);
+            let text = "/compact".into();
+            let compact = AgentCommand::Prompt { tab, text };
+            self.terminals.command(Command::Agent(compact));
+            return;
+        }
+        let asked = (tab, Instant::now());
+        self.terminals.talks.compact_asked = Some(asked);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(COMPACT_ASKED).await;
+            let _ = view.update(cx, |view, cx| {
+                // A later question keeps its own time.
+                if view.terminals.talks.compact_asked == Some(asked) {
+                    view.forget_compact(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Escape on a turn under way: the first says so, a second one soon after stops it.
     fn escape_turn(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((tab, c, _)) = self.chat_talk() else {
@@ -828,6 +860,15 @@ impl ReviewView {
 
     /// Sends what was written, if the agent can take it now.
     pub(in crate::ui) fn send_prompt(&mut self, cx: &mut Context<Self>) {
+        self.send_written(false, cx);
+    }
+
+    /// Sends it to a worker's chat, as the user confirmed.
+    pub(super) fn send_confirmed_prompt(&mut self, cx: &mut Context<Self>) {
+        self.send_written(true, cx);
+    }
+
+    fn send_written(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.integrated_tab() else {
             return;
         };
@@ -871,6 +912,15 @@ impl ReviewView {
         }) {
             self.notice = Some(tr("La cola está llena", "The queue is full").into());
             cx.notify();
+            return;
+        }
+        if !confirmed && self.orchestrator_tab(tab).is_some() {
+            let files = self.terminals.talks.attached.get(&tab);
+            let message = match text.starts_with('/') {
+                true => text,
+                false => prompt::compose(&text, files.map_or(&[][..], Vec::as_slice)),
+            };
+            self.ask_to_worker(tab, Some(message), true, cx);
             return;
         }
         // A command of the agent stands alone: the files wait for a prompt.
@@ -1313,7 +1363,7 @@ impl ReviewView {
                 "This agent cannot move a command to the background",
             );
             self.notice = Some(why.into());
-        } else if runs_command(&c) {
+        } else if c.runs_command() {
             let leave = AgentCommand::Background { tab };
             self.terminals.command(Command::Agent(leave));
         }
@@ -2083,6 +2133,7 @@ impl ReviewView {
                     .children(folder.map(|f| note(f, ink::muted())))
                     .children(status.map(|s| note(s, ink::amber())))
                     .children((claude && phase == Some(Phase::Ready)).then(|| {
+                        let asks = self.asks_to_compact(tab);
                         div()
                             .id("agent-compact")
                             .flex_none()
@@ -2091,12 +2142,13 @@ impl ReviewView {
                             .text_size(zpx(12.))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(ink::selected())))
-                            .child(tr("Compactar", "Compact"))
-                            .on_click(cx.listener(move |v, _, _, _| {
-                                let text = "/compact".into();
-                                let compact = AgentCommand::Prompt { tab, text };
-                                v.terminals.command(Command::Agent(compact));
-                            }))
+                            .when(asks, |el| el.text_color(rgb(ink::amber())))
+                            .child(match asks {
+                                true => tr("¿Seguro?", "Are you sure?"),
+                                false => tr("Compactar", "Compact"),
+                            })
+                            .on_mouse_down_out(cx.listener(|v, _, _, cx| v.forget_compact(cx)))
+                            .on_click(cx.listener(move |v, _, _, cx| v.compact_click(tab, cx)))
                     }))
                     .child(div().flex_1())
                     .children(self.chat_planning(cx))
@@ -2132,7 +2184,9 @@ impl ReviewView {
         Some(
             row()
                 .gap(zpx(6.))
+                .items_center()
                 .child(note(label, ink::muted()))
+                .child(crate::ui::style::planning_info("chat-planning-info"))
                 .child(toggle),
         )
     }

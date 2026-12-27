@@ -18,6 +18,7 @@ pub(in crate::ui) use list::{ABOVE_WORKSPACES, activity_text};
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::ui) use overview::TaskRow;
 mod screen;
+pub(in crate::ui) mod to_worker;
 mod view;
 
 use super::ai::Starter;
@@ -245,6 +246,8 @@ pub(super) struct Terminals {
     pub(super) closing_tabs: Vec<u64>,
     /// The answer that Enter presses.
     pub(super) closing_choice: CloseAnswer,
+    /// A message to a worker held back until the user says where it goes.
+    pub(in crate::ui) to_worker: Option<to_worker::ToWorker>,
     surface: screen::Surface,
     pub(super) links: links::Links,
     pub(super) talks: agent_view::Talks,
@@ -318,6 +321,7 @@ impl Terminals {
             closing: None,
             closing_tabs: Vec::new(),
             closing_choice: CloseAnswer::Cancel,
+            to_worker: None,
             surface: Default::default(),
             links: Default::default(),
             talks: Default::default(),

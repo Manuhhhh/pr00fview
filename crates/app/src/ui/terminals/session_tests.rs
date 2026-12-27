@@ -1,5 +1,6 @@
 //! The window against a fake terminal service: what it asks for, and what it never does.
 use super::*;
+use crate::ui::{ModalKey, terminals::to_worker::Answer};
 use crate::ui::{ai::Starter, new_terminal::Plus};
 use crate::ui::{navigation::Panel, windows::WindowRef};
 use pr00fview_core::domain::commands::{Declaration, Kind, Limit, Outcome};
@@ -1648,6 +1649,7 @@ fn a_spawned_terminal_is_listed_and_started_while_the_shown_one_stays() {
             folder: folder.clone(),
             name: "feat/x".into(),
             spawner: Some(first),
+            agent: None,
         }]);
         v.poll_terminals(cx);
 
@@ -2414,6 +2416,7 @@ fn the_diffs_of_the_session_are_preloaded_refreshed_and_dropped_with_their_termi
                 folder: worker.clone(),
                 name: "feat/x".into(),
                 spawner: Some(tab),
+                agent: None,
             }]);
             v.poll_terminals(cx);
             v.terminals.window_active = true;
@@ -4280,6 +4283,207 @@ fn the_models_are_narrowed_by_typing_and_the_box_keeps_its_text() {
                 c,
                 Command::Agent(AgentCommand::Tune { model: Some(model), .. }) if model == "haiku"
             )));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn a_worker_of_an_integrated_chat_opens_as_a_chat_of_that_agent() {
+    with_view(|v, cx| {
+        let (host, [(_, first), _]) = overview_of_two(v, cx);
+        let folder = PathBuf::from("/w/api-worktrees/feat-x");
+        host.answer([Update::Spawn {
+            folder: folder.clone(),
+            name: "feat/x".into(),
+            spawner: Some(first),
+            agent: Some(Agent::Pi),
+        }]);
+        v.poll_terminals(cx);
+
+        let spawned = v.terminals.sessions.all().last().unwrap();
+        let tab = spawned.active_tab().id;
+        assert_eq!(v.terminals.sessions.integrated_agent(tab), Some(Agent::Pi));
+        assert!(
+            host.asked()
+                .contains(&Command::Agent(AgentCommand::StartProfile {
+                    tab,
+                    cwd: folder,
+                    agent: Agent::Pi,
+                    first: None,
+                }))
+        );
+    });
+}
+
+#[test]
+fn a_held_message_to_a_worker_is_sent_relayed_or_kept_as_the_user_says() {
+    with_view(|v, cx| {
+        let (host, _) = overview_of_two(v, cx);
+        let ask = |v: &mut ReviewView, text: Option<&str>, cx: &mut Context<ReviewView>| {
+            host.answer([Update::Confirm {
+                tab: 2,
+                text: text.map(Into::into),
+            }]);
+            v.poll_terminals(cx);
+            assert!(v.terminals.to_worker.is_some());
+            host.asked();
+        };
+
+        // Cancel is chosen at first.
+        ask(v, Some("hi"), cx);
+        v.worker_question_key(ModalKey::Press, cx);
+        assert!(v.terminals.to_worker.is_none());
+        assert_eq!(host.asked(), []);
+
+        ask(v, Some("hi"), cx);
+        v.answer_to_worker(Answer::Send, cx);
+        assert_eq!(host.asked(), [Command::Enter { tab: 2 }]);
+
+        ask(v, Some("hi"), cx);
+        v.worker_question_key(ModalKey::Step(1), cx);
+        v.worker_question_key(ModalKey::Press, cx);
+        assert_eq!(
+            host.asked(),
+            [Command::Relay {
+                tab: 2,
+                text: "hi".into()
+            }]
+        );
+    });
+}
+
+#[test]
+fn a_prompt_for_a_workers_chat_asks_before_it_leaves() {
+    let host = FakeHost::default();
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            let tab = window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let boss = v.add_terminal(cx);
+                    let spawner = v.terminals.sessions.get(boss).unwrap().active_tab().id;
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    v.open_tab_with(Some(Starter::Integrated(Agent::OpenCode)), w, cx);
+                    let tab = v.terminals.current_tab().unwrap().id;
+                    // Only that tab, as the chat of a worker the first session spawned.
+                    let shell = v.terminals.sessions.get(id).unwrap().tabs[0].id;
+                    v.terminals.sessions.close_tab(id, shell);
+                    v.terminals.sessions.set_spawner(id, spawner);
+                    let presence = Presence {
+                        agent: Agent::OpenCode,
+                        activity: Some(Activity::Done),
+                    };
+                    v.terminals.agents.insert(spawner, presence);
+                    tab
+                })
+                .unwrap();
+            answers.answer([
+                Update::Link(Link::Connected),
+                Update::State(tab, TabState::Live),
+                Update::Conversation(
+                    tab,
+                    Arc::new(Conversation {
+                        phase: Phase::Ready,
+                        ..Conversation::default()
+                    }),
+                ),
+            ]);
+            window
+                .update(cx, |v, _, cx| {
+                    v.poll_terminals(cx);
+                    answers.asked();
+                    let input = v.terminals.talks.prompts[&tab].clone();
+                    input.update(cx, |input, cx| input.type_text("careful", cx));
+                    v.send_prompt(cx);
+                    assert_eq!(input.read(cx).text(), "careful");
+                    assert_eq!(answers.asked(), []);
+                    v.answer_to_worker(Answer::Send, cx);
+                    assert_eq!(input.read(cx).text(), "");
+                    assert_eq!(
+                        answers.asked(),
+                        [Command::Agent(AgentCommand::Prompt {
+                            tab,
+                            text: "careful".into()
+                        })]
+                    );
+
+                    input.update(cx, |input, cx| input.type_text("again", cx));
+                    v.send_prompt(cx);
+                    v.answer_to_worker(Answer::Orchestrator, cx);
+                    assert_eq!(
+                        answers.asked(),
+                        [Command::Relay {
+                            tab,
+                            text: "again".into()
+                        }]
+                    );
+                    // Kept until the orchestrator has it.
+                    assert_eq!(input.read(cx).text(), "again");
+                    answers.answer([Update::Relayed(tab)]);
+                    v.poll_terminals(cx);
+                    assert_eq!(input.read(cx).text(), "");
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn compacting_takes_a_second_click_within_two_seconds() {
+    let host = FakeHost::default();
+    let answers = host.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+            answers.asked();
+            // The first click only asks, and a click elsewhere takes the question back.
+            v.compact_click(1, cx);
+            assert!(v.asks_to_compact(1));
+            assert!(!v.asks_to_compact(2));
+            v.forget_compact(cx);
+            assert!(!v.asks_to_compact(1));
+            v.compact_click(1, cx);
+            assert_eq!(answers.asked(), []);
+            v.compact_click(1, cx);
+            assert!(!v.asks_to_compact(1));
+            assert_eq!(
+                answers.asked(),
+                [Command::Agent(AgentCommand::Prompt {
+                    tab: 1,
+                    text: "/compact".into()
+                })]
+            );
+            v.compact_click(1, cx);
+        });
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(std::time::Duration::from_millis(1000)).await;
+            view.update(cx, |v, _| assert!(v.asks_to_compact(1)));
+            executor.timer(std::time::Duration::from_millis(1500)).await;
+            view.update(cx, |v, _| assert!(!v.asks_to_compact(1)));
             cx.update(|cx| cx.quit());
         })
         .detach();

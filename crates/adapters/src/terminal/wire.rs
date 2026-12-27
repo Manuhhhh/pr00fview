@@ -100,6 +100,8 @@ pub fn encode_command(command: &Command) -> Option<Value> {
             "do": "key", "key": k.key, "text": k.text, "control": k.control,
             "alt": k.alt, "shift": k.shift, "platform": k.platform,
         }),
+        Command::Enter { tab } => json!({"do": "enter", "tab": tab}),
+        Command::Relay { tab, text } => json!({"do": "relay", "tab": tab, "text": text}),
         Command::Paste(text) => json!({"do": "paste", "text": text}),
         Command::Scroll(lines) => json!({"do": "scroll", "lines": lines}),
         Command::Wheel { lines, at } => {
@@ -186,6 +188,11 @@ pub fn decode_command(value: &Value) -> Option<Command> {
             shift: value["shift"].as_bool()?,
             platform: value["platform"].as_bool()?,
         }),
+        "enter" => Command::Enter { tab: tab()? },
+        "relay" => Command::Relay {
+            tab: tab()?,
+            text: value["text"].as_str()?.into(),
+        },
         "paste" => Command::Paste(value["text"].as_str()?.into()),
         "scroll" => Command::Scroll(i32::try_from(value["lines"].as_i64()?).ok()?),
         "wheel" => Command::Wheel {
@@ -345,9 +352,13 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             folder,
             name,
             spawner,
+            agent,
         } => json!({
             "is": "spawn", "folder": folder.to_string_lossy(), "name": name, "spawner": spawner,
+            "agent": agent.map(Agent::command),
         }),
+        Update::Confirm { tab, text } => json!({"is": "confirm", "tab": tab, "text": text}),
+        Update::Relayed(tab) => json!({"is": "relayed", "tab": tab}),
         Update::Dismiss(tab) => json!({"is": "dismiss", "tab": tab}),
         Update::Snapshot(records) => {
             let records: Vec<Value> = records
@@ -427,7 +438,13 @@ pub fn decode_update(value: &Value) -> Option<Update> {
             name: value["name"].as_str()?.into(),
             // Added later: a service from before sends none.
             spawner: number(&value["spawner"]),
+            agent: value["agent"].as_str().and_then(Agent::from_command),
         },
+        "confirm" => Update::Confirm {
+            tab: number(&value["tab"])?,
+            text: value["text"].as_str().map(Into::into),
+        },
+        "relayed" => Update::Relayed(number(&value["tab"])?),
         "dismiss" => Update::Dismiss(number(&value["tab"])?),
         "processes" => Update::Processes(
             value["tabs"]
@@ -622,6 +639,11 @@ mod tests {
             },
             Command::Key(key),
             Command::Paste("a\nb".into()),
+            Command::Enter { tab: 2 },
+            Command::Relay {
+                tab: 2,
+                text: "a\nb".into(),
+            },
             Command::Scroll(-3),
             Command::Wheel { lines: 2, at },
             Command::Select(Selecting::Start(at, 2)),
@@ -705,6 +727,7 @@ mod tests {
         assert!(matches!(decode_update(&sent), Some(Update::Agent(3, None))));
         for spawner in [None, Some(4)] {
             let spawn = Update::Spawn {
+                agent: Some(Agent::Pi),
                 folder: "/w".into(),
                 name: "w".into(),
                 spawner,

@@ -2666,6 +2666,9 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.terminals.to_worker.is_some() {
+            return self.worker_question_key(modal_key(&stroke.key, &stroke.modifiers), cx);
+        }
         let closing = self.discard.is_none();
         let answers = self.close_answers();
         let buttons = match &self.discard {
@@ -3133,6 +3136,7 @@ impl Render for ReviewView {
             .children(self.navigation_overlay(cx))
             .children(modal.map(|pending| self.discard_modal(&pending, cx)))
             .children(self.close_terminal_modal(cx))
+            .children(self.worker_modal(cx))
             .children(self.restart_modal(cx))
             .children(self.welcome_view(window, cx))
     }

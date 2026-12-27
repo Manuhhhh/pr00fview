@@ -195,6 +195,15 @@ pub enum Command {
         rows: u16,
     },
     Key(KeyPress),
+    /// The Enter the user confirmed after [`Update::Confirm`], for the worker of `tab`.
+    Enter {
+        tab: u64,
+    },
+    /// Hands what the user wrote for the worker of `tab` to whoever spawned it.
+    Relay {
+        tab: u64,
+        text: String,
+    },
     Paste(String),
     /// Positive goes back into history.
     Scroll(i32),
@@ -311,7 +320,17 @@ pub enum Update {
         name: String,
         /// The tab whose agent asked. A service from before it was added never says.
         spawner: Option<u64>,
+        /// Set when the worker opens as an integrated chat of this agent.
+        agent: Option<Agent>,
     },
+    /// Enter was pressed on a message to the worker of `tab` and was held back until the
+    /// user says what to do with it. `text` is the message, when all of it is known.
+    Confirm {
+        tab: u64,
+        text: Option<String>,
+    },
+    /// The orchestrator of the worker of this tab got what was relayed.
+    Relayed(u64),
     /// An agent closed the worker it had in this tab: the window drops it from its list.
     Dismiss(u64),
     Screen(u64, Arc<Screen>),
