@@ -41,6 +41,8 @@ pub(super) struct Surface {
     selecting: bool,
     /// The button a program was told is down, and the last cell it heard of.
     pressed: Option<(Button, SelectPoint)>,
+    /// The tab and cell the program was last told the pointer passed over.
+    hovered: Option<(u64, u16, u16)>,
     /// Wheel movement not yet worth a line.
     wheel: f32,
 }
@@ -437,7 +439,7 @@ impl ReviewView {
         true
     }
 
-    fn drag_terminal(&mut self, event: &gpui::MouseMoveEvent) {
+    pub(in crate::ui) fn drag_terminal(&mut self, event: &gpui::MouseMoveEvent) {
         let at = self.pointed_cell(event.position);
         if let Some((button, last)) = self.terminals.surface.pressed {
             // One report per cell, as terminals do.
@@ -452,6 +454,31 @@ impl ReviewView {
         {
             self.terminals
                 .command(Command::Select(Selecting::Extend(at)));
+        } else if event.pressed_button.is_none() {
+            self.hover_terminal(at, event.modifiers);
+        }
+    }
+
+    /// Tells a program that captures the mouse where the pointer is, once per cell; the
+    /// service passes it on only to one that asked for motion. Shift keeps it here.
+    fn hover_terminal(&mut self, at: SelectPoint, modifiers: gpui::Modifiers) {
+        let captured = self
+            .terminals
+            .screen
+            .as_ref()
+            .filter(|(_, screen)| screen.mouse && screen.scrolled == 0 && !modifiers.shift);
+        let Some((tab, screen)) = captured else {
+            self.terminals.surface.hovered = None;
+            return;
+        };
+        let at = SelectPoint {
+            column: at.column.min(screen.columns.saturating_sub(1)),
+            row: at.row.min(screen.rows.saturating_sub(1)),
+            ..at
+        };
+        let cell = Some((*tab, at.column, at.row));
+        if std::mem::replace(&mut self.terminals.surface.hovered, cell) != cell {
+            self.report_mouse(Button::Left, MouseAction::Move, at, modifiers);
         }
     }
 
@@ -659,6 +686,9 @@ impl ReviewView {
                 v.drag_terminal(e);
             }))
             .on_hover(cx.listener(|v, over: &bool, _, cx| {
+                if !over {
+                    v.terminals.surface.hovered = None;
+                }
                 if !over && v.terminals.links.point(None) {
                     cx.notify();
                 }

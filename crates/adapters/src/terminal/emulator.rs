@@ -205,18 +205,26 @@ impl Emulator {
         control: bool,
     ) -> Option<Vec<u8>> {
         let mode = self.term.mode();
-        let wanted = if action == MouseAction::Drag {
-            TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION
-        } else {
-            TermMode::MOUSE_MODE
+        let wanted = match action {
+            MouseAction::Drag => TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+            // Over the history the cell is not one of the program's screen.
+            MouseAction::Move if self.term.grid().display_offset() != 0 => return None,
+            MouseAction::Move => TermMode::MOUSE_MOTION,
+            MouseAction::Press | MouseAction::Release => TermMode::MOUSE_MODE,
         };
         let button = match button {
+            // No button held.
+            _ if action == MouseAction::Move => 3,
             MouseButton::Left => 0,
             MouseButton::Middle => 1,
             MouseButton::Right => 2,
         } + if alt { 8 } else { 0 }
             + if control { 16 } else { 0 }
-            + if action == MouseAction::Drag { 32 } else { 0 };
+            + if matches!(action, MouseAction::Drag | MouseAction::Move) {
+                32
+            } else {
+                0
+            };
         mode.intersects(wanted).then(|| {
             encode_mouse(
                 button,

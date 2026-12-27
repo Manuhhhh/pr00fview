@@ -19,7 +19,7 @@ use pr00fview_core::{
     },
     ports::{
         sound::Sounds,
-        terminal::{Command, Fault, SelectPoint, Undelivered, Update},
+        terminal::{Command, Fault, MouseAction, SelectPoint, Undelivered, Update},
     },
 };
 use serde_json::Value;
@@ -541,6 +541,15 @@ impl Service {
             }
             Command::Mouse {
                 button,
+                action: action @ MouseAction::Move,
+                at,
+                alt,
+                control,
+            } => self.hover(shown, |emulator| {
+                emulator.mouse_report(button, action, at, alt, control)
+            }),
+            Command::Mouse {
+                button,
                 action,
                 at,
                 alt,
@@ -969,6 +978,18 @@ impl Service {
             if terminal.emulator.follow_input() {
                 self.redraw(&name);
             }
+        }
+    }
+
+    /// The pointer passing over a program is not the user writing: the prompt, the history
+    /// on screen and the selection stay as they are.
+    fn hover(&mut self, name: Option<Name>, bytes: impl FnOnce(&Emulator) -> Option<Vec<u8>>) {
+        if let Some(terminal) = name.and_then(|n| self.terminals.get_mut(&n))
+            && terminal.state == TabState::Live
+            && let Some(bytes) = bytes(&terminal.emulator)
+        {
+            // Dropped when the program is not reading: a later move says more.
+            let _ = terminal.input.try_send(bytes);
         }
     }
 

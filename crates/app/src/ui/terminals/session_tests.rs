@@ -923,6 +923,70 @@ fn a_pinned_terminal_tab_cannot_be_closed() {
     });
 }
 
+#[test]
+fn hovering_tells_a_program_that_captures_the_mouse_once_per_cell() {
+    use pr00fview_core::ports::terminal::MouseAction;
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let view = cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx));
+        view.update(cx, |v, cx| {
+            let (host, [_, (session, tab)]) = connected(v, cx);
+            v.show_terminal(session, cx);
+            let screen = |mouse| Screen {
+                columns: 80,
+                rows: 4,
+                mouse,
+                ..Screen::default()
+            };
+            let show = |v: &mut ReviewView, cx: &mut Context<ReviewView>, mouse| {
+                host.answer([Update::Screen(tab, Arc::new(screen(mouse)))]);
+                v.poll_terminals(cx);
+                host.asked();
+            };
+            // The grid is not drawn yet: a cell is one pixel wide.
+            let hover = |v: &mut ReviewView, x: f32, shift: bool| {
+                v.drag_terminal(&gpui::MouseMoveEvent {
+                    position: gpui::point(px(x), px(0.)),
+                    pressed_button: None,
+                    modifiers: gpui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                });
+                let moved = |c: &Command| match c {
+                    Command::Mouse {
+                        action: MouseAction::Move,
+                        at,
+                        ..
+                    } => Some(at.column),
+                    _ => None,
+                };
+                host.asked().iter().filter_map(moved).collect::<Vec<_>>()
+            };
+            show(v, cx, false);
+            assert!(hover(v, 3., false).is_empty());
+            show(v, cx, true);
+            assert_eq!(hover(v, 3., false), [3]);
+            assert!(hover(v, 3.4, false).is_empty());
+            assert_eq!(hover(v, 4., false), [4]);
+            // Shift keeps the pointer here, as it does the buttons.
+            assert!(hover(v, 5., true).is_empty());
+            // Past the last column is the last column.
+            assert_eq!(hover(v, 500., false), [79]);
+        });
+        finished.set(true);
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+    assert!(done.get(), "the script did not finish");
+}
+
 /// The two stored workspaces over a live connection, the second one on screen.
 fn connected(v: &mut ReviewView, cx: &mut Context<ReviewView>) -> (FakeHost, [(u64, u64); 2]) {
     let host = FakeHost::default();

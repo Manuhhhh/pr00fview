@@ -147,6 +147,7 @@ fn action_name(action: MouseAction) -> &'static str {
         MouseAction::Press => "press",
         MouseAction::Drag => "drag",
         MouseAction::Release => "release",
+        MouseAction::Move => "move",
     }
 }
 
@@ -199,9 +200,14 @@ pub fn decode_command(value: &Value) -> Option<Command> {
             button: [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
                 .into_iter()
                 .find(|b| value["button"] == button_name(*b))?,
-            action: [MouseAction::Press, MouseAction::Drag, MouseAction::Release]
-                .into_iter()
-                .find(|a| value["action"] == action_name(*a))?,
+            action: [
+                MouseAction::Press,
+                MouseAction::Drag,
+                MouseAction::Release,
+                MouseAction::Move,
+            ]
+            .into_iter()
+            .find(|a| value["action"] == action_name(*a))?,
             at: read_point(&value["at"])?,
             alt: value["alt"].as_bool()?,
             control: value["control"].as_bool()?,
@@ -626,6 +632,13 @@ mod tests {
                 at,
                 alt: true,
                 control: false,
+            },
+            Command::Mouse {
+                button: MouseButton::Left,
+                action: MouseAction::Move,
+                at,
+                alt: false,
+                control: true,
             },
             Command::Copy,
             Command::Processes(vec![4, 9]),
