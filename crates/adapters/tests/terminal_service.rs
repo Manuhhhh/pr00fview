@@ -2671,6 +2671,7 @@ fn approve(host: &Host, entry: &CommandEntry) {
         label: shown.label.clone(),
         command: shown.command.clone(),
         overrides: shown.overrides,
+        kind: shown.kind,
     }));
 }
 
@@ -2691,7 +2692,7 @@ fn a_declared_folder_is_resolved_and_a_log_that_grows_without_end_is_emptied() {
     std::os::unix::fs::symlink(".", &link).unwrap();
     let line = "head -c 40000000 /dev/zero; touch printed; sleep 30";
 
-    let id = agents::declare(&me, &link.join("."), "test", line, false).unwrap();
+    let id = agents::declare(&me, &link.join("."), "test", line, false, None).unwrap();
     seen.until(&host, "the declaration", |s| commands(s).len() == 1);
     assert_eq!(commands(&seen)[0].declaration.folder, work);
 
@@ -2710,6 +2711,21 @@ fn a_declared_folder_is_resolved_and_a_log_that_grows_without_end_is_emptied() {
 }
 
 #[test]
+fn a_command_added_in_a_window_is_listed_approved() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, _) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    host.send(Command::Commands(CommandAction::Add {
+        folder: sandbox.work(),
+        label: "docs".into(),
+        command: "true".into(),
+        kind: pr00fview_core::domain::commands::Kind::Build,
+    }));
+    seen.until(&host, "the command", |s| {
+        commands(s).iter().any(|e| e.declaration.approved)
+    });
+}
+
+#[test]
 fn a_declared_command_runs_only_as_the_user_approved_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
@@ -2718,7 +2734,7 @@ fn a_declared_command_runs_only_as_the_user_approved_it() {
     let ran = work.join("ran");
     let line = "echo said-$((2+3)); touch ran";
 
-    let id = agents::declare(&me, &work, "test", line, false).unwrap();
+    let id = agents::declare(&me, &work, "test", line, false, None).unwrap();
     refused(
         agents::run_command(&me, &work, "test"),
         agents::Refused::NotApproved,
@@ -2745,13 +2761,13 @@ fn a_declared_command_runs_only_as_the_user_approved_it() {
     assert!(listed[0].declaration.longest.is_some());
 
     // Changed: asked again, and the old yes does not cover it.
-    agents::declare(&me, &work, "test", "touch other", false).unwrap();
+    agents::declare(&me, &work, "test", "touch other", false, None).unwrap();
     refused(
         agents::run_command(&me, &work, "test"),
         agents::Refused::NotApproved,
     );
     refused(
-        agents::declare(&me, &work, "test", "a\nb", false),
+        agents::declare(&me, &work, "test", "a\nb", false, None),
         agents::Refused::InvalidCommand,
     );
     assert!(!work.join("other").exists());
@@ -2759,7 +2775,7 @@ fn a_declared_command_runs_only_as_the_user_approved_it() {
     // Turned off: nothing is declared or run.
     switched_off(&sandbox, "commands=off\n");
     refused(
-        agents::declare(&me, &work, "lint", "true", false),
+        agents::declare(&me, &work, "lint", "true", false, None),
         agents::Refused::CommandsOff,
     );
     refused(
@@ -2792,7 +2808,15 @@ fn past_its_limit_the_orchestrator_is_told_and_nothing_stops_until_it_says() {
     let folder = it.folder.canonicalize().unwrap();
     // As long as the file says: quick to be measured, then hung.
     fs::write(folder.join("how-long"), "0").unwrap();
-    let id = agents::declare(&it.worker, &folder, "test", "sleep $(cat how-long)", false).unwrap();
+    let id = agents::declare(
+        &it.worker,
+        &folder,
+        "test",
+        "sleep $(cat how-long)",
+        false,
+        None,
+    )
+    .unwrap();
     it.seen
         .until(&it.host, "the declaration", |s| !commands(s).is_empty());
     approve(&it.host, &commands(&it.seen)[0]);
@@ -2836,13 +2860,13 @@ fn a_change_while_it_runs_leaves_the_running_line_shown_as_running() {
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
     let me = inside(1);
     let work = sandbox.work().canonicalize().unwrap();
-    let id = agents::declare(&me, &work, "test", "sleep 5", false).unwrap();
+    let id = agents::declare(&me, &work, "test", "sleep 5", false, None).unwrap();
     seen.until(&host, "the declaration", |s| commands(s).len() == 1);
     approve(&host, &commands(&seen)[0]);
     agents::run_command(&me, &work, "test").unwrap();
     seen.until(&host, "it running", |s| commands(s)[0].run.is_some());
 
-    agents::declare(&me, &work, "test", "echo NEW", false).unwrap();
+    agents::declare(&me, &work, "test", "echo NEW", false, None).unwrap();
     let listed = agents::listed(&me).unwrap();
     let shown: Vec<_> = listed
         .iter()
@@ -2867,7 +2891,7 @@ fn only_who_asked_and_its_orchestrator_stop_a_command_and_the_user_always() {
     let mut sandbox = Sandbox::new();
     let it = &mut Orchestrator::new(&mut sandbox);
     let folder = it.folder.canonicalize().unwrap();
-    let id = agents::declare(&it.boss, &folder, "watch", "sleep 60", false).unwrap();
+    let id = agents::declare(&it.boss, &folder, "watch", "sleep 60", false, None).unwrap();
     it.seen
         .until(&it.host, "the declaration", |s| !commands(s).is_empty());
     approve(&it.host, &commands(&it.seen)[0]);
@@ -3917,7 +3941,7 @@ fn one_approval_covers_every_worktree_until_the_line_changes_or_it_is_removed() 
     let me = inside(1);
     let (work, other) = two_worktrees(&sandbox);
 
-    let id = agents::declare(&me, &work, "test", "touch ran", false).unwrap();
+    let id = agents::declare(&me, &work, "test", "touch ran", false, None).unwrap();
     seen.until(&host, "the declaration", |s| commands(s).len() == 1);
     approve(&host, &commands(&seen)[0]);
     seen.until(&host, "the approval", |s| {
@@ -3930,13 +3954,13 @@ fn one_approval_covers_every_worktree_until_the_line_changes_or_it_is_removed() 
     assert!(!work.join("ran").exists());
 
     for (line, overrides) in [("touch changed", false), ("touch ran", true)] {
-        agents::declare(&me, &other, "test", line, overrides).unwrap();
+        agents::declare(&me, &other, "test", line, overrides, None).unwrap();
         refused(
             agents::run_command(&me, &other, "test"),
             agents::Refused::NotApproved,
         );
     }
-    agents::declare(&me, &other, "test", "touch ran", false).unwrap();
+    agents::declare(&me, &other, "test", "touch ran", false, None).unwrap();
     until("the run to be over", || {
         agents::listed(&me).unwrap().iter().all(|e| e.run.is_none())
     });
@@ -3963,7 +3987,7 @@ fn removing_takes_the_approval_back_when_a_covered_worktree_is_gone() {
         let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
         let me = inside(1);
         let (work, other) = two_worktrees(&sandbox);
-        let id = agents::declare(&me, &work, "test", "touch ran", false).unwrap();
+        let id = agents::declare(&me, &work, "test", "touch ran", false, None).unwrap();
         seen.until(&host, "the declaration", |s| commands(s).len() == 1);
         approve(&host, &commands(&seen)[0]);
         seen.until(&host, "the approval", |s| {
@@ -3992,7 +4016,7 @@ fn yolo_is_turned_on_by_a_window_alone_and_ends_with_it() {
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
     let me = inside(1);
     let work = sandbox.work().canonicalize().unwrap();
-    agents::declare(&me, &work, "test", "touch ran", false).unwrap();
+    agents::declare(&me, &work, "test", "touch ran", false, None).unwrap();
     host.send(Command::Commands(CommandAction::Yolo(true)));
     seen.until(&host, "yolo", |s| {
         s.updates.iter().any(|u| matches!(u, Update::Yolo(true)))

@@ -10,10 +10,12 @@ pub use commands::*;
 mod installed;
 pub use installed::installed;
 
+use super::read_kind;
 use super::{
     endpoint::{self, Env},
     wire,
 };
+use pr00fview_core::domain::commands::Kind;
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
@@ -94,6 +96,7 @@ pub(super) enum Ask {
         label: String,
         command: String,
         overrides: bool,
+        kind: Kind,
     },
     Run {
         folder: PathBuf,
@@ -112,6 +115,7 @@ fn decode_ask(value: &Value) -> Option<Ask> {
             label: label()?,
             command: value["command"].as_str()?.into(),
             overrides: value["overrides"].as_bool()?,
+            kind: read_kind(&value["kind"], value["label"].as_str()?),
         },
         "run" => Ask::Run {
             folder: folder()?,
@@ -202,6 +206,16 @@ pub(super) fn encode_told(told: Result<Told, Refusal>) -> Value {
 
 /// Asks the running service, never starting one, and waits for the answer called `is`.
 fn ask(env: &Env, question: impl FnOnce(u64) -> Value, is: &str) -> Result<(u64, Value), Error> {
+    ask_needing(env, None, question, is)
+}
+
+/// [`ask`], only of a service that says it can do `needs`: an older one would ignore it.
+fn ask_needing(
+    env: &Env,
+    needs: Option<&str>,
+    question: impl FnOnce(u64) -> Value,
+    is: &str,
+) -> Result<(u64, Value), Error> {
     let (tab, list) = env
         .get(OsStr::new(TERMINAL_VARIABLE))
         .and_then(|value| value.to_str()?.split_once(':'))
@@ -211,7 +225,8 @@ fn ask(env: &Env, question: impl FnOnce(u64) -> Value, is: &str) -> Result<(u64,
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     wire::write_frame(&mut stream, &wire::hello(list))?;
-    if wire::read_frame(&mut stream)?["welcome"] != wire::VERSION {
+    let welcome = wire::read_frame(&mut stream)?;
+    if welcome["welcome"] != wire::VERSION || needs.is_some_and(|name| welcome[name] != true) {
         return Err(Error::Unsupported);
     }
     wire::write_frame(&mut stream, &question(tab))?;

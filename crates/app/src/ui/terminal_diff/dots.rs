@@ -55,15 +55,14 @@ impl ReviewView {
         let dots = &mut self.terminals.diff.dots;
         dots.diff.look(diff, visible(BesideView::Diff));
         dots.tasks.look(tasks, visible(BesideView::Tasks));
-        dots.commands.look(commands, visible(BesideView::Commands));
+        dots.commands.look(commands, visible(BesideView::Tasks));
     }
 
     pub(in crate::ui) fn dotted(&self, view: BesideView) -> bool {
         let dots = &self.terminals.diff.dots;
         match view {
             BesideView::Diff => dots.diff.on,
-            BesideView::Tasks => dots.tasks.on,
-            BesideView::Commands => dots.commands.on,
+            BesideView::Tasks => dots.tasks.on || dots.commands.on,
         }
     }
 }

@@ -1,18 +1,18 @@
 //! Declaring commands, queueing the approved ones and stopping them. Nothing here approves:
 //! the approval is a window's message, which the service cannot tell from that of another
 //! program of the user.
-use super::{Env, Error, ask, done};
+use super::{Env, Error, ask_needing, done};
 use crate::terminal::wire::decode_entries;
-use pr00fview_core::ports::terminal::CommandEntry;
+use pr00fview_core::{domain::commands::Kind, ports::terminal::CommandEntry};
 use serde_json::{Value, json};
 use std::path::Path;
 
-fn command(env: &Env, mut question: Value) -> Result<Value, Error> {
+fn command(env: &Env, needs: Option<&str>, mut question: Value) -> Result<Value, Error> {
     let question = |from| {
         question["from"] = json!(from);
         question
     };
-    let (_, answer) = ask(env, question, "command")?;
+    let (_, answer) = ask_needing(env, needs, question, "command")?;
     done(&answer)?;
     Ok(answer)
 }
@@ -28,12 +28,14 @@ pub fn declare(
     label: &str,
     line: &str,
     overrides: bool,
+    kind: Option<Kind>,
 ) -> Result<u64, Error> {
     let question = json!({
         "do": "command", "what": "declare", "folder": folder.to_string_lossy(),
         "label": label, "command": line, "overrides": overrides,
+        "kind": kind.map(Kind::name),
     });
-    id(&command(env, question)?)
+    id(&command(env, kind.map(|_| "command_kinds"), question)?)
 }
 
 /// Queues the approved command of `label` in `folder`.
@@ -41,16 +43,46 @@ pub fn run_command(env: &Env, folder: &Path, label: &str) -> Result<u64, Error> 
     let question = json!({
         "do": "command", "what": "run", "folder": folder.to_string_lossy(), "label": label,
     });
-    id(&command(env, question)?)
+    id(&command(env, None, question)?)
 }
 
 /// Stops a command this terminal, or one of its workers, asked for.
 pub fn stop_command(env: &Env, id: u64) -> Result<(), Error> {
-    command(env, json!({"do": "command", "what": "stop", "id": id})).map(drop)
+    command(
+        env,
+        None,
+        json!({"do": "command", "what": "stop", "id": id}),
+    )
+    .map(drop)
 }
 
 /// Every declared command and what it is doing.
 pub fn listed(env: &Env) -> Result<Vec<CommandEntry>, Error> {
-    let answer = command(env, json!({"do": "command", "what": "list"}))?;
+    let answer = command(env, None, json!({"do": "command", "what": "list"}))?;
     Ok(decode_entries(&answer["entries"]))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::terminal::{endpoint, wire};
+
+    #[test]
+    fn a_service_from_before_categories_is_not_given_one_to_ignore() {
+        let runtime = tempfile::tempdir().unwrap();
+        let env = Env::from([
+            ("XDG_RUNTIME_DIR".into(), runtime.path().into()),
+            ("PR00FVIEW_TERMINAL".into(), "1:list".into()),
+        ]);
+        let (mut listener, _serving) = endpoint::listen(&env).unwrap().unwrap();
+        let service = std::thread::spawn(move || {
+            let mut client = listener.accept().unwrap();
+            wire::read_frame(&mut client).unwrap();
+            wire::write_frame(&mut client, &json!({"welcome": wire::VERSION})).unwrap();
+            wire::read_frame(&mut client).is_ok()
+        });
+        let done = declare(&env, Path::new("/w"), "dev", "d", false, Some(Kind::Run));
+        assert!(matches!(done, Err(Error::Unsupported)), "{done:?}");
+        assert!(!service.join().unwrap(), "it was declared anyway");
+    }
 }

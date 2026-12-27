@@ -394,6 +394,7 @@ fn a_queued_or_running_command_keeps_a_worktree() {
         label: "wait".into(),
         command: "sleep 30".into(),
         overrides: false,
+        kind: pr00fview_core::domain::commands::Kind::Custom,
     }));
     until("the command starts", || {
         let out = sandbox.run(&busy, &["command", "run", "wait"]);

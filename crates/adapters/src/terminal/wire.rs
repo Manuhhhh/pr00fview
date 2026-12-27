@@ -65,7 +65,7 @@ pub fn welcome() -> Value {
     let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
     json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
            "agent_restart": true,
-           "agent_mode": true, "shutdown": true})
+           "agent_mode": true, "command_kinds": true, "shutdown": true})
 }
 
 fn number<T: TryFrom<u64>>(value: &Value) -> Option<T> {

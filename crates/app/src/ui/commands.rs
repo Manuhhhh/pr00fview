@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use super::editor::Editor;
 use super::settings::BesideView;
 use super::settings::zpx;
 use super::style::*;
@@ -12,8 +13,8 @@ use super::terminals::{footer_button, spinner};
 use super::theme::ink;
 use super::{Context, ReviewView, localize, tr};
 use gpui::{
-    Anchor, Div, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*, relative, rgb,
-    rgba,
+    Anchor, Div, Focusable, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*,
+    relative, rgb, rgba,
 };
 use pr00fview_core::domain::agent::AiFeature;
 use pr00fview_core::domain::commands::{Declaration, Kind, Outcome};
@@ -39,7 +40,7 @@ pub(super) enum Mark {
 impl Mark {
     fn of(entry: &CommandEntry) -> Option<Self> {
         match entry.run {
-            Some(run) if run.running => Some(match Kind::of(&entry.declaration.label) {
+            Some(run) if run.running => Some(match entry.declaration.kind {
                 Kind::Run => Self::Serving,
                 _ => Self::Running,
             }),
@@ -346,16 +347,17 @@ impl ReviewView {
         }
     }
 
-    /// The approved command that the button of `kind` runs: the one of the open project.
-    pub(super) fn declared_for(&self, kind: Kind) -> Option<&CommandEntry> {
-        let root = self.root.as_ref()?;
+    /// The approved commands that the button of `kind` lists: those of the open project.
+    pub(super) fn declared_for(&self, kind: Kind) -> Vec<&CommandEntry> {
+        let root = self.root.as_ref();
         if kind == Kind::Custom || !super::ai::enabled(AiFeature::Commands) {
-            return None;
+            return Vec::new();
         }
-        self.terminals.commands.iter().find(|entry| {
+        let listed = self.terminals.commands.iter().filter(|entry| {
             let declared = &entry.declaration;
-            self.may_run(declared) && declared.folder == *root && Kind::of(&declared.label) == kind
-        })
+            self.may_run(declared) && Some(&declared.folder) == root && declared.kind == kind
+        });
+        listed.collect()
     }
 
     /// Approved by its line or repository, or by yolo mode.
@@ -374,6 +376,7 @@ impl ReviewView {
             label: shown.label.clone(),
             command: shown.command.clone(),
             overrides: shown.overrides,
+            kind: shown.kind,
         };
         self.ask_commands(action, cx);
     }
@@ -383,7 +386,8 @@ impl ReviewView {
         // The view beside the terminal already lists it.
         let listed = self.terminals.shown
             && self.terminals.diff.open
-            && self.beside_view() == BesideView::Commands;
+            && self.beside_view() == BesideView::Tasks
+            && self.commands_viewable();
         self.terminals.commands_open = !listed;
         self.ask_commands(CommandAction::Run { folder, label }, cx);
     }
@@ -451,7 +455,7 @@ impl ReviewView {
     /// The mark of the footer button of `kind`: the declared command of the open project.
     pub(super) fn footer_mark(&self, kind: Kind) -> Option<Mark> {
         let root = self.root.as_ref()?;
-        self.mark_of(|e| e.declaration.folder == *root && Kind::of(&e.declaration.label) == kind)
+        self.mark_of(|e| e.declaration.folder == *root && e.declaration.kind == kind)
     }
 
     /// The mark of every declared command together.
@@ -493,32 +497,48 @@ impl ReviewView {
     /// leaves it on the diff.
     pub(super) fn beside_view(&self) -> BesideView {
         match super::settings::beside_view() {
-            BesideView::Tasks if super::ai::enabled(AiFeature::Agents) => BesideView::Tasks,
-            BesideView::Commands if self.commands_viewable() => BesideView::Commands,
+            BesideView::Tasks
+                if super::ai::enabled(AiFeature::Agents) || self.commands_viewable() =>
+            {
+                BesideView::Tasks
+            }
             _ => BesideView::Diff,
         }
     }
 
-    /// The monitor beside the terminal: what runs, what waits and how the others ended.
-    /// Approving stays in the footer's Permissions.
-    pub(super) fn commands_beside(&self, cx: &mut Context<Self>) -> Div {
+    /// The tasks, and the commands in a card floating under them.
+    pub(super) fn tasks_and_commands(&self, cx: &mut Context<Self>) -> Div {
+        let tasks = super::ai::enabled(AiFeature::Agents).then(|| self.project_tasks(cx));
+        let commands = self.commands_viewable().then(|| self.commands_card(cx));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(tasks)
+            .children(commands)
+    }
+
+    /// What can be run, what runs, what waits and how the others ended. Approving stays in
+    /// the footer's Permissions.
+    fn commands_card(&self, cx: &mut Context<Self>) -> Div {
         let titles = [
             tr("En ejecución", "Running"),
             tr("En cola", "Queued"),
             tr("Resultados", "Results"),
+            tr("Listos", "Ready"),
         ];
         let mut list = div()
             .id("beside-commands")
             .flex()
             .flex_col()
-            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .py(zpx(4.));
+            .pb(zpx(6.));
         let mut empty = true;
         for (at, title) in titles.into_iter().enumerate() {
             let all = self.terminals.commands.iter();
-            let found: Vec<_> = all.filter(|e| phase(e) == Some(at)).collect();
+            let found: Vec<_> = all.filter(|e| self.listed_at(e) == Some(at)).collect();
             if found.is_empty() {
                 continue;
             }
@@ -527,8 +547,7 @@ impl ReviewView {
                 div()
                     .flex_none()
                     .px(zpx(12.))
-                    .pt(zpx(8.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .pt(zpx(6.))
                     .text_color(rgb(ink::muted()))
                     .child(title),
             );
@@ -539,12 +558,167 @@ impl ReviewView {
         if empty {
             list = list.child(
                 div()
-                    .p(zpx(12.))
+                    .px(zpx(12.))
+                    .py(zpx(6.))
                     .text_color(rgb(ink::muted()))
-                    .child(tr("Todavía no corrió nada", "Nothing has run yet")),
+                    .child(tr("Todavía no hay comandos", "No commands yet")),
             );
         }
-        div().flex().flex_col().flex_1().min_h_0().child(list)
+        let writable = super::ai::enabled(AiFeature::Commands) && self.root.is_some();
+        let form = self.terminals.command_form.filter(|_| writable);
+        let add = writable.then(|| {
+            let name = match form {
+                Some(_) => tr("Cancelar", "Cancel"),
+                None => tr("Agregar", "Add"),
+            };
+            small_button("add-command", name.into(), true)
+                .on_click(cx.listener(|v, _, window, cx| v.toggle_command_form(window, cx)))
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .max_h(relative(0.6))
+            .m(zpx(8.))
+            .rounded(zpx(8.))
+            .border_1()
+            .border_color(rgb(ink::border()))
+            .bg(rgb(ink::raised()))
+            .shadow_lg()
+            .child(
+                row()
+                    .flex_none()
+                    .px(zpx(12.))
+                    .py(zpx(6.))
+                    .gap(zpx(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(tr("Comandos", "Commands")),
+                    )
+                    .children(add),
+            )
+            .children(form.map(|kind| self.command_form(kind, cx)))
+            .child(list)
+    }
+
+    /// The section of the card listing `entry`. One that never ran is listed once it can.
+    fn listed_at(&self, entry: &CommandEntry) -> Option<usize> {
+        phase(entry).or_else(|| self.may_run(&entry.declaration).then_some(3))
+    }
+
+    /// Opens or closes the form of a command written by hand, empty.
+    pub(in crate::ui) fn toggle_command_form(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.terminals.command_form.is_none();
+        self.terminals.command_form = open.then_some(Kind::Run);
+        for input in [&self.terminals.command_name, &self.terminals.command_line] {
+            input.update(cx, |input, cx| input.clear_query(cx));
+        }
+        if open {
+            let name = self.terminals.command_name.focus_handle(cx);
+            window.focus(&name, cx);
+        }
+        cx.notify();
+    }
+
+    fn command_form(&self, chosen: Kind, cx: &mut Context<Self>) -> Div {
+        let field = |label: &'static str, input: &gpui::Entity<Editor>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(2.))
+                .child(div().text_color(rgb(ink::muted())).child(label))
+                .child(
+                    div()
+                        .h(zpx(24.))
+                        .px(zpx(4.))
+                        .rounded(zpx(4.))
+                        .border_1()
+                        .border_color(rgb(ink::border()))
+                        .bg(rgb(ink::panel()))
+                        .child(input.clone()),
+                )
+        };
+        let kinds = [
+            (Kind::Run, "run"),
+            (Kind::Build, "build"),
+            (Kind::Test, "test"),
+            (Kind::Check, "check"),
+            (Kind::Lint, "lint"),
+            (Kind::Custom, "other"),
+        ];
+        let kinds = kinds.map(|(kind, name)| {
+            let id = SharedString::from(format!("command-kind-{name}"));
+            let name = match kind {
+                Kind::Custom => tr("otro", "other"),
+                _ => name,
+            };
+            small_button(id, name.into(), true)
+                .when(kind == chosen, |el| {
+                    el.bg(rgb(ink::selected())).border_color(rgb(ink::blue()))
+                })
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.terminals.command_form = Some(kind);
+                    cx.notify();
+                }))
+        });
+        let ready = self.written_command(cx).is_some();
+        let save = small_button("save-command", tr("Guardar", "Save").into(), ready).on_click(
+            cx.listener(|v, _, _, cx| {
+                v.add_written_command(cx);
+            }),
+        );
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(zpx(6.))
+            .px(zpx(12.))
+            .pb(zpx(8.))
+            .child(field(tr("Nombre", "Name"), &self.terminals.command_name))
+            .child(field(
+                tr("Comando", "Command"),
+                &self.terminals.command_line,
+            ))
+            .child(row().flex_wrap().gap(zpx(4.)).children(kinds))
+            .child(row().child(save))
+    }
+
+    /// The name and line of the form, once both say something.
+    fn written_command(&self, cx: &gpui::App) -> Option<(String, String)> {
+        let read = |input: &gpui::Entity<Editor>| input.read(cx).text().trim().to_owned();
+        let name = read(&self.terminals.command_name);
+        let line = read(&self.terminals.command_line);
+        (!name.is_empty() && !line.is_empty()).then_some((name, line))
+    }
+
+    /// Sends what the form holds, approved by having been written, and closes it.
+    pub(in crate::ui) fn add_written_command(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(kind) = self.terminals.command_form else {
+            return false;
+        };
+        let (Some((label, command)), Some(folder)) = (self.written_command(cx), self.root.clone())
+        else {
+            return false;
+        };
+        self.terminals.command_form = None;
+        // With no terminal yet, nothing has connected to the service.
+        if self.terminals.link != pr00fview_core::ports::terminal::Link::Connected {
+            self.terminals.command(Command::Connect);
+        }
+        let action = CommandAction::Add {
+            folder,
+            label,
+            command,
+            kind,
+        };
+        self.ask_commands(action, cx);
+        true
     }
 
     /// One command of the monitor, tinted with the color of how it is doing.
@@ -579,6 +753,16 @@ impl ReviewView {
                 cx.listener(move |v, _, _, cx| v.ask_commands(CommandAction::Stop(id), cx)),
             )
         });
+        // What can be run again, from where it is listed.
+        let again = (entry.run.is_none() && self.may_run(declared)).then(|| {
+            let (folder, label) = (declared.folder.clone(), declared.label.clone());
+            let name = SharedString::from(format!("watch-run-{id}"));
+            small_button(name, tr("Ejecutar", "Run").into(), true).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    v.run_declared(folder.clone(), label.clone(), cx);
+                },
+            ))
+        });
         div()
             .flex_none()
             .flex()
@@ -607,7 +791,8 @@ impl ReviewView {
                             .child(declared.label.clone()),
                     )
                     .child(div().flex_none().text_color(rgb(color)).child(said))
-                    .children(stop),
+                    .children(stop)
+                    .children(again),
             )
             // May be cut short: nothing is approved from here.
             .child(muted(declared.command.clone()).truncate())
@@ -879,6 +1064,7 @@ mod tests {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: false,
+                kind: Kind::Test,
                 approved,
                 longest: None,
                 last: None,
@@ -907,6 +1093,7 @@ mod tests {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: false,
+                kind: Kind::Test,
                 approved,
                 longest: None,
                 last,

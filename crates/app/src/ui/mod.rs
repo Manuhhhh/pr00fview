@@ -3165,6 +3165,7 @@ pub fn load_preferences(stored: impl Fn(&str) -> io::Result<String>) {
         !copies.is_ok_and(|code| code.trim() == settings::wrap_code(false)),
     );
     settings::set_unlisted(&stored(settings::UNLISTED).unwrap_or_default());
+    settings::set_hidden_commands(&stored(settings::HIDDEN_COMMANDS).unwrap_or_default());
     theme::choose_palette(None);
     // Before the appearance, which is stored as what differs from the palette.
     if let Ok(name) = stored(theme::PALETTE) {

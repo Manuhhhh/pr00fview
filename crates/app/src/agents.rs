@@ -5,7 +5,7 @@ use pr00fview_core::{
     application::worktree_cleanup::{Kept, unused},
     domain::{
         agent::{Activity, AiFeature, possibly_stuck},
-        commands::Outcome,
+        commands::{Kind, Outcome},
         task_list::{TaskList, TaskState},
         terminal_overview::{Place, Tree, WorkerState as WorkerAt, place, worker_state},
     },
@@ -91,7 +91,8 @@ pub fn refused_without_ai() -> Option<i32> {
 const USE_COMMANDS: &str = "Run a declared command with `pr00fview --agents command run \
     <label>` so progress and results are visible in Commands. First check `pr00fview --agents \
     command list`. Declare a new one with `command set` \
-    only if it will be reused; run one-off things outside it. Delete worktrees only with \
+    only if it will be reused; run one-off things outside it. Add `--kind \
+    build|run|lint|check|test` so that the button of that category lists it. Delete worktrees only with \
     `pr00fview --agents worktree remove <branch or folder>`, never with `rm` or \
     `git worktree remove`.";
 
@@ -735,11 +736,11 @@ fn plain(folder: PathBuf) -> PathBuf {
     }
 }
 
-pub fn command_set(label: &str, line: &str, overrides: bool) -> i32 {
+pub fn command_set(label: &str, line: &str, overrides: bool, kind: Option<Kind>) -> i32 {
     let env = std::env::vars_os().collect();
     let done = command_folder()
         .map_err(Error::Io)
-        .and_then(|folder| agents::declare(&env, &folder, label, line, overrides));
+        .and_then(|folder| agents::declare(&env, &folder, label, line, overrides, kind));
     match done {
         Ok(id) => {
             println!(
@@ -814,7 +815,12 @@ fn listing(entries: &[CommandEntry]) -> String {
             true => "; its button replaces the extension's",
             false => "",
         };
-        let _ = writeln!(out, "   {approval}{replaces}");
+        // Said only when its label does not already.
+        let listed_under = match declared.kind == Kind::of(&declared.label) {
+            true => String::new(),
+            false => format!("; listed under {}", declared.kind.name()),
+        };
+        let _ = writeln!(out, "   {approval}{replaces}{listed_under}");
         match entry.run {
             Some(run) if run.running => {
                 let _ = write!(out, "   running for {}", duration(run.elapsed));
@@ -1287,6 +1293,7 @@ mod orchestration_tests {
         assert!(told.contains("pr00fview --agents task add"));
         assert!(told.contains("visible in Commands"));
         assert!(told.contains("only if it will be reused; run one-off things outside"));
+        assert!(told.contains("--kind build|run|lint|check|test"));
     }
 
     #[test]
@@ -1493,6 +1500,7 @@ mod brief_tests {
                 label: "test".into(),
                 command: "make test".into(),
                 overrides: true,
+                kind: Kind::Test,
                 approved,
                 longest: Some(Duration::from_secs(180)),
                 last: Some(Outcome::Failed(Some(2), Duration::from_secs(12))),
@@ -1534,6 +1542,9 @@ mod brief_tests {
             "{told}"
         );
         assert!(told.contains("--agents command stop 3"), "{told}");
+        let mut other = entry(true, None);
+        other.declaration.label = "unit".into();
+        assert!(listing(&[other]).contains("; listed under test\n"));
     }
 }
 

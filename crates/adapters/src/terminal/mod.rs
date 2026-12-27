@@ -15,7 +15,7 @@ mod wire;
 
 pub use endpoint::Env;
 pub use service::serve;
-pub(crate) use wire::commands::{declaration_value, read_declaration};
+pub(crate) use wire::commands::{declaration_value, read_declaration, read_kind};
 
 use crate::preferences::config_dir;
 use pr00fview_core::{

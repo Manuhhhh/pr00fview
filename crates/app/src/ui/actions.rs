@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use super::commands::{Mark, mark_view};
 use super::extensions::{FLINT, Programs};
-use super::settings::zpx;
+use super::settings::{HIDDEN_COMMANDS, command_hidden, toggle_hidden_command, zpx};
 use super::style::*;
 use super::terminals::{quoted, tool_button};
 use super::theme::ink;
 use super::{Context, ReviewView, tr};
 use gpui::{
-    Anchor, Div, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*, relative, rgb,
+    Anchor, Div, MouseButton, MouseDownEvent, SharedString, anchored, deferred, div, prelude::*,
+    relative, rgb,
 };
 use pr00fview_core::domain::actions::{Action, ActionKind};
 use pr00fview_core::domain::activation::data_id;
@@ -52,6 +53,9 @@ pub(super) struct Offer {
     in_panel: bool,
     /// It is for the open file, not for the workspace.
     of_file: bool,
+    /// What it is hidden by: its extension, its folder and what that declares, which stays
+    /// the same whatever file is open or compiler is chosen.
+    key: String,
 }
 
 /// The packages `action` runs a program of, if that is what it does.
@@ -75,6 +79,7 @@ fn runnable(action: &Action, programs: &Programs) -> Option<Vec<PathBuf>> {
 /// Adds what `action` types in `folder`, once: two extensions of one toolchain offer the same,
 /// and with Flint as the compiler the Rust commands are already its own.
 fn offer(out: &mut Vec<Offer>, source: &Source, action: &Action, folder: PathBuf, file: &str) {
+    let folder_name = folder.display().to_string();
     let offer = Offer {
         kind: action.kind,
         label: action.label.clone(),
@@ -86,6 +91,7 @@ fn offer(out: &mut Vec<Offer>, source: &Source, action: &Action, folder: PathBuf
             && source.id != FLINT
             && IN_PANEL.contains(&action.command.as_str()),
         of_file: action.needs_file(),
+        key: format!("{}\t{}\t{}", source.id, folder_name, action.command),
     };
     let same = |o: &Offer| (o.kind, &o.folder, &o.line) == (offer.kind, &offer.folder, &offer.line);
     if !out.iter().any(same) {
@@ -219,24 +225,17 @@ fn test_ways(tested: bool, listed: bool, typed: impl Iterator<Item = Offer>) -> 
     whole.chain(file).chain(of_file).collect()
 }
 
-/// The ways of a button with the declared command of its label, and what a click on it does
-/// at once, if anything. One that overrides goes first and takes the click.
-fn with_declared(
-    mut ways: Vec<Way>,
-    declared: Option<Way>,
-    overrides: bool,
-) -> (Vec<Way>, Option<Way>) {
-    if let Some(declared) = declared {
-        if overrides {
-            ways.insert(0, declared.clone());
-            return (ways, Some(declared));
-        }
-        ways.push(declared);
-    }
-    let direct = match ways.as_slice() {
+/// The ways of a button with the commands declared for its category, and what a click on it
+/// does at once, if anything. Those that override go first, and the first takes the click.
+fn with_declared(mut ways: Vec<Way>, declared: Vec<(Way, bool)>) -> (Vec<Way>, Option<Way>) {
+    let (first, after): (Vec<_>, Vec<_>) = declared.into_iter().partition(|(_, over)| *over);
+    let click = first.first().map(|(way, _)| way.clone());
+    ways.splice(0..0, first.into_iter().map(|(way, _)| way));
+    ways.extend(after.into_iter().map(|(way, _)| way));
+    let direct = click.or_else(|| match ways.as_slice() {
         [only] if only.direct() => Some(only.clone()),
         _ => None,
-    };
+    });
     (ways, direct)
 }
 
@@ -345,6 +344,14 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Hides an extension command of the open project from its button, or shows it again.
+    pub(super) fn toggle_command(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            let stored = toggle_hidden_command(root, key);
+            self.persist(HIDDEN_COMMANDS, stored, cx);
+        }
+    }
+
     /// Lint, Check, Tests, Build and Run, as far as each can be done: the square buttons of
     /// the bar of open files.
     pub(super) fn action_buttons(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -398,10 +405,12 @@ impl ReviewView {
         kinds
             .into_iter()
             .filter_map(|(kind, of_extensions, id, mark, label, color)| {
-                let typed = offered
-                    .iter()
-                    .filter(|o| Some(o.kind) == of_extensions)
-                    .cloned();
+                let of_kind = offered.iter().filter(|o| Some(o.kind) == of_extensions);
+                let (hidden, typed): (Vec<_>, Vec<_>) = of_kind.cloned().partition(|o| {
+                    let root = self.root.as_deref();
+                    root.is_some_and(|root| command_hidden(root, &o.key))
+                });
+                let typed = typed.into_iter();
                 let ways = match kind {
                     Kind::Test => test_ways(tested, listed, typed),
                     Kind::Lint => {
@@ -414,17 +423,21 @@ impl ReviewView {
                     }
                     _ => typed.map(Way::Type).collect(),
                 };
-                let declared = self.declared_for(kind);
-                let overrides = declared.is_some_and(|e| e.declaration.overrides);
-                let declared = declared.map(|e| Way::Declared {
-                    folder: e.declaration.folder.clone(),
-                    label: e.declaration.label.clone(),
-                    command: e.declaration.command.clone(),
+                let declared = self.declared_for(kind).into_iter().map(|e| {
+                    let way = Way::Declared {
+                        folder: e.declaration.folder.clone(),
+                        label: e.declaration.label.clone(),
+                        command: e.declaration.command.clone(),
+                    };
+                    (way, e.declaration.overrides)
                 });
-                let (ways, direct) = with_declared(ways, declared, overrides);
-                if ways.is_empty() {
+                let (ways, direct) = with_declared(ways, declared.collect());
+                // With everything hidden the button stays, to show it again.
+                if ways.is_empty() && hidden.is_empty() {
                     return None;
                 }
+                // A button that acts at once opens its list with the other button.
+                let listable = !hidden.is_empty() || ways.iter().any(|w| matches!(w, Way::Type(_)));
                 let open = self.terminals.actions_menu == Some(kind);
                 let listed = ways.len() > 1;
                 let toggle = move |v: &mut Self, cx: &mut Context<Self>| {
@@ -462,7 +475,13 @@ impl ReviewView {
                     .on_click(cx.listener(move |v, _, w, cx| match &direct {
                         Some(way) => v.take_way(way.clone(), w, cx),
                         None => toggle(v, cx),
-                    }));
+                    }))
+                    .when(listable, |el| {
+                        el.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |v, _, _, cx| toggle(v, cx)),
+                        )
+                    });
                 // The click runs the declared command: what it replaces stays one click away.
                 let more = split.then(|| {
                     div()
@@ -474,7 +493,7 @@ impl ReviewView {
                         .child(caret())
                         .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
                 });
-                let menu = open.then(|| self.ways_menu(ways, cx));
+                let menu = open.then(|| self.ways_menu(ways, hidden, cx));
                 let buttons = row().child(button).children(more);
                 Some(div().relative().flex_none().child(buttons).children(menu))
             })
@@ -482,7 +501,7 @@ impl ReviewView {
     }
 
     /// The list above a button, each command written out.
-    fn ways_menu(&self, ways: Vec<Way>, cx: &mut Context<Self>) -> Div {
+    fn ways_menu(&self, ways: Vec<Way>, hidden: Vec<Offer>, cx: &mut Context<Self>) -> Div {
         let folders: HashSet<&Path> = ways
             .iter()
             .filter_map(|way| match way {
@@ -520,25 +539,72 @@ impl ReviewView {
                     Some(command.clone()),
                 ),
             };
-            div()
-                .id(SharedString::from(format!("way-{at}")))
-                .px(zpx(14.))
-                .py(zpx(5.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(ink::selected())))
+            let hide = match &way {
+                Way::Type(offer) => Some(offer.key.clone()),
+                _ => None,
+            };
+            let hide = hide.map(|key| {
+                let name = SharedString::from(format!("hide-way-{at}"));
+                small_button(name, tr("Ocultar", "Hide").into(), true).on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.toggle_command(&key, cx);
+                    },
+                ))
+            });
+            let text = div()
+                .flex_1()
                 .child(div().text_color(rgb(ink::white())).child(label))
                 .children(line.map(|line| {
                     div()
                         .text_size(zpx(11.))
                         .text_color(rgb(ink::muted()))
                         .child(line)
-                }))
+                }));
+            row()
+                .id(SharedString::from(format!("way-{at}")))
+                .flex_none()
+                .gap(zpx(10.))
+                .px(zpx(14.))
+                .py(zpx(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(ink::selected())))
+                .child(text)
+                .children(hide)
                 .on_click(cx.listener(move |v, _, w, cx| v.take_way(way.clone(), w, cx)))
+        });
+        let shown_again = hidden.into_iter().enumerate().map(|(at, offer)| {
+            let name = SharedString::from(format!("show-way-{at}"));
+            let show = small_button(name, tr("Mostrar", "Show").into(), true)
+                .on_click(cx.listener(move |v, _, _, cx| v.toggle_command(&offer.key, cx)));
+            row()
+                .flex_none()
+                .gap(zpx(10.))
+                .px(zpx(14.))
+                .py(zpx(5.))
+                .text_color(rgb(ink::muted()))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(offer.label)
+                        .child(div().text_size(zpx(11.)).child(offer.line)),
+                )
+                .child(show)
+        });
+        let shown_again: Vec<_> = shown_again.collect();
+        let heading = (!shown_again.is_empty()).then(|| {
+            div()
+                .px(zpx(14.))
+                .pt(zpx(6.))
+                .text_color(rgb(ink::muted()))
+                .child(tr("Ocultos", "Hidden"))
         });
         let panel = menu_panel("footer-ways")
             .max_h(zpx(420.))
             .overflow_y_scroll()
             .children(entries)
+            .children(heading)
+            .children(shown_again)
             .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
                 // The button opens and closes by itself.
                 if !v.terminals.actions_button.bounds().contains(&e.position) {
@@ -733,6 +799,7 @@ mod tests {
             built_in,
             in_panel: false,
             of_file,
+            key: String::new(),
         };
         assert!(Way::Type(offer(true, false)).direct());
         assert!(Way::AllTests.direct());
@@ -864,36 +931,45 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_command_takes_the_click_only_when_it_overrides_or_is_alone() {
-        let declared = Way::Declared {
+    fn declared_commands_take_the_click_only_when_one_overrides_or_is_alone() {
+        let declared = |label: &str| Way::Declared {
             folder: "/w".into(),
-            label: "test".into(),
-            command: "make test".into(),
+            label: label.into(),
+            command: format!("make {label}"),
         };
         let extension = || vec![Way::AllTests];
-        let with = |ways, overrides| with_declared(ways, Some(declared.clone()), overrides);
+        let (one, two) = (declared("unit"), declared("e2e"));
         assert_eq!(
-            with(extension(), true),
+            with_declared(extension(), vec![(one.clone(), true)]),
+            (vec![one.clone(), Way::AllTests], Some(one.clone()))
+        );
+        assert_eq!(
+            with_declared(extension(), vec![(one.clone(), false)]),
+            (vec![Way::AllTests, one.clone()], None)
+        );
+        assert_eq!(
+            with_declared(vec![], vec![(one.clone(), false)]),
+            (vec![one.clone()], Some(one.clone()))
+        );
+        // Several of one category are all listed, the one that overrides first.
+        assert_eq!(
+            with_declared(extension(), vec![(one.clone(), false), (two.clone(), true)]),
             (
-                vec![declared.clone(), Way::AllTests],
-                Some(declared.clone())
+                vec![two.clone(), Way::AllTests, one.clone()],
+                Some(two.clone())
             )
         );
         assert_eq!(
-            with(extension(), false),
-            (vec![Way::AllTests, declared.clone()], None)
-        );
-        assert_eq!(
-            with(vec![], false),
-            (vec![declared.clone()], Some(declared.clone()))
+            with_declared(vec![], vec![(one.clone(), false), (two.clone(), false)]),
+            (vec![one, two], None)
         );
         // Without one, a button does what it did.
         assert_eq!(
-            with_declared(extension(), None, false),
+            with_declared(extension(), vec![]),
             (extension(), Some(Way::AllTests))
         );
         assert_eq!(
-            with_declared(vec![Way::FileTests], None, false),
+            with_declared(vec![Way::FileTests], vec![]),
             (vec![Way::FileTests], None)
         );
     }

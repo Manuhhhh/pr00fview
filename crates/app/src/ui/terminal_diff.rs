@@ -530,8 +530,7 @@ impl ReviewView {
             .children(self.beside_switch(cx));
         match self.beside_view() {
             BesideView::Diff => {}
-            BesideView::Tasks => return panel.child(self.project_tasks(cx)),
-            BesideView::Commands => return panel.child(self.commands_beside(cx)),
+            BesideView::Tasks => return panel.child(self.tasks_and_commands(cx)),
         }
         // Above any message: which folder this is matters with no changes too.
         let panel = panel.children(self.diff_folder(width));
@@ -741,19 +740,14 @@ impl ReviewView {
                 })
         };
         let mut buttons = vec![button("beside-diff", "Diff", BesideView::Diff)];
-        if tasks {
+        // The commands are listed with the tasks, and keep the view when AI agents are off.
+        if tasks || self.commands_viewable() {
             let name = tr("Tareas", "Tasks");
-            buttons.push(button("beside-tasks-switch", name, BesideView::Tasks));
-        }
-        if self.commands_viewable() {
-            let name = tr("Comandos", "Commands");
             let mark = self.commands_mark();
             buttons.push(
-                button("beside-commands-switch", name, BesideView::Commands).children(mark.map(
-                    |mark| {
-                        row().child(crate::ui::commands::mark_view(mark, "beside-commands-mark"))
-                    },
-                )),
+                button("beside-tasks-switch", name, BesideView::Tasks).children(mark.map(|mark| {
+                    row().child(crate::ui::commands::mark_view(mark, "beside-commands-mark"))
+                })),
             );
         }
         (buttons.len() > 1).then(|| {

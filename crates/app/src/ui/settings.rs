@@ -338,8 +338,8 @@ pub fn set_env_hidden(on: bool) {
 pub enum BesideView {
     #[default]
     Diff,
+    /// The tasks, with the declared commands floating under them.
     Tasks,
-    Commands,
 }
 
 impl BesideView {
@@ -347,7 +347,6 @@ impl BesideView {
         match self {
             Self::Diff => "diff",
             Self::Tasks => "tasks",
-            Self::Commands => "commands",
         }
     }
 }
@@ -358,10 +357,12 @@ pub fn beside_view() -> BesideView {
 }
 
 pub fn set_beside_view(stored: Option<&str>) {
-    let found = [BesideView::Tasks, BesideView::Commands]
-        .into_iter()
-        .find(|view| stored.is_some_and(|code| code.trim() == view.code()));
-    BESIDE.set(found.unwrap_or_default());
+    // Commands had a view of their own, which is now part of the tasks.
+    let found = match stored.map(str::trim) {
+        Some("tasks" | "commands") => BesideView::Tasks,
+        _ => BesideView::Diff,
+    };
+    BESIDE.set(found);
 }
 
 pub fn sessions_view() -> SessionsView {
@@ -394,6 +395,42 @@ pub fn set_wrapped(on: bool) {
 
 /// Name under which the extensions kept out of the side panel are stored, one per line.
 pub const UNLISTED: &str = "hidden-extensions";
+
+/// The preference of the extension commands hidden from the buttons, one per line: the
+/// project and what tells the command apart.
+pub const HIDDEN_COMMANDS: &str = "hidden-commands";
+
+thread_local! {
+    static HIDDEN_COMMAND_LINES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+pub fn set_hidden_commands(stored: &str) {
+    let lines = stored.lines().filter(|line| !line.is_empty());
+    HIDDEN_COMMAND_LINES.set(lines.map(str::to_owned).collect());
+}
+
+fn hidden_line(root: &std::path::Path, command: &str) -> String {
+    format!("{}\t{command}", root.display())
+}
+
+pub fn command_hidden(root: &std::path::Path, command: &str) -> bool {
+    HIDDEN_COMMAND_LINES.with_borrow(|lines| lines.contains(&hidden_line(root, command)))
+}
+
+/// Hides a command of the project at `root` or shows it again, and returns what to store.
+pub(super) fn toggle_hidden_command(root: &std::path::Path, command: &str) -> String {
+    let line = hidden_line(root, command);
+    HIDDEN_COMMAND_LINES.with_borrow_mut(|lines| {
+        if !lines.remove(&line) {
+            lines.insert(line);
+        }
+        lines
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
 
 /// Whether the extension `id` is only shown in Settings. It works the same.
 pub fn unlisted(id: &str) -> bool {
