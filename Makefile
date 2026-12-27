@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := run
-.PHONY: run build check test fmt lint release appimage ci clean help
+.PHONY: run build check test fmt lint release install appimage ci clean help
 
 COMPILER ?= flint
 ifeq ($(COMPILER),flint)
@@ -14,6 +14,7 @@ endif
 
 # Pass words as data, not shell code. Disable filename expansion for run arguments.
 override export ARGS := $(value ARGS)
+override export INSTALL_PATH := $(value INSTALL_PATH)
 run:
 	@set -f; exec $(runner) run --locked -p pr00fview -- $$ARGS
 
@@ -36,6 +37,9 @@ release:
 	$(runner) build --locked --release -p pr00fview
 	@echo 'Built $(or $(CARGO_TARGET_DIR),$(target))/release/pr00fview'
 
+install: release
+	bash ci/install.sh '$(or $(CARGO_TARGET_DIR),$(target))/release/pr00fview'
+
 appimage:
 	bash ci/appimage.sh
 
@@ -56,7 +60,8 @@ help:
 	  'make fmt    Format the workspace with Cargo' \
 	  'make lint   Run Clippy with warnings as errors' \
 	  'make release  Build the release binary' \
+	  'make install  Build and install the release binary; INSTALL_PATH=<file> overrides ~/.local/bin/pr00fview' \
 	  'make appimage  Package HEAD as a Linux AppImage (needs Docker)' \
 	  'make ci     Run the quality gate' \
 	  'make help   Show these commands' \
-	  'Use COMPILER=cargo instead of Flint for run, build, check, test, lint, release, ci or clean.'
+	  'Use COMPILER=cargo instead of Flint for run, build, check, test, lint, release, install, ci or clean.'

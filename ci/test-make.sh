@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp Makefile "$work/"
 gate=$PWD/ci/quality.sh
+installer=$PWD/ci/install.sh
 cd "$work"
 mkdir ci
 printf '%s\n' '#!/bin/sh' 'printf "%s" "${0##*/}"; printf " <%s>" "$@"; echo' > flint
@@ -14,7 +15,9 @@ cp flint cargo
 printf '%s\n' '#!/bin/sh' 'echo "quality.sh $COMPILER"' > ci/quality.sh
 cp flint ci/appimage.sh
 export PATH="$work:$PATH"
-unset COMPILER ARGS MAKEFLAGS MAKELEVEL
+unset COMPILER ARGS MAKEFLAGS MAKELEVEL INSTALL_PATH CARGO_TARGET_DIR
+# The installed program of whoever runs this must never be touched.
+export HOME="$work/home"
 
 expect() {
     local expected=$1
@@ -41,7 +44,54 @@ expect 'quality.sh flint' ci
 expect 'quality.sh cargo' ci COMPILER=cargo
 expect 'flint <clean> <-p> <pr00fview> <-p> <pr00fview-core> <-p> <verify-core>' clean
 make -s help >out
-for name in run build check test fmt lint release appimage ci clean help; do grep -qw "$name" out; done
+for name in run build check test fmt lint release install appimage ci clean help; do grep -qw "$name" out; done
+
+# Install: build the release, keep the previous program and put the new one in its place.
+if [ -f "$installer" ]; then cp "$installer" ci/install.sh; fi
+mkdir -p target/flint/release target/release
+echo new > target/flint/release/pr00fview
+dest=$HOME/.local/bin/pr00fview
+built='flint <build> <--locked> <--release> <-p> <pr00fview>'
+installs() { make -s install "$@" >out 2>err && test ! -s err && grep -qxF "$built" out; }
+
+installs # nothing there yet: no backup
+cmp target/flint/release/pr00fview "$dest"
+[ -x "$dest" ]
+[ "$(ls -A "${dest%/*}")" = pr00fview ]
+
+echo old > "$dest"
+installs
+cmp target/flint/release/pr00fview "$dest"
+backup=("$dest".bak.*)
+[ "${#backup[@]}" = 1 ]
+[ "$(cat "${backup[0]}")" = old ]
+grep -qxF "Previous program kept at ${backup[0]}" out
+grep -qxF "Installed $dest" out
+
+# Another destination, with spaces and shell characters, from another build folder.
+other="$work/other dir/\$(touch injected)/pr00fview"
+mkdir -p elsewhere/release
+echo elsewhere > elsewhere/release/pr00fview
+installs INSTALL_PATH="$other" CARGO_TARGET_DIR="$work/elsewhere"
+[ "$(cat "$other")" = elsewhere ]
+[ ! -e injected ]
+cmp target/flint/release/pr00fview "$dest"
+
+# A directory is not a program to replace.
+mkdir "$work/folder"
+! make -s install INSTALL_PATH="$work/folder" >out 2>err || exit 1
+grep -q 'is a directory' err
+[ -z "$(ls -A "$work/folder")" ]
+
+# A copy that does not match leaves the installed program as it was, with nothing left over.
+mkdir bad
+printf '%s\n' '#!/bin/sh' 'exit 1' > bad/cmp
+chmod +x bad/cmp
+echo kept > "$dest"
+rm "$dest".bak.*
+! PATH="$work/bad:$PATH" make -s install >out 2>err || exit 1
+[ "$(cat "$dest")" = kept ]
+[ "$(ls -A "${dest%/*}")" = pr00fview ]
 
 # The real gate, with every tool replaced: which compiler lints and builds the tests.
 cp "$gate" ci/quality.sh

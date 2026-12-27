@@ -83,7 +83,19 @@ Use GNU Make from the workspace root. Local builds use [Flint](https://github.co
     make run COMPILER=cargo  # use Cargo for this invocation
     make help                # list all commands
 
-`COMPILER=cargo` also works with `build`, `check`, `test`, `lint`, `release`, `ci` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, also inside `make ci`, uses standard Cargo: Flint has no command of its own to format.
+`COMPILER=cargo` also works with `build`, `check`, `test`, `lint`, `release`, `install`, `ci` and `clean`. `make clean` removes only workspace package artifacts for the selected compiler. `make fmt`, also inside `make ci`, uses standard Cargo: Flint has no command of its own to format.
+
+### Installing your build
+
+    make install                                   # to ~/.local/bin/pr00fview
+    make install INSTALL_PATH=/tmp/try/pr00fview   # to another file
+
+It builds the release binary, checks the copy byte for byte and puts it in the place of the
+destination in one step, so an interrupted install leaves the previous program. That program is
+first copied next to it as `pr00fview.bak.XXXXXXXX` and its path is printed. Backups are not
+removed. What is running keeps the previous build until it is closed. It does not install the
+desktop entry (see [Opening files with Pr00fview](#opening-files-with-pr00fview)) and is not for
+Windows, which has [its installer](#windows).
 
 ### Updates
 
