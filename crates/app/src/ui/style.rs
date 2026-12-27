@@ -145,6 +145,28 @@ impl Render for Hint {
     }
 }
 
+/// The «i» beside Parallel planning, which says on hover what the switch does.
+pub fn planning_info(id: &'static str) -> Stateful<Div> {
+    let hint = tr(
+        "Inyecta instrucciones al orquestador para que paralelice tareas con las funciones de Pr00fview.",
+        "Injects instructions into the orchestrator so it parallelizes tasks with Pr00fview's features.",
+    );
+    div()
+        .id(id)
+        .flex_none()
+        .size(zpx(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(ink::muted()))
+        .text_size(zpx(10.))
+        .text_color(rgb(ink::muted()))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+        .child("i")
+}
+
 /// The «+» that opens something: a square large enough to read and to hit.
 pub fn plus_button(id: &'static str, hint: &'static str) -> Stateful<Div> {
     div()

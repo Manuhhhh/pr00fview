@@ -576,11 +576,15 @@ impl ReviewView {
                 "Switching pastes instructions here. Send them with your request.",
             ),
         };
-        let header = row().gap(zpx(8.)).child(
-            div()
+        let label = tr("Planificación en paralelo", "Parallel planning");
+        let header = row().gap(zpx(8.)).items_center().child(
+            row()
+                .gap(zpx(6.))
+                .items_center()
                 .flex_1()
                 .min_w_0()
-                .child(tr("Planificación en paralelo", "Parallel planning")),
+                .child(label)
+                .child(crate::ui::style::planning_info("plan-tasks-info")),
         );
         let header = match target {
             Ok((tab, on)) => header.child(switch("plan-tasks".into(), on).on_click(cx.listener(

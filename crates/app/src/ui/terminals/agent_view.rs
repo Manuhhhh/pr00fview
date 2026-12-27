@@ -2184,7 +2184,9 @@ impl ReviewView {
         Some(
             row()
                 .gap(zpx(6.))
+                .items_center()
                 .child(note(label, ink::muted()))
+                .child(crate::ui::style::planning_info("chat-planning-info"))
                 .child(toggle),
         )
     }
