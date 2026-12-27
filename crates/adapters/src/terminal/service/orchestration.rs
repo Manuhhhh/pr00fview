@@ -261,7 +261,10 @@ impl Service {
             if held.planning == on {
                 return;
             }
-            if !held.live() || (on && (chat_worker || !allowed(AiFeature::Spawn))) {
+            if !held.live()
+                || (on
+                    && (chat_worker || remembered::was_worker(name) || !allowed(AiFeature::Spawn)))
+            {
                 self.send(id, &Update::Failed(refused_planning()));
                 return;
             }
@@ -992,9 +995,11 @@ impl Service {
             let Some(tab) = at.and_then(|at| self.spawned.remove(at).tab) else {
                 continue;
             };
-            self.close_agent(&(list.to_owned(), tab));
-            self.close(&(list.to_owned(), tab));
-            self.dismissed.push((list.to_owned(), tab));
+            let name = (list.to_owned(), tab);
+            self.close_agent(&name);
+            self.close(&name);
+            remembered::forget_worker(&name);
+            self.dismissed.push(name);
             self.announce(list, &Update::Dismiss(tab));
         }
         let closed = |r: &Report| r.list == list && r.to == from && closing.contains(&r.folder);

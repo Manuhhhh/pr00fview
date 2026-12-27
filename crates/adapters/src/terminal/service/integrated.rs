@@ -42,7 +42,7 @@ struct Start<'a> {
     agent: Agent,
     first: Option<String>,
     chosen: &'a [String],
-    /// A restored worker: it keeps the limits of one, which this service no longer knows.
+    /// A new or restored worker starts without global edit permissions.
     worker: bool,
 }
 
@@ -555,23 +555,31 @@ impl Service {
             Some(_) => None,
             None => self.awaited_chat(&name.0, cwd, agent),
         };
-        let restored_worker = resume.as_ref().is_some_and(|resume| resume.worker);
-        let worker = task.is_some();
+        let spawned = task.is_some();
+        let worker = spawned || resume.as_ref().is_some_and(|resume| resume.worker);
+        // Record the limit before announcing a live tab, even if the service is
+        // killed before the window can save a conversation id.
+        if worker && let Err(error) = remembered::remember_worker(&name) {
+            let why = format!("Cannot save the worker's permissions: {error}");
+            self.send(id, &Update::Failed(Fault::Service(why)));
+            self.send(id, &Update::State(name.1, TabState::Interrupted));
+            return;
+        }
+        let worker = worker || remembered::was_worker(&name);
         let first = task.or(first);
         let start = Start {
             cwd,
             agent,
             first,
             chosen: &chosen,
-            worker: restored_worker,
+            worker,
         };
         self.start_agent(id, name.clone(), start);
-        if worker && self.agents.contains_key(&name) {
+        if spawned && self.agents.contains_key(&name) {
             self.start_chat(&name, cwd);
         }
         // As with terminals, a worker plans nothing.
-        let planning =
-            !worker && !restored_worker && remembered::planning() && allowed(AiFeature::Spawn);
+        let planning = !worker && remembered::planning() && allowed(AiFeature::Spawn);
         let mut recalled = Conversation::default();
         if let Some(session) = session {
             self.recall(&mut recalled, cwd, session);

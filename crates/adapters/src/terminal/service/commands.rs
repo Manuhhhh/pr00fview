@@ -273,7 +273,7 @@ impl Service {
     }
 
     /// What the user did in a window.
-    pub(super) fn command_action(&mut self, action: CommandAction) {
+    pub(super) fn command_action(&mut self, action: CommandAction, legacy: bool) {
         match action {
             CommandAction::Approve {
                 folder,
@@ -283,6 +283,17 @@ impl Service {
                 kind,
             } => {
                 let queue = &mut self.commands.queue;
+                // A window from before categories could only show the line and overrides.
+                // Recover just the missing category and still check everything it showed.
+                let kind = if legacy {
+                    queue
+                        .declarations()
+                        .iter()
+                        .find(|d| d.folder == folder && d.label == label)
+                        .map_or(kind, |d| d.kind)
+                } else {
+                    kind
+                };
                 if allowed(AiFeature::Commands)
                     && queue.approve(&folder, &label, &command, overrides, kind)
                 {
