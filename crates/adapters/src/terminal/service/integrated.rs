@@ -51,6 +51,9 @@ pub(super) struct Integrated {
     serial: u64,
     agent: Agent,
     first: Option<String>,
+    /// Only the first model catalog may restore preferences. Later ones can arrive
+    /// in response to a choice in this very tab.
+    restore_tuning: bool,
     cwd: PathBuf,
     /// Dropped once over, which ends what the agent left running.
     session: Option<acp::Session>,
@@ -70,6 +73,23 @@ pub(super) struct Integrated {
 fn seconds() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |since| since.as_secs())
+}
+
+/// A restored choice and a live change use the same partial request. Send the
+/// pair in one order so that an ACP adapter can check it before the next prompt.
+fn send_tuning(
+    agent: Agent,
+    conversation: &mut Conversation,
+    model: Option<String>,
+    effort: Option<String>,
+    send: impl FnOnce(Option<&str>, Option<&str>),
+) -> bool {
+    let (model, effort) = conversation.tune(agent, model, effort);
+    if model.is_none() && effort.is_none() {
+        return false;
+    }
+    send(model.as_deref(), effort.as_deref());
+    true
 }
 
 impl Integrated {
@@ -112,6 +132,21 @@ impl Integrated {
         {
             session.background();
         }
+    }
+
+    fn tune(&mut self, model: Option<String>, effort: Option<String>) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        send_tuning(
+            self.agent,
+            &mut self.conversation,
+            model,
+            effort,
+            |model, effort| {
+                session.tune(model, effort);
+            },
+        )
     }
 
     fn say(&mut self, text: &str) -> bool {
@@ -223,25 +258,18 @@ impl Service {
                     }
                 });
             }
-            // The others take a model or an effort only when they start.
-            AgentCommand::Tune { tab, model, effort }
-                if (self.agents.get(&(list.into(), tab)))
-                    .is_some_and(|held| held.agent == Agent::ClaudeCode) =>
-            {
-                self.act(&(list.into(), tab), |conversation, session| {
-                    session.tune(model.as_deref(), effort.as_deref());
-                    remembered::choose_tuning(Agent::ClaudeCode, &model, &effort);
-                    // Until the agent says what it applies now, the choice stands.
-                    if effort.is_some() {
-                        conversation.effort = None;
-                    }
-                    // Kept for when it is started again.
-                    let options = &mut conversation.options;
-                    options.model = model.or(options.model.take());
-                    options.effort = effort.or(options.effort.take());
-                });
+            AgentCommand::Tune { tab, model, effort } => {
+                let name = (list.into(), tab);
+                if let Some(held) = self.agents.get_mut(&name)
+                    && held.tune(model, effort)
+                {
+                    // Save the resulting pair together: changing the model may have
+                    // cleared a previously chosen effort.
+                    let options = &held.conversation.options;
+                    remembered::save_tuning(held.agent, options);
+                    self.redraw(&name);
+                }
             }
-            AgentCommand::Tune { .. } => {}
             AgentCommand::Background { tab } => {
                 self.act(&(list.into(), tab), |_, session| session.background());
             }
@@ -415,6 +443,9 @@ impl Service {
                 options.model = options.model.or(model);
                 options.effort = options.effort.or(effort);
             }
+        } else {
+            // No mode or startup flags. Recheck preferences against the new catalog.
+            options = Options::default();
         }
         let chosen = match claude {
             true => acp::native::claude::chosen(&options, resume.as_deref()),
@@ -506,20 +537,19 @@ impl Service {
             self.start_agent(id, name, start);
             return;
         }
-        // Only Claude Code resumes, and takes a model and an effort.
         let resume = resume.filter(|_| agent == Agent::ClaudeCode);
-        // A resumed conversation keeps its own.
-        let (model, effort) = match agent {
-            Agent::ClaudeCode if resume.is_none() => remembered::tuning(agent),
-            _ => (None, None),
-        };
-        let options = Options {
-            model,
-            effort,
-            mode: None,
-        };
         let session = resume.as_ref().map(|resume| resume.session.as_str());
-        let chosen = acp::native::claude::chosen(&options, session);
+        // Claude takes preferences at launch. A resumed conversation keeps its own.
+        // Other agents receive Tune when they advertise the available models.
+        let mut options = Options::default();
+        let chosen = if agent == Agent::ClaudeCode {
+            if session.is_none() {
+                (options.model, options.effort) = remembered::tuning(agent);
+            }
+            acp::native::claude::chosen(&options, session)
+        } else {
+            Vec::new()
+        };
         // A restored chat is not the worker some spawn waits for.
         let task = match session {
             Some(_) => None,
@@ -637,6 +667,7 @@ impl Service {
                         serial,
                         agent,
                         first,
+                        restore_tuning: agent != Agent::ClaudeCode,
                         cwd: cwd.into(),
                         session: Some(session),
                         conversation: Conversation::default(),
@@ -736,7 +767,22 @@ impl Service {
         // what was written to it meanwhile.
         let runs = matches!(&happened, Happened::Tool { title: Some(_), .. });
         let session = held.conversation.session.clone();
+        let catalog = matches!(happened, Happened::Catalog { .. });
         held.conversation.apply(happened);
+        // A command-only update must not consume the pending model choice. Queue
+        // Tune before Ready can send a first prompt, including a worker's task.
+        if catalog && held.restore_tuning && !held.conversation.models.is_empty() {
+            held.restore_tuning = false;
+            let (model, effort) = remembered::tuning(held.agent);
+            let saved = (model.is_some(), effort.is_some());
+            held.tune(model, effort);
+            let options = &held.conversation.options;
+            remembered::forget_tuning(
+                held.agent,
+                saved.0 && options.model.is_none(),
+                saved.1 && options.effort.is_none(),
+            );
+        }
         let moved = held.conversation.session != session;
         if runs {
             held.steer();
@@ -846,5 +892,48 @@ impl Service {
         self.agents
             .values()
             .any(|held| held.state == TabState::Live)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pr00fview_core::domain::session::Model;
+
+    #[test]
+    fn chat_controls_send_the_saved_acp_pair_before_the_first_prompt() {
+        let model = |id: &str, levels: &[&str]| Model {
+            id: id.into(),
+            name: id.into(),
+            efforts: levels.iter().map(|s| s.to_string()).collect(),
+        };
+        let catalog = |models| Happened::Catalog {
+            commands: vec![],
+            models,
+        };
+        for agent in [Agent::Antigravity, Agent::OpenCode] {
+            let mut c = Conversation::default();
+            c.apply(catalog(vec![model("a", &["low"]), model("b", &[])]));
+            let mut sent = Vec::new();
+            assert!(send_tuning(
+                agent,
+                &mut c,
+                Some("b".into()),
+                Some("high".into()),
+                |id, level| {
+                    sent.push((id.map(str::to_owned), level.map(str::to_owned)));
+                }
+            ));
+            assert_eq!(sent, [(Some("b".into()), Some("high".into()))]);
+            assert!(c.efforts().is_empty());
+            assert_eq!(c.options.effort.as_deref(), Some("high"));
+            c.apply(Happened::Effort(Some("low".into())));
+            c.apply(Happened::Ready);
+            assert!(c.prompt("first task"));
+            c.apply(catalog(vec![model("b", &["low", "high"]), model("a", &[])]));
+            assert_eq!(c.options.model.as_deref(), Some("b"));
+            assert_eq!(c.effort_in_use(), Some("high"));
+            assert_eq!(c.phase, Phase::Working);
+        }
     }
 }

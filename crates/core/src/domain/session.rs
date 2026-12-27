@@ -2,7 +2,7 @@
 //! tools it used and what it asks. None of it is proof evidence. Pure rules.
 
 use crate::domain::{
-    agent::{Activity, clean},
+    agent::{Activity, Agent, clean},
     commands::unseen,
     prompt,
 };
@@ -23,6 +23,8 @@ const MAX_DETAIL: usize = 4 * 1024;
 /// Commands of the agent kept, and the text of what each is about: they travel with every
 /// picture of the conversation.
 const MAX_COMMANDS: usize = 200;
+/// Provider catalogs can contain hundreds of models. Bound their share of each snapshot.
+const MAX_MODELS: usize = 1024;
 const MAX_ABOUT: usize = 80;
 /// Text kept of what a permission asks to do, which is read whole before it is allowed.
 const MAX_ASK: usize = 32 * 1024;
@@ -116,7 +118,7 @@ pub struct Options {
 pub struct Model {
     pub id: String,
     pub name: String,
-    /// The efforts it takes; empty when it takes none.
+    /// The levels advertised for this model. ACP reports them only for the active model.
     pub efforts: Vec<String>,
 }
 
@@ -192,7 +194,8 @@ pub enum Happened {
     },
     /// The agent began a turn by itself, as when a subagent ends.
     Resumed,
-    /// What it can be asked to do and to run as.
+    /// The complete list of commands and models. The current or default model comes
+    /// first when known. Model ids and effort values are sent back unchanged.
     Catalog {
         commands: Vec<Slash>,
         models: Vec<Model>,
@@ -295,6 +298,74 @@ impl Entry {
 }
 
 impl Conversation {
+    /// The chosen model, or the one the agent put first.
+    pub fn model_in_use(&self) -> Option<&Model> {
+        self.options
+            .model
+            .as_ref()
+            .and_then(|id| self.models.iter().find(|m| m.id == *id))
+            .or_else(|| self.models.first())
+    }
+
+    pub fn efforts(&self) -> &[String] {
+        self.model_in_use().map_or(&[], |model| &model.efforts)
+    }
+
+    /// Keep only settings that still apply after a model or catalog change.
+    fn check_effort(&mut self) {
+        if self
+            .options
+            .effort
+            .as_ref()
+            .is_some_and(|e| !self.efforts().contains(e))
+        {
+            self.options.effort = None;
+        }
+        if self
+            .effort
+            .as_ref()
+            .is_some_and(|e| !self.efforts().contains(e))
+        {
+            self.effort = None;
+        }
+    }
+
+    /// Apply a partial choice without disturbing the turn. Return just what to send.
+    /// Older Claude sessions can take explicit choices without reporting a catalog.
+    pub fn tune(
+        &mut self,
+        agent: Agent,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> (Option<String>, Option<String>) {
+        if self.phase == Phase::Over || (self.models.is_empty() && agent != Agent::ClaudeCode) {
+            return (None, None);
+        }
+        // Only ACP lacks the target's levels until it switches models. Forward an
+        // explicit pair for the adapter to check, never infer a level from the old model.
+        let switching = matches!(agent, Agent::OpenCode | Agent::Antigravity)
+            && model
+                .as_ref()
+                .zip(self.models.first())
+                .is_some_and(|(id, active)| *id != active.id);
+        if let Some(id) = &model {
+            if !self.models.is_empty() && !self.models.iter().any(|m| m.id == *id) {
+                return (None, None);
+            }
+            self.options.model = Some(id.clone());
+            if !self.models.is_empty() {
+                self.check_effort();
+            }
+        }
+        let effort = effort
+            .filter(|level| switching || self.models.is_empty() || self.efforts().contains(level));
+        if let Some(level) = &effort {
+            self.options.effort = Some(level.clone());
+            self.effort = None;
+        }
+        (model, effort)
+    }
+
     /// The effort in use: what the agent says it applies, or else what was chosen for it.
     pub fn effort_in_use(&self) -> Option<&str> {
         self.effort.as_deref().or(self.options.effort.as_deref())
@@ -474,7 +545,15 @@ impl Conversation {
             return;
         }
         match happened {
-            Happened::Effort(effort) => self.effort = effort.map(|effort| label(&effort)),
+            // A process can report its launch settings after the initial catalog
+            // has already triggered a choice for the first prompt.
+            Happened::Effort(_)
+                if self.phase == Phase::Starting && self.options.effort.is_some() => {}
+            Happened::Effort(effort) => {
+                self.effort = effort
+                    .filter(|e| self.models.is_empty() || self.efforts().contains(e))
+                    .map(|e| label(&e));
+            }
             Happened::Catalog {
                 mut commands,
                 mut models,
@@ -485,15 +564,33 @@ impl Conversation {
                     command.about = label(&command.about);
                     cut(&mut command.about, MAX_ABOUT);
                 }
-                models.truncate(MAX_CHOICES * 2);
+                // Never shorten a value that will be sent back to the agent.
+                let valid = |id: &String| {
+                    !id.trim().is_empty()
+                        && id.len() <= MAX_LABEL
+                        && !id.chars().any(char::is_control)
+                };
+                models.retain(|m| valid(&m.id));
+                models.truncate(MAX_MODELS);
                 for model in &mut models {
                     model.name = label(&model.name);
+                    if model.name.is_empty() {
+                        model.name.clone_from(&model.id);
+                    }
+                    model.efforts.retain(valid);
                     model.efforts.truncate(MAX_CHOICES);
                 }
-                // An id is sent back as it came.
-                models.retain(|m| m.id.len() <= MAX_LABEL);
                 self.commands = commands;
                 self.models = models;
+                if self
+                    .options
+                    .model
+                    .as_ref()
+                    .is_some_and(|id| !self.models.iter().any(|m| m.id == *id))
+                {
+                    self.options.model = None;
+                }
+                self.check_effort();
             }
             Happened::Session(id) if id.len() <= MAX_LABEL => self.session = Some(id),
             Happened::Session(_) => {}
@@ -516,6 +613,7 @@ impl Conversation {
             Happened::Refused { model, effort, why } => {
                 if model {
                     self.options.model = None;
+                    self.check_effort();
                 }
                 if effort {
                     self.options.effort = None;
@@ -739,6 +837,151 @@ mod tests {
         assert!(conversation.subagents.is_empty());
         conversation.apply(Happened::Resumed);
         assert_eq!(conversation.phase, Phase::Working);
+    }
+
+    fn catalog() -> Happened {
+        let model = |id: &str, efforts: &[&str]| Model {
+            id: id.into(),
+            name: id.into(),
+            efforts: efforts.iter().map(|s| s.to_string()).collect(),
+        };
+        Happened::Catalog {
+            commands: vec![],
+            models: vec![
+                model("first", &["low", "high"]),
+                model("default", &["low"]),
+                model("plain", &[]),
+            ],
+        }
+    }
+
+    #[test]
+    fn chat_controls_keep_the_turn_and_only_compatible_effort() {
+        let mut c = ready();
+        c.apply(catalog());
+        assert_eq!(c.model_in_use().unwrap().id, "first");
+        assert!(c.prompt("work"));
+        assert!(c.queue("later"));
+        let entries = c.entries.clone();
+        c.tune(Agent::Codex, None, Some("low".into()));
+        c.apply(Happened::Effort(Some("high".into())));
+        assert_eq!(c.effort_in_use(), Some("high"));
+        let sent = c.tune(Agent::Codex, Some("default".into()), None);
+        assert_eq!(sent, (Some("default".into()), None));
+        assert_eq!(c.effort_in_use(), Some("low"));
+        assert_eq!(c.options.effort.as_deref(), Some("low"));
+        c.tune(Agent::Codex, Some("plain".into()), None);
+        assert!(c.efforts().is_empty());
+        assert_eq!(c.effort_in_use(), None);
+        assert_eq!(c.options.effort, None);
+        c.apply(Happened::Effort(Some("low".into())));
+        assert_eq!(c.effort_in_use(), None);
+        assert_eq!(c.phase, Phase::Working);
+        assert_eq!(c.entries, entries);
+        assert_eq!(c.queued, ["later"]);
+    }
+
+    #[test]
+    fn chat_controls_acp_checks_only_the_active_models_levels() {
+        for agent in [Agent::OpenCode, Agent::Antigravity] {
+            let mut c = ready();
+            c.apply(catalog());
+            let high = Some("high".to_string());
+            let target = Some("plain".to_string());
+            assert_eq!(
+                c.tune(agent, Some("unknown".into()), high.clone()),
+                (None, None)
+            );
+            assert_eq!(
+                c.tune(agent, Some("first".into()), Some("invalid".into())),
+                (Some("first".into()), None)
+            );
+            assert_eq!(
+                c.tune(agent, target.clone(), high.clone()),
+                (target.clone(), high.clone())
+            );
+            assert_eq!(c.options.effort, high);
+            assert!(c.efforts().is_empty());
+            c.apply(Happened::Refused {
+                model: false,
+                effort: true,
+                why: "unsupported".into(),
+            });
+            assert_eq!(c.options.model, target);
+            assert_eq!(c.options.effort, None);
+            assert_eq!(c.tune(agent, None, high), (None, None));
+        }
+    }
+
+    #[test]
+    fn chat_controls_initial_effort_does_not_override_the_first_prompt() {
+        let mut c = Conversation::default();
+        c.apply(catalog());
+        c.tune(Agent::Codex, None, Some("high".into()));
+        c.apply(Happened::Effort(Some("low".into())));
+        c.apply(Happened::Ready);
+        assert!(c.prompt("first"));
+        assert_eq!(c.effort_in_use(), Some("high"));
+        c.apply(Happened::Effort(Some("low".into())));
+        assert_eq!(c.effort_in_use(), Some("low"));
+    }
+
+    #[test]
+    fn chat_controls_recheck_remembered_choices_and_refusals() {
+        let mut c = Conversation::default();
+        c.apply(catalog());
+        assert_eq!(
+            c.tune(Agent::Codex, Some("gone".into()), Some("high".into())),
+            (None, None)
+        );
+        assert_eq!(
+            c.tune(Agent::Codex, Some("default".into()), Some("high".into())),
+            (Some("default".into()), None)
+        );
+        assert_eq!(
+            c.tune(Agent::Codex, None, Some("high".into())),
+            (None, None)
+        );
+        assert_eq!(
+            c.tune(Agent::Codex, None, Some("low".into())),
+            (None, Some("low".into()))
+        );
+        assert_eq!(c.options.model.as_deref(), Some("default"));
+        c.apply(Happened::Refused {
+            model: false,
+            effort: true,
+            why: "unavailable".into(),
+        });
+        assert_eq!(c.options.effort, None);
+        assert_eq!(c.options.model.as_deref(), Some("default"));
+        c.apply(Happened::Catalog {
+            commands: vec![],
+            models: vec![],
+        });
+        assert_eq!(c.options.model, None);
+        assert_eq!(c.model_in_use(), None);
+        c.apply(Happened::Failed("over".into()));
+        assert_eq!(
+            c.tune(Agent::Codex, Some("first".into()), None),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn chat_controls_keep_models_beyond_the_first_sixteen() {
+        let mut c = ready();
+        let models = (0..100)
+            .map(|i| Model {
+                id: format!("provider/model-{i}"),
+                name: format!("Model {i}"),
+                efforts: vec!["medium".into()],
+            })
+            .collect();
+        c.apply(Happened::Catalog {
+            commands: vec![],
+            models,
+        });
+        assert_eq!(c.models.last().unwrap().id, "provider/model-99");
     }
 
     #[test]

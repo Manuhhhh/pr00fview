@@ -3066,6 +3066,97 @@ fn a_conversation_is_drawn_and_a_prompt_is_sent_only_when_the_agent_can_take_it(
 }
 
 #[test]
+fn chat_controls_tune_each_agent_during_a_turn_without_restarting() {
+    use pr00fview_core::domain::session::{Model, Slash};
+    let answers = FakeHost::default();
+    let conversation = Arc::new(Conversation {
+        phase: Phase::Working,
+        commands: vec![Slash {
+            name: "review".into(),
+            about: "Reviews".into(),
+        }],
+        models: vec![Model {
+            id: "provider/real-id".into(),
+            name: "Display name".into(),
+            efforts: vec!["low".into(), "high".into()],
+        }],
+        ..Conversation::default()
+    });
+    gpui_platform::headless().run(move |cx| {
+        let services = services_with(
+            Arc::new(|_| Err(io::Error::other("not under test"))),
+            no_statements().check,
+            no_statements().accept,
+            no_statements().undo,
+        );
+        let open = cx.open_window(Default::default(), move |_, cx| {
+            cx.new(|cx| test_view(services, Path::new("terminals"), vec![], cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("window");
+            window
+                .update(cx, |v, w, cx| {
+                    v.adopt_terminals(SavedList::default(), Box::new(answers.clone()), cx);
+                    let id = v.add_terminal(cx);
+                    v.open_terminal(id, w, cx);
+                    for agent in [Agent::Codex, Agent::Pi, Agent::OpenCode, Agent::Antigravity] {
+                        v.open_tab_with(Some(Starter::Integrated(agent)), w, cx);
+                        let tab = v.terminals.current_tab().unwrap().id;
+                        answers.answer([
+                            Update::Link(Link::Connected),
+                            Update::State(tab, TabState::Live),
+                            Update::Conversation(tab, conversation.clone()),
+                        ]);
+                        v.poll_terminals(cx);
+                        let input = v.terminals.talks.prompts[&tab].clone();
+                        let write = |text: &str, cx: &mut Context<ReviewView>| {
+                            input.update(cx, |input, cx| {
+                                input.reset("", cx);
+                                input.type_text(text, cx);
+                            });
+                        };
+                        for exclusive in ["/permissions", "/resume"] {
+                            write(exclusive, cx);
+                            assert!(!v.menu_key("tab", cx));
+                        }
+                        write("/rev", cx);
+                        assert!(v.menu_key("tab", cx));
+                        assert_eq!(input.read(cx).text(), "/review ");
+                        answers.asked();
+                        write("/model", cx);
+                        v.send_prompt(cx);
+                        assert!(v.menu_key("enter", cx));
+                        write("/effort", cx);
+                        v.send_prompt(cx);
+                        assert!(v.menu_key("right", cx));
+                        assert!(v.menu_key("enter", cx));
+                        assert!(matches!(answers.asked().as_slice(), [
+                            Command::Agent(AgentCommand::Tune { model: Some(id), effort: None, .. }),
+                            Command::Agent(AgentCommand::Tune { model: None, effort: Some(level), .. }),
+                        ] if id == "provider/real-id" && level == "high"));
+                        let ready = Conversation {
+                            phase: Phase::Ready,
+                            ..Conversation::default()
+                        };
+                        answers.answer([Update::Conversation(tab, Arc::new(ready))]);
+                        v.poll_terminals(cx);
+                        for command in ["/new", "/clear"] {
+                            write(command, cx);
+                            v.send_prompt(cx);
+                            assert!(matches!(answers.asked().as_slice(), [
+                                Command::Agent(AgentCommand::Restart { resume: None, .. })
+                            ]));
+                        }
+                    }
+                })
+                .unwrap();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+#[test]
 fn the_commands_of_claude_start_over_continue_and_change_the_model() {
     use pr00fview_core::domain::session::{Model, Options, Slash};
     let host = FakeHost::default();

@@ -3,7 +3,7 @@
 //! be stored or read is simply not remembered.
 
 use crate::preferences::{preference, save_preference};
-use pr00fview_core::domain::agent::Agent;
+use pr00fview_core::domain::{agent::Agent, session::Options};
 
 const EDITS: &str = "chat-edits";
 const PLANNING: &str = "chat-planning";
@@ -48,6 +48,15 @@ pub(super) fn choose_planning(chosen: bool) {
 pub(super) fn tuning(agent: Agent) -> (Option<String>, Option<String>) {
     let read = |name: String| preference(&name).ok().filter(|value| !value.is_empty());
     (read(model(agent)), read(effort(agent)))
+}
+
+/// A live choice replaces both values, including an effort the new model dropped.
+pub(super) fn save_tuning(agent: Agent, options: &Options) {
+    store(&model(agent), options.model.as_deref().unwrap_or_default());
+    store(
+        &effort(agent),
+        options.effort.as_deref().unwrap_or_default(),
+    );
 }
 
 /// What is not given stays as it was.

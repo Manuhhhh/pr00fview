@@ -12,7 +12,7 @@ use pr00fview_core::domain::prompt::{self, Attached};
 use pr00fview_core::{
     domain::{
         agent::Agent,
-        session::{Conversation, Entry, Options, Past, Phase, ToolState, Usage, YOLO},
+        session::{Conversation, Entry, Past, Phase, ToolState, Usage, YOLO},
     },
     ports::terminal::AgentCommand,
 };
@@ -138,7 +138,7 @@ enum Act {
     New,
     Open(Menu),
     Resume(String),
-    Options(Options),
+    Tune(Option<String>, Option<String>),
     /// How permissions are asked from now on.
     Mode(&'static str),
     /// A command of the agent's own, written in the box to be sent to it.
@@ -192,8 +192,8 @@ pub(in crate::ui) fn modes() -> [(&'static str, &'static str, &'static str); 4] 
 }
 
 /// The commands Pr00fview answers itself, and then the agent's own, that hold `typed`.
-fn commands(c: &Conversation, typed: &str) -> Vec<Choosable> {
-    let own = [
+fn commands(c: &Conversation, typed: &str, claude: bool) -> Vec<Choosable> {
+    let mut own = vec![
         (
             "new",
             tr(
@@ -227,6 +227,9 @@ fn commands(c: &Conversation, typed: &str) -> Vec<Choosable> {
             Act::Open(Menu::Mode),
         ),
     ];
+    if !claude {
+        own.retain(|(_, _, act)| !matches!(act, Act::Open(Menu::Resume | Menu::Mode)));
+    }
     let theirs = c
         .commands
         .iter()
@@ -1176,20 +1179,13 @@ impl ReviewView {
     }
 
     /// The rows of the list to show: the one that was opened, else the commands for what is
-    /// being typed. Only Claude Code has them.
+    /// being typed.
     fn chat_rows(&self, cx: &App) -> Vec<Choosable> {
         let Some((tab, c, input)) = self.chat_talk() else {
             return Vec::new();
         };
-        if self.terminals.sessions.integrated_agent(tab) != Some(Agent::ClaudeCode) {
-            return Vec::new();
-        }
+        let claude = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
         let talks = &self.terminals.talks;
-        let options = |change: &dyn Fn(&mut Options)| {
-            let mut options = c.options.clone();
-            change(&mut options);
-            Act::Options(options)
-        };
         let marked = |on: bool, name: &str| match on {
             true => format!("✓ {name}"),
             false => name.to_owned(),
@@ -1201,32 +1197,33 @@ impl ReviewView {
                 .iter()
                 .map(|past| choosable(past.title.clone(), "", Act::Resume(past.id.clone())))
                 .collect(),
-            Some(Menu::Model) => c
-                .models
-                .iter()
-                .filter(|model| {
-                    let typed = talks.search.to_lowercase();
-                    model.name.to_lowercase().contains(&typed)
-                })
-                .map(|model| {
-                    let on = c.options.model.as_ref() == Some(&model.id);
-                    let act = options(&|o| o.model = Some(model.id.clone()));
-                    choosable(marked(on, &model.name), "", act)
-                })
-                .collect(),
-            Some(Menu::Effort) => {
-                let model = c.options.model.as_deref().unwrap_or("default");
-                let model = c.models.iter().find(|m| m.id == model);
-                let efforts = model.or(c.models.first()).map_or(&[][..], |m| &m.efforts);
-                efforts
+            Some(Menu::Model) => {
+                let typed = talks.search.to_lowercase();
+                let selected = c.model_in_use();
+                c.models
                     .iter()
-                    .map(|effort| {
-                        let on = c.effort_in_use() == Some(effort);
-                        let act = options(&|o| o.effort = Some(effort.clone()));
-                        choosable(marked(on, effort), "", act)
+                    .filter(|model| {
+                        model.name.to_lowercase().contains(&typed)
+                            || model.id.to_lowercase().contains(&typed)
+                    })
+                    .map(|model| {
+                        let on = selected.is_some_and(|m| m.id == model.id);
+                        choosable(
+                            marked(on, &model.name),
+                            &model.id,
+                            Act::Tune(Some(model.id.clone()), None),
+                        )
                     })
                     .collect()
             }
+            Some(Menu::Effort) => c
+                .efforts()
+                .iter()
+                .map(|level| {
+                    let on = c.effort_in_use() == Some(level);
+                    choosable(marked(on, level), "", Act::Tune(None, Some(level.clone())))
+                })
+                .collect(),
             Some(Menu::Mode) => modes()
                 .into_iter()
                 .map(|(id, name, about)| {
@@ -1241,7 +1238,9 @@ impl ReviewView {
                     .strip_prefix('/')
                     .filter(|t| !t.contains(char::is_whitespace));
                 match typed {
-                    Some(typed) if talks.hidden.as_deref() != Some(text) => commands(&c, typed),
+                    Some(typed) if talks.hidden.as_deref() != Some(text) => {
+                        commands(&c, typed, claude)
+                    }
                     _ => Vec::new(),
                 }
             }
@@ -1264,9 +1263,14 @@ impl ReviewView {
     }
 
     pub(in crate::ui) fn chat_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
-        let Some((tab, _, input)) = self.chat_talk() else {
+        let Some((tab, c, input)) = self.chat_talk() else {
             return;
         };
+        if matches!(menu, Menu::Resume | Menu::Mode)
+            && self.terminals.sessions.integrated_agent(tab) != Some(Agent::ClaudeCode)
+        {
+            return;
+        }
         let draft = input.read(cx).text().to_owned();
         let menu = (self.chat_opened(tab, &draft) != Some(menu)).then_some(menu);
         let talks = &mut self.terminals.talks;
@@ -1279,13 +1283,10 @@ impl ReviewView {
         talks.search.clear();
         // The slider opens with its knob on the level in use.
         if menu == Some(Menu::Effort) {
-            let level = self.chat_talk().and_then(|(_, c, _)| {
-                let rows = self.chat_rows(cx);
-                let level = c.effort_in_use()?.to_owned();
-                rows.iter().position(
-                    |row| matches!(&row.act, Act::Options(o) if o.effort.as_ref() == Some(&level)),
-                )
-            });
+            let level = c
+                .efforts()
+                .iter()
+                .position(|level| Some(level.as_str()) == c.effort_in_use());
             self.terminals.talks.chosen = (level.unwrap_or(0), draft);
         }
         cx.notify();
@@ -1353,31 +1354,20 @@ impl ReviewView {
                 }
                 return true;
             }
-            // Claude Code changes where it runs, like the mode. Others, and one that is
-            // over, start again with it.
-            Act::Options(options)
-                if self.terminals.link == Link::Connected
-                    && c.phase != Phase::Over
-                    && self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode) =>
-            {
-                let changed = |new: Option<String>, old: &Option<String>| {
-                    new.filter(|new| Some(new) != old.as_ref())
-                };
-                let tune = AgentCommand::Tune {
-                    tab,
-                    model: changed(options.model, &c.options.model),
-                    effort: changed(options.effort, &c.options.effort),
-                };
-                self.terminals.command(Command::Agent(tune));
-                if typed {
-                    input.update(cx, |input, cx| input.reset("", cx));
+            // Tuning is always live. An ended chat keeps its history until an explicit restart.
+            Act::Tune(model, effort) => {
+                if self.terminals.link == Link::Connected && c.phase != Phase::Over {
+                    self.terminals.command(Command::Agent(AgentCommand::Tune {
+                        tab,
+                        model,
+                        effort,
+                    }));
                 }
                 self.terminals.talks.menu = None;
                 self.terminals.talks.chosen = Default::default();
                 cx.notify();
                 return true;
             }
-            Act::Options(options) => (options, c.session.clone()),
         };
         if c.phase == Phase::Working || self.terminals.link != Link::Connected {
             self.notice = Some(
@@ -1597,9 +1587,10 @@ impl ReviewView {
     /// The list shown over the box itself: the commands of what is typed, and those opened
     /// by a command.
     fn chat_list_here(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (tab, _, input) = self.chat_talk()?;
+        let (tab, c, input) = self.chat_talk()?;
         match self.chat_opened(tab, input.read(cx).text()) {
-            Some(Menu::Model | Menu::Effort) => None,
+            Some(Menu::Model) if !c.models.is_empty() => None,
+            Some(Menu::Effort) if !c.efforts().is_empty() => None,
             _ => self.chat_list(cx),
         }
     }
@@ -1734,6 +1725,8 @@ impl ReviewView {
         let button = div()
             .id(id)
             .flex_none()
+            .max_w(zpx(240.))
+            .truncate()
             .px(zpx(6.))
             .rounded(zpx(4.))
             .text_size(zpx(12.))
@@ -2032,7 +2025,6 @@ impl ReviewView {
     ) -> Div {
         let focus = input.focus_handle(cx);
         let text = input.read(cx).text().to_owned();
-        let claude_tab = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
         // Rows on screen, so a long line that wraps makes the box taller too.
         // A low window keeps room for the conversation above it.
         let most = ((height / zf(20.) / 6.) as usize).clamp(3, 10);
@@ -2104,20 +2096,15 @@ impl ReviewView {
         let conversation = self.chat_talk().map(|talk| talk.1);
         let claude = self.terminals.sessions.integrated_agent(tab) == Some(Agent::ClaudeCode);
         let usage = conversation.as_ref().and_then(|c| c.usage).map(used);
-        let buttons = conversation.filter(|_| claude).map(|c| {
-            let model = c.options.model.as_deref().unwrap_or("default");
-            let model = c.models.iter().find(|m| m.id == model);
-            // Named by the level alone. A CLI that cannot say its own still offers them.
-            let takes = model
-                .or(c.models.first())
-                .is_some_and(|m| !m.efforts.is_empty());
-            let level = c.effort_in_use().or(takes.then_some("default"));
-            let model = model.map_or(tr("Modelo", "Model").into(), |m| m.name.clone());
-            let effort = level.map(|effort| {
-                self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx)
+        let buttons = conversation.as_ref().and_then(|c| {
+            let model = c.model_in_use()?;
+            let effort = (!model.efforts.is_empty()).then(|| {
+                let level = c.effort_in_use().unwrap_or("default");
+                self.chat_chooser("agent-effort", format!("{level} ▾"), Menu::Effort, cx)
             });
-            let model = self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx);
-            [Some(model), effort].into_iter().flatten()
+            let model =
+                self.chat_chooser("agent-model", format!("{} ▾", model.name), Menu::Model, cx);
+            Some([Some(model), effort].into_iter().flatten())
         });
         div()
             .flex()
@@ -2180,13 +2167,10 @@ impl ReviewView {
                                         .top(zpx(inset))
                                         .left(zpx(4.))
                                         .text_color(rgb(ink::muted()))
-                                        .child(match claude_tab {
-                                            true => tr(
-                                                "Escribe / para ver los comandos",
-                                                "Type / for commands",
-                                            ),
-                                            false => tr("Escribe al agente", "Write to the agent"),
-                                        }),
+                                        .child(tr(
+                                            "Escribe / para ver los comandos",
+                                            "Type / for commands",
+                                        )),
                                 )
                             })
                             .child(input.clone()),
