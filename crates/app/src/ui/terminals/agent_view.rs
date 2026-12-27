@@ -1113,7 +1113,7 @@ impl ReviewView {
                 efforts
                     .iter()
                     .map(|effort| {
-                        let on = c.options.effort.as_ref() == Some(effort);
+                        let on = c.effort_in_use() == Some(effort);
                         let act = options(&|o| o.effort = Some(effort.clone()));
                         choosable(marked(on, effort), "", act)
                     })
@@ -1162,9 +1162,24 @@ impl ReviewView {
         let draft = input.read(cx).text().to_owned();
         let menu = (self.chat_opened(tab, &draft) != Some(menu)).then_some(menu);
         let talks = &mut self.terminals.talks;
-        talks.menu = menu.map(|menu| Opened { tab, draft, menu });
+        talks.menu = menu.map(|menu| Opened {
+            tab,
+            draft: draft.clone(),
+            menu,
+        });
         talks.chosen = Default::default();
         talks.search.clear();
+        // The slider opens with its knob on the level in use.
+        if menu == Some(Menu::Effort) {
+            let level = self.chat_talk().and_then(|(_, c, _)| {
+                let rows = self.chat_rows(cx);
+                let level = c.effort_in_use()?.to_owned();
+                rows.iter().position(
+                    |row| matches!(&row.act, Act::Options(o) if o.effort.as_ref() == Some(&level)),
+                )
+            });
+            self.terminals.talks.chosen = (level.unwrap_or(0), draft);
+        }
         cx.notify();
         let folder = self.terminals.current_tab().and_then(|tab| {
             let mut all = self.terminals.sessions.all().iter();
@@ -1974,13 +1989,17 @@ impl ReviewView {
         let buttons = conversation.filter(|_| claude).map(|c| {
             let model = c.options.model.as_deref().unwrap_or("default");
             let model = c.models.iter().find(|m| m.id == model);
+            // Named by the level alone. A CLI that cannot say its own still offers them.
+            let takes = model
+                .or(c.models.first())
+                .is_some_and(|m| !m.efforts.is_empty());
+            let level = c.effort_in_use().or(takes.then_some("default"));
             let model = model.map_or(tr("Modelo", "Model").into(), |m| m.name.clone());
-            let effort = c.options.effort.clone();
-            let effort = effort.unwrap_or_else(|| "Effort".into());
-            [
-                self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx),
-                self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx),
-            ]
+            let effort = level.map(|effort| {
+                self.chat_chooser("agent-effort", format!("{effort} ▾"), Menu::Effort, cx)
+            });
+            let model = self.chat_chooser("agent-model", format!("{model} ▾"), Menu::Model, cx);
+            [Some(model), effort].into_iter().flatten()
         });
         div()
             .flex()

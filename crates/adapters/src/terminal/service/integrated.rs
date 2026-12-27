@@ -191,6 +191,10 @@ impl Service {
                 self.act(&(list.into(), tab), |conversation, session| {
                     session.tune(model.as_deref(), effort.as_deref());
                     remembered::choose_tuning(Agent::ClaudeCode, &model, &effort);
+                    // Until the agent says what it applies now, the choice stands.
+                    if effort.is_some() {
+                        conversation.effort = None;
+                    }
                     // Kept for when it is started again.
                     let options = &mut conversation.options;
                     options.model = model.or(options.model.take());
