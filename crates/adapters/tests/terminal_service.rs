@@ -4768,6 +4768,34 @@ fn removing_takes_the_approval_back_when_a_covered_worktree_is_gone() {
 }
 
 #[test]
+fn a_removed_worktree_loses_its_commands_and_leaves_the_others_the_approval() {
+    let mut sandbox = Sandbox::new();
+    let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");
+    let me = inside(1);
+    let (work, other) = two_worktrees(&sandbox);
+    agents::declare(&me, &work, "lint", "true", false, None).unwrap();
+    agents::declare(&me, &other, "test", "true", false, None).unwrap();
+    seen.until(&host, "the declarations", |s| commands(s).len() == 2);
+    approve(&host, &commands(&seen)[1]);
+    seen.until(&host, "the approval", |s| {
+        commands(s)[1].declaration.approved
+    });
+
+    // Nothing is pruned of a folder that is there.
+    assert_eq!(agents::forget_commands(&me, &other).unwrap(), (0, 0));
+    fs::remove_dir_all(&other).unwrap();
+    assert_eq!(agents::forget_commands(&me, &other).unwrap(), (1, 0));
+    // The approval had spread to the other worktree that declares commands: that one stays.
+    let left = agents::listed(&me).unwrap();
+    assert!(
+        left.iter().all(|e| e.declaration.folder == work),
+        "{left:?}"
+    );
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left[1].declaration.approved);
+}
+
+#[test]
 fn yolo_is_turned_on_by_a_window_alone_and_ends_with_it() {
     let mut sandbox = Sandbox::new();
     let (host, mut seen, inside) = boss(&mut sandbox, "#!/bin/sh\nsleep 30\n");

@@ -92,6 +92,17 @@ pub fn run_command_with_args(
     id(&command(env, Some("command_args"), question)?)
 }
 
+/// Prunes the commands declared in `folder`, which was removed; nothing is while it is
+/// there. How many were pruned, and how many queued or running ones were kept.
+pub fn forget_commands(env: &Env, folder: &Path) -> Result<(u64, u64), Error> {
+    let question = json!({
+        "do": "command", "what": "forget", "folder": folder.to_string_lossy(),
+    });
+    let answer = command(env, Some("command_forget"), question)?;
+    let count = |name: &str| answer[name].as_u64().ok_or(Error::Unsupported);
+    Ok((count("forgotten")?, count("kept")?))
+}
+
 /// Stops a command this terminal, or one of its workers, asked for.
 pub fn stop_command(env: &Env, id: u64) -> Result<(), Error> {
     command(

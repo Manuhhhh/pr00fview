@@ -701,12 +701,37 @@ pub fn worktree_remove(target: &str) -> i32 {
             if !loss.ignored.is_empty() {
                 println!("Its ignored files went with it: {}", named(&loss.ignored));
             }
+            forget_commands(&folder);
             0
         }
         Err(why) => {
             eprintln!("pr00fview: {} was kept: {}", folder.display(), reason(&why));
             1
         }
+    }
+}
+
+/// Prunes the commands declared in the removed `folder`. The worktree is gone either way.
+fn forget_commands(folder: &Path) {
+    let env = std::env::vars_os().collect();
+    match agents::forget_commands(&env, folder) {
+        Ok((forgotten, kept)) => {
+            if forgotten > 0 {
+                println!(
+                    "Commands declared there, now pruned: {forgotten}. \
+                     The repository keeps its approvals."
+                );
+            }
+            if kept > 0 {
+                println!(
+                    "Queued or running commands there, kept: {kept}. See `command list --all`."
+                );
+            }
+        }
+        Err(why) => eprintln!(
+            "pr00fview: the commands declared there were not pruned: {}",
+            explain(&why)
+        ),
     }
 }
 
