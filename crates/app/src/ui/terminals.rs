@@ -990,15 +990,42 @@ impl ReviewView {
         }
     }
 
-    /// The answers the open question offers: one about an agent cannot be silenced.
+    /// Whether an agent is in progress in any tab of `id`.
+    pub(super) fn session_busy(&self, id: u64) -> bool {
+        let session = self.terminals.sessions.get(id);
+        session.is_some_and(|s| s.tabs.iter().any(|t| self.busy(t.id)))
+    }
+
+    /// The workers that closing the terminal `id` closes with it, theirs included. A pinned
+    /// one stays, as any pinned window does.
+    fn closing_workers(&self, id: u64) -> Vec<u64> {
+        let sessions = &self.terminals.sessions;
+        let mut workers = sessions.workers(id);
+        workers.retain(|&worker| {
+            sessions
+                .get(worker)
+                .is_some_and(|s| !s.tabs.iter().any(|t| self.pinned(&WindowRef::Tab(t.id))))
+        });
+        workers
+    }
+
+    /// How many workers closing `id` takes, and how many of them are working. `None` when
+    /// it takes none.
+    pub(super) fn workers_warning(&self, id: u64) -> Option<(usize, usize)> {
+        let workers = self.closing_workers(id);
+        let working = workers.iter().filter(|&&w| self.session_busy(w)).count();
+        (!workers.is_empty()).then_some((workers.len(), working))
+    }
+
+    /// The answers the open question offers: one about an agent or about workers cannot be
+    /// silenced.
     pub(super) fn close_answers(&self) -> &'static [CloseAnswer] {
-        let about_agent = !self.terminals.closing_tabs.is_empty()
+        let always = !self.terminals.closing_tabs.is_empty()
             || self
                 .terminals
                 .closing
-                .and_then(|id| self.terminals.sessions.get(id))
-                .is_some_and(|s| s.tabs.iter().any(|t| self.busy(t.id)));
-        if about_agent {
+                .is_some_and(|id| self.session_busy(id) || self.workers_warning(id).is_some());
+        if always {
             &[CloseAnswer::Cancel, CloseAnswer::Accept]
         } else {
             &[
@@ -1039,15 +1066,41 @@ impl ReviewView {
         {
             return;
         }
-        if session.tabs.iter().any(|t| needs_confirmation(t.state)) && self.cannot_end() {
+        let workers = self.closing_workers(id);
+        let mut closing = std::iter::once(&id)
+            .chain(&workers)
+            .filter_map(|&id| self.terminals.sessions.get(id))
+            .flat_map(|s| &s.tabs);
+        if closing.any(|t| needs_confirmation(t.state)) && self.cannot_end() {
             return;
         }
-        let busy = session.tabs.iter().any(|t| self.busy(t.id));
-        if closing_terminal(self.terminals.close_without_asking, busy) == Closing::Ask {
+        let busy = self.session_busy(id);
+        let skip = self.terminals.close_without_asking;
+        if !workers.is_empty() || closing_terminal(skip, busy) == Closing::Ask {
             self.ask_close(id, Vec::new(), cx);
         } else {
             self.close_terminal(id, cx);
         }
+    }
+
+    /// The confirmed close of a whole terminal, with its workers. Their worktrees and
+    /// branches are kept.
+    fn close_with_workers(&mut self, id: u64, cx: &mut Context<Self>) {
+        let workers = self.closing_workers(id);
+        // The one on screen gives way to a neighbor of the orchestrator, chosen below.
+        if self
+            .terminals
+            .selected
+            .is_some_and(|s| workers.contains(&s))
+        {
+            self.terminals.selected = Some(id);
+        }
+        for worker in workers {
+            for tab in self.terminals.sessions.remove(worker) {
+                self.terminals.command(Command::Close { tab });
+            }
+        }
+        self.close_terminal(id, cx);
     }
 
     /// An answer of the modal.
@@ -1059,11 +1112,16 @@ impl ReviewView {
         self.terminals.close_without_asking |= answer.remembers();
         if answer.closes() {
             if tabs.is_empty() {
-                self.close_terminal(id, cx);
+                self.close_with_workers(id, cx);
             } else {
                 for tab in tabs {
                     // The last one left takes the workspace with it.
                     if self.terminals.sessions.get(id).map(|s| s.tabs.len()) == Some(1) {
+                        // Workers were not part of this question: ask about them.
+                        if self.workers_warning(id).is_some() {
+                            self.ask_close(id, Vec::new(), cx);
+                            break;
+                        }
                         self.close_terminal(id, cx);
                     } else {
                         self.drop_tab(id, tab, cx);

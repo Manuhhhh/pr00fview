@@ -927,14 +927,17 @@ impl ReviewView {
         )
     }
 
-    /// Those a bulk close may end: nothing pinned and no agent in progress.
+    /// Those a bulk close may end: nothing pinned, no agent in progress and no workers,
+    /// which only the question of its own close may take.
     fn closes_in_bulk(&self, id: u64) -> bool {
-        self.terminals.sessions.get(id).is_some_and(|session| {
-            !session
-                .tabs
-                .iter()
-                .any(|t| self.pinned(&WindowRef::Tab(t.id)) || self.busy(t.id))
-        })
+        let alone = self.workers_warning(id).is_none();
+        alone
+            && self.terminals.sessions.get(id).is_some_and(|session| {
+                !session
+                    .tabs
+                    .iter()
+                    .any(|t| self.pinned(&WindowRef::Tab(t.id)) || self.busy(t.id))
+            })
     }
 
     pub(in crate::ui) fn finished_terminals(&self) -> Vec<u64> {
