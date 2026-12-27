@@ -2,6 +2,7 @@
 //! they outlive the window as a terminal does. A permission is answered only by a window.
 
 use super::{Client, Name, Service, Work, orchestration::allowed, remembered, ring};
+use crate::terminal::catalog;
 use crate::{
     acp, attachments, claude_sessions, platform,
     terminal::{agents, agents::TERMINAL_VARIABLE, endpoint, wire},
@@ -415,14 +416,12 @@ const PLAN: &str = "plan";
 impl Service {
     pub(super) fn agent_action(&mut self, id: u64, list: &str, action: AgentCommand) {
         match action {
-            AgentCommand::Start { tab, cwd } => self.new_chat(
-                id,
-                (list.into(), tab),
-                &cwd,
-                Setup::plain(Agent::OpenCode),
-                None,
-                None,
-            ),
+            AgentCommand::Start { tab, cwd } => {
+                let name = (list.into(), tab);
+                self.keep_profile(id, &name);
+                let role = Setup::plain(Agent::OpenCode);
+                self.new_chat(id, name, &cwd, role, None, None)
+            }
             AgentCommand::StartProfile {
                 tab,
                 cwd,
@@ -430,9 +429,24 @@ impl Service {
                 first,
                 tuning,
                 resume,
+                profile,
             } => {
+                let name = (list.into(), tab);
+                if let Some(profile) = profile
+                    && !self.choose_profile(id, &name, &profile)
+                {
+                    self.send(id, &Update::State(tab, TabState::Interrupted));
+                    return;
+                }
+                // A worker has no workers of its own.
+                let worker = resume.as_ref().is_some_and(|resume| resume.worker)
+                    || self.awaits_worker(list, &cwd)
+                    || remembered::was_worker(&name);
+                if !worker {
+                    self.keep_profile(id, &name);
+                }
                 let role = Setup { agent, tuning };
-                self.new_chat(id, (list.into(), tab), &cwd, role, first, resume)
+                self.new_chat(id, name, &cwd, role, first, resume)
             }
             AgentCommand::Prompt { tab, text } => {
                 self.say_or_keep(&(list.into(), tab), &text);
@@ -1264,6 +1278,9 @@ impl Service {
         let session = held.conversation.session.clone();
         let catalog = matches!(happened, Happened::Catalog { .. });
         held.apply(happened);
+        if catalog {
+            catalog::keep(held.agent, &held.conversation.models);
+        }
         if back {
             return self.rewound(&name);
         }

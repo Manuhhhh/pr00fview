@@ -54,7 +54,8 @@ pub fn read_frame(input: &mut impl Read) -> io::Result<Value> {
 
 /// The window's greeting: its version and the list whose terminals it may see.
 pub fn hello(list: &str) -> Value {
-    json!({"hello": VERSION, "list": list, "confirm_worker": true, "command_kinds": true, "command_args": true})
+    json!({"hello": VERSION, "list": list, "confirm_worker": true, "command_kinds": true, "command_args": true,
+           "session_profiles": true})
 }
 
 /// These profiles require a native provider. Never route their prompts to a legacy adapter.
@@ -65,6 +66,7 @@ pub fn welcome() -> Value {
     let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
     json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
            "agent_restart": true, "agent_resume": true, "agent_tuning": true, "profile_resume": true,
+           "session_profiles": true,
            "agent_mode": true, "command_kinds": true, "command_args": true, "command_once": true, "command_forget": true, "ask_on_connect": true, "shutdown": true})
 }
 
@@ -88,6 +90,9 @@ fn read_point(value: &Value) -> Option<SelectPoint> {
 pub fn encode_command(command: &Command) -> Option<Value> {
     Some(match command {
         Command::Connect => json!({"do": "list"}),
+        Command::SessionProfile { tab, profile } => {
+            json!({"do": "session-profile", "tab": tab, "profile": profile})
+        }
         Command::Launch { tab, cwd } => {
             json!({"do": "launch", "tab": tab, "cwd": cwd.to_str()?})
         }
@@ -156,6 +161,10 @@ fn action_name(action: MouseAction) -> &'static str {
 pub fn decode_command(value: &Value) -> Option<Command> {
     let tab = || number(&value["tab"]);
     Some(match value["do"].as_str()? {
+        "session-profile" => Command::SessionProfile {
+            tab: number(&value["tab"])?,
+            profile: value["profile"].as_str()?.to_owned(),
+        },
         "list" => Command::Connect,
         "queue" => Command::Commands(commands::decode_action(value)?),
         "planning" => Command::Planning {
@@ -367,6 +376,9 @@ pub fn encode_update(update: &Update) -> Option<Value> {
                 .collect();
             json!({"is": "snapshot", "records": records})
         }
+        Update::SessionProfile(tab, profile) => {
+            json!({"is": "session-profile", "tab": tab, "profile": profile})
+        }
         Update::State(tab, s) => json!({"is": "state", "tab": tab, "state": state(*s)}),
         Update::Screen(tab, screen) => {
             let lines: Vec<Vec<Value>> = screen
@@ -435,6 +447,10 @@ pub fn decode_update(value: &Value) -> Option<Update> {
                 .collect::<Option<_>>()?,
         ),
         "shutdown" => Update::ShutDown,
+        "session-profile" => Update::SessionProfile(
+            number(&value["tab"])?,
+            value["profile"].as_str()?.to_owned(),
+        ),
         "state" => Update::State(number(&value["tab"])?, read_state(&value["state"])?),
         "spawn" => Update::Spawn {
             folder: value["folder"].as_str()?.into(),
@@ -633,6 +649,10 @@ mod tests {
         };
         for command in [
             Command::Connect,
+            Command::SessionProfile {
+                tab: 3,
+                profile: "Mixed".into(),
+            },
             Command::Launch {
                 tab: 4,
                 cwd: "/w".into(),

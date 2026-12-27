@@ -173,6 +173,8 @@ impl ReviewView {
             }
             Update::Notes(id, told) => self.notes_answered(id, told, cx),
             Update::Commands(entries, _) => self.hear_commands(entries, cx),
+            // Shown once the window can choose it.
+            Update::SessionProfile(..) => {}
             Update::Planning(tabs) => {
                 self.terminals.overview.planning = Some(tabs.into_iter().collect())
             }
