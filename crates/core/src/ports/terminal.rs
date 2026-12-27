@@ -101,6 +101,8 @@ pub enum MouseAction {
     /// Moving with the button held.
     Drag,
     Release,
+    /// Moving with no button held; the button of the report means nothing.
+    Move,
 }
 
 /// What the user does with the integrated agent of a tab.

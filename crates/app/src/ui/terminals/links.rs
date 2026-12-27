@@ -1,5 +1,5 @@
-//! What a Ctrl+click on the terminal would open, to underline it under the pointer: URLs, and
-//! the paths that exist. Looking for those never happens on the UI thread.
+//! What a Ctrl+click on the terminal would open, to color it and underline it under the
+//! pointer: URLs, and the paths that exist. Looking for those never happens on the UI thread.
 use std::{
     collections::HashMap,
     ops::Range,
@@ -38,18 +38,25 @@ impl Links {
             .filter_map(|(_, path)| path.as_ref())
     }
 
+    /// Whether a candidate leads somewhere, as far as it was looked for.
+    fn there(&self, (_, path): &Candidate) -> bool {
+        path.as_ref()
+            .is_none_or(|path| self.known.get(path) == Some(&true))
+    }
+
+    /// The cells of the links of a row, the colored ones.
+    pub(in crate::ui) fn marked(&self, row: usize) -> Vec<Range<usize>> {
+        let candidates = self.rows.get(row).into_iter().flatten();
+        let there = candidates.filter(|candidate| self.there(candidate));
+        there.map(|(cells, _)| cells.clone()).collect()
+    }
+
     /// The row and cells of the link under the pointer, the only one underlined.
     pub(in crate::ui) fn hovered(&self) -> Option<(usize, Range<usize>)> {
         let (row, column) = self.pointer?;
-        let (cells, path) = self
-            .rows
-            .get(row)?
-            .iter()
-            .find(|(cells, _)| cells.contains(&column))?;
-        let there = path
-            .as_ref()
-            .is_none_or(|path| self.known.get(path) == Some(&true));
-        there.then(|| (row, cells.clone()))
+        let mut marked = self.marked(row).into_iter();
+        let cells = marked.find(|cells| cells.contains(&column))?;
+        Some((row, cells))
     }
 
     /// Follows the pointer. True when what is underlined changed.

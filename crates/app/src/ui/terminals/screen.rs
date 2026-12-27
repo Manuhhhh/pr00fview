@@ -41,6 +41,8 @@ pub(super) struct Surface {
     selecting: bool,
     /// The button a program was told is down, and the last cell it heard of.
     pressed: Option<(Button, SelectPoint)>,
+    /// The tab and cell the program was last told the pointer passed over.
+    hovered: Option<(u64, u16, u16)>,
     /// Wheel movement not yet worth a line.
     wheel: f32,
 }
@@ -106,6 +108,39 @@ fn colors(style: Style) -> (u32, Option<u32>) {
         (fg, bg) = (theme.background, Some(cursor));
     }
     (fg, bg)
+}
+
+/// The color of the text of a link; `None` where the cell's own background or the cursor
+/// decides what can be read.
+fn link_color(style: Style) -> Option<u32> {
+    let theme = theme::terminal();
+    let cursor = style.cursor && theme.cursor().is_some();
+    if style.inverse || style.bg != Color::Default || cursor {
+        return None;
+    }
+    let blue = theme.ansi[12];
+    Some(if style.dim {
+        (blue >> 1) & 0x7f7f7f
+    } else {
+        blue
+    })
+}
+
+/// The text of a run at `column` over `cells`, split in byte lengths that are inside a
+/// link or outside.
+fn pieces(text: &str, column: u16, cells: u16, linked: &[Range<usize>]) -> Vec<(usize, bool)> {
+    // Two for a wide character, which is a run of its own.
+    let width = (usize::from(cells) / text.chars().count().max(1)).max(1);
+    let mut pieces: Vec<(usize, bool)> = Vec::new();
+    for (index, c) in text.chars().enumerate() {
+        let cell = usize::from(column) + index * width;
+        let inside = linked.iter().any(|link| link.contains(&cell));
+        match pieces.last_mut() {
+            Some((length, last)) if *last == inside => *length += c.len_utf8(),
+            _ => pieces.push((c.len_utf8(), inside)),
+        }
+    }
+    pieces
 }
 
 /// Paints the grid cell by cell, so no font metric can open a seam or shift a row.
@@ -213,11 +248,20 @@ impl Painter {
         if start < end {
             let top = self.y(row + 1.) - 2.;
             let area = Self::area(self.x(start as f32), top, self.x(end as f32), top + 1.);
-            window.paint_quad(fill(area, rgb(colors(run.style).0)));
+            let color = link_color(run.style).unwrap_or_else(|| colors(run.style).0);
+            window.paint_quad(fill(area, rgb(color)));
         }
     }
 
-    fn run(&self, run: &Run, row: f32, mono: &Font, window: &mut Window, cx: &mut App) {
+    fn run(
+        &self,
+        run: &Run,
+        linked: &[Range<usize>],
+        row: f32,
+        mono: &Font,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let (fg, bg) = colors(run.style);
         let column = f32::from(run.column);
         let end = column + f32::from(run.cells);
@@ -260,18 +304,22 @@ impl Painter {
             font.style = FontStyle::Italic;
         }
         let single_width = text.chars().count() == usize::from(run.cells);
-        let style = TextRun {
-            len: text.len(),
-            font,
-            color: rgb(fg).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        let link = link_color(run.style).unwrap_or(fg);
+        let styles: Vec<TextRun> = pieces(&text, run.column, run.cells, linked)
+            .into_iter()
+            .map(|(len, inside)| TextRun {
+                len,
+                font: font.clone(),
+                color: rgb(if inside { link } else { fg }).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect();
         let line = window.text_system().shape_line(
             text.into(),
             zpx(font_size()),
-            &[style],
+            &styles,
             single_width.then(|| px(self.cell_width)),
         );
         // A glyph that cannot be drawn leaves its cell empty; the rest stays in place.
@@ -391,7 +439,7 @@ impl ReviewView {
         true
     }
 
-    fn drag_terminal(&mut self, event: &gpui::MouseMoveEvent) {
+    pub(in crate::ui) fn drag_terminal(&mut self, event: &gpui::MouseMoveEvent) {
         let at = self.pointed_cell(event.position);
         if let Some((button, last)) = self.terminals.surface.pressed {
             // One report per cell, as terminals do.
@@ -406,6 +454,31 @@ impl ReviewView {
         {
             self.terminals
                 .command(Command::Select(Selecting::Extend(at)));
+        } else if event.pressed_button.is_none() {
+            self.hover_terminal(at, event.modifiers);
+        }
+    }
+
+    /// Tells a program that captures the mouse where the pointer is, once per cell; the
+    /// service passes it on only to one that asked for motion. Shift keeps it here.
+    fn hover_terminal(&mut self, at: SelectPoint, modifiers: gpui::Modifiers) {
+        let captured = self
+            .terminals
+            .screen
+            .as_ref()
+            .filter(|(_, screen)| screen.mouse && screen.scrolled == 0 && !modifiers.shift);
+        let Some((tab, screen)) = captured else {
+            self.terminals.surface.hovered = None;
+            return;
+        };
+        let at = SelectPoint {
+            column: at.column.min(screen.columns.saturating_sub(1)),
+            row: at.row.min(screen.rows.saturating_sub(1)),
+            ..at
+        };
+        let cell = Some((*tab, at.column, at.row));
+        if std::mem::replace(&mut self.terminals.surface.hovered, cell) != cell {
+            self.report_mouse(Button::Left, MouseAction::Move, at, modifiers);
         }
     }
 
@@ -482,6 +555,11 @@ impl ReviewView {
         let sliding = self.terminals.diff.sliding || self.side.sliding;
         let screen = self.terminals.screen.as_ref().map(|s| s.1.clone());
         let link = self.terminals.links.hovered();
+        // Looked for in the background when the screen arrived; drawing only reads them.
+        let rows = screen.as_ref().map_or(0, |screen| screen.lines.len());
+        let linked: Vec<_> = (0..rows)
+            .map(|row| self.terminals.links.marked(row))
+            .collect();
         let mono = font(family.clone());
         let grid = canvas(
             move |bounds, _, cx| {
@@ -531,7 +609,8 @@ impl ReviewView {
                         break;
                     }
                     for run in line {
-                        painter.run(run, row as f32, &mono, window, cx);
+                        let linked = linked.get(row).map_or(&[][..], Vec::as_slice);
+                        painter.run(run, linked, row as f32, &mono, window, cx);
                         if let Some((_, link)) = link.as_ref().filter(|link| link.0 == row) {
                             painter.link(link, run, row as f32, window);
                         }
@@ -607,6 +686,9 @@ impl ReviewView {
                 v.drag_terminal(e);
             }))
             .on_hover(cx.listener(|v, over: &bool, _, cx| {
+                if !over {
+                    v.terminals.surface.hovered = None;
+                }
                 if !over && v.terminals.links.point(None) {
                     cx.notify();
                 }
@@ -704,6 +786,42 @@ mod tests {
         theme::set(chosen);
         assert_eq!(colors(cursor), (0x020202, Some(0x060606)));
         theme::set(theme::Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn the_text_of_a_run_is_split_at_the_cells_of_its_links() {
+        let linked = [3..5, 8..20];
+        assert_eq!(
+            pieces("ab cd ef gh", 1, 11, &linked),
+            [(2, false), (2, true), (3, false), (4, true)]
+        );
+        assert_eq!(pieces("plain", 0, 5, &[]), [(5, false)]);
+        // A wide character takes two cells and is a run of its own.
+        assert_eq!(pieces("漢", 4, 2, &linked), [(3, true)]);
+    }
+
+    #[test]
+    fn a_link_takes_the_blue_of_the_terminal_unless_its_cell_has_a_background() {
+        let blue = theme::terminal().ansi[12];
+        let plain = Style::default();
+        let colored = Style {
+            fg: Color::Indexed(1),
+            ..plain
+        };
+        assert_eq!(link_color(plain), Some(blue));
+        assert_eq!(link_color(colored), Some(blue));
+        let dim = Style { dim: true, ..plain };
+        assert_eq!(link_color(dim), Some((blue >> 1) & 0x7f7f7f));
+        let filled = Style {
+            bg: Color::Indexed(4),
+            ..plain
+        };
+        let inverse = Style {
+            inverse: true,
+            ..plain
+        };
+        assert_eq!(link_color(filled), None);
+        assert_eq!(link_color(inverse), None);
     }
 
     #[test]

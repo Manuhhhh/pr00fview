@@ -862,6 +862,41 @@ fn clicks_and_drags_reach_a_program_that_captures_the_mouse() {
 }
 
 #[test]
+fn hovering_reaches_only_a_program_that_asked_for_motion() {
+    let sandbox = Sandbox::new();
+    let (_, host) = sandbox.window("c");
+    let mut seen = Seen::default();
+    open(&host, &mut seen, 1, &sandbox.work());
+    let hover = |column| Command::Mouse {
+        button: MouseButton::Left,
+        action: MouseAction::Move,
+        at: SelectPoint {
+            column,
+            row: 2,
+            right_half: false,
+        },
+        alt: false,
+        control: false,
+    };
+
+    // Drags alone, then any motion once the first line is read.
+    run(
+        &host,
+        "printf '\\033[?1002h\\033[?1006h'; echo ready-$((1+1)); head -n1 | cat -v; \
+         printf '\\033[?1003h'; echo again-$((1+2)); cat -v",
+    );
+    seen.shows(&host, "ready-2");
+    host.send(hover(4));
+    press(&host, "enter", false);
+    seen.shows(&host, "again-3");
+    host.send(hover(6));
+    host.send(hover(7));
+    press(&host, "enter", false);
+    seen.shows(&host, "^[[<35;7;3M^[[<35;8;3M");
+    assert!(!seen.screen.text().contains("<35;5;3"));
+}
+
+#[test]
 fn a_shell_asked_for_before_connecting_is_in_the_snapshot_that_follows() {
     let sandbox = Sandbox::new();
     let (_, host) = sandbox.window("c");
