@@ -1,5 +1,6 @@
 //! What a prompt is made of: its text, the `[Image#n]` marks of pasted images and the files
 //! it takes along. Pure, so that taking queued messages back can be checked without a window.
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// A file to go with a prompt. A pasted image has a number and a mark in the text.
@@ -13,6 +14,18 @@ const LIST: &str = "Attached files:\n";
 
 pub fn mark(number: u32) -> String {
     format!("[Image#{number}]")
+}
+
+/// The mark that holds `offset` strictly inside, neither at its start nor at its end.
+pub fn mark_around(text: &str, offset: usize) -> Option<Range<usize>> {
+    let start = text.get(..offset)?.rfind('[')?;
+    let number = text[start..].strip_prefix("[Image#")?;
+    let digits = number.find(|c: char| !c.is_ascii_digit())?;
+    if digits == 0 || !number[digits..].starts_with(']') {
+        return None;
+    }
+    let end = start + "[Image#]".len() + digits;
+    (start < offset && offset < end).then_some(start..end)
 }
 
 pub fn is_image(file: &Path) -> bool {
