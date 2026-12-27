@@ -197,6 +197,9 @@ impl ReviewView {
         let mut folders: HashSet<PathBuf> = sessions.iter().map(|s| s.cwd.clone()).collect();
         // The open project lists its tasks also without a terminal.
         folders.extend(self.root.clone());
+        // Their project decides whether a command is listed.
+        let commands = self.terminals.commands.iter();
+        folders.extend(commands.map(|e| e.declaration.folder.clone()));
         let services = self.services.clone();
         let job = cx
             .background_executor()
@@ -580,6 +583,14 @@ impl ReviewView {
     /// Whether a task list is on screen: the Tasks view beside the terminal.
     pub(in crate::ui) fn tasks_listed(&self) -> bool {
         self.terminals.shown && self.terminals.diff.open && self.tasks_view()
+    }
+
+    /// Whether both folders are of one repository, in any of its worktrees. Until Git
+    /// answered for them, only the same folder is.
+    pub(in crate::ui) fn same_project(&self, one: &Path, other: &Path) -> bool {
+        let place = |folder| self.terminals.overview.places.get(folder);
+        let both = place(one).zip(place(other));
+        one == other || both.is_some_and(|(a, b)| a.project == b.project)
     }
 
     /// The project of the terminal on screen, once read.

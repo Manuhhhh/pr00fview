@@ -22,7 +22,7 @@ use pr00fview_core::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -53,6 +53,8 @@ struct Warning {
 
 pub(super) struct Commands {
     queue: Queue,
+    /// The tabs that declared or ran each command while this service runs.
+    used: HashMap<u64, BTreeSet<Name>>,
     processes: HashMap<u64, Running>,
     limit: Limit,
     warnings: Vec<Warning>,
@@ -78,6 +80,7 @@ impl Commands {
                     .unwrap_or_default()
                     .as_micros() as u64,
             ),
+            used: HashMap::new(),
             processes: HashMap::new(),
             limit: command_store::limit(),
             warnings: Vec::new(),
@@ -120,6 +123,7 @@ impl Commands {
             declaration,
             run,
             log,
+            tabs: None,
         })
     }
 
@@ -134,6 +138,7 @@ impl Commands {
                     declaration: declared.clone(),
                     run: None,
                     log: None,
+                    tabs: None,
                 });
             }
         }
@@ -148,6 +153,17 @@ impl Commands {
                 .iter()
                 .filter_map(|d| self.entry(d.id)),
         );
+        entries
+    }
+
+    /// The entries as the windows of `list` hear them, each with its tabs that used it.
+    fn entries_for(&self, list: &str) -> Vec<CommandEntry> {
+        let mut entries = self.entries();
+        for entry in &mut entries {
+            let used = self.used.get(&entry.declaration.id).into_iter().flatten();
+            let mine = used.filter(|name| name.0 == list).map(|name| name.1);
+            entry.tabs = Some(mine.collect());
+        }
         entries
     }
 }
@@ -290,7 +306,8 @@ impl Service {
                     tab: from,
                 };
                 let result = self.commands.queue.request_once(&folder, &command, by);
-                if result.is_ok() {
+                if let Ok(id) = result {
+                    self.used_by(id, (list.to_owned(), from));
                     self.start_commands();
                     self.announce_commands();
                 }
@@ -322,7 +339,9 @@ impl Service {
                     answer["reuse"] = json!(reuse_hint(queue, id));
                     return answer;
                 }
-                if declared.is_ok() {
+                if let Ok(id) = declared {
+                    self.used_by(id, (list.to_owned(), from));
+                    let queue = &mut self.commands.queue;
                     if let Some(place) = repository_place::place(&folder) {
                         queue.cover(&folder, &label, &place);
                     }
@@ -351,10 +370,12 @@ impl Service {
                 {
                     return done(Err(Refused::InvalidCommand));
                 }
-                done(
-                    self.enqueue(&folder, &label, Some(by), None, args)
-                        .map_err(refused),
-                )
+                let queued = self.enqueue(&folder, &label, Some(by), None, args);
+                if let Ok(id) = queued {
+                    self.used_by(id, (list.to_owned(), from));
+                    self.announce_commands();
+                }
+                done(queued.map_err(refused))
             }
             Ask::Stop(id) => {
                 let me = (list.to_owned(), from);
@@ -378,6 +399,8 @@ impl Service {
         action: CommandAction,
         legacy: bool,
         supports_args: bool,
+        // The tab on screen in that window: what it runs from here is used there.
+        shown: Option<Name>,
     ) {
         let allow_args = matches!(
             action,
@@ -442,22 +465,29 @@ impl Service {
                 label,
                 command,
                 kind,
-            } => self.add_command(&folder, &label, &command, kind, allow_args),
+            } => {
+                if let (Some(id), Some(shown)) = (
+                    self.add_command(&folder, &label, &command, kind, allow_args),
+                    shown,
+                ) {
+                    self.used_by(id, shown);
+                    self.announce_commands();
+                }
+            }
             CommandAction::RunWithArgs {
                 folder,
                 label,
                 command,
                 args,
             } => {
-                if allowed(AiFeature::Commands)
-                    && self
-                        .enqueue(&folder, &label, None, Some(&command), args)
-                        .is_err()
-                {
-                    self.commands_failed(
-                        "Cannot run with these arguments. Check the command and its approval."
-                            .into(),
-                    );
+                if allowed(AiFeature::Commands) {
+                    match self.enqueue(&folder, &label, None, Some(&command), args) {
+                        Ok(id) => shown.into_iter().for_each(|tab| self.used_by(id, tab)),
+                        Err(_) => self.commands_failed(
+                            "Cannot run with these arguments. Check the command and its approval."
+                                .into(),
+                        ),
+                    }
                 }
                 self.announce_commands();
             }
@@ -469,7 +499,10 @@ impl Service {
                     .is_some_and(|d| d.allow_args);
                 if allowed(AiFeature::Commands) && (supports_args || !reusable) {
                     // Refused only when what was shown is over: the list says how it is.
-                    let _ = self.enqueue(&folder, &label, None, None, Vec::new());
+                    let queued = self.enqueue(&folder, &label, None, None, Vec::new());
+                    if let (Ok(id), Some(shown)) = (queued, shown) {
+                        self.used_by(id, shown);
+                    }
                 }
                 self.announce_commands();
             }
@@ -496,21 +529,24 @@ impl Service {
         command: &str,
         kind: Kind,
         allow_args: bool,
-    ) {
+    ) -> Option<u64> {
         if !allowed(AiFeature::Commands) {
-            return self.announce_commands();
+            self.announce_commands();
+            return None;
         }
         // Written as the declarations of programs are: see `ask_commands`.
         let Ok(folder) = platform::real_path(folder) else {
-            return self.commands_failed("the folder of the command cannot be read".into());
+            self.commands_failed("the folder of the command cannot be read".into());
+            return None;
         };
         let queue = &mut self.commands.queue;
         queue.make_room(|folder| !folder.exists());
         match queue.declare_mode(&folder, label, command, false, kind, allow_args) {
-            Ok(_) => {
+            Ok(id) => {
                 queue.approve_mode(&folder, label, command, false, kind, allow_args);
                 self.grant(&folder, label);
                 self.save_commands();
+                return Some(id);
             }
             Err(Rejected::Reuse(id)) => {
                 let hint = reuse_hint(queue, id);
@@ -521,6 +557,11 @@ impl Service {
                 "a command needs a short name and one line of visible text".into(),
             ),
         }
+        None
+    }
+
+    fn used_by(&mut self, id: u64, tab: Name) {
+        self.commands.used.entry(id).or_default().insert(tab);
     }
 
     /// Takes along what the repository of `folder` was granted for `label`.
@@ -567,6 +608,7 @@ impl Service {
         if !queue.remove(id) {
             return;
         }
+        self.commands.used.remove(&id);
         if gone.approved {
             let (label, command) = (&gone.label, &gone.command);
             let place = repository_place::place(&gone.folder);
@@ -896,8 +938,7 @@ impl Service {
     }
 
     pub(super) fn send_commands(&mut self, client: u64) {
-        let update = Update::Commands(self.commands.entries(), self.commands.limit);
-        self.send(client, &update);
+        self.send_entries(client);
         self.send(client, &Update::Yolo(self.commands.queue.yolo()));
         self.send(client, &Update::AcceptEdits(self.accept_edits));
         if let Some(why) = self.commands.unreadable.clone() {
@@ -907,13 +948,16 @@ impl Service {
 
     fn announce_commands(&mut self) {
         self.commands.told = Instant::now();
-        let windows = self.windows();
-        if windows.is_empty() {
+        for id in self.windows() {
+            self.send_entries(id);
+        }
+    }
+
+    fn send_entries(&mut self, client: u64) {
+        let Some(list) = self.clients.get(&client).map(|c| &c.list) else {
             return;
-        }
-        let update = Update::Commands(self.commands.entries(), self.commands.limit);
-        for id in windows {
-            self.send(id, &update);
-        }
+        };
+        let entries = self.commands.entries_for(list);
+        self.send(client, &Update::Commands(entries, self.commands.limit));
     }
 }

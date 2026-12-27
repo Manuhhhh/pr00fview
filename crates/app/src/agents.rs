@@ -1766,6 +1766,7 @@ mod brief_tests {
             },
             run,
             log: Some("/s/3.log".into()),
+            tabs: None,
         }
     }
 
