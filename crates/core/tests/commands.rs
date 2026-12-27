@@ -427,20 +427,30 @@ fn yolo_runs_what_was_not_approved_only_while_it_is_on() {
 }
 
 #[test]
-fn a_full_list_forgets_a_removed_worktree_whose_yes_the_repository_keeps() {
+fn a_full_list_forgets_only_what_was_never_approved_in_gone_folders() {
     let mut queue = Queue::default();
     let w = Path::new(W);
-    let id = granted(&mut queue);
-    let other = queue.declare(w, "lint", "never approved", false).unwrap();
-    for n in 0..62 {
-        queue.declare(w, &format!("c{n}"), "ls", false).unwrap();
+    let granted_here = granted(&mut queue);
+    // Approved where no repository was told: the same line granted by an unrelated one
+    // looks like its own.
+    let elsewhere = queue
+        .declare(Path::new(X), "test", "make test", false)
+        .unwrap();
+    queue.approve(Path::new(X), "test", "make test", false, Kind::of("test"));
+    let unapproved = queue.declare(w, "lint", "never approved", false).unwrap();
+    for n in 0..61 {
+        queue
+            .declare(Path::new(X), &format!("c{n}"), "ls", false)
+            .unwrap();
     }
     queue.make_room(|_| false);
-    assert!(queue.declaration(id).is_some());
-    queue.make_room(|folder| folder == w);
-    assert_eq!(queue.declaration(id), None);
-    assert!(queue.declaration(other).is_some());
-    assert!(queue.cover(Path::new(X), "test", &place()));
+    assert!(queue.declaration(unapproved).is_some());
+    queue.make_room(|_| true);
+    assert!(queue.declaration(granted_here).is_some());
+    assert!(queue.declaration(elsewhere).is_some());
+    assert_eq!(queue.declaration(unapproved), None);
+    assert_eq!(queue.declarations().len(), 2);
+    assert!(queue.declare(w, "new", "ls", false).is_ok());
 }
 
 #[test]
