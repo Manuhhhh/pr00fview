@@ -3,6 +3,7 @@
 use super::*;
 use crate::terminal::agents::{self, Commands, Worker, WorkerState, WorkerStatus};
 use pr00fview_core::domain::agent::AiFeature;
+use pr00fview_core::domain::profile::{self, Setup, Tuning};
 
 /// Whether the user left `feature` on. A choice that cannot be read allows nothing.
 pub(super) fn allowed(feature: AiFeature) -> bool {
@@ -21,7 +22,7 @@ pub(super) struct Spawned {
     line: Option<String>,
     /// For a worker of an integrated chat, its agent and first prompt. Should that agent
     /// fail to run, the shell the window falls back to takes [`Self::line`].
-    chat: Option<(Agent, String)>,
+    chat: Option<(Setup, String)>,
     asked: Instant,
     /// The end of its turn says nothing its report did not.
     reported: bool,
@@ -146,9 +147,10 @@ fn line(agent: Agent, file: &Path) -> Option<String> {
         return None;
     }
     let command = match agent {
-        Agent::Codex => Agent::Codex.command(),
-        // The others take no first prompt this way.
-        _ => Agent::ClaudeCode.command(),
+        Agent::Codex | Agent::ClaudeCode | Agent::Pi => agent.command().to_owned(),
+        Agent::OpenCode => format!("{} --prompt", agent.command()),
+        // It takes no first prompt this way.
+        Agent::Antigravity => Agent::ClaudeCode.command().to_owned(),
     };
     Some(format!("{command} \"{}\"", task_prompt(Path::new(file))))
 }
@@ -367,13 +369,16 @@ impl Service {
         let agent = self
             .sender(&(list.to_owned(), from))
             .and_then(|sender| sender.0);
-        let line =
-            line(agent.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;
-        let chat = self
+        // A profile is of integrated chats; a terminal gets a worker of its own agent.
+        let role = self
             .agents
             .get(&(list.to_owned(), from))
-            .map(|held| (held.agent(), task_prompt(task)));
-        let integrated = chat.as_ref().map(|chat| chat.0);
+            .map(|held| profile::worker_of(crate::profiles::active().as_ref(), held.agent()));
+        let worker = role.as_ref().map(|role| role.agent).or(agent);
+        let line =
+            line(worker.unwrap_or(Agent::ClaudeCode), task).ok_or(agents::Refused::UnsafePath)?;
+        let chat = role.map(|role| (role, task_prompt(task)));
+        let integrated = chat.as_ref().map(|chat| chat.0.agent);
         let name = folder.file_name().unwrap_or(folder.as_os_str());
         let name = name.to_string_lossy().into_owned();
         self.spawned
@@ -437,12 +442,12 @@ impl Service {
         list: &str,
         folder: &Path,
         agent: Agent,
-    ) -> Option<String> {
+    ) -> Option<(String, Tuning)> {
         let now = Instant::now();
         self.spawned.iter_mut().for_each(|s| s.give_up(now));
         let waits = |s: &&Spawned| s.list == list && s.folder == folder && s.line.is_some();
         let chat = self.spawned.iter().find(waits)?.chat.as_ref()?;
-        (chat.0 == agent).then(|| chat.1.clone())
+        (chat.0.agent == agent).then(|| (chat.1.clone(), chat.0.tuning.clone()))
     }
 
     /// The worker waiting in `folder` is the chat of this tab.
@@ -1018,6 +1023,21 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spawned_worker_starts_with_the_agent_of_its_creator() {
+        let file = Path::new("/w/task.md");
+        for (agent, start) in [
+            (Agent::ClaudeCode, "claude \""),
+            (Agent::Codex, "codex \""),
+            (Agent::Pi, "pi \""),
+            (Agent::OpenCode, "opencode --prompt \""),
+            (Agent::Antigravity, "claude \""),
+        ] {
+            let line = line(agent, file).unwrap();
+            assert!(line.starts_with(start), "{agent:?}: {line}");
+        }
+    }
 
     #[test]
     fn a_command_nobody_started_in_time_is_forgotten() {

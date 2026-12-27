@@ -356,7 +356,10 @@ mod tests {
     #[test]
     fn tasks_are_listed_and_a_spawn_names_the_task_it_works_on() {
         let parsed = |items: &[&str]| parse(argv(items));
-        assert_eq!(parsed(&["--agents", "task", "list"]), Some(Mode::TaskList(TaskView::Open)));
+        assert_eq!(
+            parsed(&["--agents", "task", "list"]),
+            Some(Mode::TaskList(TaskView::Open))
+        );
         let pending = parsed(&["--agents", "task", "list", "--pending"]);
         assert_eq!(pending, Some(Mode::TaskList(TaskView::Pending)));
         let all = parsed(&["--agents", "task", "list", "--all"]);

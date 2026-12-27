@@ -346,6 +346,8 @@ fn main() {
         tasks: verify_core::task_list::load,
         ai_choices: verify_core::preferences::ai_choices,
         installed: verify_core::terminal::agents::installed,
+        profiles: verify_core::profiles::load,
+        profiles_file: verify_core::profiles::file,
         media: Arc::new(verify_core::media::LocalMedia::default()),
         pictures: Arc::new(verify_core::picture::LocalPictures),
         sounds: Arc::new(verify_core::sound::LocalSounds),

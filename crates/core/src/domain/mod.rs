@@ -30,6 +30,7 @@ pub mod overview;
 pub mod palette;
 pub mod panel;
 pub mod pointed;
+pub mod profile;
 pub mod prompt;
 pub mod recent;
 pub mod remote;

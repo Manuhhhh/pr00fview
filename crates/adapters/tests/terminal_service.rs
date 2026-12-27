@@ -1632,7 +1632,7 @@ impl Orchestrator {
     /// One whose worker runs `steps`, as those of [`worker`].
     fn with_worker(sandbox: &mut Sandbox, setup: &str, steps: &str) -> Self {
         // Its prompt is not known: what was typed is all there is to go by.
-        Self::running(sandbox, setup, steps, Agent::OpenCode, "opencode")
+        Self::running(sandbox, setup, steps, Agent::Antigravity, "agy")
     }
 
     /// One whose agent draws whatever the test tells it to.
@@ -1648,7 +1648,7 @@ impl Orchestrator {
         command: &str,
     ) -> Self {
         let (host, mut seen, inside) = boss(sandbox, &worker_script(steps));
-        // A worker of Codex is another Codex; any other one runs Claude Code.
+        // A worker is of its creator's agent; Antigravity takes no first prompt, so it gets Claude Code.
         let bin = sandbox.root.path().join("bin");
         fs::copy(bin.join("claude"), bin.join("codex")).unwrap();
         let work = sandbox.work();
@@ -3110,7 +3110,7 @@ fn a_message_to_its_own_worker_is_submitted_once_that_one_can_take_it() {
     let boss = it.boss.clone();
     let send = |text: &str| agents::tell(&boss, 2, text).unwrap();
     it.seen.says(&it.host, 2, Agent::ClaudeCode, None);
-    let sent = |text: &str| pasted(1, "OpenCode", &work, text) + "\r";
+    let sent = |text: &str| pasted(1, Agent::Antigravity.name(), &work, text) + "\r";
     let empty = empty(Agent::ClaudeCode);
 
     it.worker_writes(&empty);
@@ -3544,6 +3544,7 @@ impl Sandbox {
                 cwd: self.work(),
                 agent: profile,
                 first: first.map(str::to_owned),
+                tuning: Default::default(),
                 resume: None,
             },
         );
@@ -3646,6 +3647,7 @@ fn a_resumed_chat_tells_its_history_and_says_when_the_transcript_is_gone() {
                 cwd: work.clone(),
                 agent: Agent::ClaudeCode,
                 first: None,
+                tuning: Default::default(),
                 resume: Some(Resume {
                     session: id.into(),
                     worker: false,
@@ -3690,6 +3692,7 @@ fn a_restored_worker_does_not_get_what_was_allowed_every_chat() {
         cwd: sandbox.work(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: Some(Resume {
             session: "abc".into(),
             worker,
@@ -4245,6 +4248,7 @@ fn yolo_and_allowing_everything_are_one_setting() {
         cwd: sandbox.work(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: None,
     };
     agent(&host, claude(1));
@@ -4511,6 +4515,7 @@ fn integrated_profiles_are_never_sent_to_an_opencode_only_service() {
             cwd: "/w".into(),
             agent: Agent::Codex,
             first: Some("private".into()),
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -4525,6 +4530,7 @@ fn native_profiles_never_send_a_prompt_to_an_old_adapter_service() {
             cwd: "/w".into(),
             agent: Agent::Codex,
             first: Some("private".into()),
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -4539,6 +4545,7 @@ fn restore_chats_never_sends_a_saved_profile_to_a_claude_only_resume_service() {
             cwd: "/w".into(),
             agent: Agent::OpenCode,
             first: None,
+            tuning: Default::default(),
             resume: Some(Resume {
                 session: "saved".into(),
                 worker: false,
@@ -4757,6 +4764,7 @@ fn accepting_edits_and_allowing_all_are_remembered_after_a_restart() {
             cwd: sandbox.work(),
             agent: Agent::ClaudeCode,
             first: None,
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -4987,6 +4995,7 @@ fn a_worker_of_an_integrated_chat_is_an_integrated_chat_that_yolo_covers() {
         cwd: cwd.into(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: None,
     };
     host.send(Command::Show(Some(1)));
@@ -5097,7 +5106,7 @@ fn recording(sandbox: &mut Sandbox, worker: &str) -> (Host, Seen, PathBuf) {
     let (host, mut seen, inside) = boss(sandbox, worker);
     let work = sandbox.work();
     // The orchestrator: an agent that waits and keeps what reaches it.
-    let boss_agent = work.join("opencode");
+    let boss_agent = work.join("agy");
     fs::write(
         &boss_agent,
         "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\n\
@@ -5106,8 +5115,8 @@ fn recording(sandbox: &mut Sandbox, worker: &str) -> (Host, Seen, PathBuf) {
     )
     .unwrap();
     fs::set_permissions(&boss_agent, fs::Permissions::from_mode(0o755)).unwrap();
-    run(&host, "./opencode");
-    seen.says(&host, 1, Agent::OpenCode, Some(Activity::Done));
+    run(&host, "./agy");
+    seen.says(&host, 1, Agent::Antigravity, Some(Activity::Done));
     let folder = work.join("feature");
     fs::create_dir(&folder).unwrap();
     agents::spawn(&inside(1), &folder, &work.join("task.md")).unwrap();
@@ -5170,7 +5179,7 @@ fn enter_on_a_message_to_a_worker_asks_first_and_can_be_relayed() {
     seen.until(&host, "relayed", |s| {
         s.updates.iter().any(|u| matches!(u, Update::Relayed(2)))
     });
-    let boss_got = sandbox.work().join("opencode.got");
+    let boss_got = sandbox.work().join("agy.got");
     until("the orchestrator", || {
         fs::read_to_string(&boss_got).is_ok_and(|got| {
             got.contains("[Pr00fview]")
@@ -5194,6 +5203,7 @@ fn a_message_queued_while_a_command_runs_moves_it_aside_and_reaches_the_agent() 
             cwd: sandbox.work(),
             agent: Agent::ClaudeCode,
             first: None,
+            tuning: Default::default(),
             resume: None,
         },
     );
@@ -5384,6 +5394,7 @@ fn a_worker_chat_keeps_its_limit_when_the_service_restarts() {
         cwd: cwd.into(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: None,
     };
     let list;
@@ -5738,6 +5749,7 @@ fn a_resumed_claude_chat_can_go_back_to_what_it_said_before() {
             cwd: sandbox.work(),
             agent: Agent::ClaudeCode,
             first: None,
+            tuning: Default::default(),
             resume: Some(Resume {
                 session: "abc".into(),
                 worker: false,
@@ -5817,6 +5829,7 @@ fn a_claude_rewind_outlives_the_service_until_the_next_prompt() {
                 cwd: sandbox.work(),
                 agent: Agent::ClaudeCode,
                 first: None,
+                tuning: Default::default(),
                 resume: Some(Resume {
                     session: "abc".into(),
                     worker: false,
@@ -5922,6 +5935,7 @@ fn restore_chats_continues_the_announced_session_without_replaying_a_prompt() {
                 cwd: sandbox.work(),
                 agent: profile,
                 first: None,
+                tuning: Default::default(),
                 resume: Some(Resume {
                     session,
                     worker: false,

@@ -6,11 +6,7 @@ use crate::ui::{
     windows::WindowRef,
 };
 use gpui::{InputPreference, Keystroke, KeystrokeEvent, Window};
-use pr00fview_core::domain::{
-    activation::Scope,
-    agent::Agent,
-    keymap::Command,
-};
+use pr00fview_core::domain::{activation::Scope, agent::Agent, keymap::Command};
 
 /// Presses `text` where every key goes first.
 fn press(text: &'static str, v: &mut ReviewView, w: &mut Window, cx: &mut Context<ReviewView>) {

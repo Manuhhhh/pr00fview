@@ -503,7 +503,10 @@ fn task_lines(list: &TaskList, workers: &HashMap<String, WorkerAt>, view: &TaskV
         }
     }
     if cut > 0 {
-        let _ = writeln!(out, "{cut} more tasks are not shown: task list --batch <name> shows one batch.");
+        let _ = writeln!(
+            out,
+            "{cut} more tasks are not shown: task list --batch <name> shows one batch."
+        );
     }
     if hidden_batches > 0 {
         let _ = writeln!(
@@ -921,7 +924,10 @@ pub fn command_list(all: bool) -> i32 {
         .and_then(|folder| Ok((folder, agents::listed(&env)?)));
     match done {
         Ok((folder, entries)) => {
-            print!("{}", listing_of(entries, (!all).then_some(folder.as_path())));
+            print!(
+                "{}",
+                listing_of(entries, (!all).then_some(folder.as_path()))
+            );
             0
         }
         Err(e) => fail(&e),
@@ -1432,11 +1438,17 @@ mod tests {
         let open = shown(TaskView::Open);
         assert!(!open.contains("old"), "{open}");
         assert!(open.contains("1 more tasks are not shown"), "{open}");
-        assert!(open.contains("Finished batches not shown: 1, with 1 tasks."), "{open}");
+        assert!(
+            open.contains("Finished batches not shown: 1, with 1 tasks."),
+            "{open}"
+        );
         assert!(shown(TaskView::All).contains("- 1 [done] old"));
         let one = shown(TaskView::Batch("done".into()));
         assert!(one.contains("old") && !one.contains("new"), "{one}");
-        assert_eq!(shown(TaskView::Batch("none".into())), "No batch of that name.\n");
+        assert_eq!(
+            shown(TaskView::Batch("none".into())),
+            "No batch of that name.\n"
+        );
         let mut list = TaskList::default();
         list.add("finished", Some("open"), None);
         list.finish(1);
@@ -1447,7 +1459,10 @@ mod tests {
         let all = task_lines(&list, &HashMap::new(), &TaskView::All);
         assert!(all.contains("[done] finished"));
         let pending = task_lines(&list, &HashMap::new(), &TaskView::Pending);
-        assert!(!pending.contains("[done]") && !pending.contains("old"), "{pending}");
+        assert!(
+            !pending.contains("[done]") && !pending.contains("old"),
+            "{pending}"
+        );
         assert!(pending.contains("- 2 [pending] new"), "{pending}");
     }
 

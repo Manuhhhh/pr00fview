@@ -617,10 +617,12 @@ impl ReviewView {
                 false => (tr("Fijar", "Pin"), ink::muted()),
             };
             let name = SharedString::from(format!("pin-way-{at}"));
-            let pin = icon_button(name, Icon::Pin, color, hint).on_click(cx.listener(move |v, _, _, cx| {
-                cx.stop_propagation();
-                v.toggle_command_pin(&key, cx);
-            }));
+            let pin = icon_button(name, Icon::Pin, color, hint).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    cx.stop_propagation();
+                    v.toggle_command_pin(&key, cx);
+                },
+            ));
             row()
                 .id(SharedString::from(format!("way-{at}")))
                 .flex_none()

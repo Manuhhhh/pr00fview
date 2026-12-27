@@ -7,10 +7,10 @@ use super::theme::{self, Face, ink};
 use super::{Context, ReviewView, View, backdrop, localize, scrollbar, tr};
 use gpui::Entity;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, ListAlignment,
-    ListOffset, ListState, ObjectFit, Pixels, RenderImage, SharedString, Stateful,
-    StrikethroughStyle, StyledImage, StyledText, UnderlineStyle, Window, canvas, div, img, list,
-    prelude::*, px, rgb,
+    Animation, AnimationExt, AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle,
+    InteractiveText, ListAlignment, ListOffset, ListState, ObjectFit, Pixels, RenderImage,
+    SharedString, Stateful, StrikethroughStyle, StyledImage, StyledText, UnderlineStyle, Window,
+    canvas, div, img, list, prelude::*, px, rgb,
 };
 use pr00fview_core::domain::{
     license,

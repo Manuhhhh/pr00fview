@@ -563,6 +563,7 @@ fn resumed(tab: u64, session: &str, worker: bool) -> Command {
         cwd: "/w/api".into(),
         agent: Agent::ClaudeCode,
         first: None,
+        tuning: Default::default(),
         resume: Some(Resume {
             session: session.into(),
             worker,
@@ -4689,9 +4690,28 @@ fn a_worker_of_an_integrated_chat_opens_as_a_chat_of_that_agent() {
                     cwd: folder,
                     agent: Agent::Pi,
                     first: None,
+                    tuning: Default::default(),
                     resume: None,
                 }))
         );
+    });
+}
+
+#[test]
+fn the_model_of_a_profile_reaches_an_opencode_chat() {
+    with_view(|v, cx| {
+        let (host, _) = overview_of_two(v, cx);
+        let tuning = pr00fview_core::domain::profile::Tuning {
+            model: Some("m".into()),
+            effort: None,
+        };
+        v.terminals.preset = tuning.clone();
+        let starter = Starter::Integrated(Agent::OpenCode);
+        v.create_terminal(Path::new("/w/api"), Some(starter), None, cx);
+        assert!(host.asked().iter().any(|c| matches!(
+            c,
+            Command::Agent(AgentCommand::StartProfile { tuning: sent, .. }) if *sent == tuning
+        )));
     });
 }
 
@@ -5459,6 +5479,7 @@ fn restore_chats_uses_the_saved_profile_even_for_legacy_opencode_tabs() {
                         cwd: "/w/api".into(),
                         agent,
                         first: None,
+                        tuning: Default::default(),
                         resume: Some(Resume {
                             session: "abc".into(),
                             worker: false
