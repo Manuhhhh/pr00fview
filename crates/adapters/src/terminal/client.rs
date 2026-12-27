@@ -57,6 +57,7 @@ pub(super) struct Client {
     acp_profiles: bool,
     native_agents: Vec<Agent>,
     agent_restart: bool,
+    agent_resume: bool,
     agent_mode: bool,
     command_kinds: bool,
     /// The connected service ends everything when asked.
@@ -127,6 +128,7 @@ impl Client {
             acp_profiles: false,
             native_agents: Vec::new(),
             agent_restart: false,
+            agent_resume: false,
             agent_mode: false,
             command_kinds: false,
             shutdown: false,
@@ -238,6 +240,7 @@ impl Client {
         }
         self.acp = welcome["acp"] == true;
         self.agent_restart = welcome["agent_restart"] == true;
+        self.agent_resume = welcome["agent_resume"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
         self.command_kinds = welcome["command_kinds"] == true;
         self.shutdown = welcome["shutdown"] == true;
@@ -354,6 +357,24 @@ impl Client {
                             if !self.supports_profile(*agent)))
                 {
                     self.push(Update::Failed(Fault::NoIntegratedAgents));
+                    self.push(Update::State(tab, TabState::Interrupted));
+                    return;
+                }
+                // It would start another conversation in place of the saved one.
+                if !self.agent_resume
+                    && matches!(self.connection, Connection::Up { .. })
+                    && matches!(
+                        &command,
+                        Command::Agent(AgentCommand::StartProfile {
+                            resume: Some(_),
+                            ..
+                        })
+                    )
+                {
+                    self.push(Update::Failed(Fault::Service(
+                        "The terminal service is older than this window; restart it to use this."
+                            .into(),
+                    )));
                     self.push(Update::State(tab, TabState::Interrupted));
                     return;
                 }

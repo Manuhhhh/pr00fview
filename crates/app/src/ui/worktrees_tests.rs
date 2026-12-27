@@ -312,7 +312,7 @@ fn a_worktree_starts_its_integrated_agent_in_the_created_folder() {
                 assert!(
                     sent.iter().any(|c| matches!(c,
                         Command::Agent(AgentCommand::StartProfile {
-                            agent: Agent::Pi, cwd, tab: t, first: None,
+                            agent: Agent::Pi, cwd, tab: t, first: None, resume: None,
                         }) if *t == tab && cwd == Path::new("/w/web-worktrees/fix")
                     )),
                     "{sent:?}"

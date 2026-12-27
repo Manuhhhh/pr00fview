@@ -156,6 +156,10 @@ fn encode(list_id: &str, list: &SavedList) -> Vec<u8> {
                             _ => agent.command().into(),
                         };
                     }
+                    // Added later too: the chat goes on with it after a restart.
+                    if let Some(conversation) = list.sessions.conversation(tab.id) {
+                        value["conversation"] = conversation.into();
+                    }
                     value
                 })
                 .collect();
@@ -248,6 +252,9 @@ fn decode(bytes: &[u8]) -> Option<(String, SavedList)> {
             Value::Null | Value::Bool(false) => {}
             _ => return None,
         }
+        if let (Some(id), Some(conversation)) = (tab["id"].as_u64(), tab["conversation"].as_str()) {
+            sessions.set_conversation(id, Some(conversation.into()));
+        }
     }
     for session in value["sessions"].as_array()? {
         if let (Some(id), Some(tab)) = (session["id"].as_u64(), session["spawned_by"].as_u64()) {
@@ -300,6 +307,23 @@ mod tests {
         let mut keys: Vec<&String> = value["sessions"][0].as_object().unwrap().keys().collect();
         keys.sort();
         assert_eq!(keys, ["active", "cwd", "id", "last_number", "name", "tabs"]);
+    }
+
+    #[test]
+    fn the_conversation_of_a_chat_survives_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut list) = opened(home.path());
+        let id = list.sessions.create(Path::new("/w/api"));
+        let tab = list.sessions.get(id).unwrap().active_tab().id;
+        list.sessions.set_integrated_agent(tab, Agent::ClaudeCode);
+        list.sessions.set_conversation(tab, Some("abc-1".into()));
+        store.save(&list).unwrap();
+        drop(store);
+
+        let read = opened(home.path()).1;
+
+        assert_eq!(read, list);
+        assert_eq!(read.sessions.conversation(tab), Some("abc-1"));
     }
 
     #[test]

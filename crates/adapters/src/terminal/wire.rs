@@ -64,7 +64,7 @@ pub fn welcome() -> Value {
     // Added later: a window asks a service from before for no integrated agent.
     let native: Vec<_> = NATIVE.iter().map(|agent| agent.command()).collect();
     json!({"welcome": VERSION, "acp": true, "acp_profiles": true, "native_agents": native,
-           "agent_restart": true,
+           "agent_restart": true, "agent_resume": true,
            "agent_mode": true, "command_kinds": true, "shutdown": true})
 }
 
@@ -390,6 +390,9 @@ pub fn encode_update(update: &Update) -> Option<Value> {
             "folder": folder.as_ref().map(|f| f.to_string_lossy()),
         }),
         Update::Conversation(tab, conversation) => session::encode_conversation(*tab, conversation),
+        Update::Resumable(tab, session) => {
+            json!({"is": "resumable", "tab": tab, "session": session})
+        }
         Update::Copied(text) => json!({"is": "copied", "text": text}),
         Update::Commands(entries, limit) => commands::encode_entries("commands", entries, *limit),
         Update::Planning(tabs) => json!({"is":"planning","tabs":tabs}),
@@ -493,6 +496,10 @@ pub fn decode_update(value: &Value) -> Option<Update> {
         "conversation" => Update::Conversation(
             number(&value["tab"])?,
             Arc::new(session::decode_conversation(value)?),
+        ),
+        "resumable" => Update::Resumable(
+            number(&value["tab"])?,
+            value["session"].as_str().map(String::from),
         ),
         "copied" => Update::Copied(value["text"].as_str()?.into()),
         "notes" => Update::Notes(

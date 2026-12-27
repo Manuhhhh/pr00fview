@@ -39,7 +39,7 @@ use pr00fview_core::{
             needs_confirmation,
         },
     },
-    ports::terminal::{AgentCommand, Command, Link, SavedList, TerminalHost},
+    ports::terminal::{AgentCommand, Command, Link, Resume, SavedList, TerminalHost},
 };
 use std::collections::HashMap;
 
@@ -481,6 +481,14 @@ impl ReviewView {
                     cwd,
                     agent,
                     first,
+                    resume: self
+                        .terminals
+                        .sessions
+                        .resumable(tab)
+                        .map(|session| Resume {
+                            session: session.into(),
+                            worker: self.terminals.sessions.is_worker(tab),
+                        }),
                 }),
                 None => Command::Launch { tab, cwd },
             });

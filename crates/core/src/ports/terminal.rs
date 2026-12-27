@@ -105,6 +105,14 @@ pub enum MouseAction {
     Move,
 }
 
+/// The conversation a restored chat goes on with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resume {
+    pub session: String,
+    /// The tab was spawned by another agent: it gets no more than a worker does.
+    pub worker: bool,
+}
+
 /// What the user does with the integrated agent of a tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentCommand {
@@ -120,6 +128,8 @@ pub enum AgentCommand {
         cwd: PathBuf,
         agent: Agent,
         first: Option<String>,
+        /// Continue a saved conversation: the tab comes back after its service is gone.
+        resume: Option<Resume>,
     },
     Prompt {
         tab: u64,
@@ -311,6 +321,9 @@ pub enum Update {
     Link(Link),
     /// All of the conversation of a tab, sent while it is on screen.
     Conversation(u64, Arc<Conversation>),
+    /// The conversation that the chat of a tab would go on with after a restart of the
+    /// service, sent also while it is off screen. `None` once it was cleared.
+    Resumable(u64, Option<String>),
     /// Every record the service holds for the list; the rest was lost.
     Snapshot(Vec<(u64, TabState)>),
     State(u64, TabState),

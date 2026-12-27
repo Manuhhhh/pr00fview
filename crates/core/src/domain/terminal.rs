@@ -189,6 +189,8 @@ pub struct Sessions {
     folded: BTreeSet<u64>,
     /// The tabs that hold an integrated agent instead of a shell.
     integrated: BTreeMap<u64, Agent>,
+    /// The conversation each chat tab would go on with.
+    conversations: BTreeMap<u64, String>,
 }
 
 impl Sessions {
@@ -206,6 +208,7 @@ impl Sessions {
             last_tab,
             folded: BTreeSet::new(),
             integrated: BTreeMap::new(),
+            conversations: BTreeMap::new(),
         }
     }
 
@@ -243,6 +246,25 @@ impl Sessions {
     /// The tab holds a shell from now on.
     pub fn set_shell(&mut self, tab: u64) {
         self.integrated.remove(&tab);
+        self.conversations.remove(&tab);
+    }
+
+    pub fn conversation(&self, tab: u64) -> Option<&str> {
+        self.conversations.get(&tab).map(String::as_str)
+    }
+
+    /// `None` forgets it.
+    pub fn set_conversation(&mut self, tab: u64, conversation: Option<String>) {
+        match conversation.filter(|_| self.tab(tab).is_some()) {
+            Some(conversation) => self.conversations.insert(tab, conversation),
+            None => self.conversations.remove(&tab),
+        };
+    }
+
+    /// The conversation a lost chat can continue. Only Claude Code resumes one.
+    pub fn resumable(&self, tab: u64) -> Option<&str> {
+        let claude = self.integrated_agent(tab) == Some(Agent::ClaudeCode);
+        self.conversation(tab).filter(|_| claude)
     }
 
     pub fn tab(&self, tab: u64) -> Option<Tab> {
@@ -288,10 +310,14 @@ impl Sessions {
         }
     }
 
-    /// Closes the tabs whose process is gone, and the terminals left without any.
+    /// Closes the tabs whose process is gone, and the terminals left without any. A chat
+    /// that can continue its conversation stays.
     pub fn close_lost(&mut self) {
+        let kept: BTreeSet<u64> = (self.conversations.keys().copied())
+            .filter(|&tab| self.resumable(tab).is_some())
+            .collect();
         for session in &mut self.list {
-            session.tabs.retain(|t| t.state != TabState::Interrupted);
+            (session.tabs).retain(|t| t.state != TabState::Interrupted || kept.contains(&t.id));
             if let Some(first) = session.tabs.first()
                 && !session.tabs.iter().any(|t| t.id == session.active)
             {
