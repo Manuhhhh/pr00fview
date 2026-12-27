@@ -95,6 +95,19 @@ pub fn accepts_args(command: &str) -> bool {
             .is_some_and(|program| !program.contains('=') && !program.starts_with('-'))
 }
 
+/// Only a plain Flint invocation. Keep distinct launcher paths distinct.
+fn flint(command: &str) -> Option<(&str, &str, bool)> {
+    if !accepts_args(command) {
+        return None;
+    }
+    let mut words = command.split_whitespace();
+    let program = words.next()?;
+    let action = words.next()?;
+    (program.rsplit('/').next() == Some("flint")
+        && matches!(action, "test" | "build" | "check" | "clippy" | "lint"))
+    .then(|| (program, action, words.next().is_some()))
+}
+
 /// Literal arguments, including empty strings, that fit on a visible line.
 pub fn valid_args(args: &[String]) -> bool {
     args.len() <= 128
@@ -195,6 +208,8 @@ pub struct Run {
 pub enum Rejected {
     /// The folder, label or command cannot be shown as it would run.
     Invalid,
+    /// Run this reusable Flint declaration with literal arguments instead.
+    Reuse(u64),
     Full,
     Unknown,
     Unapproved,
@@ -519,6 +534,17 @@ impl Queue {
     ) -> Result<u64, Rejected> {
         if !showable(folder, label, command) || (allow_args && !accepts_args(command)) {
             return Err(Rejected::Invalid);
+        }
+        if let Some((program, action, extra)) = flint(command) {
+            let label = normal(label);
+            if let Some(base) = self.declarations.iter().find(|d| {
+                d.folder == folder
+                    && d.allow_args
+                    && (extra || d.label != label)
+                    && flint(&d.command) == Some((program, action, false))
+            }) {
+                return Err(Rejected::Reuse(base.id));
+            }
         }
         if let Some(at) = self.position(folder, label) {
             let declared = &mut self.declarations[at];

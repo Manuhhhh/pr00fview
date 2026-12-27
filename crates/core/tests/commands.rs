@@ -546,3 +546,41 @@ fn reusable_bases_are_simple_and_arguments_are_literal_and_bounded() {
     assert!(!valid_args(&vec![String::new(); 129]));
     assert!(!valid_args(&["\u{202e}".into()]));
 }
+
+#[test]
+fn reusable_flint_bases_reject_variants_only_in_their_folder() {
+    let w = Path::new(W);
+    for action in ["test", "build", "check", "clippy", "lint"] {
+        let mut queue = Queue::default();
+        let base = format!("./flint {action}");
+        let declare = |q: &mut Queue| q.declare_mode(w, "base", &base, false, Kind::Test, true);
+        let id = declare(&mut queue).unwrap();
+        assert_eq!(declare(&mut queue), Ok(id));
+        let variant = format!("{base} --locked -p core");
+        assert_eq!(
+            queue.declare(w, "other", &base, false),
+            Err(Rejected::Reuse(id))
+        );
+        assert_eq!(
+            queue.declare(w, "other", &variant, false),
+            Err(Rejected::Reuse(id))
+        );
+        assert_eq!(
+            queue.declare(w, "base", &variant, false),
+            Err(Rejected::Reuse(id))
+        );
+        assert_eq!(queue.declarations().len(), 1);
+        assert_eq!(queue.declaration(id).unwrap().command, base);
+        queue
+            .declare(Path::new(X), "other", &variant, false)
+            .unwrap();
+        for line in [
+            "./flint run",
+            "/other/flint test",
+            "make test",
+            "./flint test && echo ok",
+        ] {
+            queue.declare(w, "other", line, false).unwrap();
+        }
+    }
+}
