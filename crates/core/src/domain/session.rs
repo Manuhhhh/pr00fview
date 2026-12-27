@@ -656,7 +656,14 @@ impl Conversation {
                 }
                 self.check_effort();
             }
-            Happened::Session(id) if id.len() <= MAX_LABEL => self.session = Some(id),
+            // Some providers identify sessions by an absolute transcript path.
+            Happened::Session(id)
+                if !id.trim().is_empty()
+                    && (id.len() <= MAX_LABEL
+                        || (id.len() <= MAX_DETAIL && std::path::Path::new(&id).is_absolute())) =>
+            {
+                self.session = Some(id);
+            }
             Happened::Session(_) => {}
             Happened::Recalled(text) => {
                 self.push(Entry::Prompt(clean(&text)));
@@ -1059,6 +1066,21 @@ mod tests {
             models,
         });
         assert_eq!(c.models.last().unwrap().id, "provider/model-99");
+    }
+
+    #[test]
+    fn restore_chats_keeps_an_absolute_session_path_longer_than_a_label() {
+        let mut chat = Conversation::default();
+        let path = std::path::Path::new(if cfg!(windows) {
+            "C:/sessions"
+        } else {
+            "/sessions"
+        })
+        .join("project".repeat(32))
+        .join("chat.jsonl");
+        let id = path.to_string_lossy().into_owned();
+        chat.apply(Happened::Session(id.clone()));
+        assert_eq!(chat.session, Some(id));
     }
 
     #[test]

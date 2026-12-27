@@ -488,7 +488,9 @@ impl ReviewView {
         self.terminals
             .command(match self.terminals.sessions.integrated_agent(tab) {
                 // Older services understand this form for OpenCode only.
-                Some(Agent::OpenCode) if first.is_none() => {
+                Some(Agent::OpenCode)
+                    if first.is_none() && self.terminals.sessions.resumable(tab).is_none() =>
+                {
                     Command::Agent(AgentCommand::Start { tab, cwd })
                 }
                 Some(agent) => Command::Agent(AgentCommand::StartProfile {

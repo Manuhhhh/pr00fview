@@ -58,6 +58,7 @@ pub(super) struct Client {
     native_agents: Vec<Agent>,
     agent_restart: bool,
     agent_resume: bool,
+    profile_resume: bool,
     agent_mode: bool,
     command_kinds: bool,
     command_args: bool,
@@ -133,6 +134,7 @@ impl Client {
             native_agents: Vec::new(),
             agent_restart: false,
             agent_resume: false,
+            profile_resume: false,
             agent_mode: false,
             command_kinds: false,
             command_args: false,
@@ -247,6 +249,7 @@ impl Client {
         }
         self.acp = welcome["acp"] == true;
         self.agent_restart = welcome["agent_restart"] == true;
+        self.profile_resume = welcome["profile_resume"] == true;
         self.agent_resume = welcome["agent_resume"] == true;
         self.agent_mode = welcome["agent_mode"] == true;
         self.command_args = welcome["command_args"] == true;
@@ -386,14 +389,12 @@ impl Client {
                     return;
                 }
                 // It would start another conversation in place of the saved one.
-                if !self.agent_resume
-                    && matches!(self.connection, Connection::Up { .. })
+                if matches!(self.connection, Connection::Up { .. })
                     && matches!(
                         &command,
                         Command::Agent(AgentCommand::StartProfile {
-                            resume: Some(_),
-                            ..
-                        })
+                            agent, resume: Some(_), ..
+                        }) if !self.agent_resume || (*agent != Agent::ClaudeCode && !self.profile_resume)
                     )
                 {
                     self.push(Update::Failed(Fault::Service(

@@ -39,6 +39,10 @@ pub(super) enum Action {
 
 pub(super) trait Protocol: Send {
     fn handle(&mut self, input: Input) -> Result<Vec<Action>, String>;
+    /// Provider-owned session to remember once the user sends a prompt.
+    fn session(&self) -> Option<&str> {
+        None
+    }
     /// Whether it takes [`Input::Steer`].
     fn steers(&self) -> bool {
         false
@@ -49,13 +53,28 @@ pub(super) trait Protocol: Send {
 pub(super) fn provider(
     agent: Agent,
     chosen: &[String],
+    resume: Option<&str>,
 ) -> (&'static [&'static str], Option<Box<dyn Protocol>>) {
     match agent {
-        Agent::Codex => (codex::ARGS, Some(Box::<codex::Codex>::default())),
+        Agent::Codex => (codex::ARGS, Some(Box::new(codex::Codex::new(resume)))),
         Agent::ClaudeCode => (claude::ARGS, Some(Box::new(claude::Claude::new(chosen)))),
-        Agent::Pi => (pi::ARGS, Some(Box::<pi::Pi>::default())),
+        Agent::Pi => (pi::ARGS, Some(Box::new(pi::Pi::new(resume)))),
         Agent::OpenCode | Agent::Antigravity => (&["acp"], None),
     }
+}
+
+/// Text blocks in Codex user inputs and Pi messages. Never submit history as input.
+fn history_text(content: &Value) -> String {
+    if let Some(text) = content.as_str() {
+        return text.into();
+    }
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect()
 }
 
 pub(super) async fn talk(
@@ -73,6 +92,11 @@ pub(super) async fn talk(
     loop {
         if matches!(input, Input::Cancel) {
             deadline = Some(smol::Timer::after(Duration::from_secs(15)));
+        }
+        if matches!(input, Input::Prompt(_))
+            && let Some(id) = protocol.session()
+        {
+            tell(Happened::Session(id.into()));
         }
         for action in protocol.handle(input)? {
             match action {

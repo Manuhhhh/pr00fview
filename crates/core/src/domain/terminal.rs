@@ -238,8 +238,8 @@ impl Sessions {
     }
 
     pub fn set_integrated_agent(&mut self, tab: u64, agent: Agent) {
-        if self.tab(tab).is_some() {
-            self.integrated.insert(tab, agent);
+        if self.tab(tab).is_some() && self.integrated.insert(tab, agent) != Some(agent) {
+            self.conversations.remove(&tab);
         }
     }
 
@@ -261,10 +261,10 @@ impl Sessions {
         };
     }
 
-    /// The conversation a lost chat can continue. Only Claude Code resumes one.
+    /// The conversation a lost chat can continue. Ids belong to a single profile.
     pub fn resumable(&self, tab: u64) -> Option<&str> {
-        let claude = self.integrated_agent(tab) == Some(Agent::ClaudeCode);
-        self.conversation(tab).filter(|_| claude)
+        self.integrated_agent(tab)?;
+        self.conversation(tab).filter(|id| !id.trim().is_empty())
     }
 
     pub fn tab(&self, tab: u64) -> Option<Tab> {

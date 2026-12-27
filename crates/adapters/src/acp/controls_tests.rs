@@ -50,7 +50,7 @@ fn check(run: impl AsyncFnOnce(Peer)) {
     });
     let session = async {
         let tell = Arc::new(move |event| sent.try_send(event).unwrap());
-        let error = talk(client, "/workspace".into(), received, tell).await;
+        let error = talk(client, None, "/workspace".into(), received, tell).await;
         panic!("unexpected end: {error:?}");
     };
     let timeout = async {
